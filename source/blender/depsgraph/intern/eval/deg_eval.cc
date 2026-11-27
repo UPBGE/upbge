@@ -173,28 +173,13 @@ void calculate_pending_parents_for_node(const DepsgraphEvalState *state, Operati
   }
 }
 
-/* Operations which can need evaluation: the ones the last flush tagged when it recorded them,
- * else all of them. Every visible operation tagged for update is in the list: an operation left
- * tagged by an earlier update is invisible, and becomes visible only through a tag which flushes
- * it again. */
-Span<OperationNode *> operations_to_walk(const DepsgraphEvalState *state)
-{
-  const Depsgraph *graph = state->graph;
-  if (graph->flushed_lists_valid && !graph->has_animated_visibility &&
-      !graph->need_update_nodes_visibility)
-  {
-    return graph->flushed_operations;
-  }
-  return graph->operations;
-}
-
 void calculate_pending_parents_if_needed(DepsgraphEvalState *state)
 {
   if (!state->need_update_pending_parents) {
     return;
   }
 
-  for (OperationNode *node : operations_to_walk(state)) {
+  for (OperationNode *node : state->graph->operations) {
     calculate_pending_parents_for_node(state, node);
   }
 
@@ -339,7 +324,7 @@ void schedule_node(DepsgraphEvalState *state,
 void schedule_graph(DepsgraphEvalState *state,
                     const FunctionRef<void(OperationNode *node)> schedule_fn)
 {
-  for (OperationNode *node : operations_to_walk(state)) {
+  for (OperationNode *node : state->graph->operations) {
     schedule_node(state, node, false, schedule_fn);
   }
 }

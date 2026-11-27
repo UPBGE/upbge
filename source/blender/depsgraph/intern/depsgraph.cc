@@ -153,11 +153,6 @@ static void clear_id_nodes_conditional(Depsgraph::IDDepsNodes *id_nodes, const F
 
 void Depsgraph::clear_id_nodes()
 {
-  /* The flushed node lists point into the nodes freed here. */
-  flushed_operations.clear();
-  flushed_id_nodes.clear();
-  flushed_lists_valid = false;
-
   /* Free memory used by ID nodes. */
 
   /* Stupid workaround to ensure we free IDs in a proper order. */

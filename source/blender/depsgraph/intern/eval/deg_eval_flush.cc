@@ -80,61 +80,18 @@ void flush_init_id_node_func(void *__restrict data_v,
   }
 }
 
-/* OperationNode::custom_flags of the operations the current flush listed (the builders use the
- * field during a build only). */
-constexpr int OPERATION_FLUSH_LISTED = 0x464C;
-
 inline void flush_prepare(Depsgraph *graph)
 {
-  const bool was_valid = graph->flushed_lists_valid;
-  if (was_valid) {
-    /* Only the nodes of the previous update carry a state: the operations it tagged (the
-     * evaluation only schedules tagged operations) and the ID nodes it reached. */
-    for (OperationNode *node : graph->flushed_operations) {
-      node->scheduled = false;
-      node->custom_flags = 0;
-    }
-    for (IDNode *id_node : graph->flushed_id_nodes) {
-      id_node->custom_flags = ID_STATE_NONE;
-      for (ComponentNode *comp_node : id_node->components.values()) {
-        comp_node->custom_flags = COMPONENT_STATE_NONE;
-      }
-    }
+  for (OperationNode *node : graph->operations) {
+    node->scheduled = false;
   }
-  else {
-    for (OperationNode *node : graph->operations) {
-      node->scheduled = false;
-      node->custom_flags = 0;
-    }
+
+  {
     const int num_id_nodes = graph->id_nodes.size();
     TaskParallelSettings settings;
     BLI_parallel_range_settings_defaults(&settings);
     settings.min_iter_per_thread = 1024;
     BLI_task_parallel_range(0, num_id_nodes, graph, flush_init_id_node_func, &settings);
-  }
-  graph->flushed_operations.clear();
-  graph->flushed_id_nodes.clear();
-  graph->flushed_lists_valid = true;
-  if (!was_valid) {
-    /* After a (re)build the builders tagged operations without a flush: list them. */
-    for (OperationNode *node : graph->operations) {
-      if (node->flag & DEPSOP_FLAG_NEEDS_UPDATE) {
-        node->custom_flags = OPERATION_FLUSH_LISTED;
-        graph->flushed_operations.append(node);
-      }
-    }
-  }
-}
-
-/* Tags an operation for update, listing it once per flush for the evaluation and the next flush.
- * Listed even when already tagged: an operation an earlier update left tagged (invisible, so not
- * evaluated) has to be evaluated once a flush reaches it again. */
-inline void flush_tag_operation(Depsgraph *graph, OperationNode *op)
-{
-  op->flag |= DEPSOP_FLAG_NEEDS_UPDATE;
-  if (op->custom_flags != OPERATION_FLUSH_LISTED) {
-    op->custom_flags = OPERATION_FLUSH_LISTED;
-    graph->flushed_operations.append(op);
   }
 }
 
@@ -150,17 +107,13 @@ inline void flush_schedule_entrypoints(Depsgraph *graph, FlushQueue *queue)
   }
 }
 
-inline void flush_handle_id_node(Depsgraph *graph, IDNode *id_node)
+inline void flush_handle_id_node(IDNode *id_node)
 {
-  if (id_node->custom_flags != ID_STATE_MODIFIED) {
-    id_node->custom_flags = ID_STATE_MODIFIED;
-    graph->flushed_id_nodes.append(id_node);
-  }
+  id_node->custom_flags = ID_STATE_MODIFIED;
 }
 
 /* TODO(sergey): We can reduce number of arguments here. */
-inline void flush_handle_component_node(Depsgraph *graph,
-                                        IDNode *id_node,
+inline void flush_handle_component_node(IDNode *id_node,
                                         ComponentNode *comp_node,
                                         FlushQueue *queue)
 {
@@ -186,7 +139,7 @@ inline void flush_handle_component_node(Depsgraph *graph,
       if (is_geometry_component && op->opcode == OperationCode::VISIBILITY) {
         continue;
       }
-      flush_tag_operation(graph, op);
+      op->flag |= DEPSOP_FLAG_NEEDS_UPDATE;
     }
   }
   /* when some target changes bone, we might need to re-run the
@@ -249,8 +202,7 @@ inline OperationNode *flush_schedule_children(OperationNode *op_node, FlushQueue
 /* NOTE: It will also accumulate flags from changed components. */
 void flush_editors_id_update(Depsgraph *graph, const DEGEditorUpdateContext *update_ctx)
 {
-  /* The ID nodes this flush reached are the only ones marked modified. */
-  for (IDNode *id_node : graph->flushed_id_nodes) {
+  for (IDNode *id_node : graph->id_nodes) {
     if (id_node->custom_flags != ID_STATE_MODIFIED) {
       continue;
     }
@@ -381,12 +333,12 @@ void deg_graph_flush_updates(Depsgraph *graph)
     queue.pop_front();
     while (op_node != nullptr) {
       /* Tag operation as required for update. */
-      flush_tag_operation(graph, op_node);
+      op_node->flag |= DEPSOP_FLAG_NEEDS_UPDATE;
       /* Inform corresponding ID and component nodes about the change. */
       ComponentNode *comp_node = op_node->owner;
       IDNode *id_node = comp_node->owner;
-      flush_handle_id_node(graph, id_node);
-      flush_handle_component_node(graph, id_node, comp_node, &queue);
+      flush_handle_id_node(id_node);
+      flush_handle_component_node(id_node, comp_node, &queue);
       /* Flush to nodes along links. */
       op_node = flush_schedule_children(op_node, &queue);
     }
