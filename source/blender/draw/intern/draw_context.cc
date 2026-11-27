@@ -881,14 +881,9 @@ struct InstancesKey {
   }
 };
 
-/**
- * \param objects: when not empty, the evaluated objects to sync instead of all the objects of the
- * depsgraph (UPBGE: the game engine passes the objects its culling gate keeps).
- */
 static void foreach_obref_in_scene(DRWContext &draw_ctx,
                                    FunctionRef<bool(Object &)> should_draw_object_cb,
-                                   FunctionRef<void(ObjectRef &)> draw_object_cb,
-                                   Span<Object *> objects = {})
+                                   FunctionRef<void(ObjectRef &)> draw_object_cb)
 {
   DupliList duplilist;
   Map<InstancesKey, VectorList<DupliObject *>> dupli_map;
@@ -912,9 +907,10 @@ static void foreach_obref_in_scene(DRWContext &draw_ctx,
     deg_iter_settings.viewer_path = &v3d->viewer_path;
   }
 
-  auto sync_object = [&](Object *ob, Object *dupli_parent, DupliObject *dupli_object_current) {
+  DEG_OBJECT_ITER_BEGIN (&deg_iter_settings, ob) {
+
     if (!DEG_iterator_object_is_visible(eval_mode, ob)) {
-      return;
+      continue;
     }
 
     int visibility = BKE_object_visibility(ob, eval_mode);
@@ -923,15 +919,15 @@ static void foreach_obref_in_scene(DRWContext &draw_ctx,
     if (ob_visible && should_draw_object_cb(*ob)) {
       /* NOTE: object_duplilist_preview is still handled by DEG_OBJECT_ITER,
        * dupli_parent and dupli_object_current won't be null for these. */
-      ObjectRef ob_ref(ob, dupli_parent, dupli_object_current);
+      ObjectRef ob_ref(ob, data_.dupli_parent, data_.dupli_object_current);
       draw_object_cb(ob_ref);
     }
 
-    bool is_preview_dupli = dupli_parent && dupli_object_current;
+    bool is_preview_dupli = data_.dupli_parent && data_.dupli_object_current;
     if (is_preview_dupli) {
       /* Don't create duplis from temporary preview objects, object_duplilist_preview already takes
        * care of everything. (See #146194, #146211) */
-      return;
+      continue;
     }
 
     bool instances_visible = (visibility & OB_VISIBLE_INSTANCES) &&
@@ -939,14 +935,14 @@ static void foreach_obref_in_scene(DRWContext &draw_ctx,
                               ob->runtime->geometry_set_eval != nullptr);
 
     if (!instances_visible) {
-      return;
+      continue;
     }
 
     duplilist.clear();
     object_duplilist(draw_ctx.depsgraph, ob, deg_iter_settings.included_objects, duplilist);
 
     if (duplilist.is_empty()) {
-      return;
+      continue;
     }
 
     dupli_map.clear();
@@ -1023,16 +1019,6 @@ static void foreach_obref_in_scene(DRWContext &draw_ctx,
 
       evil::DEG_iterator_temp_object_free_properties(first_dupli, &tmp_object);
     }
-  };
-
-  if (!objects.is_empty()) {
-    for (Object *ob : objects) {
-      sync_object(ob, nullptr, nullptr);
-    }
-    return;
-  }
-  DEG_OBJECT_ITER_BEGIN (&deg_iter_settings, ob) {
-    sync_object(ob, data_.dupli_parent, data_.dupli_object_current);
   }
   DEG_OBJECT_ITER_END;
 }
@@ -2936,8 +2922,7 @@ void DRW_game_render_loop(bContext *C,
                           GPUViewport *viewport,
                           Depsgraph *depsgraph,
                           const rcti *window,
-                          bool is_overlay_pass,
-                          blender::Span<Object *> objects)
+                          bool is_overlay_pass)
 {
   using namespace blender::draw;
   Scene *scene = DEG_get_evaluated_scene(depsgraph);
@@ -2988,17 +2973,13 @@ void DRW_game_render_loop(bContext *C,
       });
     }
     else {
-      foreach_obref_in_scene(
-          draw_ctx,
-          should_draw_object,
-          [&](ObjectRef &ob_ref) {
-            Object *orig_ob = DEG_get_original(ob_ref.object);
-            /* Don't render objects in overlay collections in main pass */
-            if ((orig_ob->gameflag & OB_OVERLAY_COLLECTION) == 0) {
-              drw_engines_cache_populate(ob_ref, duplis, extraction);
-            }
-          },
-          objects);
+      foreach_obref_in_scene(draw_ctx, should_draw_object, [&](ObjectRef &ob_ref) {
+        Object *orig_ob = DEG_get_original(ob_ref.object);
+        /* Don't render objects in overlay collections in main pass */
+        if ((orig_ob->gameflag & OB_OVERLAY_COLLECTION) == 0) {
+          drw_engines_cache_populate(ob_ref, duplis, extraction);
+        }
+      });
     }
   });
 
