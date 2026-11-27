@@ -196,6 +196,11 @@ void GPU_texture_update_mipmap_chain(Texture *tex)
                "implementation");
     use_compute_shaders = false;
   }
+  /* The shaders read and write 2D images, one layer at a time: the faces of a cube map (or the
+   * slices of a 3D texture) would be read as a single 2D image and the chain left wrong. */
+  if (!ELEM(tex->type_get(), GPU_TEXTURE_2D, GPU_TEXTURE_2D_ARRAY)) {
+    use_compute_shaders = false;
+  }
 
   if (use_compute_shaders) {
     const TextureFormat texture_format = tex->format_get();
