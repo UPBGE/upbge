@@ -82,6 +82,7 @@ enum eShaderType {
   /* --- World lighting (run when the world changes) --- */
   SH_WORLD_SH,
   SH_WORLD_PREFILTER,
+  SH_WORLD_SUN,
 
   /* FSR 3.1 upscaler (UpscaleModule), in dispatch order. */
   SH_FSR3_PREPARE_INPUTS,

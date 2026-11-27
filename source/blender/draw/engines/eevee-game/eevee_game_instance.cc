@@ -15,6 +15,8 @@
 
 #include "../eevee/eevee_shader.hh"
 #include "DNA_scene_types.h"
+#include "DNA_world_types.h"
+#include "BLI_math_half.hh"
 
 namespace blender::eevee_game {
 
@@ -246,6 +248,34 @@ void GameInstance::begin_sync()
   uniform_data.screen_res_inv = float2(1.0f) / render_res;
 }
 
+void GameInstance::world_sun_sync()
+{
+  /* EEVEE lights the scene with the sun found in the world, as a sun light with the world sun
+   * settings. Its radiance was taken out of the world lighting. */
+  float3 direction, irradiance;
+  const World *wo = scene->world;
+  if (wo == nullptr || !world.sun_get(direction, irradiance)) {
+    return;
+  }
+  LightEntry entry;
+  /* Lights shine down their local -Z axis: Z toward the sun. */
+  entry.object_to_world = float4x4(math::from_up_axis<float3x3>(direction));
+  /* "WRLDSUN": stable identity of the static shadow slot. */
+  entry.uid = 0x57524C4453554EULL;
+  entry.data.type = uint32_t(LightType::SUN);
+  entry.data.position = float3(0.0f);
+  entry.data.direction = -direction;
+  entry.data.color = irradiance;
+  entry.data.diffuse_specular = uint32_t(math::float_to_half_make_finite(1.0f)) |
+                                (uint32_t(math::float_to_half_make_finite(1.0f)) << 16);
+  entry.data.volume_factor = 1.0f;
+  entry.data.radius = sinf(math::min(wo->sun_angle, float(M_PI)) * 0.5f);
+  entry.data.attenuation = 1e30f;
+  entry.data.spot_shape = 0u;
+  entry.data.shadow_index = (wo->flag & WO_USE_SUN_SHADOW) ? 0 : -1;
+  lights.add(entry);
+}
+
 void GameInstance::object_sync(ObjectRef &ob_ref, Manager & /*manager*/)
 {
   sync.object_sync(ob_ref);
@@ -262,6 +292,7 @@ void GameInstance::end_sync()
    * happens via lights.upload() below, which calls end_sync() internally after
    * the shadow index writeback loop.  Calling end_sync() twice per frame wastes
    * one full SSBO DMA transfer (~MAX_LIGHTS * sizeof(GameLightData) bytes). */
+  world_sun_sync();
   /* Routes the shadowed lights to their atlas faces and writes
    * GameLightData::shadow_index, which the upload below packs. */
   shadows.end_sync();

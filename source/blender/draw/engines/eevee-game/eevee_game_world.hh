@@ -47,6 +47,11 @@ class WorldModule {
     return float4((gpumat_ != nullptr) ? float3(0.0f) : constant_color_, 1.0f);
   }
 
+  /* The sun extracted from the world (radiance above the world sun threshold, as in EEVEE):
+   * the direction toward it and its irradiance. False while there is none, or before the first
+   * capture of the world was read back (the frame after it). */
+  bool sun_get(float3 &r_direction, float3 &r_irradiance);
+
   /* World lighting inputs of the deferred lighting and forward shaders. */
   template<typename PassT> void bind_resources(PassT &pass)
   {
@@ -72,6 +77,15 @@ class WorldModule {
   PassSimple background_ps_ = {"World.Background"};
   PassSimple sh_ps_ = {"World.SH"};
   PassSimple prefilter_ps_ = {"World.Prefilter"};
+  PassSimple sun_ps_ = {"World.Sun"};
+  /* [0].rgb: irradiance of the extracted sun. [1]: direction sum (xyz), weight sum (w). */
+  StorageArrayBuffer<float4, 2> sun_buf_ = {"World.Sun"};
+  /* The capture of this update extracts a sun, read back once by sun_get(). */
+  bool use_sun_ = false;
+  bool sun_readback_ = false;
+  bool has_sun_ = false;
+  float3 sun_direction_ = float3(0.0f, 0.0f, 1.0f);
+  float3 sun_irradiance_ = float3(0.0f);
   View capture_view_ = {"World.Capture"};
   Framebuffer capture_fb_ = {"World.Capture"};
 
