@@ -93,6 +93,10 @@ void AbstractBuilderPipeline::build()
   }
 
   build_step_sanity_check();
+  /* Nodes are (re)built and tagged by the builders: the next flush resets the whole graph. */
+  deg_graph_->flushed_operations.clear();
+  deg_graph_->flushed_id_nodes.clear();
+  deg_graph_->flushed_lists_valid = false;
   build_step_nodes();
   build_step_relations();
   build_step_finalize();

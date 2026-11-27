@@ -128,6 +128,14 @@ struct Depsgraph {
   /* Nodes which have been tagged as "directly modified". */
   Set<OperationNode *> entry_tags;
 
+  /* Operations the last flush tagged for update and the ID nodes it reached. The next flush only
+   * resets those, and the evaluation only walks the tagged operations, instead of all the nodes
+   * of the graph: an update of a few objects in a large scene no longer costs the whole graph.
+   * Not valid until a flush did a full reset after the nodes were (re)built. */
+  Vector<OperationNode *> flushed_operations;
+  Vector<IDNode *> flushed_id_nodes;
+  bool flushed_lists_valid = false;
+
   /* Convenience Data ................... */
 
   /* XXX: should be collected after building (if actually needed?) */
