@@ -564,6 +564,17 @@ PUSH_CONSTANT(float, sh_lod)
 COMPUTE_SOURCE("eevee_game_world_sh_comp.glsl")
 GPU_SHADER_CREATE_END()
 
+/* Sun extraction: clamps mip 0 of the capture in place, sums what it removed. One group. */
+GPU_SHADER_CREATE_INFO(eevee_game_world_sun)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(256)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+IMAGE(0, SFLOAT_16_16_16_16, read_write, image2DArray, radiance_img)
+STORAGE_BUF(0, write, float4, out_sun_buf[])
+PUSH_CONSTANT(float, sun_threshold)
+COMPUTE_SOURCE("eevee_game_world_sun_comp.glsl")
+GPU_SHADER_CREATE_END()
+
 /* GGX pre-filtering of one mip of the lighting cube map, faces in Z. */
 GPU_SHADER_CREATE_INFO(eevee_game_world_prefilter)
 DO_STATIC_COMPILATION()

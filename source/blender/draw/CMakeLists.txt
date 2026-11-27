@@ -702,6 +702,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_world_lib.glsl
   engines/eevee-game/shaders/eevee_game_world_prefilter_comp.glsl
   engines/eevee-game/shaders/eevee_game_world_sh_comp.glsl
+  engines/eevee-game/shaders/eevee_game_world_sun_comp.glsl
   # FSR 3.1, vendored from FidelityFX by shaders/fsr3/vendor/vendor_fsr3.py.
   engines/eevee-game/shaders/fsr3/ffx_core_lib.glsl
   engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_accumulate_lib.glsl

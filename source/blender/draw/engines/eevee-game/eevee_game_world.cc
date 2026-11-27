@@ -57,14 +57,22 @@ void WorldModule::sync()
     return;
   }
 
+  /* A new capture, a new sun: none until it is read back. Not from the constant color. */
+  has_sun_ = false;
+  sun_readback_ = false;
+  use_sun_ = (gpumat_ != nullptr) && (world->sun_threshold > 0.0f);
+
   /* Full chain on the source: the filtering reads it at the footprint of
    * each sample. */
   const int source_mips = int(log2f(float(capture_res_))) + 1;
   radiance_tx_.ensure_cube(gpu::TextureFormat::SFLOAT_16_16_16_16,
                            capture_res_,
-                           GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT,
+                           GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT |
+                               GPU_TEXTURE_USAGE_SHADER_WRITE,
                            nullptr,
                            source_mips);
+  /* Mip 0 as 6 layers, clamped in place by the sun extraction. */
+  radiance_tx_.ensure_mip_views(true);
   prefilter_tx_.ensure_cube(gpu::TextureFormat::SFLOAT_16_16_16_16,
                             capture_res_,
                             GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE,
@@ -83,6 +91,19 @@ void WorldModule::sync()
     inst_.pipelines.render_pass_outputs_bind(pass);
     pass.material_set(*inst_.manager, gpumat_);
     pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+  }
+
+  if (use_sun_) {
+    PassSimple &pass = sun_ps_;
+    pass.init();
+    pass.shader_set(inst_.shaders.static_shader_get(SH_WORLD_SUN));
+    pass.bind_image("radiance_img", radiance_tx_.mip_view(0));
+    pass.bind_ssbo("out_sun_buf", &sun_buf_);
+    pass.push_constant("sun_threshold", world->sun_threshold);
+    pass.dispatch(int3(1));
+    /* Before the mip chain is built from mip 0, and before the read back. */
+    pass.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH |
+                 GPU_BARRIER_TEXTURE_UPDATE | GPU_BARRIER_BUFFER_UPDATE);
   }
 
   {
@@ -112,6 +133,25 @@ void WorldModule::sync()
     }
     pass.barrier(GPU_BARRIER_TEXTURE_FETCH);
   }
+}
+
+bool WorldModule::sun_get(float3 &r_direction, float3 &r_irradiance)
+{
+  if (sun_readback_) {
+    /* Once per world update: waits for the extraction of the previous frame. */
+    sun_readback_ = false;
+    sun_buf_.read();
+    const float3 irradiance = sun_buf_[0].xyz();
+    const float4 direction_sum = sun_buf_[1];
+    float len = 0.0f;
+    const float3 direction = math::normalize_and_get_length(direction_sum.xyz(), len);
+    has_sun_ = (direction_sum.w > 0.0f) && (len > 0.0f) && (math::reduce_max(irradiance) > 0.0f);
+    sun_direction_ = direction;
+    sun_irradiance_ = irradiance;
+  }
+  r_direction = sun_direction_;
+  r_irradiance = sun_irradiance_;
+  return has_sun_;
 }
 
 void WorldModule::render_background(View &view)
@@ -148,6 +188,10 @@ void WorldModule::render()
       inst_.manager->submit(capture_ps_, capture_view_);
     }
     inst_.pipelines.ray_type_set(eevee::RAY_TYPE_CAMERA);
+    if (use_sun_) {
+      inst_.manager->submit(sun_ps_);
+      sun_readback_ = true;
+    }
   }
   else {
     const float4 color = float4(constant_color_, 1.0f);

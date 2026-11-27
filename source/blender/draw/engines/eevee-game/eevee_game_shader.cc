@@ -171,6 +171,8 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_world_sh";
     case SH_WORLD_PREFILTER:
       return "eevee_game_world_prefilter";
+    case SH_WORLD_SUN:
+      return "eevee_game_world_sun";
     case SH_FILM_PRESENT:
       return "eevee_game_film_present";
     case SH_FILM_MIST:
@@ -244,6 +246,7 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
       {SH_VOLUME_OCCUPANCY_CONVERT, SG_LIGHTING},
       {SH_WORLD_SH, SG_LIGHTING},
       {SH_WORLD_PREFILTER, SG_LIGHTING},
+      {SH_WORLD_SUN, SG_LIGHTING},
 
       /* AA */
       {SH_FXAA, SG_AA},

@@ -163,6 +163,8 @@ class GameInstance : public DrawEngine {
   void begin_sync() final;
   void object_sync(ObjectRef &ob_ref, Manager &manager) final;
   void end_sync() final;
+  /* Adds the sun extracted from the world to the lights. */
+  void world_sun_sync();
   void draw(Manager &manager) final;
 
   /* Shared by the viewport and the F12 path. */
