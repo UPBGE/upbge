@@ -78,6 +78,7 @@ class KX_NavMeshObject : public KX_GameObject {
                 float *hitNormal = nullptr,
                 bool *onMesh = nullptr);
 
+  bool FindPolyByPosition(const MT_Vector3 &pos, dtPolyRef *ref);
   bool FindNearestPoint(const MT_Vector3 &pos,
                         const MT_Vector3 &halfExtents,
                         const dtQueryFilter *filter,
@@ -100,6 +101,9 @@ class KX_NavMeshObject : public KX_GameObject {
 
   /* findPath() straight-path options (match DT_STRAIGHTPATH_* values) */
   enum NavMeshPathOption { PATH_AREA_CROSSINGS = 1, PATH_ALL_CROSSINGS = 2 };
+
+  /* default poly flag; flags = 0 blocks every filter */
+  enum { NAV_POLY_WALK = 1 };
   void DrawNavMesh(NavMeshRenderMode mode);
   void DrawPath(const float *path, int pathLen, const MT_Vector4 &color);
 
@@ -114,6 +118,20 @@ class KX_NavMeshObject : public KX_GameObject {
 
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findPath);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findNearestPoint);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, getPolyFlags);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, setPolyFlags);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, getPolyArea);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, setPolyArea);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, getAreaCost);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, setAreaCost);
+  static PyObject *pyattr_get_includeFlags(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_includeFlags(EXP_PyObjectPlus *self_v,
+                                     const EXP_PYATTRIBUTE_DEF *attrdef,
+                                     PyObject *value);
+  static PyObject *pyattr_get_excludeFlags(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_excludeFlags(EXP_PyObjectPlus *self_v,
+                                     const EXP_PYATTRIBUTE_DEF *attrdef,
+                                     PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, raycast);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, draw);

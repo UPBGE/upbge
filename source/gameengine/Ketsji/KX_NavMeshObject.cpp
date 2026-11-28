@@ -1263,6 +1263,44 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
   return t;
 }
 
+bool KX_NavMeshObject::FindPolyByPosition(const MT_Vector3 &pos, dtPolyRef *ref)
+{
+  if (ref)
+    *ref = 0;
+  if (!m_navMesh)
+    return false;
+  const dtNavMesh *navmesh = m_navMesh;
+  const dtMeshTile *tile = navmesh->getTile(0);
+  if (!tile || !tile->header)
+    return false;
+  float dpos[3];
+  WorldToDetour(pos, dpos);
+  dtPolyRef best = 0;
+  float bestDist = FLT_MAX;
+  const dtPolyRef base = navmesh->getPolyRefBase(tile);
+  for (unsigned int i = 0; i < tile->header->polyCount; i++) {
+    const dtPoly *p = &tile->polys[i];
+    if (p->vertCount < 3)
+      continue;
+    float verts[DT_VERTS_PER_POLYGON * 3];
+    for (int j = 0; j < p->vertCount; j++)
+      dtVcopy(&verts[j * 3], &tile->verts[p->verts[j] * 3]);
+    if (!dtPointInPolygon(dpos, verts, p->vertCount))
+      continue;
+    float h;
+    if (!m_navQuery || !dtStatusSucceed(m_navQuery->getPolyHeight(base | (dtPolyRef)i, dpos, &h)))
+      continue;
+    const float dist = fabsf(h - dpos[1]);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = base | (dtPolyRef)i;
+    }
+  }
+  if (ref)
+    *ref = best;
+  return best != 0;
+}
+
 bool KX_NavMeshObject::FindNearestPoint(const MT_Vector3 &pos,
                                         const MT_Vector3 &halfExtents,
                                         const dtQueryFilter *filter,
@@ -1395,13 +1433,75 @@ PyTypeObject KX_NavMeshObject::Type = {PyVarObject_HEAD_INIT(nullptr, 0) "KX_Nav
                                        game_object_new};
 
 PyAttributeDef KX_NavMeshObject::Attributes[] = {
+    EXP_PYATTRIBUTE_RW_FUNCTION("includeFlags", KX_NavMeshObject, pyattr_get_includeFlags, pyattr_set_includeFlags),
+    EXP_PYATTRIBUTE_RW_FUNCTION("excludeFlags", KX_NavMeshObject, pyattr_get_excludeFlags, pyattr_set_excludeFlags),
     EXP_PYATTRIBUTE_NULL  // Sentinel
 };
+
+PyObject *KX_NavMeshObject::pyattr_get_includeFlags(EXP_PyObjectPlus *self_v,
+                                                    const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
+  (void)attrdef;
+  return PyLong_FromLong(self->m_filter.getIncludeFlags());
+}
+
+int KX_NavMeshObject::pyattr_set_includeFlags(EXP_PyObjectPlus *self_v,
+                                              const EXP_PYATTRIBUTE_DEF *attrdef,
+                                              PyObject *value)
+{
+  KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
+  (void)attrdef;
+  const int flags = PyLong_AsLong(value);
+  if (flags == -1 && PyErr_Occurred()) {
+    PyErr_SetString(PyExc_TypeError, "includeFlags = int: expected an int");
+    return PY_SET_ATTR_FAIL;
+  }
+  if (flags < 0 || flags > 0xffff) {
+    PyErr_SetString(PyExc_ValueError, "includeFlags: value must be within 0..65535");
+    return PY_SET_ATTR_FAIL;
+  }
+  self->m_filter.setIncludeFlags((unsigned short)flags);
+  return PY_SET_ATTR_SUCCESS;
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_excludeFlags(EXP_PyObjectPlus *self_v,
+                                                    const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
+  (void)attrdef;
+  return PyLong_FromLong(self->m_filter.getExcludeFlags());
+}
+
+int KX_NavMeshObject::pyattr_set_excludeFlags(EXP_PyObjectPlus *self_v,
+                                              const EXP_PYATTRIBUTE_DEF *attrdef,
+                                              PyObject *value)
+{
+  KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
+  (void)attrdef;
+  const int flags = PyLong_AsLong(value);
+  if (flags == -1 && PyErr_Occurred()) {
+    PyErr_SetString(PyExc_TypeError, "excludeFlags = int: expected an int");
+    return PY_SET_ATTR_FAIL;
+  }
+  if (flags < 0 || flags > 0xffff) {
+    PyErr_SetString(PyExc_ValueError, "excludeFlags: value must be within 0..65535");
+    return PY_SET_ATTR_FAIL;
+  }
+  self->m_filter.setExcludeFlags((unsigned short)flags);
+  return PY_SET_ATTR_SUCCESS;
+}
 
 // EXP_PYMETHODTABLE_NOARGS(KX_GameObject, getD),
 PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPath),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findNearestPoint),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, getPolyFlags),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, setPolyFlags),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, getPolyArea),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, setPolyArea),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, getAreaCost),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, raycast),
     EXP_PYMETHODTABLE(KX_NavMeshObject, draw),
@@ -1521,6 +1621,122 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   if (!FindNearestPoint(pos, ext, filter, result))
     Py_RETURN_NONE;
   return PyObjectFrom(result);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    getPolyFlags,
+                    "getPolyFlags(pos): flags of the polygon under pos (None if not on the mesh)\n")
+{
+  PyObject *ob_pos;
+  if (!PyArg_ParseTuple(args, "O:getPolyFlags", &ob_pos))
+    return nullptr;
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  dtPolyRef ref;
+  if (!FindPolyByPosition(pos, &ref))
+    Py_RETURN_NONE;
+  unsigned short flags = 0;
+  if (!dtStatusSucceed(m_navMesh->getPolyFlags(ref, &flags)))
+    Py_RETURN_NONE;
+  return PyLong_FromLong(flags);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    setPolyFlags,
+                    "setPolyFlags(pos, flags): set the flags of the polygon under pos (0 blocks everyone)\n"
+                    "Returns whether the polygon was found and updated\n")
+{
+  PyObject *ob_pos;
+  int flags;
+  if (!PyArg_ParseTuple(args, "Oi:setPolyFlags", &ob_pos, &flags))
+    return nullptr;
+  if (flags < 0 || flags > 0xffff) {
+    PyErr_Format(PyExc_ValueError, "setPolyFlags: flags must be within 0..65535");
+    return nullptr;
+  }
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  dtPolyRef ref;
+  if (!FindPolyByPosition(pos, &ref))
+    Py_RETURN_FALSE;
+  return PyBool_FromLong(dtStatusSucceed(m_navMesh->setPolyFlags(ref, (unsigned short)flags)));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    getPolyArea,
+                    "getPolyArea(pos): area id of the polygon under pos (None if not on the mesh)\n")
+{
+  PyObject *ob_pos;
+  if (!PyArg_ParseTuple(args, "O:getPolyArea", &ob_pos))
+    return nullptr;
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  dtPolyRef ref;
+  if (!FindPolyByPosition(pos, &ref))
+    Py_RETURN_NONE;
+  unsigned char area = 0;
+  if (!dtStatusSucceed(m_navMesh->getPolyArea(ref, &area)))
+    Py_RETURN_NONE;
+  return PyLong_FromLong(area);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    setPolyArea,
+                    "setPolyArea(pos, area): set the area id (0..63) of the polygon under pos\n"
+                    "Returns whether the polygon was found and updated\n")
+{
+  PyObject *ob_pos;
+  int area;
+  if (!PyArg_ParseTuple(args, "Oi:setPolyArea", &ob_pos, &area))
+    return nullptr;
+  if (area < 0 || area >= DT_MAX_AREAS) {
+    PyErr_Format(PyExc_ValueError, "setPolyArea: area must be within 0..%d", DT_MAX_AREAS - 1);
+    return nullptr;
+  }
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  dtPolyRef ref;
+  if (!FindPolyByPosition(pos, &ref))
+    Py_RETURN_FALSE;
+  return PyBool_FromLong(dtStatusSucceed(m_navMesh->setPolyArea(ref, (unsigned char)area)));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    getAreaCost,
+                    "getAreaCost(area): cost multiplier of an area id (0..63)\n")
+{
+  int area;
+  if (!PyArg_ParseTuple(args, "i:getAreaCost", &area))
+    return nullptr;
+  if (area < 0 || area >= DT_MAX_AREAS) {
+    PyErr_Format(PyExc_ValueError, "getAreaCost: area must be within 0..%d", DT_MAX_AREAS - 1);
+    return nullptr;
+  }
+  return PyFloat_FromDouble(m_filter.getAreaCost(area));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    setAreaCost,
+                    "setAreaCost(area, cost): set the cost multiplier of an area id (0..63)\n")
+{
+  int area;
+  float cost;
+  if (!PyArg_ParseTuple(args, "if:setAreaCost", &area, &cost))
+    return nullptr;
+  if (area < 0 || area >= DT_MAX_AREAS) {
+    PyErr_Format(PyExc_ValueError, "setAreaCost: area must be within 0..%d", DT_MAX_AREAS - 1);
+    return nullptr;
+  }
+  if (cost < 0.f || !isfinite(cost)) {
+    PyErr_SetString(PyExc_ValueError, "setAreaCost: cost must be a finite value >= 0");
+    return nullptr;
+  }
+  m_filter.setAreaCost(area, cost);
+  Py_RETURN_NONE;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

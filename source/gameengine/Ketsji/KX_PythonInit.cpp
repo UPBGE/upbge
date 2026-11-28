@@ -1658,6 +1658,9 @@ PyMODINIT_FUNC initGameLogicPythonBinding()
   KX_MACRO_addTypesToDict(d, PATH_AREA_CROSSINGS, KX_NavMeshObject::PATH_AREA_CROSSINGS);
   KX_MACRO_addTypesToDict(d, PATH_ALL_CROSSINGS, KX_NavMeshObject::PATH_ALL_CROSSINGS);
 
+  /* KX_NavMeshObject poly flags */
+  KX_MACRO_addTypesToDict(d, NAV_POLY_WALK, KX_NavMeshObject::NAV_POLY_WALK);
+
   /* BL_Action play modes */
   KX_MACRO_addTypesToDict(d, KX_ACTION_MODE_PLAY, BL_Action::ACT_MODE_PLAY);
   KX_MACRO_addTypesToDict(d, KX_ACTION_MODE_LOOP, BL_Action::ACT_MODE_LOOP);
