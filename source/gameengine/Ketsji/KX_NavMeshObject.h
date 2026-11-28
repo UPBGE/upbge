@@ -77,6 +77,18 @@ class KX_NavMeshObject : public KX_GameObject {
                 float *hitPos = nullptr,
                 float *hitNormal = nullptr);
 
+  bool FindNearestPoint(const MT_Vector3 &pos,
+                        const MT_Vector3 &halfExtents,
+                        const dtQueryFilter *filter,
+                        MT_Vector3 &result);
+  bool FindDistanceToWall(const MT_Vector3 &pos,
+                          float maxRadius,
+                          const dtQueryFilter *filter,
+                          float *hitDist,
+                          float *hitPos,
+                          float *hitNormal,
+                          bool *wallFound);
+
   /* coordinate helpers: detour space is local + y/z swapped */
   float GetWorldScale();
   void WorldToDetour(const MT_Vector3 &wpos, float *dpos);
@@ -100,6 +112,8 @@ class KX_NavMeshObject : public KX_GameObject {
   static PyObject *game_object_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
 
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findPath);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findNearestPoint);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, raycast);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, draw);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, rebuild);

@@ -1258,6 +1258,68 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
   return t;
 }
 
+bool KX_NavMeshObject::FindNearestPoint(const MT_Vector3 &pos,
+                                        const MT_Vector3 &halfExtents,
+                                        const dtQueryFilter *filter,
+                                        MT_Vector3 &result)
+{
+  if (!m_navQuery)
+    return false;
+  if (!filter)
+    filter = &m_filter;
+  const float scale = GetWorldScale();
+  float dext[3] = {halfExtents[0] / scale, halfExtents[1] / scale, halfExtents[2] / scale};
+  float dpos[3], dnearest[3];
+  WorldToDetour(pos, dpos);
+  dtPolyRef ref = 0;
+  m_navQuery->findNearestPoly(dpos, dext, filter, &ref, dnearest);
+  if (!ref)
+    return false;
+  result = DetourToWorld(dnearest);
+  return true;
+}
+
+bool KX_NavMeshObject::FindDistanceToWall(const MT_Vector3 &pos,
+                                          float maxRadius,
+                                          const dtQueryFilter *filter,
+                                          float *hitDist,
+                                          float *hitPos,
+                                          float *hitNormal,
+                                          bool *wallFound)
+{
+  if (!m_navQuery)
+    return false;
+  if (!filter)
+    filter = &m_filter;
+  const float scale = GetWorldScale();
+  const float dmaxRadius = maxRadius / scale;
+  float dpos[3];
+  WorldToDetour(pos, dpos);
+  dtPolyRef ref = 0;
+  m_navQuery->findNearestPoly(dpos, polyPickExt, filter, &ref, nullptr);
+  if (!ref)
+    return false;
+  float ddist = 0.f;
+  float dposOut[3] = {0.f, 0.f, 0.f};
+  float dnormal[3] = {0.f, 0.f, 0.f};
+  m_navQuery->findDistanceToWall(ref, dpos, dmaxRadius, filter, &ddist, dposOut, dnormal);
+  /* detour reports the full search radius when no wall is within reach */
+  const bool found = ddist < dmaxRadius - FLT_EPSILON;
+  if (wallFound)
+    *wallFound = found;
+  if (hitDist)
+    *hitDist = ddist * scale;
+  if (hitPos) {
+    MT_Vector3 wp = DetourToWorld(found ? dposOut : dpos);
+    wp.getValue(hitPos);
+  }
+  if (hitNormal) {
+    MT_Vector3 wn = DetourDirToWorld(dnormal);
+    wn.getValue(hitNormal);
+  }
+  return true;
+}
+
 void KX_NavMeshObject::DrawPath(const float *path, int pathLen, const MT_Vector4 &color)
 {
   MT_Vector3 a, b;
@@ -1334,6 +1396,8 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
 // EXP_PYMETHODTABLE_NOARGS(KX_GameObject, getD),
 PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPath),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findNearestPoint),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE(KX_NavMeshObject, raycast),
     EXP_PYMETHODTABLE(KX_NavMeshObject, draw),
     EXP_PYMETHODTABLE(KX_NavMeshObject, rebuild),
@@ -1408,6 +1472,103 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   }
 
   return pathList;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findNearestPoint,
+                    "findNearestPoint(pos, halfExtents=(2, 4, 2), includeFlags=None, excludeFlags=None):\n"
+                    "Returns the closest point on the navigation mesh as a Vector, or None\n")
+{
+  PyObject *ob_pos, *ob_ext = nullptr;
+  int includeFlags = -1, excludeFlags = -1;
+  static const char *kwlist[] = {"pos", "halfExtents", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "O|Oii:findNearestPoint",
+                                   const_cast<char **>(kwlist),
+                                   &ob_pos,
+                                   &ob_ext,
+                                   &includeFlags,
+                                   &excludeFlags))
+    return nullptr;
+  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
+    PyErr_Format(PyExc_ValueError, "findNearestPoint: flags must be within 0..65535");
+    return nullptr;
+  }
+  MT_Vector3 pos, ext(2.f, 4.f, 2.f);
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  if (ob_ext && !PyVecTo(ob_ext, ext))
+    return nullptr;
+
+  dtQueryFilter filterOverride;
+  const dtQueryFilter *filter = nullptr;
+  if (includeFlags >= 0 || excludeFlags >= 0) {
+    filterOverride = m_filter;
+    if (includeFlags >= 0)
+      filterOverride.setIncludeFlags((unsigned short)includeFlags);
+    if (excludeFlags >= 0)
+      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
+    filter = &filterOverride;
+  }
+
+  MT_Vector3 result;
+  if (!FindNearestPoint(pos, ext, filter, result))
+    Py_RETURN_NONE;
+  return PyObjectFrom(result);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findDistanceToWall,
+                    "findDistanceToWall(pos, maxRadius=2.0, includeFlags=None, excludeFlags=None):\n"
+                    "Returns (distance, position, normal) to the nearest wall filtered by the query\n"
+                    "flags, (maxRadius, None, None) if no wall is within maxRadius, or None if pos\n"
+                    "is not over the navigation mesh\n")
+{
+  PyObject *ob_pos;
+  float maxRadius = 2.0f;
+  int includeFlags = -1, excludeFlags = -1;
+  static const char *kwlist[] = {"pos", "maxRadius", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "O|fii:findDistanceToWall",
+                                   const_cast<char **>(kwlist),
+                                   &ob_pos,
+                                   &maxRadius,
+                                   &includeFlags,
+                                   &excludeFlags))
+    return nullptr;
+  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
+    PyErr_Format(PyExc_ValueError, "findDistanceToWall: flags must be within 0..65535");
+    return nullptr;
+  }
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+
+  dtQueryFilter filterOverride;
+  const dtQueryFilter *filter = nullptr;
+  if (includeFlags >= 0 || excludeFlags >= 0) {
+    filterOverride = m_filter;
+    if (includeFlags >= 0)
+      filterOverride.setIncludeFlags((unsigned short)includeFlags);
+    if (excludeFlags >= 0)
+      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
+    filter = &filterOverride;
+  }
+
+  float dist = 0.f, hitPos[3], hitNormal[3];
+  bool wallFound = false;
+  if (!FindDistanceToWall(pos, maxRadius, filter, &dist, hitPos, hitNormal, &wallFound))
+    Py_RETURN_NONE;
+
+  if (!wallFound)
+    return Py_BuildValue("(fOO)", maxRadius, Py_None, Py_None);
+
+  return Py_BuildValue("(fNN)",
+                       dist,
+                       PyObjectFrom(MT_Vector3(hitPos)),
+                       PyObjectFrom(MT_Vector3(hitNormal)));
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
