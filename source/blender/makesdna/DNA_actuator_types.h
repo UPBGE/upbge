@@ -270,7 +270,7 @@ typedef struct bSteeringActuator {
   float turnspeed;
   int updateTime;
   float pathlerpfactor;
-  float _pad1;
+  float wallavoidance; /* push away from walls within this distance, 0 = off */
   Object *target = nullptr;
   Object *navmesh = nullptr;
 } bSteeringActuator;

@@ -2314,6 +2314,14 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
   RNA_def_property_ui_text(prop, "Update period", "Path update period");
   RNA_def_property_update(prop, NC_LOGIC, nullptr);
 
+  prop = RNA_def_property(srna, "wall_avoidance", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_float_sdna(prop, nullptr, "wallavoidance");
+  RNA_def_property_range(prop, 0.0, 1000.0);
+  RNA_def_property_ui_text(prop,
+                           "Wall Avoidance",
+                           "Push away from navmesh walls closer than this distance (0 = disabled)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
   prop = RNA_def_property(srna, "include_flags", PROP_INT, PROP_UNSIGNED);
   RNA_def_property_int_sdna(prop, nullptr, "include_flags");
   RNA_def_property_ui_text(

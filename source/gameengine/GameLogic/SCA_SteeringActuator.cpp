@@ -64,7 +64,8 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
                                            bool lockzvel,
                                            float pathLerpFactor,
                                            unsigned short includeFlags,
-                                           unsigned short excludeFlags)
+                                           unsigned short excludeFlags,
+                                           float wallAvoidance)
     : SCA_IActuator(gameobj, KX_ACT_STEERING),
       m_target(target),
       m_mode(mode),
@@ -85,6 +86,7 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_pathPartial(false),
       m_includeFlags(includeFlags),
       m_excludeFlags(excludeFlags),
+      m_wallAvoidance(wallAvoidance),
       m_lockzvel(lockzvel),
       m_wayPointIdx(-1),
       m_steerVec(MT_Vector3(0, 0, 0)),
@@ -393,6 +395,33 @@ bool SCA_SteeringActuator::Update(double curtime)
         KX_RasterizerDrawDebugLine(mypos, mypos + newvel, MT_Vector4(0.0f, 1.0f, 0.0f, 1.0f));
     }
 
+    // push away from navmesh walls within the avoidance distance
+    if (m_wallAvoidance > 0.f && m_navmesh && !newvel.fuzzyZero()) {
+      float dist, hitPos[3], hitNormal[3];
+      bool wallFound = false;
+      const dtQueryFilter *base = m_navmesh->GetFilter();
+      dtQueryFilter actfilter;
+      if (m_includeFlags || m_excludeFlags) {
+        actfilter = *base;
+        if (m_includeFlags)
+          actfilter.setIncludeFlags((unsigned short)m_includeFlags);
+        if (m_excludeFlags)
+          actfilter.setExcludeFlags((unsigned short)m_excludeFlags);
+        base = &actfilter;
+      }
+      if (m_navmesh->FindDistanceToWall(
+              mypos, m_wallAvoidance, base, &dist, hitPos, hitNormal, &wallFound) &&
+          wallFound && dist < m_wallAvoidance && dist > 0.f) {
+        MT_Vector3 normal(hitNormal[0], hitNormal[1], hitNormal[2]);
+        newvel += normal * m_velocity * (1.f - dist / m_wallAvoidance);
+        const float speed2 = newvel.length2();
+        if (speed2 > m_velocity * m_velocity)
+          newvel *= m_velocity / sqrtf(speed2);
+        if (m_enableVisualization)
+          KX_RasterizerDrawDebugLine(mypos, mypos + newvel, MT_Vector4(1.0f, 1.0f, 0.0f, 1.0f));
+      }
+    }
+
     HandleActorFace(newvel);
     if (isdyna) {
       // temporary solution: set 2D steering velocity directly to obj
@@ -683,6 +712,8 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
         "includeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_includeFlags),
     EXP_PYATTRIBUTE_INT_RW(
         "excludeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_excludeFlags),
+    EXP_PYATTRIBUTE_FLOAT_RW(
+        "wallAvoidance", 0.0f, 1000.0f, SCA_SteeringActuator, m_wallAvoidance),
     EXP_PYATTRIBUTE_FLOAT_RW("distance", 0.0f, 1000.0f, SCA_SteeringActuator, m_distance),
     EXP_PYATTRIBUTE_FLOAT_RW("velocity", 0.0f, 1000.0f, SCA_SteeringActuator, m_velocity),
     EXP_PYATTRIBUTE_FLOAT_RW("acceleration", 0.0f, 1000.0f, SCA_SteeringActuator, m_acceleration),

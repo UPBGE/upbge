@@ -1016,7 +1016,8 @@ void BL_ConvertActuators(const char *maggiename,
                                                                   lockzvel,
                                                                   stAct->pathlerpfactor,
                                                                   (int)stAct->include_flags,
-                                                                  (int)stAct->exclude_flags);
+                                                                  (int)stAct->exclude_flags,
+                                                                  stAct->wallavoidance);
         baseact = tmpstact;
         break;
       }
