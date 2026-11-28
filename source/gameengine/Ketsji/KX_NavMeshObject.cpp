@@ -567,7 +567,7 @@ static int polyFindVertex(const unsigned short *p,
   return res;
 }
 
-KX_NavMeshObject::KX_NavMeshObject() : KX_GameObject(), m_navMesh(nullptr)
+KX_NavMeshObject::KX_NavMeshObject() : KX_GameObject(), m_navMesh(nullptr), m_navQuery(nullptr)
 {
 }
 
@@ -798,6 +798,12 @@ bool KX_NavMeshObject::BuildNavMesh()
   if (m_navMesh) {
     delete m_navMesh;
     m_navMesh = nullptr;
+  }
+  /* free the query too: it references the navmesh we just deleted, and
+   * leaving it would leak one query per rebuild() */
+  if (m_navQuery) {
+    delete m_navQuery;
+    m_navQuery = nullptr;
   }
 
   if (GetMeshCount() == 0) {
@@ -1272,7 +1278,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "Returns a path as list of points)\n")
 {
   PyObject *ob_from, *ob_to;
-  if (!PyArg_ParseTuple(args, "OO:getPath", &ob_from, &ob_to))
+  if (!PyArg_ParseTuple(args, "OO:findPath", &ob_from, &ob_to))
     return nullptr;
   MT_Vector3 from, to;
   if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
@@ -1295,7 +1301,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "Returns hit factor)\n")
 {
   PyObject *ob_from, *ob_to;
-  if (!PyArg_ParseTuple(args, "OO:getPath", &ob_from, &ob_to))
+  if (!PyArg_ParseTuple(args, "OO:raycast", &ob_from, &ob_to))
     return nullptr;
   MT_Vector3 from, to;
   if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
@@ -1311,7 +1317,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
 {
   int arg;
   NavMeshRenderMode renderMode = RM_TRIS;
-  if (PyArg_ParseTuple(args, "i:rebuild", &arg) && arg >= 0 && arg < RM_MAX)
+  if (PyArg_ParseTuple(args, "i:draw", &arg) && arg >= 0 && arg < RM_MAX)
     renderMode = (NavMeshRenderMode)arg;
   DrawNavMesh(renderMode);
   Py_RETURN_NONE;
