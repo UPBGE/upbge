@@ -144,7 +144,9 @@ static int buildRawVertIndicesData(blender::Mesh *me,
                                    int *ntris_r,
                                    unsigned short **tris_r,
                                    int **trisToFacesMap_r,
-                                   int **recastData)
+                                   int **recastData,
+                                   int **recastFlags_r,
+                                   int **recastAreas_r)
 {
   int nverts = me->verts_num;
   if (nverts >= 0xffff) {
@@ -198,6 +200,18 @@ static int buildRawVertIndicesData(blender::Mesh *me,
   const AttributeAccessor attributes = me->attributes();
   GVArray recast_array = *attributes.lookup(".recast_data", AttrDomain::Face);
   *recastData = (int *)recast_array.get_internal_span().data();
+
+  /* optional authored poly flags/area per face */
+  *recastFlags_r = nullptr;
+  *recastAreas_r = nullptr;
+  if (attributes.contains(".recast_flags")) {
+    GVArray arr = *attributes.lookup(".recast_flags", AttrDomain::Face);
+    *recastFlags_r = (int *)arr.get_internal_span().data();
+  }
+  if (attributes.contains(".recast_area")) {
+    GVArray arr = *attributes.lookup(".recast_area", AttrDomain::Face);
+    *recastAreas_r = (int *)arr.get_internal_span().data();
+  }
 
   *nverts_r = nverts;
   *verts_r = verts;
@@ -364,6 +378,8 @@ static int buildNavMeshData(const int nverts,
                             const int ntris,
                             const unsigned short *tris,
                             const int *recastData,
+                            const int *recastFlags,
+                            const int *recastAreas,
                             const int *trisToFacesMap,
                             int *ndtris_r,
                             unsigned short **dtris_r,
@@ -371,6 +387,8 @@ static int buildNavMeshData(const int nverts,
                             unsigned short **dmeshes_r,
                             unsigned short **polys_r,
                             int *vertsPerPoly_r,
+                            int **polyFlags_r,
+                            int **polyAreas_r,
                             int **dtrisToPolysMap_r,
                             int **dtrisToTrisMap_r)
 
@@ -383,6 +401,8 @@ static int buildNavMeshData(const int nverts,
 
   int ndtris, npolys, vertsPerPoly;
   unsigned short *dtris, *dmeshes, *polys;
+  int *polyFlags;
+  int *polyAreas;
   int *dtrisToPolysMap, *dtrisToTrisMap;
 
   if (!recastData) {
@@ -415,6 +435,8 @@ static int buildNavMeshData(const int nverts,
   }
 
   ndtris = ntris - validTriStart;
+  polyFlags = (int *)MEM_new_zeroed(sizeof(int) * ntris, "buildNavMeshData polyFlags");
+  polyAreas = (int *)MEM_new_zeroed(sizeof(int) * ntris, "buildNavMeshData polyAreas");
   /* fill dtris to faces mapping */
   dtrisToTrisMap = (int *)MEM_new_zeroed(sizeof(int) * ndtris, "buildNavMeshData dtrisToTrisMap");
   memcpy(dtrisToTrisMap, &trisMapping[validTriStart], ndtris * sizeof(int));
@@ -438,6 +460,10 @@ static int buildNavMeshData(const int nverts,
     if (curPolyIdx != prevPolyIdx) {
       newPolyIdx++;
       prevPolyIdx = curPolyIdx;
+      /* authored flags/area of the first face of the group (defaults: walk) */
+      const int faceIdx = trisToFacesMap[dtrisToTrisMap[i]];
+      polyFlags[newPolyIdx - 1] = (unsigned short)(recastFlags ? recastFlags[faceIdx] : 1);
+      polyAreas[newPolyIdx - 1] = (unsigned char)(recastAreas ? recastAreas[faceIdx] : 0);
     }
     dtrisToPolysMap[i] = newPolyIdx;
   }
@@ -490,6 +516,8 @@ static int buildNavMeshData(const int nverts,
   *dtris_r = dtris;
   *dmeshes_r = dmeshes;
   *polys_r = polys;
+  *polyFlags_r = polyFlags;
+  *polyAreas_r = polyAreas;
   *dtrisToPolysMap_r = dtrisToPolysMap;
   *dtrisToTrisMap_r = dtrisToTrisMap;
 
@@ -511,15 +539,18 @@ static int buildNavMeshDataByMesh(blender::Mesh *me,
                                   int *npolys,
                                   unsigned short **dmeshes,
                                   unsigned short **polys,
+                                  int **polyFlags,
+                                  int **polyAreas,
                                   int **dtrisToPolysMap,
                                   int **dtrisToTrisMap,
                                   int **trisToFacesMap)
 {
   int res;
-  int ntris = 0, *recastData = nullptr;
+  int ntris = 0, *recastData = nullptr, *recastFlags = nullptr, *recastAreas = nullptr;
   unsigned short *tris = nullptr;
 
-  res = buildRawVertIndicesData(me, nverts, verts, &ntris, &tris, trisToFacesMap, &recastData);
+  res = buildRawVertIndicesData(
+      me, nverts, verts, &ntris, &tris, trisToFacesMap, &recastData, &recastFlags, &recastAreas);
   if (!res) {
     printf("Converting navmesh: Error! Can't get raw vertices and indices from mesh\n");
     goto exit;
@@ -530,6 +561,8 @@ static int buildNavMeshDataByMesh(blender::Mesh *me,
                          ntris,
                          tris,
                          recastData,
+                         recastFlags,
+                         recastAreas,
                          *trisToFacesMap,
                          ndtris,
                          dtris,
@@ -537,6 +570,8 @@ static int buildNavMeshDataByMesh(blender::Mesh *me,
                          dmeshes,
                          polys,
                          vertsPerPoly,
+                         polyFlags,
+                         polyAreas,
                          dtrisToPolysMap,
                          dtrisToTrisMap);
   if (!res) {
@@ -608,7 +643,9 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
                                           unsigned short *&dtris,
                                           int &ndtris,
                                           int &vertsPerPoly,
-                                          unsigned char *&dtrisFlags)
+                                          unsigned char *&dtrisFlags,
+                                          int *&polyFlags,
+                                          int *&polyAreas)
 {
   /* TODO: This doesn't work currently because of eval_ctx. */
   blender::bContext *C = KX_GetActiveEngine()->GetContext();
@@ -636,6 +673,8 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
                            &npolys,
                            &dmeshes,
                            &polys,
+                           &polyFlags,
+                           &polyAreas,
                            &dtrisToPolysMap,
                            &dtrisToTrisMap,
                            &trisToFacesMap);
@@ -833,6 +872,8 @@ bool KX_NavMeshObject::BuildNavMesh()
   int nverts = 0, npolys = 0, ndvertsuniq = 0, ndtris = 0;
   int vertsPerPoly = 0;
   unsigned char *dtrisFlags = nullptr;
+  int *authoredFlags = nullptr;
+  int *authoredAreas = nullptr;
   if (!BuildVertIndArrays(vertices,
                           nverts,
                           polys,
@@ -843,7 +884,9 @@ bool KX_NavMeshObject::BuildNavMesh()
                           dtris,
                           ndtris,
                           vertsPerPoly,
-                          dtrisFlags) ||
+                          dtrisFlags,
+                          authoredFlags,
+                          authoredAreas) ||
       vertsPerPoly < 3) {
     CM_Error("can't build navigation mesh data for object: " << m_name);
     if (vertices) {
@@ -929,8 +972,8 @@ bool KX_NavMeshObject::BuildNavMesh()
   unsigned char *polyAreas = new unsigned char[npolys];
   unsigned short *polyFlags = new unsigned short[npolys];
   for (int i = 0; i < npolys; i++) {
-    polyAreas[i] = 0; /* walkable ground */
-    polyFlags[i] = 1; /* walk */
+    polyAreas[i] = authoredAreas ? (unsigned char)authoredAreas[i] : 0; /* walkable ground */
+    polyFlags[i] = authoredFlags ? (unsigned short)authoredFlags[i] : 1; /* walk */
   }
 
   /* Convert the detail data to the layout expected by dtNavMeshCreateParams:
@@ -1029,6 +1072,8 @@ bool KX_NavMeshObject::BuildNavMesh()
   delete[] detailVertsNav;
   delete[] detailTrisNav;
   MEM_SAFE_DELETE(dtrisFlags);
+  MEM_SAFE_DELETE(authoredFlags);
+  MEM_SAFE_DELETE(authoredAreas);
 
   /* navmesh conversion is using C guarded alloc for memory allocaitons */
   MEM_delete(polys);

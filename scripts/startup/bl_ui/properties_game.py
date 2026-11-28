@@ -436,6 +436,7 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
         elif physics_type == 'NAVMESH':
             layout.operator("mesh.navmesh_face_copy")
             layout.operator("mesh.navmesh_face_add")
+            layout.operator("mesh.navmesh_face_set")
 
             layout.separator()
 

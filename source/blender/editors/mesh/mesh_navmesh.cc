@@ -51,6 +51,9 @@
 #include "BKE_mesh_legacy_convert.hh"
 #include "BKE_mesh_runtime.hh"
 #include "BKE_report.hh"
+
+#include "RNA_access.hh"
+#include "RNA_define.hh"
 #include "BKE_scene.hh"
 
 #include "DEG_depsgraph_query.hh"
@@ -549,6 +552,124 @@ void MESH_OT_navmesh_face_copy(struct wmOperatorType *ot)
   /* api callbacks */
   ot->poll = ED_operator_editmesh;
   ot->exec = navmesh_face_copy_exec;
+
+  /* flags */
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+}
+
+/* Ensure the named int face attribute exists (defaults: all walkable).
+ * Returns its CustomData layer index or -1. */
+static int navmesh_face_layer_ensure(EditMesh *em, const char *name, int default_value)
+{
+  int layer_index = CustomData_get_named_layer_index(&em->bm->pdata, CD_PROP_INT32, name);
+  if (layer_index != -1) {
+    return layer_index;
+  }
+  BM_data_layer_add_named(em->bm, &em->bm->pdata, CD_PROP_INT32, name);
+  layer_index = CustomData_get_named_layer_index(&em->bm->pdata, CD_PROP_INT32, name);
+  if (layer_index == -1) {
+    return -1;
+  }
+  /* untouched faces keep the walkable default */
+  BMIter iter;
+  BMFace *efa;
+  BM_ITER_MESH (efa, &iter, em->bm, BM_FACES_OF_MESH) {
+    int *block = (int *)CustomData_bmesh_get_n(
+        &em->bm->pdata, efa->head.data, CD_PROP_INT32, layer_index);
+    *block = default_value;
+  }
+  return layer_index;
+}
+
+static wmOperatorStatus navmesh_face_set_exec(bContext *C, wmOperator *op)
+{
+  Object *obedit = CTX_data_edit_object(C);
+  EditMesh *em = BKE_editmesh_from_object(obedit);
+
+  const int flags = RNA_int_get(op->ptr, "flags");
+  const int area = RNA_int_get(op->ptr, "area");
+  if (flags < 0 && area < 0) {
+    BKE_report(op->reports, RPT_ERROR, "Nothing to set");
+    return OPERATOR_CANCELLED;
+  }
+
+  int flags_index = -1, area_index = -1;
+  if (flags >= 0) {
+    flags_index = navmesh_face_layer_ensure(em, ".recast_flags", 1);
+    if (flags_index == -1) {
+      BKE_report(op->reports, RPT_ERROR, "Failed to create flags layer");
+      return OPERATOR_CANCELLED;
+    }
+  }
+  if (area >= 0) {
+    area_index = navmesh_face_layer_ensure(em, ".recast_area", 0);
+    if (area_index == -1) {
+      BKE_report(op->reports, RPT_ERROR, "Failed to create area layer");
+      return OPERATOR_CANCELLED;
+    }
+  }
+
+  BMIter iter;
+  BMFace *efa;
+  int changed = 0;
+  BM_ITER_MESH (efa, &iter, em->bm, BM_FACES_OF_MESH) {
+    if (!BM_elem_flag_test(efa, BM_ELEM_SELECT)) {
+      continue;
+    }
+    if (flags_index != -1) {
+      int *block = (int *)CustomData_bmesh_get_n(
+          &em->bm->pdata, efa->head.data, CD_PROP_INT32, flags_index);
+      *block = flags;
+      changed++;
+    }
+    if (area_index != -1) {
+      int *block = (int *)CustomData_bmesh_get_n(
+          &em->bm->pdata, efa->head.data, CD_PROP_INT32, area_index);
+      *block = area;
+      changed++;
+    }
+  }
+
+  if (!changed) {
+    BKE_report(op->reports, RPT_ERROR, "No selected faces");
+    return OPERATOR_CANCELLED;
+  }
+
+  DEG_id_tag_update((ID *)obedit->data, ID_RECALC_GEOMETRY);
+  WM_event_add_notifier(C, NC_GEOM | ND_DATA, obedit->data);
+  return OPERATOR_FINISHED;
+}
+
+void MESH_OT_navmesh_face_set(struct wmOperatorType *ot)
+{
+  /* identifiers */
+  ot->name = "NavMesh Set Face Flags/Area";
+  ot->description = "Set navigation flags and area of the selected faces";
+  ot->idname = "MESH_OT_navmesh_face_set";
+
+  /* api callbacks */
+  ot->poll = ED_operator_editmesh;
+  ot->exec = navmesh_face_set_exec;
+
+  /* properties */
+  RNA_def_int(ot->srna,
+              "flags",
+              -1,
+              -1,
+              65535,
+              "Flags",
+              "Poly flags mask (0 blocks every filter, -1 keeps current)",
+              -1,
+              65535);
+  RNA_def_int(ot->srna,
+              "area",
+              -1,
+              -1,
+              63,
+              "Area",
+              "Area id (0..63, -1 keeps current)",
+              -1,
+              63);
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
