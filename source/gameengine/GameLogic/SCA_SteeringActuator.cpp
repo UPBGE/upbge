@@ -280,16 +280,8 @@ bool SCA_SteeringActuator::Update(double curtime)
           m_pathUpdateTime = curtime;
           bool partial = false;
           /* 0 = inherit the navmesh filter */
-          const dtQueryFilter *base = m_navmesh->GetFilter();
           dtQueryFilter actfilter;
-          if (m_includeFlags || m_excludeFlags) {
-            actfilter = *base;
-            if (m_includeFlags)
-              actfilter.setIncludeFlags((unsigned short)m_includeFlags);
-            if (m_excludeFlags)
-              actfilter.setExcludeFlags((unsigned short)m_excludeFlags);
-            base = &actfilter;
-          }
+          const dtQueryFilter *base = GetQueryFilter(actfilter);
           m_pathLen = m_navmesh->FindPath(mypos, targpos, m_path, MAX_PATH_LENGTH, base, 0, &partial);
           m_pathPartial = partial;
           m_wayPointIdx = m_pathLen > 1 ? 1 : -1;
@@ -399,16 +391,8 @@ bool SCA_SteeringActuator::Update(double curtime)
     if (m_wallAvoidance > 0.f && m_navmesh && !newvel.fuzzyZero()) {
       float dist, hitPos[3], hitNormal[3];
       bool wallFound = false;
-      const dtQueryFilter *base = m_navmesh->GetFilter();
       dtQueryFilter actfilter;
-      if (m_includeFlags || m_excludeFlags) {
-        actfilter = *base;
-        if (m_includeFlags)
-          actfilter.setIncludeFlags((unsigned short)m_includeFlags);
-        if (m_excludeFlags)
-          actfilter.setExcludeFlags((unsigned short)m_excludeFlags);
-        base = &actfilter;
-      }
+      const dtQueryFilter *base = GetQueryFilter(actfilter);
       if (m_navmesh->FindDistanceToWall(
               mypos, m_wallAvoidance, base, &dist, hitPos, hitNormal, &wallFound) &&
           wallFound && dist < m_wallAvoidance && dist > 0.f) {
@@ -556,6 +540,19 @@ static bool getNavmeshNormal(dtNavMeshQuery *query,
   }
 
   return false;
+}
+
+const dtQueryFilter *SCA_SteeringActuator::GetQueryFilter(dtQueryFilter &r_filter) const
+{
+  const dtQueryFilter *base = m_navmesh->GetFilter();
+  if (!m_includeFlags && !m_excludeFlags)
+    return base;
+  r_filter = *base;
+  if (m_includeFlags)
+    r_filter.setIncludeFlags((unsigned short)m_includeFlags);
+  if (m_excludeFlags)
+    r_filter.setExcludeFlags((unsigned short)m_excludeFlags);
+  return &r_filter;
 }
 
 void SCA_SteeringActuator::HandleActorFace(MT_Vector3 &velocity)

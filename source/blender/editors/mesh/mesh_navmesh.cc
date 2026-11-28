@@ -41,6 +41,7 @@
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector_c.hh"
+#include "BLI_set.hh"
 
 #include "BKE_context.hh"
 #include "BKE_editmesh.hh"
@@ -504,6 +505,18 @@ void MESH_OT_navmesh_make(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 }
 
+/* Detour polygons take the flags and area of one of their faces, so keep
+ * every face of a navigation polygon in sync with the source face. */
+static void navmesh_face_attributes_copy(BMesh *bm, const BMFace *src, BMFace *dst)
+{
+  for (const char *name : {".recast_flags", ".recast_area"}) {
+    const int offset = CustomData_get_offset_named(&bm->pdata, CD_PROP_INT32, name);
+    if (offset != -1) {
+      BM_ELEM_CD_SET_INT(dst, offset, BM_ELEM_CD_GET_INT(src, offset));
+    }
+  }
+}
+
 static wmOperatorStatus navmesh_face_copy_exec(bContext *C, wmOperator *op)
 {
   Object *obedit = CTX_data_edit_object(C);
@@ -527,6 +540,7 @@ static wmOperatorStatus navmesh_face_copy_exec(bContext *C, wmOperator *op)
             int *recastDataBlock = (int *)CustomData_bmesh_get(
                 &em->bm->pdata, efa->head.data, CD_RECAST);
             *recastDataBlock = targetPolyIdx;
+            navmesh_face_attributes_copy(em->bm, efa_act, efa);
           }
         }
       }
@@ -558,33 +572,32 @@ void MESH_OT_navmesh_face_copy(struct wmOperatorType *ot)
 }
 
 /* Ensure the named int face attribute exists (defaults: all walkable).
- * Returns its CustomData layer index or -1. */
-static int navmesh_face_layer_ensure(EditMesh *em, const char *name, int default_value)
+ * Returns its BMesh custom-data offset or -1. */
+static int navmesh_face_layer_ensure(BMesh *bm, const char *name, int default_value)
 {
-  int layer_index = CustomData_get_named_layer_index(&em->bm->pdata, CD_PROP_INT32, name);
-  if (layer_index != -1) {
-    return layer_index;
+  int offset = CustomData_get_offset_named(&bm->pdata, CD_PROP_INT32, name);
+  if (offset != -1) {
+    return offset;
   }
-  BM_data_layer_add_named(em->bm, &em->bm->pdata, CD_PROP_INT32, name);
-  layer_index = CustomData_get_named_layer_index(&em->bm->pdata, CD_PROP_INT32, name);
-  if (layer_index == -1) {
+  BM_data_layer_add_named(bm, &bm->pdata, CD_PROP_INT32, name);
+  offset = CustomData_get_offset_named(&bm->pdata, CD_PROP_INT32, name);
+  if (offset == -1) {
     return -1;
   }
   /* untouched faces keep the walkable default */
   BMIter iter;
   BMFace *efa;
-  BM_ITER_MESH (efa, &iter, em->bm, BM_FACES_OF_MESH) {
-    int *block = (int *)CustomData_bmesh_get_n(
-        &em->bm->pdata, efa->head.data, CD_PROP_INT32, layer_index);
-    *block = default_value;
+  BM_ITER_MESH (efa, &iter, bm, BM_FACES_OF_MESH) {
+    BM_ELEM_CD_SET_INT(efa, offset, default_value);
   }
-  return layer_index;
+  return offset;
 }
 
 static wmOperatorStatus navmesh_face_set_exec(bContext *C, wmOperator *op)
 {
   Object *obedit = CTX_data_edit_object(C);
-  EditMesh *em = BKE_editmesh_from_object(obedit);
+  BMEditMesh *em = BKE_editmesh_from_object(obedit);
+  BMesh *bm = em->bm;
 
   const int flags = RNA_int_get(op->ptr, "flags");
   const int area = RNA_int_get(op->ptr, "area");
@@ -592,42 +605,55 @@ static wmOperatorStatus navmesh_face_set_exec(bContext *C, wmOperator *op)
     BKE_report(op->reports, RPT_ERROR, "Nothing to set");
     return OPERATOR_CANCELLED;
   }
+  if (bm->totfacesel == 0) {
+    BKE_report(op->reports, RPT_ERROR, "No selected faces");
+    return OPERATOR_CANCELLED;
+  }
 
-  int flags_index = -1, area_index = -1;
+  int flags_offset = -1, area_offset = -1;
   if (flags >= 0) {
-    flags_index = navmesh_face_layer_ensure(em, ".recast_flags", 1);
-    if (flags_index == -1) {
+    flags_offset = navmesh_face_layer_ensure(bm, ".recast_flags", 1);
+    if (flags_offset == -1) {
       BKE_report(op->reports, RPT_ERROR, "Failed to create flags layer");
       return OPERATOR_CANCELLED;
     }
   }
   if (area >= 0) {
-    area_index = navmesh_face_layer_ensure(em, ".recast_area", 0);
-    if (area_index == -1) {
+    area_offset = navmesh_face_layer_ensure(bm, ".recast_area", 0);
+    if (area_offset == -1) {
       BKE_report(op->reports, RPT_ERROR, "Failed to create area layer");
       return OPERATOR_CANCELLED;
     }
   }
 
+  /* a navigation polygon is made of every face sharing its recast index:
+   * update all of them, not only the selected ones */
+  const int recast_offset = CustomData_get_offset(&bm->pdata, CD_RECAST);
+  blender::Set<int> polys;
   BMIter iter;
   BMFace *efa;
+  if (recast_offset != -1) {
+    BM_ITER_MESH (efa, &iter, bm, BM_FACES_OF_MESH) {
+      if (BM_elem_flag_test(efa, BM_ELEM_SELECT)) {
+        polys.add(BM_ELEM_CD_GET_INT(efa, recast_offset));
+      }
+    }
+  }
+
   int changed = 0;
-  BM_ITER_MESH (efa, &iter, em->bm, BM_FACES_OF_MESH) {
-    if (!BM_elem_flag_test(efa, BM_ELEM_SELECT)) {
+  BM_ITER_MESH (efa, &iter, bm, BM_FACES_OF_MESH) {
+    const bool in_poly = recast_offset != -1 &&
+                         polys.contains(BM_ELEM_CD_GET_INT(efa, recast_offset));
+    if (!in_poly && !BM_elem_flag_test(efa, BM_ELEM_SELECT)) {
       continue;
     }
-    if (flags_index != -1) {
-      int *block = (int *)CustomData_bmesh_get_n(
-          &em->bm->pdata, efa->head.data, CD_PROP_INT32, flags_index);
-      *block = flags;
-      changed++;
+    if (flags_offset != -1) {
+      BM_ELEM_CD_SET_INT(efa, flags_offset, flags);
     }
-    if (area_index != -1) {
-      int *block = (int *)CustomData_bmesh_get_n(
-          &em->bm->pdata, efa->head.data, CD_PROP_INT32, area_index);
-      *block = area;
-      changed++;
+    if (area_offset != -1) {
+      BM_ELEM_CD_SET_INT(efa, area_offset, area);
     }
+    changed++;
   }
 
   if (!changed) {
@@ -726,11 +752,19 @@ static wmOperatorStatus navmesh_face_add_exec(bContext *C, wmOperator */*op*/)
       /* set target poly idx to selected faces */
       /*XXX this originally went last to first, but that isn't possible anymore*/
 
+      /* the new polygon takes the flags/area of the active (or first selected) face */
+      BMFace *ef_src = BM_mesh_active_face_get(em->bm, false, false);
       BM_ITER_MESH (ef, &iter, em->bm, BM_FACES_OF_MESH) {
         if (BM_elem_flag_test(ef, BM_ELEM_SELECT)) {
           int *recastDataBlock = (int *)CustomData_bmesh_get(
               &em->bm->pdata, ef->head.data, CD_RECAST);
           *recastDataBlock = targetPolyIdx;
+          if (ef_src == nullptr || !BM_elem_flag_test(ef_src, BM_ELEM_SELECT)) {
+            ef_src = ef;
+          }
+          else if (ef != ef_src) {
+            navmesh_face_attributes_copy(em->bm, ef_src, ef);
+          }
         }
       }
     }

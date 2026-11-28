@@ -34,6 +34,7 @@ class KX_GameObject;
 class KX_NavMeshObject;
 struct KX_Obstacle;
 class KX_ObstacleSimulation;
+class dtQueryFilter;
 const int MAX_PATH_LENGTH = 128;
 
 class SCA_SteeringActuator : public SCA_IActuator {
@@ -73,6 +74,8 @@ class SCA_SteeringActuator : public SCA_IActuator {
   MT_Vector3 m_oldDir;
   float m_pathBlendTime;  /* Blend left time in seconds */
   void HandleActorFace(MT_Vector3 &velocity);
+  /** Navmesh filter with this actuator's flags (0 = inherit), r_filter is the storage. */
+  const dtQueryFilter *GetQueryFilter(dtQueryFilter &r_filter) const;
 
  public:
   enum KX_STEERINGACT_MODE {

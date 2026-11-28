@@ -46,6 +46,8 @@
 #include "Recast.h"
 #include "recast-capi.h"
 
+#include <algorithm>
+
 using namespace blender;
 
 #define MAX_PATH_LEN 256
@@ -201,16 +203,20 @@ static int buildRawVertIndicesData(blender::Mesh *me,
   GVArray recast_array = *attributes.lookup(".recast_data", AttrDomain::Face);
   *recastData = (int *)recast_array.get_internal_span().data();
 
-  /* optional authored poly flags/area per face */
+  /* optional authored poly flags/area per face, copied as int whatever the
+   * stored attribute type is (the caller frees them) */
   *recastFlags_r = nullptr;
   *recastAreas_r = nullptr;
-  if (attributes.contains(".recast_flags")) {
-    GVArray arr = *attributes.lookup(".recast_flags", AttrDomain::Face);
-    *recastFlags_r = (int *)arr.get_internal_span().data();
+  const int faces_num = me->faces_num;
+  if (const VArray<int> arr = *attributes.lookup<int>(".recast_flags", AttrDomain::Face)) {
+    int *data = (int *)MEM_new_uninitialized(sizeof(int) * faces_num, "recast flags");
+    arr.materialize(MutableSpan<int>(data, faces_num));
+    *recastFlags_r = data;
   }
-  if (attributes.contains(".recast_area")) {
-    GVArray arr = *attributes.lookup(".recast_area", AttrDomain::Face);
-    *recastAreas_r = (int *)arr.get_internal_span().data();
+  if (const VArray<int> arr = *attributes.lookup<int>(".recast_area", AttrDomain::Face)) {
+    int *data = (int *)MEM_new_uninitialized(sizeof(int) * faces_num, "recast area");
+    arr.materialize(MutableSpan<int>(data, faces_num));
+    *recastAreas_r = data;
   }
 
   *nverts_r = nverts;
@@ -231,6 +237,7 @@ static int buildPolygonsByDetailedMeshes(const int vertsPerPoly,
                                          const int *dtrisToPolysMap)
 {
   int polyidx;
+  int result = 1;
   int capacity = vertsPerPoly;
   unsigned short *newPoly = (unsigned short *)MEM_new_zeroed(sizeof(unsigned short) * capacity,
                                                           "buildPolygonsByDetailedMeshes newPoly");
@@ -303,6 +310,7 @@ static int buildPolygonsByDetailedMeshes(const int vertsPerPoly,
         if (twinedge == -1) {
           printf("Converting navmesh: Error! Can't find neighbor edge - invalid adjacency info\n");
           MEM_delete(traversedTris);
+          result = 0;
           goto returnLabel;
         }
         tri = neighbortri;
@@ -357,7 +365,7 @@ static int buildPolygonsByDetailedMeshes(const int vertsPerPoly,
 returnLabel:
   MEM_delete(newPoly);
 
-  return 1;
+  return result;
 }
 
 struct SortContext {
@@ -469,18 +477,18 @@ static int buildNavMeshData(const int nverts,
   }
 
   /* build adjacency info for detailed mesh triangles */
+  /* trisMapping is already freed; everything below is released by the fail path */
+  dmeshes = nullptr;
+  polys = nullptr;
   if (!recast_buildMeshAdjacency(dtris, ndtris, nverts, 3)) {
     printf("Converting navmesh: Error! Unable to build mesh adjacency information\n");
-    MEM_delete(trisMapping);
-    MEM_delete(dtrisToPolysMap);
-    return 0;
+    goto fail;
   }
 
   /* create detailed mesh description for each navigation polygon */
   npolys = dtrisToPolysMap[ndtris - 1];
   dmeshes = (unsigned short *)MEM_new_zeroed(sizeof(unsigned short) * npolys * 4,
                                           "buildNavMeshData dmeshes");
-  memset(dmeshes, 0, npolys * 4 * sizeof(unsigned short));
   dmesh = nullptr;
   prevpolyidx = 0;
   for (i = 0; i < ndtris; i++) {
@@ -524,7 +532,11 @@ static int buildNavMeshData(const int nverts,
   return 1;
 
 fail:
-  MEM_delete(dmeshes);
+  MEM_SAFE_DELETE(dmeshes);
+  MEM_SAFE_DELETE(polys);
+  MEM_delete(dtris);
+  MEM_delete(polyFlags);
+  MEM_delete(polyAreas);
   MEM_delete(dtrisToPolysMap);
   MEM_delete(dtrisToTrisMap);
   return 0;
@@ -582,6 +594,12 @@ static int buildNavMeshDataByMesh(blender::Mesh *me,
 exit:
   if (tris)
     MEM_delete(tris);
+  MEM_SAFE_DELETE(recastFlags);
+  MEM_SAFE_DELETE(recastAreas);
+  if (!res) {
+    MEM_SAFE_DELETE(*verts);
+    MEM_SAFE_DELETE(*trisToFacesMap);
+  }
 
   return res;
 }
@@ -664,20 +682,29 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
     int *dtrisToPolysMap = nullptr, *dtrisToTrisMap = nullptr, *trisToFacesMap = nullptr;
     int nAllVerts = 0;
     float *allVerts = nullptr;
-    buildNavMeshDataByMesh(final_me,
-                           &vertsPerPoly,
-                           &nAllVerts,
-                           &allVerts,
-                           &ndtris,
-                           &dtris,
-                           &npolys,
-                           &dmeshes,
-                           &polys,
-                           &polyFlags,
-                           &polyAreas,
-                           &dtrisToPolysMap,
-                           &dtrisToTrisMap,
-                           &trisToFacesMap);
+    if (!buildNavMeshDataByMesh(final_me,
+                                &vertsPerPoly,
+                                &nAllVerts,
+                                &allVerts,
+                                &ndtris,
+                                &dtris,
+                                &npolys,
+                                &dmeshes,
+                                &polys,
+                                &polyFlags,
+                                &polyAreas,
+                                &dtrisToPolysMap,
+                                &dtrisToTrisMap,
+                                &trisToFacesMap))
+    {
+      /* nothing is returned on failure, the outputs are left unset */
+      dtris = nullptr;
+      dmeshes = nullptr;
+      polys = nullptr;
+      polyFlags = nullptr;
+      polyAreas = nullptr;
+      return false;
+    }
 
     /* Detour detail tri boundary flags: an edge is a poly boundary when it has
      * no neighbor tri or the neighbor belongs to another polygon (the detail
@@ -729,6 +756,8 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
       unsigned short tribase = dmesh[2];
       unsigned short trinum = dmesh[3];
       unsigned short vbase = curIdx;
+      /* extra (dropped polygon) vertices already added for this polygon */
+      const size_t extraBase = extraVertSrc.size();
       for (int j = 0; j < trinum; j++) {
         unsigned short *dtri = &dtris[(tribase + j) * 3 * 2];
         for (int k = 0; k < 3; k++) {
@@ -738,26 +767,53 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
             verticesMap[dtri[k]] = newVertexIdx;
           }
 
+          int idxInPoly = -1;
           if (newVertexIdx < nverts) {
             // it's polygon vertex ("shared")
-            int idxInPoly = polyFindVertex(poly, vertsPerPoly, newVertexIdx);
-            if (idxInPoly == -1) {
-              /* the collinear simplification removed this vertex from the
-               * polygon while it is kept by a neighbor: keep its exact
-               * position as a unique detail vertex of this polygon */
+            idxInPoly = polyFindVertex(poly, vertsPerPoly, newVertexIdx);
+          }
+          if (idxInPoly != -1) {
+            dtri[k] = idxInPoly;
+          }
+          else if (newVertexIdx >= vbase) {
+            /* unique detail vertex of this polygon */
+            dtri[k] = newVertexIdx - vbase + nv;
+          }
+          else {
+            /* a vertex this polygon does not own: either the collinear
+             * simplification removed it from the polygon while a neighbor
+             * keeps it, or it is a detail vertex of a previous polygon (a
+             * vertex dropped on both sides of a shared edge). Keep its exact
+             * position as a unique detail vertex of this polygon, once: the
+             * other tris of the polygon reuse it. */
+            newVertexIdx = -1;
+            for (size_t e = extraBase; e < extraVertSrc.size(); e++) {
+              if (extraVertSrc[e] == dtri[k]) {
+                newVertexIdx = extraVertDst[e];
+                break;
+              }
+            }
+            if (newVertexIdx == -1) {
               newVertexIdx = curIdx++;
               extraVertSrc.push_back(dtri[k]);
               extraVertDst.push_back(newVertexIdx);
-              dtri[k] = newVertexIdx - vbase + nv;
             }
-            else {
-              dtri[k] = idxInPoly;
-            }
-          }
-          else {
             dtri[k] = newVertexIdx - vbase + nv;
           }
         }
+      }
+      if (nv + (curIdx - vbase) > 255 || curIdx >= 0xffff) {
+        /* detour stores detail tri vertex indices as bytes */
+        printf("Converting navmesh: Error! Too many detail vertices in polygon %d\n", polyidx);
+        MEM_SAFE_DELETE(allVerts);
+        MEM_delete(verticesMap);
+        MEM_SAFE_DELETE(dtrisFlags);
+        MEM_SAFE_DELETE(polyFlags);
+        MEM_SAFE_DELETE(polyAreas);
+        MEM_SAFE_DELETE(polys);
+        MEM_SAFE_DELETE(dmeshes);
+        MEM_SAFE_DELETE(dtris);
+        return false;
       }
       dmesh[0] = vbase - nverts;  // verts base
       dmesh[1] = curIdx - vbase;  // verts num
@@ -874,6 +930,18 @@ bool KX_NavMeshObject::BuildNavMesh()
   unsigned char *dtrisFlags = nullptr;
   int *authoredFlags = nullptr;
   int *authoredAreas = nullptr;
+  /* everything BuildVertIndArrays hands over, released on every exit */
+  auto free_arrays = [&]() {
+    delete[] vertices;
+    delete[] dvertices;
+    MEM_SAFE_DELETE(polys);
+    MEM_SAFE_DELETE(dmeshes);
+    MEM_SAFE_DELETE(dtris);
+    MEM_SAFE_DELETE(dtrisFlags);
+    MEM_SAFE_DELETE(authoredFlags);
+    MEM_SAFE_DELETE(authoredAreas);
+  };
+
   if (!BuildVertIndArrays(vertices,
                           nverts,
                           polys,
@@ -887,27 +955,18 @@ bool KX_NavMeshObject::BuildNavMesh()
                           dtrisFlags,
                           authoredFlags,
                           authoredAreas) ||
-      vertsPerPoly < 3) {
+      vertsPerPoly < 3)
+  {
     CM_Error("can't build navigation mesh data for object: " << m_name);
-    if (vertices) {
-      delete[] vertices;
-    }
-    if (dvertices) {
-      delete[] dvertices;
-    }
-    if (polys) {
-      MEM_delete(polys);
-    }
-    if (dmeshes) {
-      MEM_delete(dmeshes);
-    }
-    if (dtris) {
-      MEM_delete(dtris);
-    }
+    free_arrays();
     return false;
   }
 
-  MT_Vector3 pos;
+  if (!nverts || !npolys) {
+    free_arrays();
+    return false;
+  }
+
   if (dmeshes == nullptr) {
     for (int i = 0; i < nverts; i++) {
       flipAxes(&vertices[i * 3]);
@@ -919,54 +978,25 @@ bool KX_NavMeshObject::BuildNavMesh()
 
   if (!recast_buildMeshAdjacency(polys, npolys, nverts, vertsPerPoly)) {
     CM_FunctionError("unable to build mesh adjacency information.");
-    if (vertices) {
-      delete[] vertices;
-    }
-    if (dvertices) {
-      delete[] dvertices;
-    }
-    if (polys) {
-      MEM_delete(polys);
-    }
-    if (dmeshes) {
-      MEM_delete(dmeshes);
-    }
-    if (dtris) {
-      MEM_delete(dtris);
-    }
-    return false;
-  }
-
-  float cs = 0.2f;
-
-  if (!nverts || !npolys) {
-    if (vertices) {
-      delete[] vertices;
-    }
-    if (dvertices) {
-      delete[] dvertices;
-    }
-    if (polys) {
-      MEM_delete(polys);
-    }
-    if (dmeshes) {
-      MEM_delete(dmeshes);
-    }
-    if (dtris) {
-      MEM_delete(dtris);
-    }
+    free_arrays();
     return false;
   }
 
   float bmin[3], bmax[3];
   calcMeshBounds(vertices, nverts, bmin, bmax);
-  // quantize vertex pos
+  /* Detour stores polygon vertices quantized on a cs grid with 16 bits per
+   * axis: use the finest cell that still fits the mesh extent (the former
+   * fixed 0.2 cell moved vertices up to 0.2 units and overflowed past
+   * 13107 units), and round to the nearest cell instead of truncating. */
+  const float extent = std::max({bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]});
+  const float cs = std::max(extent / 65000.0f, 1e-4f);
   unsigned short *vertsi = new unsigned short[3 * nverts];
-  float ics = 1.f / cs;
+  const float ics = 1.f / cs;
   for (int i = 0; i < nverts; i++) {
-    vertsi[3 * i + 0] = static_cast<unsigned short>((vertices[3 * i + 0] - bmin[0]) * ics);
-    vertsi[3 * i + 1] = static_cast<unsigned short>((vertices[3 * i + 1] - bmin[1]) * ics);
-    vertsi[3 * i + 2] = static_cast<unsigned short>((vertices[3 * i + 2] - bmin[2]) * ics);
+    for (int k = 0; k < 3; k++) {
+      const float q = (vertices[3 * i + k] - bmin[k]) * ics + 0.5f;
+      vertsi[3 * i + k] = (unsigned short)std::min(q, 65535.0f);
+    }
   }
 
   unsigned char *polyAreas = new unsigned char[npolys];
@@ -1054,7 +1084,9 @@ bool KX_NavMeshObject::BuildNavMesh()
   }
   if (ok) {
     m_navQuery = new dtNavMeshQuery;
-    ok = dtStatusSucceed(m_navQuery->init(m_navMesh, 2048));
+    /* enough A* nodes to search the whole mesh (detour caps it at 65535) */
+    const int maxNodes = std::min(std::max(2048, npolys * 2), 65535);
+    ok = dtStatusSucceed(m_navQuery->init(m_navMesh, maxNodes));
     if (!ok) {
       delete m_navQuery;
       m_navQuery = nullptr;
@@ -1064,26 +1096,13 @@ bool KX_NavMeshObject::BuildNavMesh()
     CM_FunctionError("unable to create detour navigation mesh");
   }
 
-  delete[] vertices;
   delete[] vertsi;
   delete[] polyAreas;
   delete[] polyFlags;
   delete[] detailMeshesNav;
   delete[] detailVertsNav;
   delete[] detailTrisNav;
-  MEM_SAFE_DELETE(dtrisFlags);
-  MEM_SAFE_DELETE(authoredFlags);
-  MEM_SAFE_DELETE(authoredAreas);
-
-  /* navmesh conversion is using C guarded alloc for memory allocaitons */
-  MEM_delete(polys);
-  if (dmeshes)
-    MEM_delete(dmeshes);
-  if (dtris)
-    MEM_delete(dtris);
-
-  if (dvertices)
-    delete[] dvertices;
+  free_arrays();
 
   return ok;
 }
@@ -1391,6 +1410,9 @@ bool KX_NavMeshObject::FindDistanceToWall(const MT_Vector3 &pos,
   float dposOut[3] = {0.f, 0.f, 0.f};
   float dnormal[3] = {0.f, 0.f, 0.f};
   m_navQuery->findDistanceToWall(ref, dpos, dmaxRadius, filter, &ddist, dposOut, dnormal);
+  /* walls are vertical: detour's normal points from the hit to pos and tilts
+   * with any height difference, keep only its horizontal part */
+  dnormal[1] = 0.f;
   /* detour reports the full search radius when no wall is within reach */
   const bool found = ddist < dmaxRadius - FLT_EPSILON;
   if (wallFound)
@@ -1421,6 +1443,46 @@ void KX_NavMeshObject::DrawPath(const float *path, int pathLen, const MT_Vector4
 #ifdef WITH_PYTHON
 //----------------------------------------------------------------------------
 // Python
+
+/* Parse an optional includeFlags/excludeFlags argument: missing or None
+ * keeps the navmesh filter value (-1), otherwise an int within 0..65535. */
+static bool navmesh_parse_flags(PyObject *value, const char *func, const char *name, int *r_flags)
+{
+  *r_flags = -1;
+  if (value == nullptr || value == Py_None) {
+    return true;
+  }
+  const long flags = PyLong_AsLong(value);
+  if (flags == -1 && PyErr_Occurred()) {
+    PyErr_Format(PyExc_TypeError, "%s(%s): expected an int or None", func, name);
+    return false;
+  }
+  if (flags < 0 || flags > 0xffff) {
+    PyErr_Format(PyExc_ValueError, "%s(%s): flags must be within 0..65535", func, name);
+    return false;
+  }
+  *r_flags = (int)flags;
+  return true;
+}
+
+/* Filter for one query: the navmesh filter with the given flags overridden,
+ * or nullptr (use the navmesh filter) when none is given. */
+static const dtQueryFilter *navmesh_filter_override(const dtQueryFilter &base,
+                                                    int includeFlags,
+                                                    int excludeFlags,
+                                                    dtQueryFilter &r_filter)
+{
+  if (includeFlags < 0 && excludeFlags < 0) {
+    return nullptr;
+  }
+  r_filter = base;
+  if (includeFlags >= 0)
+    r_filter.setIncludeFlags((unsigned short)includeFlags);
+  if (excludeFlags >= 0)
+    r_filter.setExcludeFlags((unsigned short)excludeFlags);
+  return &r_filter;
+}
+
 PyObject *KX_NavMeshObject::game_object_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
   /* Legacy subclassing: if an existing object is passed as argument, delegate to py_base_new. */
@@ -1560,7 +1622,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "Returns a path as list of points; with info=True a dict {'points', 'partial'} or None if unreachable\n"
                     "options: 0, PATH_AREA_CROSSINGS or PATH_ALL_CROSSINGS\n")
 {
-  PyObject *ob_from, *ob_to;
+  PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
   int options = 0, includeFlags = -1, excludeFlags = -1, info = 0;
   static const char *kwlist[] = {"start",
                                  "goal",
@@ -1571,37 +1633,29 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                                  nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "OO|iiip:findPath",
+                                   "OO|iOOp:findPath",
                                    const_cast<char **>(kwlist),
                                    &ob_from,
                                    &ob_to,
                                    &options,
-                                   &includeFlags,
-                                   &excludeFlags,
+                                   &ob_include,
+                                   &ob_exclude,
                                    &info))
     return nullptr;
   if (options != 0 && options != PATH_AREA_CROSSINGS && options != PATH_ALL_CROSSINGS) {
     PyErr_Format(PyExc_ValueError, "findPath(options): invalid options value %d", options);
     return nullptr;
   }
-  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
-    PyErr_Format(PyExc_ValueError, "findPath: flags must be within 0..65535");
+  if (!navmesh_parse_flags(ob_include, "findPath", "includeFlags", &includeFlags) ||
+      !navmesh_parse_flags(ob_exclude, "findPath", "excludeFlags", &excludeFlags))
     return nullptr;
-  }
   MT_Vector3 from, to;
   if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
     return nullptr;
 
   dtQueryFilter filterOverride;
-  const dtQueryFilter *filter = nullptr;
-  if (includeFlags >= 0 || excludeFlags >= 0) {
-    filterOverride = m_filter;
-    if (includeFlags >= 0)
-      filterOverride.setIncludeFlags((unsigned short)includeFlags);
-    if (excludeFlags >= 0)
-      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
-    filter = &filterOverride;
-  }
+  const dtQueryFilter *filter = navmesh_filter_override(
+      m_filter, includeFlags, excludeFlags, filterOverride);
 
   bool partial = false;
   float path[MAX_PATH_LEN * 3];
@@ -1629,38 +1683,34 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "findNearestPoint(pos, halfExtents=(2, 4, 2), includeFlags=None, excludeFlags=None):\n"
                     "Returns the closest point on the navigation mesh as a Vector, or None\n")
 {
-  PyObject *ob_pos, *ob_ext = nullptr;
+  PyObject *ob_pos, *ob_ext = nullptr, *ob_include = nullptr, *ob_exclude = nullptr;
   int includeFlags = -1, excludeFlags = -1;
   static const char *kwlist[] = {"pos", "halfExtents", "includeFlags", "excludeFlags", nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "O|Oii:findNearestPoint",
+                                   "O|OOO:findNearestPoint",
                                    const_cast<char **>(kwlist),
                                    &ob_pos,
                                    &ob_ext,
-                                   &includeFlags,
-                                   &excludeFlags))
+                                   &ob_include,
+                                   &ob_exclude))
     return nullptr;
-  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
-    PyErr_Format(PyExc_ValueError, "findNearestPoint: flags must be within 0..65535");
+  if (!navmesh_parse_flags(ob_include, "findNearestPoint", "includeFlags", &includeFlags) ||
+      !navmesh_parse_flags(ob_exclude, "findNearestPoint", "excludeFlags", &excludeFlags))
     return nullptr;
-  }
   MT_Vector3 pos, ext(2.f, 4.f, 2.f);
   if (!PyVecTo(ob_pos, pos))
     return nullptr;
-  if (ob_ext && !PyVecTo(ob_ext, ext))
+  if (ob_ext && ob_ext != Py_None && !PyVecTo(ob_ext, ext))
     return nullptr;
+  if (ext[0] <= 0.f || ext[1] <= 0.f || ext[2] <= 0.f) {
+    PyErr_SetString(PyExc_ValueError, "findNearestPoint(halfExtents): values must be > 0");
+    return nullptr;
+  }
 
   dtQueryFilter filterOverride;
-  const dtQueryFilter *filter = nullptr;
-  if (includeFlags >= 0 || excludeFlags >= 0) {
-    filterOverride = m_filter;
-    if (includeFlags >= 0)
-      filterOverride.setIncludeFlags((unsigned short)includeFlags);
-    if (excludeFlags >= 0)
-      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
-    filter = &filterOverride;
-  }
+  const dtQueryFilter *filter = navmesh_filter_override(
+      m_filter, includeFlags, excludeFlags, filterOverride);
 
   MT_Vector3 result;
   if (!FindNearestPoint(pos, ext, filter, result))
@@ -1791,21 +1841,24 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "flags, (maxRadius, None, None) if no wall is within maxRadius, or None if pos\n"
                     "is not over the navigation mesh\n")
 {
-  PyObject *ob_pos;
+  PyObject *ob_pos, *ob_include = nullptr, *ob_exclude = nullptr;
   float maxRadius = 2.0f;
   int includeFlags = -1, excludeFlags = -1;
   static const char *kwlist[] = {"pos", "maxRadius", "includeFlags", "excludeFlags", nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "O|fii:findDistanceToWall",
+                                   "O|fOO:findDistanceToWall",
                                    const_cast<char **>(kwlist),
                                    &ob_pos,
                                    &maxRadius,
-                                   &includeFlags,
-                                   &excludeFlags))
+                                   &ob_include,
+                                   &ob_exclude))
     return nullptr;
-  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
-    PyErr_Format(PyExc_ValueError, "findDistanceToWall: flags must be within 0..65535");
+  if (!navmesh_parse_flags(ob_include, "findDistanceToWall", "includeFlags", &includeFlags) ||
+      !navmesh_parse_flags(ob_exclude, "findDistanceToWall", "excludeFlags", &excludeFlags))
+    return nullptr;
+  if (!(maxRadius > 0.f) || !isfinite(maxRadius)) {
+    PyErr_SetString(PyExc_ValueError, "findDistanceToWall(maxRadius): must be a finite value > 0");
     return nullptr;
   }
   MT_Vector3 pos;
@@ -1813,15 +1866,8 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     return nullptr;
 
   dtQueryFilter filterOverride;
-  const dtQueryFilter *filter = nullptr;
-  if (includeFlags >= 0 || excludeFlags >= 0) {
-    filterOverride = m_filter;
-    if (includeFlags >= 0)
-      filterOverride.setIncludeFlags((unsigned short)includeFlags);
-    if (excludeFlags >= 0)
-      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
-    filter = &filterOverride;
-  }
+  const dtQueryFilter *filter = navmesh_filter_override(
+      m_filter, includeFlags, excludeFlags, filterOverride);
 
   float dist = 0.f, hitPos[3], hitNormal[3];
   bool wallFound = false;
@@ -1843,37 +1889,29 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "Returns a 0..1 hit factor (1 = clear); with info=True a dict {'t', 'clear', 'position', 'normal'}\n"
                     "or None if start is not over the navigation mesh\n")
 {
-  PyObject *ob_from, *ob_to;
+  PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
   int includeFlags = -1, excludeFlags = -1, info = 0;
   static const char *kwlist[] = {"start", "goal", "includeFlags", "excludeFlags", "info", nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "OO|iip:raycast",
+                                   "OO|OOp:raycast",
                                    const_cast<char **>(kwlist),
                                    &ob_from,
                                    &ob_to,
-                                   &includeFlags,
-                                   &excludeFlags,
+                                   &ob_include,
+                                   &ob_exclude,
                                    &info))
     return nullptr;
-  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
-    PyErr_Format(PyExc_ValueError, "raycast: flags must be within 0..65535");
+  if (!navmesh_parse_flags(ob_include, "raycast", "includeFlags", &includeFlags) ||
+      !navmesh_parse_flags(ob_exclude, "raycast", "excludeFlags", &excludeFlags))
     return nullptr;
-  }
   MT_Vector3 from, to;
   if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
     return nullptr;
 
   dtQueryFilter filterOverride;
-  const dtQueryFilter *filter = nullptr;
-  if (includeFlags >= 0 || excludeFlags >= 0) {
-    filterOverride = m_filter;
-    if (includeFlags >= 0)
-      filterOverride.setIncludeFlags((unsigned short)includeFlags);
-    if (excludeFlags >= 0)
-      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
-    filter = &filterOverride;
-  }
+  const dtQueryFilter *filter = navmesh_filter_override(
+      m_filter, includeFlags, excludeFlags, filterOverride);
 
   bool clear = false, onMesh = false;
   float hitPos[3], hitNormal[3];
@@ -1906,14 +1944,15 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     draw,
-                    "draw(mode): navigation mesh debug drawing\n"
-                    "mode: WALLS, POLYS, TRIS\n")
+                    "draw(mode=RM_TRIS): navigation mesh debug drawing\n"
+                    "mode: RM_WALLS, RM_POLYS, RM_TRIS\n")
 {
-  int arg;
-  NavMeshRenderMode renderMode = RM_TRIS;
-  if (PyArg_ParseTuple(args, "i:draw", &arg) && arg >= 0 && arg < RM_MAX)
-    renderMode = (NavMeshRenderMode)arg;
-  DrawNavMesh(renderMode);
+  int arg = RM_TRIS;
+  /* a failed parse must not return a value with the exception still set */
+  if (!PyArg_ParseTuple(args, "|i:draw", &arg))
+    return nullptr;
+  /* out of range modes keep drawing tris, as before */
+  DrawNavMesh((arg >= 0 && arg < RM_MAX) ? (NavMeshRenderMode)arg : RM_TRIS);
   Py_RETURN_NONE;
 }
 
