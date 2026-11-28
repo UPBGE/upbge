@@ -1214,11 +1214,14 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
                                 const dtQueryFilter *filter,
                                 bool *clear,
                                 float *hitPos,
-                                float *hitNormal)
+                                float *hitNormal,
+                                bool *onMesh)
 {
   if (!m_navQuery) {
     if (clear)
       *clear = false;
+    if (onMesh)
+      *onMesh = false;
     return 0.f;
   }
   if (!filter)
@@ -1228,6 +1231,8 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
   WorldToDetour(to, epos);
   dtPolyRef sPolyRef = 0;
   m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sPolyRef, nullptr);
+  if (onMesh)
+    *onMesh = sPolyRef != 0;
   float t = 0;
   bool hitWall = false;
   if (sPolyRef) {
@@ -1398,7 +1403,7 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPath),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findNearestPoint),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
-    EXP_PYMETHODTABLE(KX_NavMeshObject, raycast),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, raycast),
     EXP_PYMETHODTABLE(KX_NavMeshObject, draw),
     EXP_PYMETHODTABLE(KX_NavMeshObject, rebuild),
     {nullptr, nullptr}  // Sentinel
@@ -1573,16 +1578,68 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     raycast,
-                    "raycast(start, goal): raycast from start to goal points\n"
-                    "Returns hit factor)\n")
+                    "raycast(start, goal, includeFlags=None, excludeFlags=None, info=False): raycast from start to goal points\n"
+                    "Returns a 0..1 hit factor (1 = clear); with info=True a dict {'t', 'clear', 'position', 'normal'}\n"
+                    "or None if start is not over the navigation mesh\n")
 {
   PyObject *ob_from, *ob_to;
-  if (!PyArg_ParseTuple(args, "OO:raycast", &ob_from, &ob_to))
+  int includeFlags = -1, excludeFlags = -1, info = 0;
+  static const char *kwlist[] = {"start", "goal", "includeFlags", "excludeFlags", "info", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|iip:raycast",
+                                   const_cast<char **>(kwlist),
+                                   &ob_from,
+                                   &ob_to,
+                                   &includeFlags,
+                                   &excludeFlags,
+                                   &info))
     return nullptr;
+  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
+    PyErr_Format(PyExc_ValueError, "raycast: flags must be within 0..65535");
+    return nullptr;
+  }
   MT_Vector3 from, to;
   if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
     return nullptr;
-  float hit = Raycast(from, to);
+
+  dtQueryFilter filterOverride;
+  const dtQueryFilter *filter = nullptr;
+  if (includeFlags >= 0 || excludeFlags >= 0) {
+    filterOverride = m_filter;
+    if (includeFlags >= 0)
+      filterOverride.setIncludeFlags((unsigned short)includeFlags);
+    if (excludeFlags >= 0)
+      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
+    filter = &filterOverride;
+  }
+
+  bool clear = false, onMesh = false;
+  float hitPos[3], hitNormal[3];
+  float hit = Raycast(from,
+                      to,
+                      filter,
+                      &clear,
+                      info ? hitPos : nullptr,
+                      info ? hitNormal : nullptr,
+                      &onMesh);
+  if (info) {
+    if (!onMesh)
+      Py_RETURN_NONE;
+    if (clear) {
+      return Py_BuildValue(
+          "{s:f,s:O,s:O,s:O}", "t", hit, "clear", Py_True, "position", Py_None, "normal", Py_None);
+    }
+    return Py_BuildValue("{s:f,s:O,s:N,s:N}",
+                         "t",
+                         hit,
+                         "clear",
+                         Py_False,
+                         "position",
+                         PyObjectFrom(MT_Vector3(hitPos)),
+                         "normal",
+                         PyObjectFrom(MT_Vector3(hitNormal)));
+  }
   return PyFloat_FromDouble(hit);
 }
 

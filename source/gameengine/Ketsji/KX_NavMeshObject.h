@@ -75,7 +75,8 @@ class KX_NavMeshObject : public KX_GameObject {
                 const dtQueryFilter *filter = nullptr,
                 bool *clear = nullptr,
                 float *hitPos = nullptr,
-                float *hitNormal = nullptr);
+                float *hitNormal = nullptr,
+                bool *onMesh = nullptr);
 
   bool FindNearestPoint(const MT_Vector3 &pos,
                         const MT_Vector3 &halfExtents,
