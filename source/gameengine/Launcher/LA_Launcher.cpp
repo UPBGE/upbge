@@ -552,6 +552,11 @@ void LA_Launcher::EngineMainLoop()
     CM_Debug("Yielding control to Python script '" << pythonFileName << "'...");
     RunPythonMainLoop(pythonCode);
     CM_Debug("Exit Python script '" << pythonFileName << "'");
+
+    /* A script ending right after requesting an exit (endGame, restartGame, startGame...)
+     * would lose it: only #EngineNextFrame propagates the request to the launcher. */
+    m_exitRequested = m_ketsjiEngine->GetExitCode();
+    m_exitString = m_ketsjiEngine->GetExitString();
   }
   else {
     pynextframestate.state = nullptr;
