@@ -93,6 +93,28 @@ class KX_NavMeshObject : public KX_GameObject {
                           float *hitNormal,
                           bool *wallFound);
 
+  /* random and area queries */
+  struct PolyInfo {
+    MT_Vector3 center;
+    unsigned short flags;
+    unsigned char area;
+    float cost;
+  };
+  static void SeedRandom(unsigned int seed);
+  bool FindRandomPoint(const dtQueryFilter *filter, MT_Vector3 &result);
+  bool FindRandomPointAroundCircle(const MT_Vector3 &center,
+                                   float radius,
+                                   const dtQueryFilter *filter,
+                                   MT_Vector3 &result);
+  int FindPolysAroundCircle(const MT_Vector3 &center,
+                            float radius,
+                            const dtQueryFilter *filter,
+                            std::vector<PolyInfo> &polys);
+  bool MoveAlongSurface(const MT_Vector3 &start,
+                        const MT_Vector3 &end,
+                        const dtQueryFilter *filter,
+                        MT_Vector3 &result);
+
   /* coordinate helpers: detour space is local + y/z swapped */
   float GetWorldScale();
   void WorldToDetour(const MT_Vector3 &wpos, float *dpos);
@@ -135,6 +157,11 @@ class KX_NavMeshObject : public KX_GameObject {
                                      const EXP_PYATTRIBUTE_DEF *attrdef,
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findRandomPoint);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findRandomPointAroundCircle);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findPolysAroundCircle);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, moveAlongSurface);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, seedRandom);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, raycast);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, draw);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, rebuild);

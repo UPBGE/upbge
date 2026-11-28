@@ -9,38 +9,159 @@ base class --- :class:`~bge.types.KX_GameObject`
 
    Python interface for using and controlling navigation meshes.
 
-   .. method:: findPath(start, goal)
+   Positions are world space vectors. Every query takes optional ``includeFlags`` and
+   ``excludeFlags`` arguments (int within 0..65535, or None) that override the navigation
+   mesh filter for that call only: a polygon is usable when
+   ``flags & includeFlags != 0`` and ``flags & excludeFlags == 0``.
+
+   .. attribute:: includeFlags
+
+      Polygon flags the default query filter accepts (0..65535, default all).
+
+      :type: int
+
+   .. attribute:: excludeFlags
+
+      Polygon flags the default query filter rejects (0..65535, default 0).
+
+      :type: int
+
+   .. method:: findPath(start, goal, options=0, includeFlags=None, excludeFlags=None, info=False)
 
       Finds the path from start to goal points.
 
       :arg start: the start point
-      :arg start: 3D Vector
+      :type start: 3D Vector
       :arg goal: the goal point
-      :arg start: 3D Vector
+      :type goal: 3D Vector
+      :arg options: 0, :data:`~bge.logic.PATH_AREA_CROSSINGS` or :data:`~bge.logic.PATH_ALL_CROSSINGS`
+         (add a point where the path crosses an area change / every polygon edge)
+      :type options: int
+      :arg info: return a dict ``{'points', 'partial'}`` (None when there is no path)
+      :type info: bool
       :return: a path as a list of points
       :rtype: list of points
 
-   .. method:: raycast(start, goal)
+   .. method:: raycast(start, goal, includeFlags=None, excludeFlags=None, info=False)
 
-      Raycast from start to goal points.
+      Raycast from start to goal points along the navigation mesh surface.
 
       :arg start: the start point
-      :arg start: 3D Vector
+      :type start: 3D Vector
       :arg goal: the goal point
-      :arg start: 3D Vector
-      :return: the hit factor
+      :type goal: 3D Vector
+      :arg info: return a dict ``{'t', 'clear', 'position', 'normal'}`` (None when start is
+         not over the navigation mesh)
+      :type info: bool
+      :return: the hit factor, 0..1 (1 means the ray reached the goal)
       :rtype: float
 
-   .. method:: draw(mode)
+   .. method:: findNearestPoint(pos, halfExtents=(2, 2, 4), includeFlags=None, excludeFlags=None)
+
+      Finds the closest point on the navigation mesh within a search box.
+
+      :arg pos: the query point
+      :type pos: 3D Vector
+      :arg halfExtents: half size of the search box along the world x, y, z axes
+      :type halfExtents: 3D Vector
+      :return: the closest point or None
+      :rtype: Vector
+
+   .. method:: findDistanceToWall(pos, maxRadius=2.0, includeFlags=None, excludeFlags=None)
+
+      Finds the distance to the nearest navigation mesh wall.
+
+      :return: ``(distance, position, normal)``, ``(maxRadius, None, None)`` when no wall is
+         within maxRadius, or None when pos is not over the navigation mesh
+      :rtype: tuple
+
+   .. method:: findRandomPoint(includeFlags=None, excludeFlags=None)
+
+      Returns a random point on the navigation mesh, polygons are weighted by area.
+
+      :return: a point or None
+      :rtype: Vector
+
+   .. method:: findRandomPointAroundCircle(center, radius, includeFlags=None, excludeFlags=None)
+
+      Returns a random point reachable from center. The radius limits the polygons visited
+      by the search, the point is not strictly inside the circle.
+
+      :arg center: the search center
+      :type center: 3D Vector
+      :arg radius: the search radius (> 0)
+      :type radius: float
+      :return: a point or None
+      :rtype: Vector
+
+   .. method:: findPolysAroundCircle(center, radius, includeFlags=None, excludeFlags=None)
+
+      Returns the polygons reached by a search along the navigation graph from center,
+      limited by radius (walls and filtered polygons stop it).
+
+      :return: a list of dicts ``{'center', 'flags', 'area', 'cost'}``, cost is the path cost
+         from center to the polygon (0 for the start polygon)
+      :rtype: list of dict
+
+   .. method:: moveAlongSurface(start, goal, includeFlags=None, excludeFlags=None)
+
+      Moves from start towards goal constrained to the navigation mesh: the movement slides
+      along walls instead of crossing them. Meant for small per frame displacements.
+
+      :return: the reached position or None when start is not over the navigation mesh
+      :rtype: Vector
+
+   .. method:: seedRandom(seed)
+
+      Seeds the random generator of the random point queries (shared by every navigation
+      mesh) to get repeatable results.
+
+      :arg seed: the seed
+      :type seed: int
+
+   .. method:: getPolyFlags(pos)
+
+      :return: the flags of the polygon under pos, or None
+      :rtype: int
+
+   .. method:: setPolyFlags(pos, flags)
+
+      Sets the flags of the polygon under pos (0 blocks every filter).
+
+      :return: whether a polygon was found and updated
+      :rtype: bool
+
+   .. method:: getPolyArea(pos)
+
+      :return: the area id (0..63) of the polygon under pos, or None
+      :rtype: int
+
+   .. method:: setPolyArea(pos, area)
+
+      Sets the area id (0..63) of the polygon under pos.
+
+      :return: whether a polygon was found and updated
+      :rtype: bool
+
+   .. method:: getAreaCost(area)
+
+      :return: the path cost multiplier of an area id
+      :rtype: float
+
+   .. method:: setAreaCost(area, cost)
+
+      Sets the path cost multiplier (>= 0) of an area id for the default filter.
+
+   .. method:: draw(mode=RM_TRIS)
 
       Draws a debug mesh for the navigation mesh.
 
       :arg mode: the drawing mode (one of :ref:`these constants <navmesh-draw-mode>`)
-      :arg mode: integer
+      :type mode: int
       :return: None
 
    .. method:: rebuild()
 
-      Rebuild the navigation mesh.
+      Rebuild the navigation mesh (runtime flags and areas are reset to the authored ones).
 
       :return: None

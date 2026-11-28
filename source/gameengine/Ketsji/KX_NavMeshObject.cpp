@@ -49,6 +49,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <random>
 
 using namespace blender;
 
@@ -1446,6 +1447,140 @@ bool KX_NavMeshObject::FindDistanceToWall(const MT_Vector3 &pos,
   return true;
 }
 
+/* Random source for detour's random queries: a plain function pointer, so the
+ * generator is shared by every navmesh (seedRandom() makes runs repeatable). */
+static std::mt19937 &navmesh_rng()
+{
+  static std::mt19937 rng(5489u);
+  return rng;
+}
+
+static float navmesh_frand()
+{
+  /* 24 random bits: uniform in [0, 1) as detour requires */
+  return float(navmesh_rng()() >> 8) * (1.0f / 16777216.0f);
+}
+
+void KX_NavMeshObject::SeedRandom(unsigned int seed)
+{
+  navmesh_rng().seed(seed);
+}
+
+bool KX_NavMeshObject::FindRandomPoint(const dtQueryFilter *filter, MT_Vector3 &result)
+{
+  if (!m_navQuery)
+    return false;
+  if (!filter)
+    filter = &m_filter;
+  dtPolyRef ref = 0;
+  float dpos[3];
+  if (dtStatusFailed(m_navQuery->findRandomPoint(filter, navmesh_frand, &ref, dpos)) || !ref)
+    return false;
+  result = DetourToWorld(dpos);
+  return true;
+}
+
+bool KX_NavMeshObject::FindRandomPointAroundCircle(const MT_Vector3 &center,
+                                                   float radius,
+                                                   const dtQueryFilter *filter,
+                                                   MT_Vector3 &result)
+{
+  if (!m_navQuery)
+    return false;
+  if (!filter)
+    filter = &m_filter;
+  float dcenter[3], dnearest[3];
+  WorldToDetour(center, dcenter);
+  dtPolyRef startRef = 0;
+  m_navQuery->findNearestPoly(dcenter, polyPickExt, filter, &startRef, dnearest);
+  if (!startRef)
+    return false;
+  dtPolyRef ref = 0;
+  float dpos[3];
+  if (dtStatusFailed(m_navQuery->findRandomPointAroundCircle(
+          startRef, dnearest, radius / GetWorldScale(), filter, navmesh_frand, &ref, dpos)) ||
+      !ref)
+    return false;
+  result = DetourToWorld(dpos);
+  return true;
+}
+
+int KX_NavMeshObject::FindPolysAroundCircle(const MT_Vector3 &center,
+                                            float radius,
+                                            const dtQueryFilter *filter,
+                                            std::vector<PolyInfo> &polys)
+{
+  polys.clear();
+  if (!m_navQuery)
+    return 0;
+  if (!filter)
+    filter = &m_filter;
+  float dcenter[3], dnearest[3];
+  WorldToDetour(center, dcenter);
+  dtPolyRef startRef = 0;
+  m_navQuery->findNearestPoly(dcenter, polyPickExt, filter, &startRef, dnearest);
+  if (!startRef)
+    return 0;
+  static const int MAX_RESULT = 512;
+  dtPolyRef refs[MAX_RESULT];
+  float costs[MAX_RESULT];
+  int count = 0;
+  const float scale = GetWorldScale();
+  m_navQuery->findPolysAroundCircle(
+      startRef, dnearest, radius / scale, filter, refs, nullptr, costs, &count, MAX_RESULT);
+  for (int i = 0; i < count; i++) {
+    const dtMeshTile *tile = nullptr;
+    const dtPoly *poly = nullptr;
+    if (dtStatusFailed(m_navMesh->getTileAndPolyByRef(refs[i], &tile, &poly)))
+      continue;
+    float c[3] = {0.f, 0.f, 0.f};
+    for (int j = 0; j < poly->vertCount; j++)
+      dtVadd(c, c, &tile->verts[poly->verts[j] * 3]);
+    dtVscale(c, c, 1.0f / poly->vertCount);
+    float h;
+    if (dtStatusSucceed(m_navQuery->getPolyHeight(refs[i], c, &h)))
+      c[1] = h;
+    PolyInfo info;
+    info.center = DetourToWorld(c);
+    info.flags = poly->flags;
+    info.area = poly->getArea();
+    info.cost = costs[i] * scale;
+    polys.push_back(info);
+  }
+  return (int)polys.size();
+}
+
+bool KX_NavMeshObject::MoveAlongSurface(const MT_Vector3 &start,
+                                        const MT_Vector3 &end,
+                                        const dtQueryFilter *filter,
+                                        MT_Vector3 &result)
+{
+  if (!m_navQuery)
+    return false;
+  if (!filter)
+    filter = &m_filter;
+  float dstart[3], dend[3], dnearest[3];
+  WorldToDetour(start, dstart);
+  WorldToDetour(end, dend);
+  dtPolyRef startRef = 0;
+  m_navQuery->findNearestPoly(dstart, polyPickExt, filter, &startRef, dnearest);
+  if (!startRef)
+    return false;
+  static const int MAX_VISITED = 64;
+  dtPolyRef visited[MAX_VISITED];
+  int nvisited = 0;
+  float dres[3];
+  if (dtStatusFailed(m_navQuery->moveAlongSurface(
+          startRef, dnearest, dend, filter, dres, visited, &nvisited, MAX_VISITED)))
+    return false;
+  /* the result keeps the start height: put it on the surface it ended on */
+  float h;
+  if (nvisited > 0 && dtStatusSucceed(m_navQuery->getPolyHeight(visited[nvisited - 1], dres, &h)))
+    dres[1] = h;
+  result = DetourToWorld(dres);
+  return true;
+}
+
 void KX_NavMeshObject::DrawPath(const float *path, int pathLen, const MT_Vector4 &color)
 {
   MT_Vector3 a, b;
@@ -1626,6 +1761,11 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, getAreaCost),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findRandomPoint),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findRandomPointAroundCircle),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPolysAroundCircle),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, moveAlongSurface),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, seedRandom),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, raycast),
     EXP_PYMETHODTABLE(KX_NavMeshObject, draw),
     EXP_PYMETHODTABLE(KX_NavMeshObject, rebuild),
@@ -1897,6 +2037,148 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                        dist,
                        PyObjectFrom(MT_Vector3(hitPos)),
                        PyObjectFrom(MT_Vector3(hitNormal)));
+}
+
+/* parse the optional includeFlags/excludeFlags pair of a query */
+#define NAVMESH_PARSE_FILTER(func) \
+  int includeFlags = -1, excludeFlags = -1; \
+  if (!navmesh_parse_flags(ob_include, func, "includeFlags", &includeFlags) || \
+      !navmesh_parse_flags(ob_exclude, func, "excludeFlags", &excludeFlags)) \
+    return nullptr; \
+  dtQueryFilter filterOverride; \
+  const dtQueryFilter *filter = navmesh_filter_override( \
+      m_filter, includeFlags, excludeFlags, filterOverride);
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findRandomPoint,
+                    "findRandomPoint(includeFlags=None, excludeFlags=None):\n"
+                    "Returns a random point on the navigation mesh (polygons weighted by area) or None\n")
+{
+  PyObject *ob_include = nullptr, *ob_exclude = nullptr;
+  static const char *kwlist[] = {"includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(
+          args, kwds, "|OO:findRandomPoint", const_cast<char **>(kwlist), &ob_include, &ob_exclude))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("findRandomPoint")
+  MT_Vector3 result;
+  if (!FindRandomPoint(filter, result))
+    Py_RETURN_NONE;
+  return PyObjectFrom(result);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findRandomPointAroundCircle,
+                    "findRandomPointAroundCircle(center, radius, includeFlags=None, excludeFlags=None):\n"
+                    "Returns a random point reachable from center within about radius, or None\n")
+{
+  PyObject *ob_center, *ob_include = nullptr, *ob_exclude = nullptr;
+  float radius;
+  static const char *kwlist[] = {"center", "radius", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "Of|OO:findRandomPointAroundCircle",
+                                   const_cast<char **>(kwlist),
+                                   &ob_center,
+                                   &radius,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  if (!(radius > 0.f) || !isfinite(radius)) {
+    PyErr_SetString(PyExc_ValueError, "findRandomPointAroundCircle(radius): must be > 0");
+    return nullptr;
+  }
+  NAVMESH_PARSE_FILTER("findRandomPointAroundCircle")
+  MT_Vector3 center;
+  if (!PyVecTo(ob_center, center))
+    return nullptr;
+  MT_Vector3 result;
+  if (!FindRandomPointAroundCircle(center, radius, filter, result))
+    Py_RETURN_NONE;
+  return PyObjectFrom(result);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findPolysAroundCircle,
+                    "findPolysAroundCircle(center, radius, includeFlags=None, excludeFlags=None):\n"
+                    "Returns the polygons reachable from center whose path cost is within radius,\n"
+                    "as a list of dicts {'center', 'flags', 'area', 'cost'}\n")
+{
+  PyObject *ob_center, *ob_include = nullptr, *ob_exclude = nullptr;
+  float radius;
+  static const char *kwlist[] = {"center", "radius", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "Of|OO:findPolysAroundCircle",
+                                   const_cast<char **>(kwlist),
+                                   &ob_center,
+                                   &radius,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  if (!(radius > 0.f) || !isfinite(radius)) {
+    PyErr_SetString(PyExc_ValueError, "findPolysAroundCircle(radius): must be > 0");
+    return nullptr;
+  }
+  NAVMESH_PARSE_FILTER("findPolysAroundCircle")
+  MT_Vector3 center;
+  if (!PyVecTo(ob_center, center))
+    return nullptr;
+  std::vector<PolyInfo> polys;
+  FindPolysAroundCircle(center, radius, filter, polys);
+  PyObject *list = PyList_New(polys.size());
+  for (size_t i = 0; i < polys.size(); i++) {
+    PyList_SET_ITEM(list,
+                    i,
+                    Py_BuildValue("{s:N,s:i,s:i,s:f}",
+                                  "center",
+                                  PyObjectFrom(polys[i].center),
+                                  "flags",
+                                  (int)polys[i].flags,
+                                  "area",
+                                  (int)polys[i].area,
+                                  "cost",
+                                  polys[i].cost));
+  }
+  return list;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    moveAlongSurface,
+                    "moveAlongSurface(start, goal, includeFlags=None, excludeFlags=None):\n"
+                    "Moves from start towards goal constrained to the navigation mesh (sliding along\n"
+                    "walls). Returns the reached position or None if start is not over the mesh\n")
+{
+  PyObject *ob_start, *ob_goal, *ob_include = nullptr, *ob_exclude = nullptr;
+  static const char *kwlist[] = {"start", "goal", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|OO:moveAlongSurface",
+                                   const_cast<char **>(kwlist),
+                                   &ob_start,
+                                   &ob_goal,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("moveAlongSurface")
+  MT_Vector3 start, goal;
+  if (!PyVecTo(ob_start, start) || !PyVecTo(ob_goal, goal))
+    return nullptr;
+  MT_Vector3 result;
+  if (!MoveAlongSurface(start, goal, filter, result))
+    Py_RETURN_NONE;
+  return PyObjectFrom(result);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    seedRandom,
+                    "seedRandom(seed): seeds the random generator of the random point queries\n"
+                    "(shared by every navigation mesh)\n")
+{
+  long long seed;
+  if (!PyArg_ParseTuple(args, "L:seedRandom", &seed))
+    return nullptr;
+  SeedRandom((unsigned int)(seed & 0xffffffff));
+  Py_RETURN_NONE;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
