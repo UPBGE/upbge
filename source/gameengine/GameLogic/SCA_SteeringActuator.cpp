@@ -85,6 +85,7 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_pathUpdatePeriod(pathUpdatePeriod),
       m_pathPartial(false),
       m_surfaceOffset(0.0f),
+      m_offMeshLink(-1),
       m_includeFlags(includeFlags),
       m_excludeFlags(excludeFlags),
       m_wallAvoidance(wallAvoidance),
@@ -289,15 +290,17 @@ bool SCA_SteeringActuator::Update(double curtime)
          * taken from the navmesh under it */
         const bool followSurface = !obj->IsDynamic();
 
+        /* never replan in the middle of an off-mesh link (mid-air for a jump) */
         if (m_pathUpdateTime < 0 ||
-            (m_pathUpdatePeriod >= 0 &&
+            (m_pathUpdatePeriod >= 0 && m_offMeshLink < 0 &&
              curtime - m_pathUpdateTime > ((double)m_pathUpdatePeriod / 1000.0))) {
           m_pathUpdateTime = curtime;
           bool partial = false;
           /* 0 = inherit the navmesh filter */
           dtQueryFilter actfilter;
           const dtQueryFilter *base = GetQueryFilter(actfilter);
-          m_pathLen = m_navmesh->FindPath(mypos, targpos, m_path, MAX_PATH_LENGTH, base, 0, &partial);
+          m_pathLen = m_navmesh->FindPath(
+              mypos, targpos, m_path, MAX_PATH_LENGTH, base, 0, &partial, m_pathLinks);
           m_pathPartial = partial;
           /* height of the object origin above the navmesh, kept while the
            * object follows the surface */
@@ -320,18 +323,30 @@ bool SCA_SteeringActuator::Update(double curtime)
         }
 
         if (m_wayPointIdx > 0) {
-          MT_Vector3 waypoint(&m_path[3 * m_wayPointIdx]);
+          /* the segment towards waypoint i is an off-mesh link when waypoint
+           * i - 1 starts one: it is crossed in a straight 3D line (jump,
+           * ladder) keeping the origin height, without surface following */
+          auto linkTarget = [&](MT_Vector3 &waypoint) {
+            waypoint.setValue(&m_path[3 * m_wayPointIdx]);
+            m_offMeshLink = m_pathLinks[m_wayPointIdx - 1];
+            if (m_offMeshLink >= 0 && followSurface)
+              waypoint.z() += m_surfaceOffset;
+          };
+          MT_Vector3 waypoint;
+          linkTarget(waypoint);
+          const bool flat = followSurface && m_offMeshLink < 0;
           MT_Vector3 towaypoint = waypoint - mypos;
-          if (followSurface)
+          if (flat)
             towaypoint.z() = 0.0f;
           if (towaypoint.length2() < WAYPOINT_RADIUS * WAYPOINT_RADIUS) {
             m_wayPointIdx++;
             if (m_wayPointIdx >= m_pathLen) {
               m_wayPointIdx = -1;
+              m_offMeshLink = -1;
               terminate = true;
             }
             else {
-              waypoint.setValue(&m_path[3 * m_wayPointIdx]);
+              linkTarget(waypoint);
               MT_Vector3 newWaypointDir = (waypoint - mypos).safe_normalized();
 
               StartNewBlend(newWaypointDir);
@@ -339,7 +354,7 @@ bool SCA_SteeringActuator::Update(double curtime)
           }
 
           m_steerVec = waypoint - mypos;
-          if (followSurface)
+          if (followSurface && m_offMeshLink < 0)
             m_steerVec.z() = 0.0f;
           apply_steerforce = true;
 
@@ -449,7 +464,7 @@ bool SCA_SteeringActuator::Update(double curtime)
     }
     else {
       MT_Vector3 movement = delta * newvel;
-      if (m_mode == KX_STEERING_PATHFOLLOWING && m_navmesh) {
+      if (m_mode == KX_STEERING_PATHFOLLOWING && m_navmesh && m_offMeshLink < 0) {
         /* stay at the same height above the navmesh surface */
         const MT_Vector3 next = mypos + movement;
         MT_Vector3 surface;
@@ -746,6 +761,7 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION(
         "navmesh", SCA_SteeringActuator, pyattr_get_navmesh, pyattr_set_navmesh),
     EXP_PYATTRIBUTE_BOOL_RO("pathPartial", SCA_SteeringActuator, m_pathPartial),
+    EXP_PYATTRIBUTE_INT_RO("offMeshLink", SCA_SteeringActuator, m_offMeshLink),
     EXP_PYATTRIBUTE_INT_RW(
         "includeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_includeFlags),
     EXP_PYATTRIBUTE_INT_RW(

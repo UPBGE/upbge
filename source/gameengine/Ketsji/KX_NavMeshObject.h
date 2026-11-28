@@ -40,6 +40,23 @@ class KX_NavMeshObject : public KX_GameObject {
   dtNavMeshQuery *m_navQuery;
   dtQueryFilter m_filter;
 
+ public:
+  /** off-mesh link (wire edge of the navmesh mesh), positions in mesh local space */
+  struct OffMeshLink {
+    MT_Vector3 start;
+    MT_Vector3 end;
+    float radius;
+    bool bidirectional;
+    unsigned short flags;
+    unsigned char area;
+    dtPolyRef ref; /* 0 when detour did not create it */
+  };
+
+ protected:
+  std::vector<OffMeshLink> m_links;
+
+  blender::Mesh *GetSourceMesh();
+
   bool BuildVertIndArrays(float *&vertices,
                           int &nverts,
                           unsigned short *&polys,
@@ -71,7 +88,8 @@ class KX_NavMeshObject : public KX_GameObject {
                int maxPathLen,
                const dtQueryFilter *filter = nullptr,
                int options = 0,
-               bool *partial = nullptr);
+               bool *partial = nullptr,
+               int *pathLinks = nullptr);
   float Raycast(const MT_Vector3 &from,
                 const MT_Vector3 &to,
                 const dtQueryFilter *filter = nullptr,
@@ -92,6 +110,19 @@ class KX_NavMeshObject : public KX_GameObject {
                           float *hitPos,
                           float *hitNormal,
                           bool *wallFound);
+
+  /* off-mesh links */
+  int GetOffMeshLinkCount() const
+  {
+    return (int)m_links.size();
+  }
+  const OffMeshLink &GetOffMeshLink(int index) const
+  {
+    return m_links[index];
+  }
+  bool IsOffMeshLinkConnected(int index) const;
+  unsigned short GetOffMeshLinkFlags(int index) const;
+  bool SetOffMeshLinkFlags(int index, unsigned short flags);
 
   /* random and area queries */
   struct PolyInfo {
@@ -157,6 +188,8 @@ class KX_NavMeshObject : public KX_GameObject {
                                      const EXP_PYATTRIBUTE_DEF *attrdef,
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
+  EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getOffMeshLinks);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, setOffMeshLinkFlags);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findRandomPoint);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findRandomPointAroundCircle);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findPolysAroundCircle);

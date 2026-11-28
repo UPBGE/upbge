@@ -636,6 +636,55 @@ static int polyFindVertex(const unsigned short *p,
   return res;
 }
 
+/* Off-mesh links of the navmesh mesh: its wire edges (see mesh_navmesh.cc),
+ * in mesh local space. */
+static void readOffMeshLinks(blender::Mesh *me, std::vector<KX_NavMeshObject::OffMeshLink> &links)
+{
+  using namespace blender;
+  using namespace blender::bke;
+  links.clear();
+  const Span<int2> edges = me->edges();
+  if (edges.is_empty()) {
+    return;
+  }
+  std::vector<int> faceUsers(edges.size(), 0);
+  for (const int e : me->corner_edges()) {
+    faceUsers[e]++;
+  }
+  const AttributeAccessor attributes = me->attributes();
+  const VArray<int> oneway = *attributes.lookup_or_default<int>(".recast_link_oneway", AttrDomain::Edge, 0);
+  const VArray<float> radius = *attributes.lookup_or_default<float>(".recast_link_radius", AttrDomain::Edge, 0.0f);
+  const VArray<int> flags = *attributes.lookup_or_default<int>(".recast_link_flags", AttrDomain::Edge, 0);
+  const VArray<int> area = *attributes.lookup_or_default<int>(".recast_link_area", AttrDomain::Edge, 0);
+  const Span<float3> positions = me->vert_positions();
+  for (const int e : edges.index_range()) {
+    if (faceUsers[e] != 0) {
+      continue;
+    }
+    KX_NavMeshObject::OffMeshLink link;
+    int v0 = edges[e][0], v1 = edges[e][1];
+    if (oneway[e] == 2) {
+      std::swap(v0, v1);
+    }
+    link.start = MT_Vector3(positions[v0].x, positions[v0].y, positions[v0].z);
+    link.end = MT_Vector3(positions[v1].x, positions[v1].y, positions[v1].z);
+    link.bidirectional = oneway[e] == 0;
+    link.radius = radius[e] > 0.0f ? radius[e] : 0.5f;
+    link.flags = (unsigned short)(flags[e] > 0 ? std::min(flags[e], 0xffff) : KX_NavMeshObject::NAV_POLY_WALK);
+    link.area = (unsigned char)std::clamp(area[e], 0, DT_MAX_AREAS - 1);
+    link.ref = 0;
+    links.push_back(link);
+  }
+}
+
+blender::Mesh *KX_NavMeshObject::GetSourceMesh()
+{
+  blender::bContext *C = KX_GetActiveEngine()->GetContext();
+  blender::Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
+  blender::Object *ob_eval = DEG_get_evaluated(depsgraph, GetBlenderObject());
+  return (blender::Mesh *)ob_eval->data;
+}
+
 KX_NavMeshObject::KX_NavMeshObject() : KX_GameObject(), m_navMesh(nullptr), m_navQuery(nullptr)
 {
 }
@@ -681,11 +730,7 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
                                           int *&polyFlags,
                                           int *&polyAreas)
 {
-  /* TODO: This doesn't work currently because of eval_ctx. */
-  blender::bContext *C = KX_GetActiveEngine()->GetContext();
-  blender::Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
-  blender::Object *ob_eval = DEG_get_evaluated(depsgraph, GetBlenderObject());
-  blender::Mesh *final_me = (blender::Mesh *)ob_eval->data;
+  blender::Mesh *final_me = GetSourceMesh();
   using namespace blender;
   using namespace blender::bke;
   const AttributeAccessor attributes = final_me->attributes();
@@ -1086,6 +1131,35 @@ bool KX_NavMeshObject::BuildNavMesh()
   params.walkableClimb = 1.0f;
   params.buildBvTree = true;
 
+  /* off-mesh links, in detour space */
+  readOffMeshLinks(GetSourceMesh(), m_links);
+  const int nlinks = (int)m_links.size();
+  std::vector<float> linkVerts(6 * nlinks), linkRad(nlinks);
+  std::vector<unsigned short> linkFlags(nlinks);
+  std::vector<unsigned char> linkAreas(nlinks), linkDir(nlinks);
+  std::vector<unsigned int> linkIds(nlinks);
+  for (int i = 0; i < nlinks; i++) {
+    const OffMeshLink &link = m_links[i];
+    link.start.getValue(&linkVerts[6 * i]);
+    link.end.getValue(&linkVerts[6 * i + 3]);
+    flipAxes(&linkVerts[6 * i]);
+    flipAxes(&linkVerts[6 * i + 3]);
+    linkRad[i] = link.radius;
+    linkFlags[i] = link.flags;
+    linkAreas[i] = link.area;
+    linkDir[i] = link.bidirectional ? DT_OFFMESH_CON_BIDIR : 0;
+    linkIds[i] = (unsigned int)i;
+  }
+  if (nlinks > 0) {
+    params.offMeshConVerts = linkVerts.data();
+    params.offMeshConRad = linkRad.data();
+    params.offMeshConFlags = linkFlags.data();
+    params.offMeshConAreas = linkAreas.data();
+    params.offMeshConDir = linkDir.data();
+    params.offMeshConUserID = linkIds.data();
+    params.offMeshConCount = nlinks;
+  }
+
   bool ok = false;
   unsigned char *navData = nullptr;
   int navDataSize = 0;
@@ -1110,6 +1184,24 @@ bool KX_NavMeshObject::BuildNavMesh()
   }
   if (!ok) {
     CM_FunctionError("unable to create detour navigation mesh");
+  }
+  else {
+    /* poly reference of each created link (links out of the tile are skipped) */
+    const dtNavMesh *navmesh = m_navMesh;
+    const dtMeshTile *tile = navmesh->getTile(0);
+    const dtPolyRef base = navmesh->getPolyRefBase(tile);
+    for (int k = 0; k < tile->header->offMeshConCount; k++) {
+      const dtOffMeshConnection &con = tile->offMeshCons[k];
+      if (con.userId < m_links.size()) {
+        m_links[con.userId].ref = base | (dtPolyRef)con.poly;
+      }
+    }
+    for (int i = 0; i < nlinks; i++) {
+      if (!IsOffMeshLinkConnected(i)) {
+        CM_Warning("navmesh " << m_name << ": off-mesh link " << i
+                              << " has an endpoint away from the navmesh");
+      }
+    }
   }
 
   delete[] vertsi;
@@ -1166,6 +1258,36 @@ MT_Vector3 KX_NavMeshObject::DetourDirToWorld(const float *ddir)
   return (orientation * dir).safe_normalized();
 }
 
+bool KX_NavMeshObject::IsOffMeshLinkConnected(int index) const
+{
+  if (!m_navMesh || index < 0 || index >= (int)m_links.size() || !m_links[index].ref)
+    return false;
+  const dtMeshTile *tile = nullptr;
+  const dtPoly *poly = nullptr;
+  if (dtStatusFailed(m_navMesh->getTileAndPolyByRef(m_links[index].ref, &tile, &poly)))
+    return false;
+  /* a link connected at both ends (or at its start for a one way link) */
+  int nlinks = 0;
+  for (unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
+    nlinks++;
+  return nlinks >= (m_links[index].bidirectional ? 2 : 1);
+}
+
+unsigned short KX_NavMeshObject::GetOffMeshLinkFlags(int index) const
+{
+  unsigned short flags = 0;
+  if (m_navMesh && index >= 0 && index < (int)m_links.size() && m_links[index].ref)
+    m_navMesh->getPolyFlags(m_links[index].ref, &flags);
+  return flags;
+}
+
+bool KX_NavMeshObject::SetOffMeshLinkFlags(int index, unsigned short flags)
+{
+  if (!m_navMesh || index < 0 || index >= (int)m_links.size() || !m_links[index].ref)
+    return false;
+  return dtStatusSucceed(m_navMesh->setPolyFlags(m_links[index].ref, flags));
+}
+
 void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
 {
   if (!m_navMesh)
@@ -1181,6 +1303,8 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
     case RM_WALLS:
       for (int pi = 0; pi < tile->header->polyCount; pi++) {
         const dtPoly *poly = &tile->polys[pi];
+        if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+          continue;
 
         for (int i = 0, j = (int)poly->vertCount - 1; i < (int)poly->vertCount; j = i++) {
           if (poly->neis[j] && renderMode == RM_WALLS)
@@ -1198,6 +1322,8 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
     case RM_TRIS:
       for (int i = 0; i < tile->header->polyCount; ++i) {
         const dtPoly *p = &tile->polys[i];
+        if (p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+          continue;
         const dtPolyDetail *pd = &tile->detailMeshes[i];
 
         for (int j = 0; j < pd->triCount; ++j) {
@@ -1220,6 +1346,27 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
     default:
       /* pass */
       break;
+  }
+
+  /* off-mesh links as arcs: yellow both ways, orange one way, red when not
+   * connected to the navmesh */
+  for (int li = 0; li < (int)m_links.size(); li++) {
+    const OffMeshLink &link = m_links[li];
+    const MT_Vector3 a = TransformToWorldCoords(link.start);
+    const MT_Vector3 b = TransformToWorldCoords(link.end);
+    const MT_Vector4 linkColor = !IsOffMeshLinkConnected(li) ? MT_Vector4(1.0f, 0.1f, 0.1f, 1.0f) :
+                                 link.bidirectional         ? MT_Vector4(1.0f, 0.9f, 0.1f, 1.0f) :
+                                                              MT_Vector4(1.0f, 0.5f, 0.0f, 1.0f);
+    const float height = 0.25f * (b - a).length() + 0.2f;
+    MT_Vector3 prev = a;
+    static const int SEGMENTS = 12;
+    for (int k = 1; k <= SEGMENTS; k++) {
+      const float t = float(k) / SEGMENTS;
+      MT_Vector3 cur = a + (b - a) * t;
+      cur.z() += 4.0f * height * t * (1.0f - t);
+      KX_RasterizerDrawDebugLine(prev, cur, linkColor);
+      prev = cur;
+    }
   }
 }
 
@@ -1251,7 +1398,8 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
                                int maxPathLen,
                                const dtQueryFilter *filter,
                                int options,
-                               bool *partial)
+                               bool *partial,
+                               int *pathLinks)
 {
   if (!m_navQuery)
     return 0;
@@ -1275,11 +1423,30 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
     if (npolys) {
       if (partial)
         *partial = (status & DT_PARTIAL_RESULT) != 0;
-      m_navQuery->findStraightPath(
-          spos, epos, polys, npolys, path, nullptr, nullptr, &pathLen, maxPathLen, options);
+      std::vector<unsigned char> pointFlags(maxPathLen);
+      std::vector<dtPolyRef> pointRefs(maxPathLen);
+      m_navQuery->findStraightPath(spos,
+                                   epos,
+                                   polys,
+                                   npolys,
+                                   path,
+                                   pointFlags.data(),
+                                   pointRefs.data(),
+                                   &pathLen,
+                                   maxPathLen,
+                                   options);
       for (int i = 0; i < pathLen; i++) {
         MT_Vector3 waypoint = DetourToWorld(&path[i * 3]);
         waypoint.getValue(&path[i * 3]);
+        if (pathLinks) {
+          pathLinks[i] = -1;
+          if (pointFlags[i] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) {
+            const dtOffMeshConnection *con = m_navMesh->getOffMeshConnectionByRef(pointRefs[i]);
+            if (con) {
+              pathLinks[i] = (int)con->userId;
+            }
+          }
+        }
       }
     }
 
@@ -1360,7 +1527,7 @@ bool KX_NavMeshObject::FindPolyByPosition(const MT_Vector3 &pos, dtPolyRef *ref)
   const dtPolyRef base = navmesh->getPolyRefBase(tile);
   for (unsigned int i = 0; i < tile->header->polyCount; i++) {
     const dtPoly *p = &tile->polys[i];
-    if (p->vertCount < 3)
+    if (p->vertCount < 3 || p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
       continue;
     float verts[DT_VERTS_PER_POLYGON * 3];
     for (int j = 0; j < p->vertCount; j++)
@@ -1531,7 +1698,8 @@ int KX_NavMeshObject::FindPolysAroundCircle(const MT_Vector3 &center,
   for (int i = 0; i < count; i++) {
     const dtMeshTile *tile = nullptr;
     const dtPoly *poly = nullptr;
-    if (dtStatusFailed(m_navMesh->getTileAndPolyByRef(refs[i], &tile, &poly)))
+    if (dtStatusFailed(m_navMesh->getTileAndPolyByRef(refs[i], &tile, &poly)) ||
+        poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
       continue;
     float c[3] = {0.f, 0.f, 0.f};
     for (int j = 0; j < poly->vertCount; j++)
@@ -1761,6 +1929,8 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, getAreaCost),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
+    EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getOffMeshLinks),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, setOffMeshLinkFlags),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findRandomPoint),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findRandomPointAroundCircle),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPolysAroundCircle),
@@ -1775,7 +1945,8 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     findPath,
                     "findPath(start, goal, options=0, includeFlags=None, excludeFlags=None, info=False): find path from start to goal points\n"
-                    "Returns a path as list of points; with info=True a dict {'points', 'partial'} or None if unreachable\n"
+                    "Returns a path as list of points; with info=True a dict {'points', 'partial',\n"
+                    "'offMeshLinks'} (off-mesh link starting at each point, or -1), None if unreachable\n"
                     "options: 0, PATH_AREA_CROSSINGS or PATH_ALL_CROSSINGS\n")
 {
   PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
@@ -1815,7 +1986,8 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
 
   bool partial = false;
   float path[MAX_PATH_LEN * 3];
-  int pathLen = FindPath(from, to, path, MAX_PATH_LEN, filter, options, &partial);
+  int links[MAX_PATH_LEN];
+  int pathLen = FindPath(from, to, path, MAX_PATH_LEN, filter, options, &partial, links);
 
   if (info && pathLen == 0)
     Py_RETURN_NONE;
@@ -1827,8 +1999,17 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   }
 
   if (info) {
-    return Py_BuildValue(
-        "{s:N,s:O}", "points", pathList, "partial", partial ? Py_True : Py_False);
+    PyObject *linkList = PyList_New(pathLen);
+    for (int i = 0; i < pathLen; i++) {
+      PyList_SET_ITEM(linkList, i, PyLong_FromLong(links[i]));
+    }
+    return Py_BuildValue("{s:N,s:O,s:N}",
+                         "points",
+                         pathList,
+                         "partial",
+                         partial ? Py_True : Py_False,
+                         "offMeshLinks",
+                         linkList);
   }
 
   return pathList;
@@ -2048,6 +2229,55 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   dtQueryFilter filterOverride; \
   const dtQueryFilter *filter = navmesh_filter_override( \
       m_filter, includeFlags, excludeFlags, filterOverride);
+
+EXP_PYMETHODDEF_DOC_NOARGS(KX_NavMeshObject,
+                    getOffMeshLinks,
+                    "getOffMeshLinks(): the off-mesh links of the navigation mesh as a list of dicts\n"
+                    "{'start', 'end', 'radius', 'bidirectional', 'flags', 'area', 'connected'}\n")
+{
+  const float scale = GetWorldScale();
+  PyObject *list = PyList_New(m_links.size());
+  for (size_t i = 0; i < m_links.size(); i++) {
+    const OffMeshLink &link = m_links[i];
+    PyList_SET_ITEM(list,
+                    i,
+                    Py_BuildValue("{s:N,s:N,s:f,s:O,s:i,s:i,s:O}",
+                                  "start",
+                                  PyObjectFrom(TransformToWorldCoords(link.start)),
+                                  "end",
+                                  PyObjectFrom(TransformToWorldCoords(link.end)),
+                                  "radius",
+                                  link.radius * scale,
+                                  "bidirectional",
+                                  link.bidirectional ? Py_True : Py_False,
+                                  "flags",
+                                  (int)GetOffMeshLinkFlags((int)i),
+                                  "area",
+                                  (int)link.area,
+                                  "connected",
+                                  IsOffMeshLinkConnected((int)i) ? Py_True : Py_False));
+  }
+  return list;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    setOffMeshLinkFlags,
+                    "setOffMeshLinkFlags(index, flags): set the flags of an off-mesh link (0 closes it)\n"
+                    "Returns whether the link exists and was updated\n")
+{
+  int index, flags;
+  if (!PyArg_ParseTuple(args, "ii:setOffMeshLinkFlags", &index, &flags))
+    return nullptr;
+  if (flags < 0 || flags > 0xffff) {
+    PyErr_SetString(PyExc_ValueError, "setOffMeshLinkFlags: flags must be within 0..65535");
+    return nullptr;
+  }
+  if (index < 0 || index >= (int)m_links.size()) {
+    PyErr_Format(PyExc_IndexError, "setOffMeshLinkFlags: no off-mesh link %d", index);
+    return nullptr;
+  }
+  return PyBool_FromLong(SetOffMeshLinkFlags(index, (unsigned short)flags));
+}
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     findRandomPoint,

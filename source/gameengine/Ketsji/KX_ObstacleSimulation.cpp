@@ -239,6 +239,8 @@ void KX_ObstacleSimulation::AddObstaclesForNavMesh(KX_NavMeshObject *navmeshobj)
       return;
     for (int pi = 0; pi < tile->header->polyCount; pi++) {
       const dtPoly *poly = &tile->polys[pi];
+      if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+        continue;
 
       for (int i = 0, j = (int)poly->vertCount - 1; i < (int)poly->vertCount; j = i++) {
         if (poly->neis[j])

@@ -86,3 +86,35 @@ base class --- :class:`~bge.types.SCA_IActuator`
       Path point list.
 
       :type: list of :class:`mathutils.Vector`
+
+   .. attribute:: pathPartial
+
+      Whether the last computed path stops before the target (target unreachable). (read-only)
+
+      :type: boolean
+
+   .. attribute:: includeFlags
+
+      Polygon flags this actuator may traverse, 0 uses the navigation mesh filter.
+
+      :type: int
+
+   .. attribute:: excludeFlags
+
+      Polygon flags this actuator must avoid, 0 uses the navigation mesh filter.
+
+      :type: int
+
+   .. attribute:: wallAvoidance
+
+      Push away from navigation mesh walls closer than this distance, 0 disables it.
+
+      :type: float
+
+   .. attribute:: offMeshLink
+
+      Index of the off-mesh link being crossed (see
+      :meth:`~bge.types.KX_NavMeshObject.getOffMeshLinks`), -1 when none: use it to play a
+      jump or climb animation. Links are crossed in a straight line. (read-only)
+
+      :type: int

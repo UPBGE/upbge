@@ -37,7 +37,8 @@ base class --- :class:`~bge.types.KX_GameObject`
       :arg options: 0, :data:`~bge.logic.PATH_AREA_CROSSINGS` or :data:`~bge.logic.PATH_ALL_CROSSINGS`
          (add a point where the path crosses an area change / every polygon edge)
       :type options: int
-      :arg info: return a dict ``{'points', 'partial'}`` (None when there is no path)
+      :arg info: return a dict ``{'points', 'partial', 'offMeshLinks'}`` (None when there is no
+         path), offMeshLinks holds for each point the off-mesh link starting there or -1
       :type info: bool
       :return: a path as a list of points
       :rtype: list of points
@@ -74,6 +75,26 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: ``(distance, position, normal)``, ``(maxRadius, None, None)`` when no wall is
          within maxRadius, or None when pos is not over the navigation mesh
       :rtype: tuple
+
+   .. method:: getOffMeshLinks()
+
+      Off-mesh links connect two points of the navigation mesh that walking can't join
+      (jumps, ladders, teleports). They are authored as wire edges of the navigation mesh
+      (Physics properties > Add Off-Mesh Link in edit mode, with the two vertices selected).
+
+      :return: a list of dicts ``{'start', 'end', 'radius', 'bidirectional', 'flags', 'area',
+         'connected'}``, connected is False when an endpoint is farther than radius from the
+         navigation mesh
+      :rtype: list of dict
+
+   .. method:: setOffMeshLinkFlags(index, flags)
+
+      Sets the flags of an off-mesh link (0 closes it for every filter).
+
+      :arg index: the link index in :meth:`getOffMeshLinks`
+      :type index: int
+      :return: whether the link exists in the navigation mesh
+      :rtype: bool
 
    .. method:: findRandomPoint(includeFlags=None, excludeFlags=None)
 

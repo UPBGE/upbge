@@ -302,6 +302,184 @@ static bool buildNavMesh(const RecastData *recastParams,
   return true;
 }
 
+/* ------------------------------------------------------------------------
+ * Off-mesh links: a wire edge (no face) of the navmesh is a link between its
+ * two vertices, read by the game engine as a detour off-mesh connection.
+ * Edge attributes (a missing attribute or a 0 value means the default):
+ *   .recast_link_oneway  0 both ways, 1 from v1 to v2, 2 from v2 to v1
+ *   .recast_link_radius  endpoint snap radius, <= 0: 0.5
+ *   .recast_link_flags   poly flags, 0: walk (1)
+ *   .recast_link_area    area id */
+
+struct NavmeshLinkLayers {
+  int oneway, radius, flags, area;
+};
+
+static NavmeshLinkLayers navmesh_link_layers_ensure(BMesh *bm)
+{
+  /* add every missing layer first: adding a layer moves the offsets of the others */
+  auto ensure = [&](eCustomDataType type, const char *name) {
+    if (CustomData_get_offset_named(&bm->edata, type, name) == -1) {
+      BM_data_layer_add_named(bm, &bm->edata, type, name);
+    }
+  };
+  ensure(CD_PROP_INT32, ".recast_link_oneway");
+  ensure(CD_PROP_FLOAT, ".recast_link_radius");
+  ensure(CD_PROP_INT32, ".recast_link_flags");
+  ensure(CD_PROP_INT32, ".recast_link_area");
+  NavmeshLinkLayers l;
+  l.oneway = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_oneway");
+  l.radius = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_radius");
+  l.flags = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_flags");
+  l.area = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_area");
+  return l;
+}
+
+struct NavmeshLink {
+  float co[2][3];
+  int oneway;
+  float radius;
+  int flags;
+  int area;
+};
+
+/* keep the links of a navmesh that is baked again */
+static void navmesh_links_save(BMesh *bm, std::vector<NavmeshLink> &links)
+{
+  const int oneway = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_oneway");
+  const int radius = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_radius");
+  const int flags = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_flags");
+  const int area = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_area");
+  BMIter iter;
+  BMEdge *e;
+  BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
+    if (e->l != nullptr) {
+      continue;
+    }
+    NavmeshLink link;
+    copy_v3_v3(link.co[0], e->v1->co);
+    copy_v3_v3(link.co[1], e->v2->co);
+    link.oneway = oneway != -1 ? BM_ELEM_CD_GET_INT(e, oneway) : 0;
+    link.radius = radius != -1 ? BM_ELEM_CD_GET_FLOAT(e, radius) : 0.0f;
+    link.flags = flags != -1 ? BM_ELEM_CD_GET_INT(e, flags) : 0;
+    link.area = area != -1 ? BM_ELEM_CD_GET_INT(e, area) : 0;
+    links.push_back(link);
+  }
+}
+
+static void navmesh_links_restore(BMesh *bm, const std::vector<NavmeshLink> &links)
+{
+  if (links.empty()) {
+    return;
+  }
+  const NavmeshLinkLayers l = navmesh_link_layers_ensure(bm);
+  for (const NavmeshLink &link : links) {
+    BMVert *v1 = BM_vert_create(bm, link.co[0], nullptr, BM_CREATE_NOP);
+    BMVert *v2 = BM_vert_create(bm, link.co[1], nullptr, BM_CREATE_NOP);
+    BMEdge *e = BM_edge_create(bm, v1, v2, nullptr, BM_CREATE_NOP);
+    BM_ELEM_CD_SET_INT(e, l.oneway, link.oneway);
+    BM_ELEM_CD_SET_FLOAT(e, l.radius, link.radius);
+    BM_ELEM_CD_SET_INT(e, l.flags, link.flags);
+    BM_ELEM_CD_SET_INT(e, l.area, link.area);
+  }
+}
+
+static wmOperatorStatus navmesh_link_add_exec(bContext *C, wmOperator *op)
+{
+  Object *obedit = CTX_data_edit_object(C);
+  BMEditMesh *em = BKE_editmesh_from_object(obedit);
+  BMesh *bm = em->bm;
+
+  /* the two selected vertices, in selection order when known */
+  BMVert *verts[2] = {nullptr, nullptr};
+  int nsel = 0;
+  for (BMEditSelection *ese = (BMEditSelection *)bm->selected.first; ese; ese = ese->next) {
+    if (ese->htype == BM_VERT && BM_elem_flag_test(ese->ele, BM_ELEM_SELECT)) {
+      if (nsel < 2) {
+        verts[nsel] = (BMVert *)ese->ele;
+      }
+      nsel++;
+    }
+  }
+  if (nsel != 2 || bm->totvertsel != 2) {
+    nsel = 0;
+    BMIter iter;
+    BMVert *v;
+    BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
+      if (BM_elem_flag_test(v, BM_ELEM_SELECT)) {
+        if (nsel < 2) {
+          verts[nsel] = v;
+        }
+        nsel++;
+      }
+    }
+  }
+  if (nsel != 2) {
+    BKE_report(op->reports, RPT_ERROR, "Select the two vertices to link (start then end)");
+    return OPERATOR_CANCELLED;
+  }
+
+  BMEdge *e = BM_edge_exists(verts[0], verts[1]);
+  if (e && e->l) {
+    BKE_report(op->reports, RPT_ERROR, "The vertices share a face edge, link vertices apart");
+    return OPERATOR_CANCELLED;
+  }
+  if (!e) {
+    e = BM_edge_create(bm, verts[0], verts[1], nullptr, BM_CREATE_NOP);
+  }
+
+  const NavmeshLinkLayers l = navmesh_link_layers_ensure(bm);
+  int oneway = 0;
+  if (RNA_boolean_get(op->ptr, "one_way")) {
+    oneway = e->v1 == verts[0] ? 1 : 2;
+  }
+  BM_ELEM_CD_SET_INT(e, l.oneway, oneway);
+  BM_ELEM_CD_SET_FLOAT(e, l.radius, RNA_float_get(op->ptr, "radius"));
+  BM_ELEM_CD_SET_INT(e, l.flags, RNA_int_get(op->ptr, "flags"));
+  BM_ELEM_CD_SET_INT(e, l.area, RNA_int_get(op->ptr, "area"));
+
+  EDBMUpdate_Params params{};
+  params.calc_looptris = true;
+  params.calc_normals = false;
+  params.is_destructive = true;
+  EDBM_update((Mesh *)obedit->data, &params);
+  return OPERATOR_FINISHED;
+}
+
+void MESH_OT_navmesh_link_add(struct wmOperatorType *ot)
+{
+  /* identifiers */
+  ot->name = "NavMesh Add Off-Mesh Link";
+  ot->description =
+      "Link the two selected vertices with an off-mesh connection (jump, ladder, teleport...)";
+  ot->idname = "MESH_OT_navmesh_link_add";
+
+  /* api callbacks */
+  ot->poll = ED_operator_editmesh;
+  ot->exec = navmesh_link_add_exec;
+
+  /* properties */
+  RNA_def_boolean(ot->srna,
+                  "one_way",
+                  false,
+                  "One Way",
+                  "Only travel from the first selected vertex to the second");
+  RNA_def_float(ot->srna,
+                "radius",
+                0.5f,
+                0.01f,
+                100.0f,
+                "Radius",
+                "Distance within which the link endpoints connect to the navmesh",
+                0.01f,
+                10.0f);
+  RNA_def_int(ot->srna, "flags", 1, 1, 65535, "Flags", "Poly flags of the link", 1, 65535);
+  RNA_def_int(ot->srna, "area", 0, 0, 63, "Area", "Area id of the link (path cost)", 0, 63);
+
+  /* flags */
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+}
+
 static Object *createRepresentation(bContext *C,
                                     struct recast_polyMesh *pmesh,
                                     struct recast_polyMeshDetail *dmesh,
@@ -341,8 +519,10 @@ static Object *createRepresentation(bContext *C,
   blender::ed::object::editmode_enter_ex(bmain, scene, obedit, 0);
   em = BKE_editmesh_from_object(obedit);
 
+  std::vector<NavmeshLink> links;
   if (!createob) {
-    /* clear */
+    /* clear, keeping the off-mesh links */
+    navmesh_links_save(em->bm, links);
     BM_mesh_clear(em->bm);
   }
 
@@ -421,6 +601,8 @@ static Object *createRepresentation(bContext *C,
       *polygonIdx = i + 1; /* add 1 to avoid zero idx */
     }
   }
+
+  navmesh_links_restore(em->bm, links);
 
   recast_destroyPolyMesh(pmesh);
   recast_destroyPolyMeshDetail(dmesh);

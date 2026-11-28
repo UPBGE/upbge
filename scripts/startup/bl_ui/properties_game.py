@@ -437,6 +437,7 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             layout.operator("mesh.navmesh_face_copy")
             layout.operator("mesh.navmesh_face_add")
             layout.operator("mesh.navmesh_face_set")
+            layout.operator("mesh.navmesh_link_add")
 
             layout.separator()
 

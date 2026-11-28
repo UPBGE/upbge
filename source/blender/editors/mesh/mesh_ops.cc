@@ -206,6 +206,7 @@ void ED_operatortypes_mesh()
   WM_operatortype_append(MESH_OT_navmesh_make);
   WM_operatortype_append(MESH_OT_navmesh_face_copy);
   WM_operatortype_append(MESH_OT_navmesh_face_set);
+  WM_operatortype_append(MESH_OT_navmesh_link_add);
   WM_operatortype_append(MESH_OT_navmesh_face_add);
   WM_operatortype_append(MESH_OT_navmesh_reset);
   WM_operatortype_append(MESH_OT_navmesh_clear);

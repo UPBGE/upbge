@@ -62,6 +62,8 @@ class SCA_SteeringActuator : public SCA_IActuator {
   int m_pathUpdatePeriod;
   bool m_pathPartial;
   float m_surfaceOffset; /* origin height above the navmesh for non dynamic objects */
+  int m_offMeshLink;     /* off-mesh link being crossed, -1 when none */
+  int m_pathLinks[MAX_PATH_LENGTH]; /* off-mesh link starting at each path point, or -1 */
   int m_includeFlags; /* 0 = use the navmesh filter */
   int m_excludeFlags; /* 0 = use the navmesh filter */
   float m_wallAvoidance; /* push away from walls within this distance, 0 = off */
