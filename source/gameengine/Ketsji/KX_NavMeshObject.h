@@ -61,8 +61,26 @@ class KX_NavMeshObject : public KX_GameObject {
   bool BuildNavMesh();
   dtNavMesh *GetNavMesh();
   dtNavMeshQuery *GetNavQuery();
-  int FindPath(const MT_Vector3 &from, const MT_Vector3 &to, float *path, int maxPathLen);
-  float Raycast(const MT_Vector3 &from, const MT_Vector3 &to);
+  dtQueryFilter *GetFilter();
+  int FindPath(const MT_Vector3 &from,
+               const MT_Vector3 &to,
+               float *path,
+               int maxPathLen,
+               const dtQueryFilter *filter = nullptr,
+               int options = 0,
+               bool *partial = nullptr);
+  float Raycast(const MT_Vector3 &from,
+                const MT_Vector3 &to,
+                const dtQueryFilter *filter = nullptr,
+                bool *clear = nullptr,
+                float *hitPos = nullptr,
+                float *hitNormal = nullptr);
+
+  /* coordinate helpers: detour space is local + y/z swapped */
+  float GetWorldScale();
+  void WorldToDetour(const MT_Vector3 &wpos, float *dpos);
+  MT_Vector3 DetourToWorld(const float *dpos);
+  MT_Vector3 DetourDirToWorld(const float *ddir);
 
   enum NavMeshRenderMode { RM_WALLS, RM_POLYS, RM_TRIS, RM_MAX };
   void DrawNavMesh(NavMeshRenderMode mode);

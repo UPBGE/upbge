@@ -450,15 +450,18 @@ inline void flipAxes(float *vec)
   std::swap(vec[1], vec[2]);
 }
 
-static bool getNavmeshNormal(dtNavMeshQuery *query, dtNavMesh *navmesh, const MT_Vector3 &pos, MT_Vector3 &normal)
+static bool getNavmeshNormal(dtNavMeshQuery *query,
+                             dtNavMesh *navmesh,
+                             const dtQueryFilter *filter,
+                             const MT_Vector3 &pos,
+                             MT_Vector3 &normal)
 {
   static const float polyPickExt[3] = {2, 4, 2};
   float spos[3];
   pos.getValue(spos);
   flipAxes(spos);
-  dtQueryFilter filter;
   dtPolyRef sPolyRef = 0;
-  query->findNearestPoly(spos, polyPickExt, &filter, &sPolyRef, nullptr);
+  query->findNearestPoly(spos, polyPickExt, filter, &sPolyRef, nullptr);
   if (sPolyRef == 0)
     return false;
   const dtMeshTile *tile = nullptr;
@@ -526,7 +529,7 @@ void SCA_SteeringActuator::HandleActorFace(MT_Vector3 &velocity)
     dtNavMeshQuery *query = m_navmesh->GetNavQuery();
     MT_Vector3 normal;
     MT_Vector3 trpos = m_navmesh->TransformToLocalCoords(curobj->NodeGetWorldPosition());
-    if (query && getNavmeshNormal(query, navmesh, trpos, normal)) {
+    if (query && getNavmeshNormal(query, navmesh, m_navmesh->GetFilter(), trpos, normal)) {
 
       left = (dir.cross(up)).safe_normalized();
       dir = (-left.cross(normal)).safe_normalized();

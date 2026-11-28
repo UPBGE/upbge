@@ -1039,6 +1039,39 @@ dtNavMeshQuery *KX_NavMeshObject::GetNavQuery()
   return m_navQuery;
 }
 
+dtQueryFilter *KX_NavMeshObject::GetFilter()
+{
+  return &m_filter;
+}
+
+float KX_NavMeshObject::GetWorldScale()
+{
+  const MT_Vector3 &scaling = NodeGetWorldScaling();
+  return (fabsf(scaling[0]) + fabsf(scaling[1]) + fabsf(scaling[2])) / 3.f;
+}
+
+void KX_NavMeshObject::WorldToDetour(const MT_Vector3 &wpos, float *dpos)
+{
+  MT_Vector3 local = TransformToLocalCoords(wpos);
+  local.getValue(dpos);
+  std::swap(dpos[1], dpos[2]);
+}
+
+MT_Vector3 KX_NavMeshObject::DetourToWorld(const float *dpos)
+{
+  const float lpos[3] = {dpos[0], dpos[2], dpos[1]};
+  return TransformToWorldCoords(MT_Vector3(lpos));
+}
+
+MT_Vector3 KX_NavMeshObject::DetourDirToWorld(const float *ddir)
+{
+  MT_Matrix3x3 orientation = NodeGetWorldOrientation();
+  const MT_Vector3 &scaling = NodeGetWorldScaling();
+  orientation.scale(scaling[0], scaling[1], scaling[2]);
+  const MT_Vector3 dir(ddir[0], ddir[2], ddir[1]);
+  return (orientation * dir).safe_normalized();
+}
+
 void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
 {
   if (!m_navMesh)
@@ -1082,14 +1115,8 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
               v = &tile->verts[p->verts[t[k]] * 3];
             else
               v = &tile->detailVerts[(pd->vertBase + (t[k] - p->vertCount)) * 3];
-            float pos[3];
-            rcVcopy(pos, v);
-            flipAxes(pos);
-            tri[k].setValue(pos);
+            tri[k] = DetourToWorld(v);
           }
-
-          for (int k = 0; k < 3; k++)
-            tri[k] = TransformToWorldCoords(tri[k]);
 
           for (int k = 0; k < 3; k++)
             KX_RasterizerDrawDebugLine(tri[k], tri[(k + 1) % 3], color);
@@ -1127,33 +1154,37 @@ MT_Vector3 KX_NavMeshObject::TransformToWorldCoords(const MT_Vector3 &lpos)
 int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
                                const MT_Vector3 &to,
                                float *path,
-                               int maxPathLen)
+                               int maxPathLen,
+                               const dtQueryFilter *filter,
+                               int options,
+                               bool *partial)
 {
   if (!m_navQuery)
     return 0;
-  MT_Vector3 localfrom = TransformToLocalCoords(from);
-  MT_Vector3 localto = TransformToLocalCoords(to);
+  if (!filter)
+    filter = &m_filter;
+  if (partial)
+    *partial = false;
   float spos[3], epos[3];
-  localfrom.getValue(spos);
-  flipAxes(spos);
-  localto.getValue(epos);
-  flipAxes(epos);
+  WorldToDetour(from, spos);
+  WorldToDetour(to, epos);
   dtPolyRef sPolyRef = 0, ePolyRef = 0;
-  m_navQuery->findNearestPoly(spos, polyPickExt, &m_filter, &sPolyRef, nullptr);
-  m_navQuery->findNearestPoly(epos, polyPickExt, &m_filter, &ePolyRef, nullptr);
+  m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sPolyRef, nullptr);
+  m_navQuery->findNearestPoly(epos, polyPickExt, filter, &ePolyRef, nullptr);
 
   int pathLen = 0;
   if (sPolyRef && ePolyRef) {
     dtPolyRef *polys = new dtPolyRef[maxPathLen];
     int npolys = 0;
-    m_navQuery->findPath(sPolyRef, ePolyRef, spos, epos, &m_filter, polys, &npolys, maxPathLen);
+    dtStatus status = m_navQuery->findPath(
+        sPolyRef, ePolyRef, spos, epos, filter, polys, &npolys, maxPathLen);
     if (npolys) {
+      if (partial)
+        *partial = (status & DT_PARTIAL_RESULT) != 0;
       m_navQuery->findStraightPath(
-          spos, epos, polys, npolys, path, nullptr, nullptr, &pathLen, maxPathLen);
+          spos, epos, polys, npolys, path, nullptr, nullptr, &pathLen, maxPathLen, options);
       for (int i = 0; i < pathLen; i++) {
-        flipAxes(&path[i * 3]);
-        MT_Vector3 waypoint(&path[i * 3]);
-        waypoint = TransformToWorldCoords(waypoint);
+        MT_Vector3 waypoint = DetourToWorld(&path[i * 3]);
         waypoint.getValue(&path[i * 3]);
       }
     }
@@ -1164,29 +1195,52 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
   return pathLen;
 }
 
-float KX_NavMeshObject::Raycast(const MT_Vector3 &from, const MT_Vector3 &to)
+float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
+                                const MT_Vector3 &to,
+                                const dtQueryFilter *filter,
+                                bool *clear,
+                                float *hitPos,
+                                float *hitNormal)
 {
-  if (!m_navQuery)
+  if (!m_navQuery) {
+    if (clear)
+      *clear = false;
     return 0.f;
-  MT_Vector3 localfrom = TransformToLocalCoords(from);
-  MT_Vector3 localto = TransformToLocalCoords(to);
+  }
+  if (!filter)
+    filter = &m_filter;
   float spos[3], epos[3];
-  localfrom.getValue(spos);
-  flipAxes(spos);
-  localto.getValue(epos);
-  flipAxes(epos);
+  WorldToDetour(from, spos);
+  WorldToDetour(to, epos);
   dtPolyRef sPolyRef = 0;
-  m_navQuery->findNearestPoly(spos, polyPickExt, &m_filter, &sPolyRef, nullptr);
+  m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sPolyRef, nullptr);
   float t = 0;
+  bool hitWall = false;
   if (sPolyRef) {
     dtPolyRef polys[MAX_PATH_LEN];
     int npolys = 0;
-    float hitNormal[3] = {0.f, 0.f, 0.f};
-    m_navQuery->raycast(sPolyRef, spos, epos, &m_filter, &t, hitNormal, polys, &npolys, MAX_PATH_LEN);
-    /* detour returns FLT_MAX for a clear ray; the API contract is a 0..1 factor */
-    if (t > 1.f)
-      t = 1.f;
+    float dnormal[3] = {0.f, 0.f, 0.f};
+    m_navQuery->raycast(sPolyRef, spos, epos, filter, &t, dnormal, polys, &npolys, MAX_PATH_LEN);
+    if (t <= 1.f) {
+      /* detour uses FLT_MAX when the ray reaches the end unblocked */
+      hitWall = true;
+      if (hitPos) {
+        float lpos[3];
+        dtVlerp(lpos, spos, epos, t);
+        MT_Vector3 wp = DetourToWorld(lpos);
+        wp.getValue(hitPos);
+      }
+      if (hitNormal) {
+        MT_Vector3 wn = DetourDirToWorld(dnormal);
+        wn.getValue(hitNormal);
+      }
+    }
   }
+  if (clear)
+    *clear = !hitWall;
+  /* the API contract is a 0..1 factor (1 = clear) */
+  if (!hitWall)
+    t = 1.f;
   return t;
 }
 
