@@ -607,7 +607,8 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
                                           int &ndvertsuniq,
                                           unsigned short *&dtris,
                                           int &ndtris,
-                                          int &vertsPerPoly)
+                                          int &vertsPerPoly,
+                                          unsigned char *&dtrisFlags)
 {
   /* TODO: This doesn't work currently because of eval_ctx. */
   blender::bContext *C = KX_GetActiveEngine()->GetContext();
@@ -638,6 +639,21 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
                            &dtrisToPolysMap,
                            &dtrisToTrisMap,
                            &trisToFacesMap);
+
+    /* Detour detail tri boundary flags: an edge is a poly boundary when it has
+     * no neighbor tri or the neighbor belongs to another polygon (the detail
+     * tri adjacency spans polygons, detour's does not). */
+    dtrisFlags = (unsigned char *)MEM_new_zeroed(sizeof(unsigned char) * ndtris,
+                                               "BuildVertIndArrays dtrisFlags");
+    for (int i = 0; i < ndtris; i++) {
+      unsigned char flags = 0;
+      for (int k = 0; k < 3; k++) {
+        const unsigned short ntri = dtris[6 * i + 3 + k];
+        if (ntri == 0xffff || dtrisToPolysMap[ntri] != dtrisToPolysMap[i])
+          flags |= (unsigned char)(DT_DETAIL_EDGE_BOUNDARY << (k * 2));
+      }
+      dtrisFlags[i] = flags;
+    }
 
     MEM_SAFE_DELETE(dtrisToPolysMap);
     MEM_SAFE_DELETE(dtrisToTrisMap);
@@ -788,6 +804,7 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
     ndvertsuniq = 0;
     dtris = nullptr;
     ndtris = npolys;
+    dtrisFlags = nullptr;
   }
 
   return true;
@@ -815,6 +832,7 @@ bool KX_NavMeshObject::BuildNavMesh()
   unsigned short *polys = nullptr, *dtris = nullptr, *dmeshes = nullptr;
   int nverts = 0, npolys = 0, ndvertsuniq = 0, ndtris = 0;
   int vertsPerPoly = 0;
+  unsigned char *dtrisFlags = nullptr;
   if (!BuildVertIndArrays(vertices,
                           nverts,
                           polys,
@@ -824,7 +842,8 @@ bool KX_NavMeshObject::BuildNavMesh()
                           ndvertsuniq,
                           dtris,
                           ndtris,
-                          vertsPerPoly) ||
+                          vertsPerPoly,
+                          dtrisFlags) ||
       vertsPerPoly < 3) {
     CM_Error("can't build navigation mesh data for object: " << m_name);
     if (vertices) {
@@ -927,13 +946,7 @@ bool KX_NavMeshObject::BuildNavMesh()
       detailTrisNav[4 * i + 0] = (unsigned char)dtris[6 * i + 0];
       detailTrisNav[4 * i + 1] = (unsigned char)dtris[6 * i + 1];
       detailTrisNav[4 * i + 2] = (unsigned char)dtris[6 * i + 2];
-      /* edge boundary flags: edge k is a poly boundary when its neighbor tri is unset */
-      unsigned char triFlags = 0;
-      for (int k = 0; k < 3; k++) {
-        if (dtris[6 * i + 3 + k] == 0xffff)
-          triFlags |= (unsigned char)(DT_DETAIL_EDGE_BOUNDARY << (k * 2));
-      }
-      detailTrisNav[4 * i + 3] = triFlags;
+      detailTrisNav[4 * i + 3] = dtrisFlags[i];
     }
     for (int i = 0; i < npolys; i++) {
       const unsigned short *poly = &polys[i * vertsPerPoly * 2];
@@ -1015,6 +1028,7 @@ bool KX_NavMeshObject::BuildNavMesh()
   delete[] detailMeshesNav;
   delete[] detailVertsNav;
   delete[] detailTrisNav;
+  MEM_SAFE_DELETE(dtrisFlags);
 
   /* navmesh conversion is using C guarded alloc for memory allocaitons */
   MEM_delete(polys);

@@ -49,7 +49,8 @@ class KX_NavMeshObject : public KX_GameObject {
                           int &ndvertsuniq,
                           unsigned short *&dtris,
                           int &ndtris,
-                          int &vertsPerPoly);
+                          int &vertsPerPoly,
+                          unsigned char *&dtrisFlags);
 
  public:
   KX_NavMeshObject();
