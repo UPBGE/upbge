@@ -258,7 +258,9 @@ typedef struct bArmatureActuator {
 } bArmatureActuator;
 
 typedef struct bSteeringActuator {
-  char _pad[5];
+  unsigned short include_flags; /* poly flags to traverse, 0 = use navmesh filter */
+  unsigned short exclude_flags; /* poly flags to avoid, 0 = use navmesh filter */
+  char _pad;
   char flag;
   short facingaxis;
   int type; /* 0=seek, 1=flee, 2=path following */

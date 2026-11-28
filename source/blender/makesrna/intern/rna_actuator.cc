@@ -2314,6 +2314,18 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
   RNA_def_property_ui_text(prop, "Update period", "Path update period");
   RNA_def_property_update(prop, NC_LOGIC, nullptr);
 
+  prop = RNA_def_property(srna, "include_flags", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "include_flags");
+  RNA_def_property_ui_text(
+      prop, "Include Flags", "Poly flags the actor may traverse (0 = use the navmesh filter)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "exclude_flags", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "exclude_flags");
+  RNA_def_property_ui_text(
+      prop, "Exclude Flags", "Poly flags the actor must avoid (0 = use the navmesh filter)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
   prop = RNA_def_property(srna, "navmesh", PROP_POINTER, PROP_NONE);
   RNA_def_property_struct_type(prop, "Object");
   RNA_def_property_pointer_sdna(prop, nullptr, "navmesh");

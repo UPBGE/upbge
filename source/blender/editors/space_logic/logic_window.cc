@@ -2456,6 +2456,11 @@ static void draw_actuator_steering(blender::ui::Layout *layout, PointerRNA *ptr)
     row = &layout->row(false);
     col = &row->column(false);
     col->prop(ptr, "path_lerp_factor", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row = &layout->row(false);
+    col = &row->column(false);
+    col->prop(ptr, "include_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col = &row->column(false);
+    col->prop(ptr, "exclude_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 }
 

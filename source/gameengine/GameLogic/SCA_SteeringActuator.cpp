@@ -62,7 +62,9 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
                                            bool normalup,
                                            bool enableVisualization,
                                            bool lockzvel,
-                                           float pathLerpFactor)
+                                           float pathLerpFactor,
+                                           unsigned short includeFlags,
+                                           unsigned short excludeFlags)
     : SCA_IActuator(gameobj, KX_ACT_STEERING),
       m_target(target),
       m_mode(mode),
@@ -81,6 +83,8 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_pathLen(0),
       m_pathUpdatePeriod(pathUpdatePeriod),
       m_pathPartial(false),
+      m_includeFlags(includeFlags),
+      m_excludeFlags(excludeFlags),
       m_lockzvel(lockzvel),
       m_wayPointIdx(-1),
       m_steerVec(MT_Vector3(0, 0, 0)),
@@ -273,7 +277,18 @@ bool SCA_SteeringActuator::Update(double curtime)
              curtime - m_pathUpdateTime > ((double)m_pathUpdatePeriod / 1000.0))) {
           m_pathUpdateTime = curtime;
           bool partial = false;
-          m_pathLen = m_navmesh->FindPath(mypos, targpos, m_path, MAX_PATH_LENGTH, nullptr, 0, &partial);
+          /* 0 = inherit the navmesh filter */
+          const dtQueryFilter *base = m_navmesh->GetFilter();
+          dtQueryFilter actfilter;
+          if (m_includeFlags || m_excludeFlags) {
+            actfilter = *base;
+            if (m_includeFlags)
+              actfilter.setIncludeFlags((unsigned short)m_includeFlags);
+            if (m_excludeFlags)
+              actfilter.setExcludeFlags((unsigned short)m_excludeFlags);
+            base = &actfilter;
+          }
+          m_pathLen = m_navmesh->FindPath(mypos, targpos, m_path, MAX_PATH_LENGTH, base, 0, &partial);
           m_pathPartial = partial;
           m_wayPointIdx = m_pathLen > 1 ? 1 : -1;
 
@@ -664,6 +679,10 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION(
         "navmesh", SCA_SteeringActuator, pyattr_get_navmesh, pyattr_set_navmesh),
     EXP_PYATTRIBUTE_BOOL_RO("pathPartial", SCA_SteeringActuator, m_pathPartial),
+    EXP_PYATTRIBUTE_INT_RW(
+        "includeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_includeFlags),
+    EXP_PYATTRIBUTE_INT_RW(
+        "excludeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_excludeFlags),
     EXP_PYATTRIBUTE_FLOAT_RW("distance", 0.0f, 1000.0f, SCA_SteeringActuator, m_distance),
     EXP_PYATTRIBUTE_FLOAT_RW("velocity", 0.0f, 1000.0f, SCA_SteeringActuator, m_velocity),
     EXP_PYATTRIBUTE_FLOAT_RW("acceleration", 0.0f, 1000.0f, SCA_SteeringActuator, m_acceleration),

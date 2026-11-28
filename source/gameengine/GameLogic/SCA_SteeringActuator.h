@@ -60,6 +60,8 @@ class SCA_SteeringActuator : public SCA_IActuator {
   int m_pathLen;
   int m_pathUpdatePeriod;
   bool m_pathPartial;
+  int m_includeFlags; /* 0 = use the navmesh filter */
+  int m_excludeFlags; /* 0 = use the navmesh filter */
   double m_pathUpdateTime;
   bool m_lockzvel;
   int m_wayPointIdx;
@@ -95,7 +97,9 @@ class SCA_SteeringActuator : public SCA_IActuator {
                        bool normalup,
                        bool enableVisualization,
                        bool lockzvel,
-                       float pathLerpFactor);
+                       float pathLerpFactor,
+                       unsigned short includeFlags,
+                       unsigned short excludeFlags);
   virtual ~SCA_SteeringActuator();
   virtual bool Update(double curtime);
 
