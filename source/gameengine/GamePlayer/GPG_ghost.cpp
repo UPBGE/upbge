@@ -851,6 +851,26 @@ int main(int argc,
 #  endif /* __alpha__ */
 #endif   /* __linux__ */
 
+  /* The guarded allocator must be selected before any allocation, and the parsing
+   * loop below runs after many sub-systems have already allocated. Detect `-d memory`
+   * here first, matching what `creator.cc` does for Blender. */
+  bool memory_debug_early = false;
+  for (i = 1; (i + 1) < argc; i++) {
+    if (strcmp(argv[i], "-d") == 0 && strcmp(argv[i + 1], "memory") == 0) {
+      memory_debug_early = true;
+      break;
+    }
+  }
+  if (memory_debug_early) {
+    printf("Switching to fully guarded memory allocator.\n");
+    MEM_use_guarded_allocator();
+
+    MEM_set_memory_debug();
+#ifndef NDEBUG
+    BLI_mempool_set_memory_debug();
+#endif
+  }
+
   /* Report at process exit rather than the end of `main()`: the statics created at
    * run-time are only destroyed after `main()` returns, and would wrongly be counted
    * as leaks. Registered first, this handler runs last, after those destructors.
@@ -1202,10 +1222,13 @@ int main(int argc,
           else if (strcmp(argv[i], "memory") == 0) {
             G.debug |= G_DEBUG;
 
-            CM_Debug("Switching to fully guarded memory allocator.");
-            MEM_use_guarded_allocator();
+            /* Already switched before any allocation, see the start of `main()`. */
+            if (!memory_debug_early) {
+              CM_Debug("Switching to fully guarded memory allocator.");
+              MEM_use_guarded_allocator();
 
-            MEM_set_memory_debug();
+              MEM_set_memory_debug();
+            }
 #ifndef NDEBUG
             BLI_mempool_set_memory_debug();
 #endif
