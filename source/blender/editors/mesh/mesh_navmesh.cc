@@ -626,6 +626,11 @@ static wmOperatorStatus navmesh_face_set_exec(bContext *C, wmOperator *op)
     }
   }
 
+  /* adding the area layer moves the offset of the flags layer */
+  if (flags_offset != -1) {
+    flags_offset = CustomData_get_offset_named(&bm->pdata, CD_PROP_INT32, ".recast_flags");
+  }
+
   /* a navigation polygon is made of every face sharing its recast index:
    * update all of them, not only the selected ones */
   const int recast_offset = CustomData_get_offset(&bm->pdata, CD_RECAST);
