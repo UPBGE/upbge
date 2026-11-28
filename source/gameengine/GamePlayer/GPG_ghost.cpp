@@ -193,6 +193,19 @@ static void mem_error_cb(const char *errorStr)
   fflush(stderr);
 }
 
+/* Report the memory blocks that are still allocated when the player exits.
+ * Registered through #atexit at the very beginning of `main()`. */
+static void player_exit_leak_report()
+{
+  const int totblock = MEM_get_memory_blocks_in_use();
+  if (totblock != 0) {
+    CM_Error("totblock: " << totblock);
+    MEM_set_error_callback(mem_error_cb);
+    /* No-op with the lock-free allocator; prints every leaked block with `-d memory`. */
+    MEM_printmemlist();
+  }
+}
+
 #ifdef WIN32
 typedef enum {
   SCREEN_SAVER_MODE_NONE = 0,
@@ -837,6 +850,12 @@ int main(int argc,
   signal(SIGFPE, SIG_IGN);
 #  endif /* __alpha__ */
 #endif   /* __linux__ */
+
+  /* Report at process exit rather than the end of `main()`: the statics created at
+   * run-time are only destroyed after `main()` returns, and would wrongly be counted
+   * as leaks. Registered first, this handler runs last, after those destructors.
+   * Only `CM_*` messages may be used here (they use `std::cout`, CLG is shut down). */
+  atexit(player_exit_leak_report);
 
   //GPU_backend_type_selection_set(GPU_BACKEND_VULKAN);
 
@@ -1947,13 +1966,6 @@ int main(int argc,
   /* Logging cannot be called after exiting (#CLOG_INFO, #CLOG_WARN etc will crash).
    * So postpone exiting until other sub-systems that may use logging have shut down. */
   CLG_exit();
-
-  int totblock = MEM_get_memory_blocks_in_use();
-  if (totblock != 0) {
-    CM_Error("totblock: " << totblock);
-    MEM_set_error_callback(mem_error_cb);
-    MEM_printmemlist();
-  }
 
 #ifdef WIN32
   while (argv_num) {
