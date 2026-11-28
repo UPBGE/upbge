@@ -80,6 +80,7 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_normalUp(normalup),
       m_pathLen(0),
       m_pathUpdatePeriod(pathUpdatePeriod),
+      m_pathPartial(false),
       m_lockzvel(lockzvel),
       m_wayPointIdx(-1),
       m_steerVec(MT_Vector3(0, 0, 0)),
@@ -271,7 +272,9 @@ bool SCA_SteeringActuator::Update(double curtime)
             (m_pathUpdatePeriod >= 0 &&
              curtime - m_pathUpdateTime > ((double)m_pathUpdatePeriod / 1000.0))) {
           m_pathUpdateTime = curtime;
-          m_pathLen = m_navmesh->FindPath(mypos, targpos, m_path, MAX_PATH_LENGTH);
+          bool partial = false;
+          m_pathLen = m_navmesh->FindPath(mypos, targpos, m_path, MAX_PATH_LENGTH, nullptr, 0, &partial);
+          m_pathPartial = partial;
           m_wayPointIdx = m_pathLen > 1 ? 1 : -1;
 
           /* Always do blending from current direction of unfinished blend (this way
@@ -660,6 +663,7 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
         "target", SCA_SteeringActuator, pyattr_get_target, pyattr_set_target),
     EXP_PYATTRIBUTE_RW_FUNCTION(
         "navmesh", SCA_SteeringActuator, pyattr_get_navmesh, pyattr_set_navmesh),
+    EXP_PYATTRIBUTE_BOOL_RO("pathPartial", SCA_SteeringActuator, m_pathPartial),
     EXP_PYATTRIBUTE_FLOAT_RW("distance", 0.0f, 1000.0f, SCA_SteeringActuator, m_distance),
     EXP_PYATTRIBUTE_FLOAT_RW("velocity", 0.0f, 1000.0f, SCA_SteeringActuator, m_velocity),
     EXP_PYATTRIBUTE_FLOAT_RW("acceleration", 0.0f, 1000.0f, SCA_SteeringActuator, m_acceleration),

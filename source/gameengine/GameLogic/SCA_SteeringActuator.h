@@ -59,6 +59,7 @@ class SCA_SteeringActuator : public SCA_IActuator {
   float m_path[MAX_PATH_LENGTH * 3];
   int m_pathLen;
   int m_pathUpdatePeriod;
+  bool m_pathPartial;
   double m_pathUpdateTime;
   bool m_lockzvel;
   int m_wayPointIdx;
