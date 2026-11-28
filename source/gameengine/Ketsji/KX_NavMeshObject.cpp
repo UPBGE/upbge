@@ -1319,7 +1319,7 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
 
 // EXP_PYMETHODTABLE_NOARGS(KX_GameObject, getD),
 PyMethodDef KX_NavMeshObject::Methods[] = {
-    EXP_PYMETHODTABLE(KX_NavMeshObject, findPath),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPath),
     EXP_PYMETHODTABLE(KX_NavMeshObject, raycast),
     EXP_PYMETHODTABLE(KX_NavMeshObject, draw),
     EXP_PYMETHODTABLE(KX_NavMeshObject, rebuild),
@@ -1328,22 +1328,69 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     findPath,
-                    "findPath(start, goal): find path from start to goal points\n"
-                    "Returns a path as list of points)\n")
+                    "findPath(start, goal, options=0, includeFlags=None, excludeFlags=None, info=False): find path from start to goal points\n"
+                    "Returns a path as list of points; with info=True a dict {'points', 'partial'} or None if unreachable\n"
+                    "options: 0, PATH_AREA_CROSSINGS or PATH_ALL_CROSSINGS\n")
 {
   PyObject *ob_from, *ob_to;
-  if (!PyArg_ParseTuple(args, "OO:findPath", &ob_from, &ob_to))
+  int options = 0, includeFlags = -1, excludeFlags = -1, info = 0;
+  static const char *kwlist[] = {"start",
+                                 "goal",
+                                 "options",
+                                 "includeFlags",
+                                 "excludeFlags",
+                                 "info",
+                                 nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|iiip:findPath",
+                                   const_cast<char **>(kwlist),
+                                   &ob_from,
+                                   &ob_to,
+                                   &options,
+                                   &includeFlags,
+                                   &excludeFlags,
+                                   &info))
     return nullptr;
+  if (options != 0 && options != PATH_AREA_CROSSINGS && options != PATH_ALL_CROSSINGS) {
+    PyErr_Format(PyExc_ValueError, "findPath(options): invalid options value %d", options);
+    return nullptr;
+  }
+  if (includeFlags > 0xffff || excludeFlags > 0xffff) {
+    PyErr_Format(PyExc_ValueError, "findPath: flags must be within 0..65535");
+    return nullptr;
+  }
   MT_Vector3 from, to;
   if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
     return nullptr;
 
+  dtQueryFilter filterOverride;
+  const dtQueryFilter *filter = nullptr;
+  if (includeFlags >= 0 || excludeFlags >= 0) {
+    filterOverride = m_filter;
+    if (includeFlags >= 0)
+      filterOverride.setIncludeFlags((unsigned short)includeFlags);
+    if (excludeFlags >= 0)
+      filterOverride.setExcludeFlags((unsigned short)excludeFlags);
+    filter = &filterOverride;
+  }
+
+  bool partial = false;
   float path[MAX_PATH_LEN * 3];
-  int pathLen = FindPath(from, to, path, MAX_PATH_LEN);
+  int pathLen = FindPath(from, to, path, MAX_PATH_LEN, filter, options, &partial);
+
+  if (info && pathLen == 0)
+    Py_RETURN_NONE;
+
   PyObject *pathList = PyList_New(pathLen);
   for (int i = 0; i < pathLen; i++) {
     MT_Vector3 point(&path[3 * i]);
     PyList_SET_ITEM(pathList, i, PyObjectFrom(point));
+  }
+
+  if (info) {
+    return Py_BuildValue(
+        "{s:N,s:O}", "points", pathList, "partial", partial ? Py_True : Py_False);
   }
 
   return pathList;

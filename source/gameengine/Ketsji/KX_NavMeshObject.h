@@ -83,6 +83,9 @@ class KX_NavMeshObject : public KX_GameObject {
   MT_Vector3 DetourDirToWorld(const float *ddir);
 
   enum NavMeshRenderMode { RM_WALLS, RM_POLYS, RM_TRIS, RM_MAX };
+
+  /* findPath() straight-path options (match DT_STRAIGHTPATH_* values) */
+  enum NavMeshPathOption { PATH_AREA_CROSSINGS = 1, PATH_ALL_CROSSINGS = 2 };
   void DrawNavMesh(NavMeshRenderMode mode);
   void DrawPath(const float *path, int pathLen, const MT_Vector4 &color);
 
