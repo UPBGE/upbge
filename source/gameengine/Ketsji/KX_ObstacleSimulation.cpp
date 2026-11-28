@@ -215,6 +215,7 @@ KX_Obstacle *KX_ObstacleSimulation::CreateObstacle(KX_GameObject *gameobj)
   for (int i = 0; i < VEL_HIST_SIZE; ++i)
     vset(&obstacle->hvel[i * 2], 0, 0);
   obstacle->hhead = 0;
+  obstacle->m_time = -1.0;
 
   m_obstacles.push_back(obstacle);
   return obstacle;
@@ -278,9 +279,29 @@ void KX_ObstacleSimulation::UpdateObstacles()
       continue;
 
     KX_Obstacle *obs = m_obstacles[i];
-    obs->m_pos = obs->m_gameObj->NodeGetWorldPosition();
-    obs->vel[0] = obs->m_gameObj->GetLinearVelocity().x();
-    obs->vel[1] = obs->m_gameObj->GetLinearVelocity().y();
+    KX_GameObject *gameobj = obs->m_gameObj;
+    const MT_Vector3 pos = gameobj->NodeGetWorldPosition();
+    if (gameobj->IsDynamic()) {
+      obs->vel[0] = gameobj->GetLinearVelocity().x();
+      obs->vel[1] = gameobj->GetLinearVelocity().y();
+    }
+    else {
+      /* Kinematic objects (a steering actuator moves them with ApplyMovement)
+       * have no physics velocity: estimate it from their motion, otherwise
+       * the RVO restarts from a null velocity every frame and the agent
+       * crawls at acceleration * frame time. */
+      const double time = KX_GetActiveEngine()->GetFrameTime();
+      const double dt = time - obs->m_time;
+      if (obs->m_time >= 0.0 && dt > 1e-6) {
+        obs->vel[0] = (float)((pos.x() - obs->m_pos.x()) / dt);
+        obs->vel[1] = (float)((pos.y() - obs->m_pos.y()) / dt);
+      }
+      else {
+        vset(obs->vel, 0, 0);
+      }
+      obs->m_time = time;
+    }
+    obs->m_pos = pos;
 
     // Update velocity history and calculate perceived (average) velocity.
     copy_v2_v2(&obs->hvel[obs->hhead * 2], obs->vel);

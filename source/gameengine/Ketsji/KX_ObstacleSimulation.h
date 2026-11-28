@@ -57,6 +57,8 @@ struct KX_Obstacle {
   float nvel[2];
   float hvel[VEL_HIST_SIZE * 2];
   int hhead;
+  /* logic time of the last update, to estimate the velocity of non dynamic objects */
+  double m_time;
 
   KX_GameObject *m_gameObj;
 };

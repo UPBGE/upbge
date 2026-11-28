@@ -84,6 +84,7 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_pathLen(0),
       m_pathUpdatePeriod(pathUpdatePeriod),
       m_pathPartial(false),
+      m_surfaceOffset(0.0f),
       m_includeFlags(includeFlags),
       m_excludeFlags(excludeFlags),
       m_wallAvoidance(wallAvoidance),
@@ -208,6 +209,15 @@ MT_Vector3 SCA_SteeringActuator::CalculateCurrentBlendDirection(const MT_Vector3
 
 void SCA_SteeringActuator::StartNewBlend(const MT_Vector3& newTargetDir)
 {
+    /* Nothing to blend from on the first path after an activation: blending
+     * from the null last direction started every agent towards +X (what
+     * safe_normalized() returns for a null vector) and could walk it into a
+     * wall before it turned to its path. */
+    if (m_lastSteerDir.fuzzyZero() && (m_pathBlendTime <= 0.0f || m_oldDir.fuzzyZero())) {
+        m_oldDir = MT_Vector3(0.0f, 0.0f, 0.0f);
+        m_pathBlendTime = 0.0f;
+        return;
+    }
     MT_Vector3 currentBlendDir = CalculateCurrentBlendDirection(newTargetDir);
     m_oldDir = currentBlendDir;
     m_pathBlendTime = m_pathLerpFactor;
@@ -273,6 +283,11 @@ bool SCA_SteeringActuator::Update(double curtime)
         terminate = false;
 
         static const MT_Scalar WAYPOINT_RADIUS(0.25f);
+        /* non dynamic objects follow the navmesh surface: straight path
+         * corners carry no height profile in between (ramp to platform,
+         * stairs), so the object moves in the xz plane and its height is
+         * taken from the navmesh under it */
+        const bool followSurface = !obj->IsDynamic();
 
         if (m_pathUpdateTime < 0 ||
             (m_pathUpdatePeriod >= 0 &&
@@ -284,6 +299,14 @@ bool SCA_SteeringActuator::Update(double curtime)
           const dtQueryFilter *base = GetQueryFilter(actfilter);
           m_pathLen = m_navmesh->FindPath(mypos, targpos, m_path, MAX_PATH_LENGTH, base, 0, &partial);
           m_pathPartial = partial;
+          /* height of the object origin above the navmesh, kept while the
+           * object follows the surface */
+          MT_Vector3 surface;
+          m_surfaceOffset = 0.0f;
+          if (followSurface &&
+              m_navmesh->FindNearestPoint(mypos, MT_Vector3(0.5f, 0.5f, 2.0f), base, surface)) {
+            m_surfaceOffset = mypos.z() - surface.z();
+          }
           m_wayPointIdx = m_pathLen > 1 ? 1 : -1;
 
           /* Always do blending from current direction of unfinished blend (this way
@@ -298,7 +321,10 @@ bool SCA_SteeringActuator::Update(double curtime)
 
         if (m_wayPointIdx > 0) {
           MT_Vector3 waypoint(&m_path[3 * m_wayPointIdx]);
-          if ((waypoint - mypos).length2() < WAYPOINT_RADIUS * WAYPOINT_RADIUS) {
+          MT_Vector3 towaypoint = waypoint - mypos;
+          if (followSurface)
+            towaypoint.z() = 0.0f;
+          if (towaypoint.length2() < WAYPOINT_RADIUS * WAYPOINT_RADIUS) {
             m_wayPointIdx++;
             if (m_wayPointIdx >= m_pathLen) {
               m_wayPointIdx = -1;
@@ -313,6 +339,8 @@ bool SCA_SteeringActuator::Update(double curtime)
           }
 
           m_steerVec = waypoint - mypos;
+          if (followSurface)
+            m_steerVec.z() = 0.0f;
           apply_steerforce = true;
 
           if (m_enableVisualization) {
@@ -421,6 +449,19 @@ bool SCA_SteeringActuator::Update(double curtime)
     }
     else {
       MT_Vector3 movement = delta * newvel;
+      if (m_mode == KX_STEERING_PATHFOLLOWING && m_navmesh) {
+        /* stay at the same height above the navmesh surface */
+        const MT_Vector3 next = mypos + movement;
+        MT_Vector3 surface;
+        dtQueryFilter actfilter;
+        if (m_navmesh->FindNearestPoint(next - MT_Vector3(0.0f, 0.0f, m_surfaceOffset),
+                                        MT_Vector3(0.5f, 0.5f, 2.0f),
+                                        GetQueryFilter(actfilter),
+                                        surface))
+        {
+          movement.z() = surface.z() + m_surfaceOffset - mypos.z();
+        }
+      }
       obj->ApplyMovement(movement, false);
     }
   }

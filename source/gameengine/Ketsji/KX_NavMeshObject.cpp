@@ -47,6 +47,8 @@
 #include "recast-capi.h"
 
 #include <algorithm>
+#include <array>
+#include <map>
 
 using namespace blender;
 
@@ -189,11 +191,24 @@ static int buildRawVertIndicesData(blender::Mesh *me,
 
   const blender::Span<int> corner_verts = me->corner_verts();
 
+  /* Weld vertices sharing a position: the baked mesh can hold several
+   * vertices at the same place (recast poly mesh and per polygon detail
+   * vertices) and every adjacency below is built from vertex indices, so
+   * neighbor polygons using different copies would not be connected. */
+  std::vector<int> weld(nverts);
+  {
+    std::map<std::array<float, 3>, int> first;
+    for (int vi = 0; vi < nverts; vi++) {
+      const std::array<float, 3> key = {verts[3 * vi], verts[3 * vi + 1], verts[3 * vi + 2]};
+      weld[vi] = first.emplace(key, vi).first->second;
+    }
+  }
+
   for (int triIdx = 0; triIdx < ntris; triIdx++) {
     const blender::int3 &tri = tris[triIdx];
-    tris_out[3 * triIdx + 0] = (unsigned short)corner_verts[tri[0]];
-    tris_out[3 * triIdx + 1] = (unsigned short)corner_verts[tri[2]];  // swap
-    tris_out[3 * triIdx + 2] = (unsigned short)corner_verts[tri[1]];  // swap
+    tris_out[3 * triIdx + 0] = (unsigned short)weld[corner_verts[tri[0]]];
+    tris_out[3 * triIdx + 1] = (unsigned short)weld[corner_verts[tri[2]]];  // swap
+    tris_out[3 * triIdx + 2] = (unsigned short)weld[corner_verts[tri[1]]];  // swap
     trisToFacesMap[triIdx] = tri_faces[triIdx];
   }
 
@@ -228,6 +243,15 @@ static int buildRawVertIndicesData(blender::Mesh *me,
   return 1;
 }
 
+/* Rebuild each navigation polygon from the border of its detail triangles.
+ *
+ * The border loop also holds the detail edge samples (vertices on a polygon
+ * edge in the xz plane that only carry height). They are dropped to get back
+ * the convex polygon, but only when every polygon using them sees them as
+ * collinear: removing a vertex that a neighbor keeps as a corner (a T
+ * junction, frequent on slopes where the xz projection flattens the bend)
+ * leaves the two polygons without a common edge, and detour's index based
+ * adjacency then disconnects them. */
 static int buildPolygonsByDetailedMeshes(const int vertsPerPoly,
                                          const int npolys,
                                          unsigned short *polys,
@@ -236,72 +260,50 @@ static int buildPolygonsByDetailedMeshes(const int vertsPerPoly,
                                          const unsigned short *dtris,
                                          const int *dtrisToPolysMap)
 {
-  int polyidx;
-  int result = 1;
-  int capacity = vertsPerPoly;
-  unsigned short *newPoly = (unsigned short *)MEM_new_zeroed(sizeof(unsigned short) * capacity,
-                                                          "buildPolygonsByDetailedMeshes newPoly");
-  memset(newPoly, 0xff, sizeof(unsigned short) * capacity);
+  std::vector<std::vector<unsigned short>> loops(npolys);
+  std::vector<char> closed(npolys, 1);
+  int maxVert = -1;
 
-  for (polyidx = 0; polyidx < npolys; polyidx++) {
-    size_t i;
-    int j, k;
-    int nv = 0;
+  for (int polyidx = 0; polyidx < npolys; polyidx++) {
+    std::vector<unsigned short> &loop = loops[polyidx];
+    const int dtrisNum = dmeshes[polyidx * 4 + 3];
+    const int dtrisBase = dmeshes[polyidx * 4 + 2];
+    std::vector<unsigned char> traversedTris(dtrisNum, 0);
+    auto isBorder = [&](int tri, int k) {
+      const unsigned short neighbortri = dtris[tri * 3 * 2 + 3 + k];
+      return neighbortri == 0xffff || dtrisToPolysMap[neighbortri] != polyidx + 1;
+    };
+
     /* search border */
-    int tri, btri = -1;
-    int edge, bedge = -1;
-    int dtrisNum = dmeshes[polyidx * 4 + 3];
-    int dtrisBase = dmeshes[polyidx * 4 + 2];
-    unsigned char *traversedTris = (unsigned char *)MEM_new_zeroed(
-        sizeof(unsigned char) * dtrisNum, "buildPolygonsByDetailedMeshes traversedTris");
-    unsigned short *adjustedPoly;
-    int adjustedNv;
-    int allBorderTraversed;
-
-    for (j = 0; j < dtrisNum && btri == -1; j++) {
-      int curpolytri = dtrisBase + j;
-      for (k = 0; k < 3; k++) {
-        unsigned short neighbortri = dtris[curpolytri * 3 * 2 + 3 + k];
-        if (neighbortri == 0xffff || dtrisToPolysMap[neighbortri] != polyidx + 1) {
-          btri = curpolytri;
+    int btri = -1, bedge = -1;
+    for (int j = 0; j < dtrisNum && btri == -1; j++) {
+      for (int k = 0; k < 3; k++) {
+        if (isBorder(dtrisBase + j, k)) {
+          btri = dtrisBase + j;
           bedge = k;
           break;
         }
       }
     }
-    if (btri == -1 || bedge == -1) {
-      /* can't find triangle with border edge */
-      MEM_delete(traversedTris);
-      MEM_delete(newPoly);
-
+    if (btri == -1) {
+      printf("Converting navmesh: Error! Polygon %d has no border triangle\n", polyidx);
       return 0;
     }
 
-    newPoly[nv++] = dtris[btri * 3 * 2 + bedge];
-    tri = btri;
-    edge = (bedge + 1) % 3;
+    loop.push_back(dtris[btri * 3 * 2 + bedge]);
+    int tri = btri;
+    int edge = (bedge + 1) % 3;
     traversedTris[tri - dtrisBase] = 1;
     while (tri != btri || edge != bedge) {
-      int neighbortri = dtris[tri * 3 * 2 + 3 + edge];
-      if (neighbortri == 0xffff || dtrisToPolysMap[neighbortri] != polyidx + 1) {
-        if (nv == capacity) {
-          unsigned short *newPolyBig;
-          capacity += vertsPerPoly;
-          newPolyBig = (unsigned short *)MEM_new_zeroed(sizeof(unsigned short) * capacity,
-                                                     "buildPolygonsByDetailedMeshes newPolyBig");
-          memset(newPolyBig, 0xff, sizeof(unsigned short) * capacity);
-          memcpy(newPolyBig, newPoly, sizeof(unsigned short) * nv);
-          MEM_delete(newPoly);
-          newPoly = newPolyBig;
-        }
-        newPoly[nv++] = dtris[tri * 3 * 2 + edge];
-        /* move to next edge */
+      if (isBorder(tri, edge)) {
+        loop.push_back(dtris[tri * 3 * 2 + edge]);
         edge = (edge + 1) % 3;
       }
       else {
         /* move to next tri */
+        const int neighbortri = dtris[tri * 3 * 2 + 3 + edge];
         int twinedge = -1;
-        for (k = 0; k < 3; k++) {
+        for (int k = 0; k < 3; k++) {
           if (dtris[neighbortri * 3 * 2 + 3 + k] == tri) {
             twinedge = k;
             break;
@@ -309,63 +311,76 @@ static int buildPolygonsByDetailedMeshes(const int vertsPerPoly,
         }
         if (twinedge == -1) {
           printf("Converting navmesh: Error! Can't find neighbor edge - invalid adjacency info\n");
-          MEM_delete(traversedTris);
-          result = 0;
-          goto returnLabel;
+          return 0;
         }
         tri = neighbortri;
         edge = (twinedge + 1) % 3;
         traversedTris[tri - dtrisBase] = 1;
       }
+      if (loop.size() > 4096) {
+        printf("Converting navmesh: Error! Polygon %d border does not close\n", polyidx);
+        return 0;
+      }
     }
 
-    adjustedPoly = (unsigned short *)MEM_new_zeroed(sizeof(unsigned short) * nv,
-                                                 "buildPolygonsByDetailedMeshes adjustedPoly");
-    adjustedNv = 0;
-    for (i = 0; i < nv; i++) {
-      unsigned short prev = newPoly[(nv + i - 1) % nv];
-      unsigned short cur = newPoly[i];
-      unsigned short next = newPoly[(i + 1) % nv];
-      float distSq = distPointToSegmentSq(&verts[3 * cur], &verts[3 * prev], &verts[3 * next]);
-      static const float tolerance = 0.001f;
-      if (distSq > tolerance)
-        adjustedPoly[adjustedNv++] = cur;
-    }
-    /* a polygon must keep at least 3 vertices */
-    if (adjustedNv >= 3) {
-      memcpy(newPoly, adjustedPoly, adjustedNv * sizeof(unsigned short));
-      nv = adjustedNv;
-    }
-    MEM_delete(adjustedPoly);
-
-    allBorderTraversed = 1;
-    for (i = 0; i < dtrisNum; i++) {
+    /* every triangle with a border edge must be on the loop (one border) */
+    for (int i = 0; i < dtrisNum && closed[polyidx]; i++) {
       if (traversedTris[i] == 0) {
-        /* check whether it has border edges */
-        int curpolytri = dtrisBase + i;
-        for (k = 0; k < 3; k++) {
-          unsigned short neighbortri = dtris[curpolytri * 3 * 2 + 3 + k];
-          if (neighbortri == 0xffff || dtrisToPolysMap[neighbortri] != polyidx + 1) {
-            allBorderTraversed = 0;
+        for (int k = 0; k < 3; k++) {
+          if (isBorder(dtrisBase + i, k)) {
+            closed[polyidx] = 0;
             break;
           }
         }
       }
     }
-
-    if (nv <= vertsPerPoly && allBorderTraversed) {
-      for (i = 0; i < nv; i++) {
-        polys[polyidx * vertsPerPoly * 2 + i] = newPoly[i];
-      }
+    for (unsigned short v : loop) {
+      maxVert = std::max(maxVert, (int)v);
     }
-
-    MEM_delete(traversedTris);
   }
 
-returnLabel:
-  MEM_delete(newPoly);
+  /* A border vertex is dropped only when it is collinear (in the xz plane)
+   * in every polygon using it: a vertex some neighbor keeps as a corner stays
+   * in all of them, so both sides of an edge keep the same vertices. */
+  static const float tolerance = 0.001f;
+  std::vector<unsigned char> keep(maxVert + 1, 0);
+  for (const std::vector<unsigned short> &loop : loops) {
+    const size_t nv = loop.size();
+    for (size_t i = 0; i < nv; i++) {
+      const unsigned short prev = loop[(nv + i - 1) % nv];
+      const unsigned short cur = loop[i];
+      const unsigned short next = loop[(i + 1) % nv];
+      if (distPointToSegmentSq(&verts[3 * cur], &verts[3 * prev], &verts[3 * next]) > tolerance) {
+        keep[cur] = 1;
+      }
+    }
+  }
 
-  return result;
+  for (int polyidx = 0; polyidx < npolys; polyidx++) {
+    const std::vector<unsigned short> &loop = loops[polyidx];
+    std::vector<unsigned short> adjusted;
+    for (unsigned short v : loop) {
+      if (keep[v]) {
+        adjusted.push_back(v);
+      }
+    }
+    /* a polygon must keep at least 3 vertices */
+    const std::vector<unsigned short> &result = adjusted.size() >= 3 ? adjusted : loop;
+
+    if ((int)result.size() <= vertsPerPoly && closed[polyidx]) {
+      for (size_t i = 0; i < result.size(); i++) {
+        polys[polyidx * vertsPerPoly * 2 + i] = result[i];
+      }
+    }
+    else {
+      printf("Converting navmesh: Warning! polygon %d dropped (%d vertices, border %s)\n",
+             polyidx,
+             (int)result.size(),
+             closed[polyidx] ? "closed" : "open");
+    }
+  }
+
+  return 1;
 }
 
 struct SortContext {
@@ -1375,7 +1390,8 @@ bool KX_NavMeshObject::FindNearestPoint(const MT_Vector3 &pos,
   if (!filter)
     filter = &m_filter;
   const float scale = GetWorldScale();
-  float dext[3] = {halfExtents[0] / scale, halfExtents[1] / scale, halfExtents[2] / scale};
+  /* world axes (z up) to detour axes (y up) */
+  float dext[3] = {halfExtents[0] / scale, halfExtents[2] / scale, halfExtents[1] / scale};
   float dpos[3], dnearest[3];
   WorldToDetour(pos, dpos);
   dtPolyRef ref = 0;
@@ -1698,7 +1714,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   if (!navmesh_parse_flags(ob_include, "findNearestPoint", "includeFlags", &includeFlags) ||
       !navmesh_parse_flags(ob_exclude, "findNearestPoint", "excludeFlags", &excludeFlags))
     return nullptr;
-  MT_Vector3 pos, ext(2.f, 4.f, 2.f);
+  MT_Vector3 pos, ext(2.f, 2.f, 4.f);
   if (!PyVecTo(ob_pos, pos))
     return nullptr;
   if (ob_ext && ob_ext != Py_None && !PyVecTo(ob_ext, ext))
