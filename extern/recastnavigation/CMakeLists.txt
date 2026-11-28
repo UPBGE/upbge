@@ -37,22 +37,27 @@ set(SRC
 	recast-capi.h
 
 
+	Detour/Source/DetourAlloc.cpp
+	Detour/Source/DetourAssert.cpp
 	Detour/Source/DetourCommon.cpp
+	Detour/Source/DetourNavMesh.cpp
+	Detour/Source/DetourNavMeshBuilder.cpp
+	Detour/Source/DetourNavMeshQuery.cpp
 	Detour/Source/DetourNode.cpp
-	Detour/Source/DetourStatNavMesh.cpp
-	Detour/Source/DetourStatNavMeshBuilder.cpp
-	Detour/Source/DetourTileNavMesh.cpp
-	Detour/Source/DetourTileNavMeshBuilder.cpp
 
+	Detour/Include/DetourAlloc.h
+	Detour/Include/DetourAssert.h
 	Detour/Include/DetourCommon.h
+	Detour/Include/DetourMath.h
+	Detour/Include/DetourNavMesh.h
+	Detour/Include/DetourNavMeshBuilder.h
+	Detour/Include/DetourNavMeshQuery.h
 	Detour/Include/DetourNode.h
-	Detour/Include/DetourStatNavMesh.h
-	Detour/Include/DetourStatNavMeshBuilder.h
-	Detour/Include/DetourTileNavMesh.h
-	Detour/Include/DetourTileNavMeshBuilder.h
+	Detour/Include/DetourStatus.h
 
 	Recast/Source/Recast.cpp
 	Recast/Source/RecastAlloc.cpp
+	Recast/Source/RecastAssert.cpp
 	Recast/Source/RecastArea.cpp
 	Recast/Source/RecastContour.cpp
 	Recast/Source/RecastFilter.cpp

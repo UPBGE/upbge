@@ -231,17 +231,19 @@ void KX_ObstacleSimulation::AddObstacleForObj(KX_GameObject *gameobj)
 
 void KX_ObstacleSimulation::AddObstaclesForNavMesh(KX_NavMeshObject *navmeshobj)
 {
-  dtStatNavMesh *navmesh = navmeshobj->GetNavMesh();
+  const dtNavMesh *navmesh = navmeshobj->GetNavMesh();
   if (navmesh) {
-    int npoly = navmesh->getPolyCount();
-    for (int pi = 0; pi < npoly; pi++) {
-      const dtStatPoly *poly = navmesh->getPoly(pi);
+    const dtMeshTile *tile = navmesh->getTile(0);
+    if (!tile || !tile->header)
+      return;
+    for (int pi = 0; pi < tile->header->polyCount; pi++) {
+      const dtPoly *poly = &tile->polys[pi];
 
-      for (int i = 0, j = (int)poly->nv - 1; i < (int)poly->nv; j = i++) {
-        if (poly->n[j])
+      for (int i = 0, j = (int)poly->vertCount - 1; i < (int)poly->vertCount; j = i++) {
+        if (poly->neis[j])
           continue;
-        const float *vj = navmesh->getVertex(poly->v[j]);
-        const float *vi = navmesh->getVertex(poly->v[i]);
+        const float *vj = &tile->verts[poly->verts[j] * 3];
+        const float *vi = &tile->verts[poly->verts[i] * 3];
 
         KX_Obstacle *obstacle = CreateObstacle(navmeshobj);
         obstacle->m_type = KX_OBSTACLE_NAV_MESH;

@@ -450,28 +450,34 @@ inline void flipAxes(float *vec)
   std::swap(vec[1], vec[2]);
 }
 
-static bool getNavmeshNormal(dtStatNavMesh *navmesh, const MT_Vector3 &pos, MT_Vector3 &normal)
+static bool getNavmeshNormal(dtNavMeshQuery *query, dtNavMesh *navmesh, const MT_Vector3 &pos, MT_Vector3 &normal)
 {
   static const float polyPickExt[3] = {2, 4, 2};
   float spos[3];
   pos.getValue(spos);
   flipAxes(spos);
-  dtStatPolyRef sPolyRef = navmesh->findNearestPoly(spos, polyPickExt);
+  dtQueryFilter filter;
+  dtPolyRef sPolyRef = 0;
+  query->findNearestPoly(spos, polyPickExt, &filter, &sPolyRef, nullptr);
   if (sPolyRef == 0)
     return false;
-  const dtStatPoly *p = navmesh->getPoly(sPolyRef - 1);
-  const dtStatPolyDetail *pd = navmesh->getPolyDetail(sPolyRef - 1);
+  const dtMeshTile *tile = nullptr;
+  const dtPoly *p = nullptr;
+  if (dtStatusFailed(navmesh->getTileAndPolyByRef(sPolyRef, &tile, &p)))
+    return false;
+  const int polyIdx = (int)(p - tile->polys);
+  const dtPolyDetail *pd = &tile->detailMeshes[polyIdx];
 
   float distMin = FLT_MAX;
   int idxMin = -1;
-  for (int i = 0; i < pd->ntris; ++i) {
-    const unsigned char *t = navmesh->getDetailTri(pd->tbase + i);
+  for (int i = 0; i < pd->triCount; ++i) {
+    const unsigned char *t = &tile->detailTris[(pd->triBase + i) * 4];
     const float *v[3];
     for (int j = 0; j < 3; ++j) {
-      if (t[j] < p->nv)
-        v[j] = navmesh->getVertex(p->v[t[j]]);
+      if (t[j] < p->vertCount)
+        v[j] = &tile->verts[p->verts[t[j]] * 3];
       else
-        v[j] = navmesh->getDetailVertex(pd->vbase + (t[j] - p->nv));
+        v[j] = &tile->detailVerts[(pd->vertBase + (t[j] - p->vertCount)) * 3];
     }
     float dist = barDistSqPointToTri(spos, v[0], v[1], v[2]);
     if (dist < distMin) {
@@ -481,13 +487,13 @@ static bool getNavmeshNormal(dtStatNavMesh *navmesh, const MT_Vector3 &pos, MT_V
   }
 
   if (idxMin >= 0) {
-    const unsigned char *t = navmesh->getDetailTri(pd->tbase + idxMin);
+    const unsigned char *t = &tile->detailTris[(pd->triBase + idxMin) * 4];
     const float *v[3];
     for (int j = 0; j < 3; ++j) {
-      if (t[j] < p->nv)
-        v[j] = navmesh->getVertex(p->v[t[j]]);
+      if (t[j] < p->vertCount)
+        v[j] = &tile->verts[p->verts[t[j]] * 3];
       else
-        v[j] = navmesh->getDetailVertex(pd->vbase + (t[j] - p->nv));
+        v[j] = &tile->detailVerts[(pd->vertBase + (t[j] - p->vertCount)) * 3];
     }
     MT_Vector3 tri[3];
     for (size_t j = 0; j < 3; j++)
@@ -516,10 +522,11 @@ void SCA_SteeringActuator::HandleActorFace(MT_Vector3 &velocity)
   MT_Matrix3x3 mat;
 
   if (m_navmesh && m_normalUp) {
-    dtStatNavMesh *navmesh = m_navmesh->GetNavMesh();
+    dtNavMesh *navmesh = m_navmesh->GetNavMesh();
+    dtNavMeshQuery *query = m_navmesh->GetNavQuery();
     MT_Vector3 normal;
     MT_Vector3 trpos = m_navmesh->TransformToLocalCoords(curobj->NodeGetWorldPosition());
-    if (getNavmeshNormal(navmesh, trpos, normal)) {
+    if (query && getNavmeshNormal(query, navmesh, trpos, normal)) {
 
       left = (dir.cross(up)).safe_normalized();
       dir = (-left.cross(normal)).safe_normalized();

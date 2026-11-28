@@ -36,13 +36,15 @@
 
 #include "BL_Converter.h"
 #include "CM_Message.h"
-#include "DetourStatNavMeshBuilder.h"
+#include "DetourCommon.h"
+#include "DetourNavMeshBuilder.h"
 #include "KX_Globals.h"
 #include "KX_ObstacleSimulation.h"
 #include "KX_PyMath.h"
 #include "RAS_IVertex.h"
 #include "RAS_Polygon.h"
 #include "Recast.h"
+#include "recast-capi.h"
 
 using namespace blender;
 
@@ -307,9 +309,12 @@ static int buildPolygonsByDetailedMeshes(const int vertsPerPoly,
       if (distSq > tolerance)
         adjustedPoly[adjustedNv++] = cur;
     }
-    memcpy(newPoly, adjustedPoly, adjustedNv * sizeof(unsigned short));
+    /* a polygon must keep at least 3 vertices */
+    if (adjustedNv >= 3) {
+      memcpy(newPoly, adjustedPoly, adjustedNv * sizeof(unsigned short));
+      nv = adjustedNv;
+    }
     MEM_delete(adjustedPoly);
-    nv = adjustedNv;
 
     allBorderTraversed = 1;
     for (i = 0; i < dtrisNum; i++) {
@@ -438,7 +443,7 @@ static int buildNavMeshData(const int nverts,
   }
 
   /* build adjacency info for detailed mesh triangles */
-  if (!buildMeshAdjacency(dtris, ndtris, nverts, 3)) {
+  if (!recast_buildMeshAdjacency(dtris, ndtris, nverts, 3)) {
     printf("Converting navmesh: Error! Unable to build mesh adjacency information\n");
     MEM_delete(trisMapping);
     MEM_delete(dtrisToPolysMap);
@@ -568,6 +573,8 @@ KX_NavMeshObject::KX_NavMeshObject() : KX_GameObject(), m_navMesh(nullptr)
 
 KX_NavMeshObject::~KX_NavMeshObject()
 {
+  if (m_navQuery)
+    delete m_navQuery;
   if (m_navMesh)
     delete m_navMesh;
 }
@@ -581,6 +588,7 @@ void KX_NavMeshObject::ProcessReplica()
 {
   KX_GameObject::ProcessReplica();
   m_navMesh = nullptr; /* without this, building frees the navmesh we copied from */
+  m_navQuery = nullptr;
   if (!BuildNavMesh()) {
     CM_FunctionError("unable to build navigation mesh");
     return;
@@ -639,6 +647,9 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
                                                                 __func__);
     memset(verticesMap, 0xff, sizeof(*verticesMap) * nAllVerts);
     int curIdx = 0;
+    /* vertices dropped by the polygon simplification but shared with a
+     * neighbor polygon: stored again as unique detail vertices */
+    std::vector<int> extraVertSrc, extraVertDst;
     // vertices - mesh verts
     // iterate over all polys and create map for their vertices first...
     for (int polyidx = 0; polyidx < npolys; polyidx++) {
@@ -676,12 +687,17 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
             // it's polygon vertex ("shared")
             int idxInPoly = polyFindVertex(poly, vertsPerPoly, newVertexIdx);
             if (idxInPoly == -1) {
-              CM_Error("building NavMeshObject, can't find vertex in polygon\n");
-              MEM_SAFE_DELETE(allVerts);
-              MEM_delete(verticesMap);
-              return false;
+              /* the collinear simplification removed this vertex from the
+               * polygon while it is kept by a neighbor: keep its exact
+               * position as a unique detail vertex of this polygon */
+              newVertexIdx = curIdx++;
+              extraVertSrc.push_back(dtri[k]);
+              extraVertDst.push_back(newVertexIdx);
+              dtri[k] = newVertexIdx - vbase + nv;
             }
-            dtri[k] = idxInPoly;
+            else {
+              dtri[k] = idxInPoly;
+            }
           }
           else {
             dtri[k] = newVertexIdx - vbase + nv;
@@ -696,6 +712,11 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
     ndvertsuniq = curIdx - nverts;
     if (ndvertsuniq > 0) {
       dvertices = new float[ndvertsuniq * 3];
+    }
+    for (size_t e = 0; e < extraVertSrc.size(); e++) {
+      memcpy(dvertices + 3 * (extraVertDst[e] - nverts),
+             allVerts + 3 * extraVertSrc[e],
+             3 * sizeof(float));
     }
     for (int vi = 0; vi < nAllVerts; vi++) {
       int newIdx = verticesMap[vi];
@@ -828,7 +849,7 @@ bool KX_NavMeshObject::BuildNavMesh()
     }
   }
 
-  if (!buildMeshAdjacency(polys, npolys, nverts, vertsPerPoly)) {
+  if (!recast_buildMeshAdjacency(polys, npolys, nverts, vertsPerPoly)) {
     CM_FunctionError("unable to build mesh adjacency information.");
     if (vertices) {
       delete[] vertices;
@@ -880,120 +901,114 @@ bool KX_NavMeshObject::BuildNavMesh()
     vertsi[3 * i + 2] = static_cast<unsigned short>((vertices[3 * i + 2] - bmin[2]) * ics);
   }
 
-  // Calculate data size
-  const int headerSize = sizeof(dtStatNavMeshHeader);
-  const int vertsSize = sizeof(float) * 3 * nverts;
-  const int polysSize = sizeof(dtStatPoly) * npolys;
-  const int nodesSize = sizeof(dtStatBVNode) * npolys * 2;
-  const int detailMeshesSize = sizeof(dtStatPolyDetail) * npolys;
-  const int detailVertsSize = sizeof(float) * 3 * ndvertsuniq;
-  const int detailTrisSize = sizeof(unsigned char) * 4 * ndtris;
-
-  const int dataSize = headerSize + vertsSize + polysSize + nodesSize + detailMeshesSize +
-                       detailVertsSize + detailTrisSize;
-  unsigned char *data = new unsigned char[dataSize];
-
-  memset(data, 0, dataSize);
-
-  unsigned char *d = data;
-  dtStatNavMeshHeader *header = (dtStatNavMeshHeader *)d;
-  d += headerSize;
-  float *navVerts = (float *)d;
-  d += vertsSize;
-  dtStatPoly *navPolys = (dtStatPoly *)d;
-  d += polysSize;
-  dtStatBVNode *navNodes = (dtStatBVNode *)d;
-  d += nodesSize;
-  dtStatPolyDetail *navDMeshes = (dtStatPolyDetail *)d;
-  d += detailMeshesSize;
-  float *navDVerts = (float *)d;
-  d += detailVertsSize;
-  unsigned char *navDTris = (unsigned char *)d;
-  d += detailTrisSize;
-
-  // Store header
-  header->magic = DT_STAT_NAVMESH_MAGIC;
-  header->version = DT_STAT_NAVMESH_VERSION;
-  header->npolys = npolys;
-  header->nverts = nverts;
-  header->cs = cs;
-  header->bmin[0] = bmin[0];
-  header->bmin[1] = bmin[1];
-  header->bmin[2] = bmin[2];
-  header->bmax[0] = bmax[0];
-  header->bmax[1] = bmax[1];
-  header->bmax[2] = bmax[2];
-  header->ndmeshes = npolys;
-  header->ndverts = ndvertsuniq;
-  header->ndtris = ndtris;
-
-  // Store vertices
-  for (int i = 0; i < nverts; ++i) {
-    const unsigned short *iv = &vertsi[i * 3];
-    float *v = &navVerts[i * 3];
-    v[0] = bmin[0] + iv[0] * cs;
-    v[1] = bmin[1] + iv[1] * cs;
-    v[2] = bmin[2] + iv[2] * cs;
-  }
-  // memcpy(navVerts, vertices, nverts*3*sizeof(float));
-
-  // Store polygons
-  const unsigned short *src = polys;
-  for (int i = 0; i < npolys; ++i) {
-    dtStatPoly *p = &navPolys[i];
-    p->nv = 0;
-    for (int j = 0; j < vertsPerPoly; ++j) {
-      if (src[j] == 0xffff)
-        break;
-      p->v[j] = src[j];
-      p->n[j] = src[vertsPerPoly + j] + 1;
-      p->nv++;
-    }
-    src += vertsPerPoly * 2;
+  unsigned char *polyAreas = new unsigned char[npolys];
+  unsigned short *polyFlags = new unsigned short[npolys];
+  for (int i = 0; i < npolys; i++) {
+    polyAreas[i] = 0; /* walkable ground */
+    polyFlags[i] = 1; /* walk */
   }
 
-  header->nnodes = createBVTree(
-      vertsi, nverts, polys, npolys, vertsPerPoly, cs, cs, npolys * 2, navNodes);
-
-  if (dmeshes == nullptr) {
-    // create fake detail meshes
-    for (int i = 0; i < npolys; ++i) {
-      dtStatPolyDetail &dtl = navDMeshes[i];
-      dtl.vbase = 0;
-      dtl.nverts = 0;
-      dtl.tbase = i;
-      dtl.ntris = 1;
+  /* Convert the detail data to the layout expected by dtNavMeshCreateParams:
+   * tris drop the adjacency components and each sub-mesh lists the polygon
+   * vertices first, followed by its unique detail vertices. */
+  unsigned int *detailMeshesNav = nullptr;
+  float *detailVertsNav = nullptr;
+  unsigned char *detailTrisNav = nullptr;
+  int totalDverts = 0;
+  if (dmeshes != nullptr) {
+    detailTrisNav = new unsigned char[4 * ndtris];
+    for (int i = 0; i < ndtris; i++) {
+      detailTrisNav[4 * i + 0] = (unsigned char)dtris[6 * i + 0];
+      detailTrisNav[4 * i + 1] = (unsigned char)dtris[6 * i + 1];
+      detailTrisNav[4 * i + 2] = (unsigned char)dtris[6 * i + 2];
+      /* edge boundary flags: edge k is a poly boundary when its neighbor tri is unset */
+      unsigned char triFlags = 0;
+      for (int k = 0; k < 3; k++) {
+        if (dtris[6 * i + 3 + k] == 0xffff)
+          triFlags |= (unsigned char)(DT_DETAIL_EDGE_BOUNDARY << (k * 2));
+      }
+      detailTrisNav[4 * i + 3] = triFlags;
     }
-    // setup triangles.
-    unsigned char *tri = navDTris;
-    for (size_t i = 0; i < ndtris; i++) {
-      for (size_t j = 0; j < 3; j++)
-        tri[4 * i + j] = j;
+    for (int i = 0; i < npolys; i++) {
+      const unsigned short *poly = &polys[i * vertsPerPoly * 2];
+      totalDverts += polyNumVerts(poly, vertsPerPoly) + dmeshes[4 * i + 1];
     }
-  }
-  else {
-    // verts
-    memcpy(navDVerts, dvertices, ndvertsuniq * 3 * sizeof(float));
-    // tris
-    unsigned char *tri = navDTris;
-    for (size_t i = 0; i < ndtris; i++) {
-      for (size_t j = 0; j < 3; j++)
-        tri[4 * i + j] = dtris[6 * i + j];
-    }
-    // detailed meshes
-    for (int i = 0; i < npolys; ++i) {
-      dtStatPolyDetail &dtl = navDMeshes[i];
-      dtl.vbase = dmeshes[i * 4 + 0];
-      dtl.nverts = dmeshes[i * 4 + 1];
-      dtl.tbase = dmeshes[i * 4 + 2];
-      dtl.ntris = dmeshes[i * 4 + 3];
+    detailVertsNav = new float[3 * totalDverts];
+    detailMeshesNav = new unsigned int[4 * npolys];
+    int base = 0;
+    for (int i = 0; i < npolys; i++) {
+      const unsigned short *poly = &polys[i * vertsPerPoly * 2];
+      const int nv = polyNumVerts(poly, vertsPerPoly);
+      for (int j = 0; j < nv; j++) {
+        memcpy(&detailVertsNav[3 * (base + j)], &vertices[3 * poly[j]], sizeof(float) * 3);
+      }
+      if (dmeshes[4 * i + 1] > 0) {
+        memcpy(&detailVertsNav[3 * (base + nv)],
+               &dvertices[3 * dmeshes[4 * i + 0]],
+               sizeof(float) * 3 * dmeshes[4 * i + 1]);
+      }
+      detailMeshesNav[4 * i + 0] = base;
+      detailMeshesNav[4 * i + 1] = nv + dmeshes[4 * i + 1];
+      detailMeshesNav[4 * i + 2] = dmeshes[4 * i + 2];
+      detailMeshesNav[4 * i + 3] = dmeshes[4 * i + 3];
+      base += nv + dmeshes[4 * i + 1];
     }
   }
 
-  m_navMesh = new dtStatNavMesh;
-  m_navMesh->init(data, dataSize, true);
+  dtNavMeshCreateParams params;
+  memset(&params, 0, sizeof(params));
+  params.verts = vertsi;
+  params.vertCount = nverts;
+  params.polys = polys;
+  params.polyAreas = polyAreas;
+  params.polyFlags = polyFlags;
+  params.polyCount = npolys;
+  params.nvp = vertsPerPoly;
+  params.detailMeshes = detailMeshesNav;
+  params.detailVerts = detailVertsNav;
+  params.detailVertsCount = totalDverts;
+  params.detailTris = detailTrisNav;
+  params.detailTriCount = detailTrisNav ? ndtris : 0;
+  dtVcopy(params.bmin, bmin);
+  dtVcopy(params.bmax, bmax);
+  params.cs = cs;
+  params.ch = cs;
+  params.walkableHeight = 2.0f;
+  params.walkableRadius = 0.0f;
+  params.walkableClimb = 1.0f;
+  params.buildBvTree = true;
+
+  bool ok = false;
+  unsigned char *navData = nullptr;
+  int navDataSize = 0;
+  if (dtCreateNavMeshData(&params, &navData, &navDataSize)) {
+    m_navMesh = new dtNavMesh;
+    ok = dtStatusSucceed(m_navMesh->init(navData, navDataSize, DT_TILE_FREE_DATA));
+    if (!ok) {
+      delete m_navMesh;
+      m_navMesh = nullptr;
+      dtFree(navData);
+    }
+  }
+  if (ok) {
+    m_navQuery = new dtNavMeshQuery;
+    ok = dtStatusSucceed(m_navQuery->init(m_navMesh, 2048));
+    if (!ok) {
+      delete m_navQuery;
+      m_navQuery = nullptr;
+    }
+  }
+  if (!ok) {
+    CM_FunctionError("unable to create detour navigation mesh");
+  }
 
   delete[] vertices;
+  delete[] vertsi;
+  delete[] polyAreas;
+  delete[] polyFlags;
+  delete[] detailMeshesNav;
+  delete[] detailVertsNav;
+  delete[] detailTrisNav;
 
   /* navmesh conversion is using C guarded alloc for memory allocaitons */
   MEM_delete(polys);
@@ -1005,34 +1020,40 @@ bool KX_NavMeshObject::BuildNavMesh()
   if (dvertices)
     delete[] dvertices;
 
-  if (vertsi)
-    delete[] vertsi;
-
-  return true;
+  return ok;
 }
 
-dtStatNavMesh *KX_NavMeshObject::GetNavMesh()
+dtNavMesh *KX_NavMeshObject::GetNavMesh()
 {
   return m_navMesh;
+}
+
+dtNavMeshQuery *KX_NavMeshObject::GetNavQuery()
+{
+  return m_navQuery;
 }
 
 void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
 {
   if (!m_navMesh)
     return;
+  const dtNavMesh *navmesh = m_navMesh;
+  const dtMeshTile *tile = navmesh->getTile(0);
+  if (!tile || !tile->header)
+    return;
   MT_Vector4 color(0.0f, 1.0f, 1.0f, 1.0f);
 
   switch (renderMode) {
     case RM_POLYS:
     case RM_WALLS:
-      for (int pi = 0; pi < m_navMesh->getPolyCount(); pi++) {
-        const dtStatPoly *poly = m_navMesh->getPoly(pi);
+      for (int pi = 0; pi < tile->header->polyCount; pi++) {
+        const dtPoly *poly = &tile->polys[pi];
 
-        for (int i = 0, j = (int)poly->nv - 1; i < (int)poly->nv; j = i++) {
-          if (poly->n[j] && renderMode == RM_WALLS)
+        for (int i = 0, j = (int)poly->vertCount - 1; i < (int)poly->vertCount; j = i++) {
+          if (poly->neis[j] && renderMode == RM_WALLS)
             continue;
-          const float *vif = m_navMesh->getVertex(poly->v[i]);
-          const float *vjf = m_navMesh->getVertex(poly->v[j]);
+          const float *vif = &tile->verts[poly->verts[i] * 3];
+          const float *vjf = &tile->verts[poly->verts[j] * 3];
           MT_Vector3 vi(vif[0], vif[2], vif[1]);
           MT_Vector3 vj(vjf[0], vjf[2], vjf[1]);
           vi = TransformToWorldCoords(vi);
@@ -1042,19 +1063,19 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
       }
       break;
     case RM_TRIS:
-      for (int i = 0; i < m_navMesh->getPolyDetailCount(); ++i) {
-        const dtStatPoly *p = m_navMesh->getPoly(i);
-        const dtStatPolyDetail *pd = m_navMesh->getPolyDetail(i);
+      for (int i = 0; i < tile->header->polyCount; ++i) {
+        const dtPoly *p = &tile->polys[i];
+        const dtPolyDetail *pd = &tile->detailMeshes[i];
 
-        for (int j = 0; j < pd->ntris; ++j) {
-          const unsigned char *t = m_navMesh->getDetailTri(pd->tbase + j);
+        for (int j = 0; j < pd->triCount; ++j) {
+          const unsigned char *t = &tile->detailTris[(pd->triBase + j) * 4];
           MT_Vector3 tri[3];
           for (int k = 0; k < 3; ++k) {
             const float *v;
-            if (t[k] < p->nv)
-              v = m_navMesh->getVertex(p->v[t[k]]);
+            if (t[k] < p->vertCount)
+              v = &tile->verts[p->verts[t[k]] * 3];
             else
-              v = m_navMesh->getDetailVertex(pd->vbase + (t[k] - p->nv));
+              v = &tile->detailVerts[(pd->vertBase + (t[k] - p->vertCount)) * 3];
             float pos[3];
             rcVcopy(pos, v);
             flipAxes(pos);
@@ -1102,7 +1123,7 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
                                float *path,
                                int maxPathLen)
 {
-  if (!m_navMesh)
+  if (!m_navQuery)
     return 0;
   MT_Vector3 localfrom = TransformToLocalCoords(from);
   MT_Vector3 localto = TransformToLocalCoords(to);
@@ -1111,16 +1132,18 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
   flipAxes(spos);
   localto.getValue(epos);
   flipAxes(epos);
-  dtStatPolyRef sPolyRef = m_navMesh->findNearestPoly(spos, polyPickExt);
-  dtStatPolyRef ePolyRef = m_navMesh->findNearestPoly(epos, polyPickExt);
+  dtPolyRef sPolyRef = 0, ePolyRef = 0;
+  m_navQuery->findNearestPoly(spos, polyPickExt, &m_filter, &sPolyRef, nullptr);
+  m_navQuery->findNearestPoly(epos, polyPickExt, &m_filter, &ePolyRef, nullptr);
 
   int pathLen = 0;
   if (sPolyRef && ePolyRef) {
-    dtStatPolyRef *polys = new dtStatPolyRef[maxPathLen];
-    int npolys;
-    npolys = m_navMesh->findPath(sPolyRef, ePolyRef, spos, epos, polys, maxPathLen);
+    dtPolyRef *polys = new dtPolyRef[maxPathLen];
+    int npolys = 0;
+    m_navQuery->findPath(sPolyRef, ePolyRef, spos, epos, &m_filter, polys, &npolys, maxPathLen);
     if (npolys) {
-      pathLen = m_navMesh->findStraightPath(spos, epos, polys, npolys, path, maxPathLen);
+      m_navQuery->findStraightPath(
+          spos, epos, polys, npolys, path, nullptr, nullptr, &pathLen, maxPathLen);
       for (int i = 0; i < pathLen; i++) {
         flipAxes(&path[i * 3]);
         MT_Vector3 waypoint(&path[i * 3]);
@@ -1137,7 +1160,7 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
 
 float KX_NavMeshObject::Raycast(const MT_Vector3 &from, const MT_Vector3 &to)
 {
-  if (!m_navMesh)
+  if (!m_navQuery)
     return 0.f;
   MT_Vector3 localfrom = TransformToLocalCoords(from);
   MT_Vector3 localto = TransformToLocalCoords(to);
@@ -1146,10 +1169,18 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from, const MT_Vector3 &to)
   flipAxes(spos);
   localto.getValue(epos);
   flipAxes(epos);
-  dtStatPolyRef sPolyRef = m_navMesh->findNearestPoly(spos, polyPickExt);
+  dtPolyRef sPolyRef = 0;
+  m_navQuery->findNearestPoly(spos, polyPickExt, &m_filter, &sPolyRef, nullptr);
   float t = 0;
-  static dtStatPolyRef polys[MAX_PATH_LEN];
-  m_navMesh->raycast(sPolyRef, spos, epos, t, polys, MAX_PATH_LEN);
+  if (sPolyRef) {
+    dtPolyRef polys[MAX_PATH_LEN];
+    int npolys = 0;
+    float hitNormal[3] = {0.f, 0.f, 0.f};
+    m_navQuery->raycast(sPolyRef, spos, epos, &m_filter, &t, hitNormal, polys, &npolys, MAX_PATH_LEN);
+    /* detour returns FLT_MAX for a clear ray; the API contract is a 0..1 factor */
+    if (t > 1.f)
+      t = 1.f;
+  }
   return t;
 }
 

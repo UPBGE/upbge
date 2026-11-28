@@ -28,14 +28,17 @@
 
 #include <vector>
 
-#include "DetourStatNavMesh.h"
+#include "DetourNavMesh.h"
+#include "DetourNavMeshQuery.h"
 #include "EXP_PyObjectPlus.h"
 #include "KX_GameObject.h"
 
 class KX_NavMeshObject : public KX_GameObject {
   Py_Header
 
-      protected : dtStatNavMesh *m_navMesh;
+      protected : dtNavMesh *m_navMesh;
+  dtNavMeshQuery *m_navQuery;
+  dtQueryFilter m_filter;
 
   bool BuildVertIndArrays(float *&vertices,
                           int &nverts,
@@ -56,7 +59,8 @@ class KX_NavMeshObject : public KX_GameObject {
   virtual void ProcessReplica();
 
   bool BuildNavMesh();
-  dtStatNavMesh *GetNavMesh();
+  dtNavMesh *GetNavMesh();
+  dtNavMeshQuery *GetNavQuery();
   int FindPath(const MT_Vector3 &from, const MT_Vector3 &to, float *path, int maxPathLen);
   float Raycast(const MT_Vector3 &from, const MT_Vector3 &to);
 
