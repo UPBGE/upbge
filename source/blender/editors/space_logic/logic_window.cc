@@ -2416,18 +2416,26 @@ static void draw_actuator_steering(blender::ui::Layout *layout, PointerRNA *ptr)
 {
   blender::ui::Layout *row;
   blender::ui::Layout *col;
+  const int mode = RNA_enum_get(ptr, "mode");
+  const bool has_navmesh = RNA_pointer_get(ptr, "navmesh").data != nullptr;
 
+  /* what and where */
   layout->prop(ptr, "mode", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   layout->prop(ptr, "target", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   layout->prop(ptr, "navmesh", UI_ITEM_NONE, std::nullopt, ICON_NONE);
 
+  layout->label(IFACE_("Movement:"), ICON_NONE);
   row = &layout->row(false);
   row->prop(ptr, "distance", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   row->prop(ptr, "velocity", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   row = &layout->row(false);
   row->prop(ptr, "acceleration", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   row->prop(ptr, "turn_speed", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  row = &layout->row(false);
+  row->prop(ptr, "self_terminated", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  row->prop(ptr, "lock_z_velocity", UI_ITEM_NONE, std::nullopt, ICON_NONE);
 
+  layout->label(IFACE_("Facing:"), ICON_NONE);
   row = &layout->row(false);
   col = &row->column(false);
   col->prop(ptr, "facing", UI_ITEM_NONE, std::nullopt, ICON_NONE);
@@ -2438,61 +2446,40 @@ static void draw_actuator_steering(blender::ui::Layout *layout, PointerRNA *ptr)
   }
   col = &row->column(false);
   col->prop(ptr, "normal_up", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-  if (!RNA_pointer_get(ptr, "navmesh").data) {
+  if (!has_navmesh) {
     col->active_set(false);
   }
 
-  row = &layout->row(false);
-  col = &row->column(false);
-  col->prop(ptr, "self_terminated", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-  col = &row->column(false);
-  col->prop(ptr, "lock_z_velocity", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-  if (RNA_enum_get(ptr, "mode") == ACT_STEERING_PATHFOLLOWING) {
+  if (mode == ACT_STEERING_PATHFOLLOWING) {
+    layout->label(IFACE_("Path:"), ICON_NONE);
     row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "update_period", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "show_visualization", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "path_lerp_factor", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "wall_avoidance", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "include_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "exclude_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "update_period", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "path_lerp_factor", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    layout->prop(ptr, "wall_avoidance", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
-  else if (RNA_enum_get(ptr, "mode") == ACT_STEERING_CROWD) {
+  else if (mode == ACT_STEERING_CROWD) {
+    layout->label(IFACE_("Crowd:"), ICON_NONE);
     row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "agent_radius", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "separation", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "agent_radius", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "separation", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "avoidance_quality", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "use_obstacle_avoidance", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "update_period", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "avoidance_quality", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "use_anticipate_turns", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "use_optimize_topology", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "use_optimize_visibility", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "use_obstacle_avoidance", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "use_anticipate_turns", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "update_period", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "show_visualization", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "use_optimize_topology", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "use_optimize_visibility", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  }
+
+  if (mode == ACT_STEERING_PATHFOLLOWING || mode == ACT_STEERING_CROWD) {
+    /* polygon flags of the agent filter (names: Scene, Navigation, Flags & Areas) */
+    layout->label(IFACE_("Polygon Flags:"), ICON_NONE);
     row = &layout->row(false);
-    col = &row->column(false);
-    col->prop(ptr, "include_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    col = &row->column(false);
-    col->prop(ptr, "exclude_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "include_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row->prop(ptr, "exclude_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    layout->prop(ptr, "show_visualization", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 }
 

@@ -433,62 +433,6 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
         elif physics_type in {'INVISIBLE', 'NO_COLLISION', 'OCCLUDER'}:
             layout.prop(ob, "hide_render", text="Invisible")
 
-        elif physics_type == 'NAVMESH':
-            if hasattr(context.scene, "navmesh_overlay"):
-                layout.prop(context.scene, "navmesh_overlay", text="Overlay")
-            layout.operator("mesh.navmesh_face_copy")
-            layout.operator("mesh.navmesh_face_add")
-            layout.operator("mesh.navmesh_face_set")
-            layout.operator("mesh.navmesh_link_add")
-
-            layout.separator()
-
-            row = layout.row()
-            row.operator("object.navmesh_validate")
-            row.operator("object.navmesh_validate", text="Select Problems").select = True
-            layout.operator("object.navmesh_prune")
-            if "recast_validation" in ob:
-                box = layout.box()
-                for line in ob["recast_validation"].split("\n")[:12]:
-                    box.label(text=line)
-
-            layout.separator()
-
-            layout.operator("mesh.navmesh_reset")
-            layout.operator("mesh.navmesh_clear")
-
-            # tiled navmesh data baked into the object (loaded as it is by the game)
-            if "recast_navmesh_data" in ob:
-                row = layout.row()
-                row.label(text="Stored navmesh data: {:d} KB".format(len(ob["recast_navmesh_data"]) // 1024))
-                row.operator("mesh.navmesh_data_to_mesh", text="", icon='MESH_DATA')
-                row.operator("object.navmesh_data_clear", text="", icon='X')
-                if "recast_bake_stats" in ob:
-                    layout.label(text=ob["recast_bake_stats"], icon='INFO')
-
-            # agent size of the navmesh and its group (one navmesh per agent size)
-            box = layout.box()
-            if "recast_agent_radius" in ob:
-                box.label(text="Baked for agents of radius {:.2f}".format(ob["recast_agent_radius"]))
-            if "recast_navmesh_group" in ob:
-                box.prop(ob, '["recast_navmesh_group"]', text="Group")
-            else:
-                box.operator("object.navmesh_group_set")
-
-            # default query filter of the navmesh (object custom properties)
-            box = layout.box()
-            box.label(text="Area Costs")
-            if "recast_area_costs" in ob:
-                from bl_operators.navmesh import navmesh_used_areas
-                col = box.column(align=True)
-                for area in navmesh_used_areas(ob.data):
-                    row = col.row(align=True)
-                    row.label(text="Area {:d}".format(area))
-                    row.prop(ob, '["recast_area_costs"]', index=area, text="Cost")
-                box.operator("object.navmesh_area_costs_remove")
-            else:
-                box.operator("object.navmesh_area_costs_add")
-
         if physics_type in {"STATIC", "DYNAMIC", "RIGID_BODY"}:
             row = layout.row()
             row.label(text="Force Field:")
@@ -501,18 +445,208 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             row.prop(game, "fh_distance")
             row.prop(game, "use_fh_normal")
 
-        if ob.type == 'MESH' and physics_type != 'NAVMESH':
-            if hasattr(ob, "navmesh_obstacle"):
-                layout.prop(ob, "navmesh_obstacle")
-            # area volume used when baking a navmesh with this object selected
+# ---------------------------------------------------------------------------
+# Navigation mesh object (Physics type Navigation Mesh)
+
+class NavmeshButtonsPanel(PhysicsButtonsPanel):
+    COMPAT_ENGINES = {
+        'BLENDER_RENDER',
+        'BLENDER_EEVEE',
+        'BLENDER_WORKBENCH'}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return (context.scene.render.engine in cls.COMPAT_ENGINES and ob is not None and
+                ob.type == 'MESH' and ob.game.physics_type == 'NAVMESH')
+
+
+def _navmesh_flag_legend(layout, scene):
+    """The named flags of the scene: 'Walk 1, Swim 2, ...'."""
+    if not hasattr(scene, "navmesh_flag_names"):
+        return
+    from bl_operators.navmesh import navmesh_flag_names
+    names = ["{:s} {:d}".format(n, 1 << i) for i, n in enumerate(navmesh_flag_names(scene)) if n]
+    if names:
+        layout.label(text="Flags: " + ", ".join(names), icon='INFO')
+
+
+def _navmesh_area_name(scene, area):
+    if hasattr(scene, "navmesh_area_names"):
+        from bl_operators.navmesh import navmesh_area_names
+        names = navmesh_area_names(scene)
+        if area < len(names) and names[area]:
+            return "{:d} {:s}".format(area, names[area])
+    return "Area {:d}".format(area)
+
+
+class PHYSICS_PT_navmesh(NavmeshButtonsPanel, Panel):
+    bl_label = "Navigation Mesh"
+
+    def draw(self, context):
+        layout = self.layout
+        ob = context.object
+        layout.use_property_split = False
+
+        col = layout.column(align=True)
+        if len(ob.data.polygons):
+            col.label(text="{:d} faces, built into the navigation mesh at game start".format(len(ob.data.polygons)))
+        if "recast_navmesh_data" in ob:
+            row = col.row(align=True)
+            row.label(text="Stored tiled data: {:d} KB".format(len(ob["recast_navmesh_data"]) // 1024), icon='FILE_CACHE')
+            row.operator("mesh.navmesh_data_to_mesh", text="", icon='MESH_DATA')
+            row.operator("object.navmesh_data_clear", text="", icon='X')
+            if "recast_bake_stats" in ob:
+                col.label(text=ob["recast_bake_stats"], icon='INFO')
+        if "recast_agent_radius" in ob:
+            col.label(text="Baked for agents of radius {:.2f}".format(ob["recast_agent_radius"]))
+
+        if hasattr(context.scene, "navmesh_overlay"):
+            layout.prop(context.scene, "navmesh_overlay", text="Overlay")
+        row = layout.row(align=True)
+        row.operator("mesh.navmesh_reset")
+        row.operator("mesh.navmesh_clear")
+
+
+class PHYSICS_PT_navmesh_polygons(NavmeshButtonsPanel, Panel):
+    bl_label = "Polygon Flags & Areas"
+    bl_parent_id = "PHYSICS_PT_navmesh"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text="Edit mode: the selected faces")
+        row = layout.row(align=True)
+        row.operator("mesh.navmesh_face_set", text="Set Flags / Area")
+        row.operator("mesh.navmesh_face_copy", text="Copy")
+        row.operator("mesh.navmesh_face_add", text="New Polygon")
+        _navmesh_flag_legend(layout, context.scene)
+
+
+class PHYSICS_PT_navmesh_links(NavmeshButtonsPanel, Panel):
+    bl_label = "Off-Mesh Links"
+    bl_parent_id = "PHYSICS_PT_navmesh"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    MAX_SHOWN = 12
+
+    def draw(self, context):
+        layout = self.layout
+        ob = context.object
+        mesh = ob.data
+        layout.operator("mesh.navmesh_link_add", text="Add Link (2 selected vertices)")
+        if ob.mode != 'OBJECT':
+            layout.label(text="The links are listed in object mode")
+            return
+        used = {ek for p in mesh.polygons for ek in p.edge_keys}
+        wires = [e for e in mesh.edges if e.key not in used]
+        if not wires:
+            layout.label(text="No links: wire edges between two navmesh points")
+            return
+        attrs = {name: mesh.attributes.get(name) for name in (
+            ".recast_link_oneway", ".recast_link_radius", ".recast_link_flags", ".recast_link_area",
+            ".recast_link_arc", ".recast_link_speed")}
+        for i, e in enumerate(wires[:self.MAX_SHOWN]):
             box = layout.box()
-            if "recast_area_volume" in ob:
-                row = box.row()
-                row.label(text="Navmesh Area Volume")
-                row.prop(ob, '["recast_area_volume"]', text="Area")
-                box.operator("object.navmesh_volume_clear")
-            else:
-                box.operator("object.navmesh_volume_set")
+            box.label(text="Link {:d} (edge {:d})".format(i, e.index), icon='CON_TRACKTO')
+            grid = box.grid_flow(columns=3, align=True)
+            for name, label in ((".recast_link_oneway", "One Way"), (".recast_link_radius", "Radius"),
+                                (".recast_link_flags", "Flags"), (".recast_link_area", "Area"),
+                                (".recast_link_arc", "Arc"), (".recast_link_speed", "Speed")):
+                attr = attrs[name]
+                if attr is not None:
+                    grid.prop(attr.data[e.index], "value", text=label)
+        if len(wires) > self.MAX_SHOWN:
+            layout.label(text="{:d} more links".format(len(wires) - self.MAX_SHOWN))
+
+
+class PHYSICS_PT_navmesh_filter(NavmeshButtonsPanel, Panel):
+    bl_label = "Query Filter"
+    bl_parent_id = "PHYSICS_PT_navmesh"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        ob = context.object
+        layout.label(text="Default filter of the agents: cost of each area")
+        if "recast_area_costs" in ob:
+            from bl_operators.navmesh import navmesh_used_areas
+            col = layout.column(align=True)
+            for area in navmesh_used_areas(ob.data):
+                row = col.row(align=True)
+                row.label(text=_navmesh_area_name(context.scene, area))
+                row.prop(ob, '["recast_area_costs"]', index=area, text="Cost")
+            layout.operator("object.navmesh_area_costs_remove")
+        else:
+            layout.operator("object.navmesh_area_costs_add")
+        for key, label in (("recast_include_flags", "Include Flags"), ("recast_exclude_flags", "Exclude Flags")):
+            if key in ob:
+                layout.prop(ob, '["{:s}"]'.format(key), text=label)
+
+
+class PHYSICS_PT_navmesh_group(NavmeshButtonsPanel, Panel):
+    bl_label = "Agent Size Group"
+    bl_parent_id = "PHYSICS_PT_navmesh"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        ob = context.object
+        layout.label(text="One navmesh per agent size: agents pick theirs by radius")
+        if "recast_navmesh_group" in ob:
+            layout.prop(ob, '["recast_navmesh_group"]', text="Group")
+        else:
+            layout.operator("object.navmesh_group_set")
+
+
+class PHYSICS_PT_navmesh_validate(NavmeshButtonsPanel, Panel):
+    bl_label = "Validate & Repair"
+    bl_parent_id = "PHYSICS_PT_navmesh"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        ob = context.object
+        row = layout.row(align=True)
+        row.operator("object.navmesh_validate")
+        row.operator("object.navmesh_validate", text="Select Problems").select = True
+        layout.operator("object.navmesh_prune", text="Prune Unreachable (from the 3D cursor)")
+        if "recast_validation" in ob:
+            box = layout.box()
+            for line in ob["recast_validation"].split("\n")[:12]:
+                box.label(text=line)
+
+
+class PHYSICS_PT_navmesh_object(PhysicsButtonsPanel, Panel):
+    """Navigation settings of the other mesh objects: obstacle, area volume."""
+    bl_label = "Navigation"
+    bl_options = {'DEFAULT_CLOSED'}
+    COMPAT_ENGINES = {
+        'BLENDER_RENDER',
+        'BLENDER_EEVEE',
+        'BLENDER_WORKBENCH'}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return (context.scene.render.engine in cls.COMPAT_ENGINES and ob is not None and
+                ob.type == 'MESH' and ob.game.physics_type != 'NAVMESH')
+
+    def draw(self, context):
+        layout = self.layout
+        ob = context.object
+        if hasattr(ob, "navmesh_obstacle"):
+            layout.prop(ob, "navmesh_obstacle", text="Navmesh Obstacle")
+        box = layout.box()
+        if "recast_area_volume" in ob:
+            row = box.row()
+            row.label(text="Area Volume (bake)")
+            row.prop(ob, '["recast_area_volume"]', text="Area")
+            if ob["recast_area_volume"] >= 0:
+                box.label(text=_navmesh_area_name(context.scene, ob["recast_area_volume"]) +
+                          " inside its convex hull, -1 cuts")
+            box.operator("object.navmesh_volume_clear")
+        else:
+            box.operator("object.navmesh_volume_set")
 
 
 class PHYSICS_PT_game_collision_bounds(PhysicsButtonsPanel, Panel):
@@ -559,7 +693,7 @@ class PHYSICS_PT_game_collision_bounds(PhysicsButtonsPanel, Panel):
 
 
 class PHYSICS_PT_game_obstacles(PhysicsButtonsPanel, Panel):
-    bl_label = "Create Obstacle"
+    bl_label = "Avoidance Obstacle (Legacy)"
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
@@ -694,7 +828,8 @@ class SCENE_PT_game_blender_physics(SceneButtonsPanel, Panel):
         row.prop(gs, "use_interactive_rigidbody")
 
 class SCENE_PT_game_physics_obstacles(SceneButtonsPanel, Panel):
-    bl_label = "Obstacle Simulation"
+    bl_label = "Legacy Obstacle Simulation"
+    bl_parent_id = "SCENE_PT_game_navmesh"
     bl_options = {'DEFAULT_CLOSED'}
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
@@ -718,7 +853,7 @@ class SCENE_PT_game_physics_obstacles(SceneButtonsPanel, Panel):
 
 
 class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
-    bl_label = "Navigation Mesh"
+    bl_label = "Navigation"
     bl_options = {'DEFAULT_CLOSED'}
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
@@ -732,71 +867,142 @@ class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
 
     def draw(self, context):
         layout = self.layout
+        scene = context.scene
 
-        rd = context.scene.game_settings.recast_data
-
-        layout.operator("mesh.navmesh_make", text="Build Navigation Mesh")
+        layout.operator("mesh.navmesh_make", text="Build Navigation Mesh", icon='MOD_MESHDEFORM')
         row = layout.row(align=True)
-        row.operator("mesh.navmesh_bake_tiled", text="Bake Tiled Navmesh Data")
+        op = row.operator("mesh.navmesh_bake_tiled", text="Bake Tiled Data")
+        if hasattr(scene, "navmesh_tile_size"):
+            op.tile_size = scene.navmesh_tile_size
         row.operator("mesh.navmesh_rebake_tiles", text="Rebake Tiles")
-        if hasattr(context.scene, "navmesh_overlay"):
-            layout.prop(context.scene, "navmesh_overlay", text="Overlay")
+        if hasattr(scene, "navmesh_overlay"):
+            layout.prop(scene, "navmesh_overlay", text="Overlay")
 
-        col = layout.column()
-        col.label(text="Rasterization:")
-        row = col.row()
-        row.prop(rd, "cell_size")
-        row.prop(rd, "cell_height")
 
-        if hasattr(context.scene, "navmesh_flag_names"):
-            col = layout.column()
-            col.prop(context.scene, "navmesh_flag_names")
-            col.prop(context.scene, "navmesh_area_names")
+class NavmeshScenePanel(SceneButtonsPanel):
+    bl_parent_id = "SCENE_PT_game_navmesh"
+    COMPAT_ENGINES = {
+        'BLENDER_RENDER',
+        'BLENDER_EEVEE',
+        'BLENDER_WORKBENCH'}
 
-        col = layout.column()
-        col.label(text="Filtering:")
-        row = col.row(align=True)
-        row.prop(rd, "use_filter_low_hanging_obstacles", toggle=True)
-        row.prop(rd, "use_filter_ledge_spans", toggle=True)
-        row.prop(rd, "use_filter_low_height_spans", toggle=True)
+    @classmethod
+    def poll(cls, context):
+        scene = context.scene
+        return (scene and scene.render.engine in cls.COMPAT_ENGINES)
 
-        col = layout.column()
-        col.label(text="Agent:")
-        split = col.split()
 
-        col = split.column()
+class SCENE_PT_game_navmesh_agent(NavmeshScenePanel, Panel):
+    bl_label = "Agent"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        rd = context.scene.game_settings.recast_data
+        col = layout.column(align=True)
         col.prop(rd, "agent_height", text="Height")
         col.prop(rd, "agent_radius", text="Radius")
-
-        col = split.column()
+        col = layout.column(align=True)
         col.prop(rd, "slope_max")
         col.prop(rd, "climb_max")
 
-        col = layout.column()
-        col.label(text="Region:")
-        row = col.row()
-        row.prop(rd, "region_min_size")
-        if rd.partitioning != 'LAYERS':
-            row.prop(rd, "region_merge_size")
 
-        col = layout.column()
-        col.prop(rd, "partitioning")
+class SCENE_PT_game_navmesh_voxels(NavmeshScenePanel, Panel):
+    bl_label = "Voxelization"
+    bl_options = {'DEFAULT_CLOSED'}
 
-        col = layout.column()
-        col.label(text="Polygonization:")
-        split = col.split()
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        rd = context.scene.game_settings.recast_data
+        col = layout.column(align=True)
+        col.prop(rd, "cell_size")
+        col.prop(rd, "cell_height")
+        col = layout.column(heading="Filters", align=True)
+        col.prop(rd, "use_filter_low_hanging_obstacles")
+        col.prop(rd, "use_filter_ledge_spans")
+        col.prop(rd, "use_filter_low_height_spans")
 
-        col = split.column()
+
+class SCENE_PT_game_navmesh_regions(NavmeshScenePanel, Panel):
+    bl_label = "Regions"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        rd = context.scene.game_settings.recast_data
+        layout.prop(rd, "partitioning")
+        col = layout.column(align=True)
+        col.prop(rd, "region_min_size")
+        sub = col.column(align=True)
+        sub.active = rd.partitioning != 'LAYERS'
+        sub.prop(rd, "region_merge_size")
+        layout.label(text="Build Navigation Mesh only: the tiles use layers", icon='INFO')
+
+
+class SCENE_PT_game_navmesh_polygons(NavmeshScenePanel, Panel):
+    bl_label = "Polygons"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        rd = context.scene.game_settings.recast_data
+        col = layout.column(align=True)
         col.prop(rd, "edge_max_len")
         col.prop(rd, "edge_max_error")
+        layout.prop(rd, "verts_per_poly")
 
-        split.prop(rd, "verts_per_poly")
 
-        col = layout.column()
-        col.label(text="Detail Mesh:")
-        row = col.row()
-        row.prop(rd, "sample_dist")
-        row.prop(rd, "sample_max_error")
+class SCENE_PT_game_navmesh_detail(NavmeshScenePanel, Panel):
+    bl_label = "Detail Mesh"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        rd = context.scene.game_settings.recast_data
+        col = layout.column(align=True)
+        col.prop(rd, "sample_dist")
+        col.prop(rd, "sample_max_error")
+
+
+class SCENE_PT_game_navmesh_tiles(NavmeshScenePanel, Panel):
+    bl_label = "Tiles"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        scene = context.scene
+        rd = scene.game_settings.recast_data
+        if hasattr(scene, "navmesh_tile_size"):
+            layout.prop(scene, "navmesh_tile_size")
+            layout.label(text="Tiles of {:.1f} m: off-mesh links shorter than that".format(
+                scene.navmesh_tile_size * rd.cell_size), icon='INFO')
+
+
+class SCENE_PT_game_navmesh_names(NavmeshScenePanel, Panel):
+    bl_label = "Flags & Areas"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+        if not hasattr(scene, "navmesh_flag_names"):
+            return
+        from bl_operators.navmesh import navmesh_flag_names, navmesh_area_names
+        layout.prop(scene, "navmesh_flag_names", text="Flags")
+        flow = layout.grid_flow(columns=4, align=True)
+        for i, name in enumerate(navmesh_flag_names(scene)):
+            if name:
+                flow.label(text="{:d} {:s}".format(1 << i, name))
+        layout.prop(scene, "navmesh_area_names", text="Areas")
+        flow = layout.grid_flow(columns=4, align=True)
+        for i, name in enumerate(navmesh_area_names(scene)):
+            if name:
+                flow.label(text="{:d} {:s}".format(i, name))
 
 
 class SCENE_PT_game_hysteresis(SceneButtonsPanel, Panel):
@@ -974,12 +1180,26 @@ classes = (
     GAME_PT_game_properties,
     GAME_MT_component_context_menu,
     PHYSICS_PT_game_physics,
+    PHYSICS_PT_navmesh,
+    PHYSICS_PT_navmesh_polygons,
+    PHYSICS_PT_navmesh_links,
+    PHYSICS_PT_navmesh_filter,
+    PHYSICS_PT_navmesh_group,
+    PHYSICS_PT_navmesh_validate,
+    PHYSICS_PT_navmesh_object,
     PHYSICS_PT_game_collision_bounds,
     PHYSICS_PT_game_obstacles,
     SCENE_PT_game_physics,
     SCENE_PT_game_blender_physics,
-    SCENE_PT_game_physics_obstacles,
     SCENE_PT_game_navmesh,
+    SCENE_PT_game_navmesh_agent,
+    SCENE_PT_game_navmesh_voxels,
+    SCENE_PT_game_navmesh_regions,
+    SCENE_PT_game_navmesh_polygons,
+    SCENE_PT_game_navmesh_detail,
+    SCENE_PT_game_navmesh_tiles,
+    SCENE_PT_game_navmesh_names,
+    SCENE_PT_game_physics_obstacles,
     SCENE_PT_game_hysteresis,
     SCENE_PT_game_console,
     OBJECT_MT_lod_tools,

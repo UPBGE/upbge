@@ -556,6 +556,11 @@ def register():
         "(used by the panels and KX_NavMeshObject.areaFromName)",
         default=NAVMESH_AREA_NAMES,
     )
+    bpy.types.Scene.navmesh_tile_size = bpy.props.IntProperty(
+        name="Tile Size",
+        description="Tile side in cells of Bake Tiled Data (255 at most: tile cache layers)",
+        default=32, min=8, max=255,
+    )
     bpy.types.Object.navmesh_obstacle = bpy.props.EnumProperty(
         name="Navmesh Obstacle",
         description="The object cuts the tiled navigation meshes (tile cache) in the game, "
@@ -585,7 +590,7 @@ def register():
 
 
 def unregister():
-    for prop in ("navmesh_flag_names", "navmesh_area_names"):
+    for prop in ("navmesh_flag_names", "navmesh_area_names", "navmesh_tile_size"):
         if hasattr(bpy.types.Scene, prop):
             delattr(bpy.types.Scene, prop)
     if hasattr(bpy.types.Object, "navmesh_obstacle"):
