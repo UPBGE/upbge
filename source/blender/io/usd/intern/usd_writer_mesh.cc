@@ -60,29 +60,15 @@ bool USDGenericMeshWriter::is_supported(const HierarchyContext *context) const
   return context->is_object_visible(usd_export_context_.export_params.evaluation_mode);
 }
 
-/* Get the last subdiv modifier, regardless of enable/disable status */
-static const SubsurfModifierData *get_last_subdiv_modifier(eEvaluationMode eval_mode,
-                                                           const Object &obj)
+/* Get the subdiv modifier data to be used when exporting the subdivision scheme. */
+static const SubsurfModifierData *get_subdiv_modifier_data(const Object &obj)
 {
-  /* Return the subdiv modifier if it is the last modifier and has
-   * the required mode enabled. */
-
-  const ModifierData *md = obj.modifiers.last();
-
-  if (!md) {
-    return nullptr;
-  }
-
-  /* Determine if the modifier is enabled for the current evaluation mode. */
-  ModifierMode mod_mode = (eval_mode == DAG_EVAL_RENDER) ? eModifierMode_Render :
-                                                           eModifierMode_Realtime;
-
-  if ((md->mode & mod_mode) != mod_mode) {
-    return nullptr;
-  }
-
-  if (md->type == eModifierType_Subsurf) {
-    return reinterpret_cast<const SubsurfModifierData *>(md);
+  for (const ModifierData *md = obj.modifiers.last(); md; md = md->prev) {
+    /* If this is the modifier that has been temporarily disabled by SubdivModifierDisabler, then
+     * its data is what we want to use for exporting the subdivision scheme. */
+    if (md->type == eModifierType_Subsurf && (md->mode & eModifierMode_DisableTemporary)) {
+      return reinterpret_cast<const SubsurfModifierData *>(md);
+    }
   }
 
   return nullptr;
@@ -122,9 +108,8 @@ void USDGenericMeshWriter::do_write(HierarchyContext &context)
   }
 
   try {
-    /* Fetch the subdiv modifier, if one exists and it is the last modifier. */
-    const SubsurfModifierData *subsurfData = get_last_subdiv_modifier(
-        usd_export_context_.export_params.evaluation_mode, *object_eval);
+    /* Fetch the subdiv modifier data that should be used for writing the subdivision scheme. */
+    const SubsurfModifierData *subsurfData = get_subdiv_modifier_data(*object_eval);
 
     write_mesh(context, mesh, subsurfData);
 
@@ -454,19 +439,13 @@ pxr::TfToken USDGenericMeshWriter::get_subdiv_scheme(const SubsurfModifierData *
   pxr::TfToken subdiv_scheme = pxr::UsdGeomTokens->none;
 
   if (subsurfData) {
-    if (subsurfData->subdivType == SUBSURF_TYPE_CATMULL_CLARK) {
-      if (usd_export_context_.export_params.export_subdiv == SubdivExportMode::Match) {
-        /* If a subdivision modifier exists, and it uses Catmull-Clark, then apply Catmull-Clark
-         * SubD scheme. */
+    if (usd_export_context_.export_params.export_subdiv == SubdivExportMode::Match) {
+      if (subsurfData->subdivType == SUBSURF_TYPE_CATMULL_CLARK) {
         subdiv_scheme = pxr::UsdGeomTokens->catmullClark;
       }
-    }
-    else {
-      /* "Simple" is currently the only other subdivision type provided by Blender, */
-      /* and we do not yet provide a corresponding representation for USD export. */
-      BKE_reportf(reports(),
-                  RPT_WARNING,
-                  "USD export: Simple subdivision not supported, exporting subdivided mesh");
+      else if (subsurfData->subdivType == SUBSURF_TYPE_SIMPLE) {
+        subdiv_scheme = pxr::UsdGeomTokens->bilinear;
+      }
     }
   }
 
@@ -477,48 +456,51 @@ void USDGenericMeshWriter::write_subdiv(const pxr::TfToken &subdiv_scheme,
                                         const pxr::UsdGeomMesh &usd_mesh,
                                         const SubsurfModifierData *subsurfData)
 {
+  /* Always write the scheme since USD defaults to catmullClark. */
   usd_mesh.CreateSubdivisionSchemeAttr().Set(subdiv_scheme);
-  if (subdiv_scheme == pxr::UsdGeomTokens->catmullClark) {
-    /* For Catmull-Clark, also consider the various interpolation modes. */
-    /* For reference, see
-     * https://graphics.pixar.com/opensubdiv/docs/subdivision_surfaces.html#face-varying-interpolation-rules
-     */
-    switch (subsurfData->uv_smooth) {
-      case SUBSURF_UV_SMOOTH_NONE:
-        usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->all);
-        break;
-      case SUBSURF_UV_SMOOTH_PRESERVE_CORNERS:
-        usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->cornersOnly);
-        break;
-      case SUBSURF_UV_SMOOTH_PRESERVE_CORNERS_AND_JUNCTIONS:
-        usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->cornersPlus1);
-        break;
-      case SUBSURF_UV_SMOOTH_PRESERVE_CORNERS_JUNCTIONS_AND_CONCAVE:
-        usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->cornersPlus2);
-        break;
-      case SUBSURF_UV_SMOOTH_PRESERVE_BOUNDARIES:
-        usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->boundaries);
-        break;
-      case SUBSURF_UV_SMOOTH_ALL:
-        usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->none);
-        break;
-      default:
-        BLI_assert_msg(0, "Unsupported UV smoothing mode.");
-    }
 
-    /* For reference, see
-     * https://graphics.pixar.com/opensubdiv/docs/subdivision_surfaces.html#boundary-interpolation-rules
-     */
-    switch (subsurfData->boundary_smooth) {
-      case SUBSURF_BOUNDARY_SMOOTH_ALL:
-        usd_mesh.CreateInterpolateBoundaryAttr().Set(pxr::UsdGeomTokens->edgeOnly);
-        break;
-      case SUBSURF_BOUNDARY_SMOOTH_PRESERVE_CORNERS:
-        usd_mesh.CreateInterpolateBoundaryAttr().Set(pxr::UsdGeomTokens->edgeAndCorner);
-        break;
-      default:
-        BLI_assert_msg(0, "Unsupported boundary smoothing mode.");
-    }
+  if (!subsurfData) {
+    return;
+  }
+
+  /* For reference, see
+   * https://graphics.pixar.com/opensubdiv/docs/subdivision_surfaces.html#face-varying-interpolation-rules
+   */
+  switch (subsurfData->uv_smooth) {
+    case SUBSURF_UV_SMOOTH_NONE:
+      usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->all);
+      break;
+    case SUBSURF_UV_SMOOTH_PRESERVE_CORNERS:
+      usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->cornersOnly);
+      break;
+    case SUBSURF_UV_SMOOTH_PRESERVE_CORNERS_AND_JUNCTIONS:
+      usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->cornersPlus1);
+      break;
+    case SUBSURF_UV_SMOOTH_PRESERVE_CORNERS_JUNCTIONS_AND_CONCAVE:
+      usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->cornersPlus2);
+      break;
+    case SUBSURF_UV_SMOOTH_PRESERVE_BOUNDARIES:
+      usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->boundaries);
+      break;
+    case SUBSURF_UV_SMOOTH_ALL:
+      usd_mesh.CreateFaceVaryingLinearInterpolationAttr().Set(pxr::UsdGeomTokens->none);
+      break;
+    default:
+      BLI_assert_msg(0, "Unsupported UV smoothing mode.");
+  }
+
+  /* For reference, see
+   * https://graphics.pixar.com/opensubdiv/docs/subdivision_surfaces.html#boundary-interpolation-rules
+   */
+  switch (subsurfData->boundary_smooth) {
+    case SUBSURF_BOUNDARY_SMOOTH_ALL:
+      usd_mesh.CreateInterpolateBoundaryAttr().Set(pxr::UsdGeomTokens->edgeOnly);
+      break;
+    case SUBSURF_BOUNDARY_SMOOTH_PRESERVE_CORNERS:
+      usd_mesh.CreateInterpolateBoundaryAttr().Set(pxr::UsdGeomTokens->edgeAndCorner);
+      break;
+    default:
+      BLI_assert_msg(0, "Unsupported boundary smoothing mode.");
   }
 }
 
