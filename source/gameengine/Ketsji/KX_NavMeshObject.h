@@ -291,6 +291,14 @@ class KX_NavMeshObject : public KX_GameObject {
                                    float radius,
                                    const dtQueryFilter *filter,
                                    MT_Vector3 &result);
+  PolyInfo GetPolyInfo(dtPolyRef ref, float cost);
+  int FindPolysAroundShape(const std::vector<MT_Vector3> &shape,
+                           const dtQueryFilter *filter,
+                           std::vector<PolyInfo> &polys);
+  int GetWallSegments(const MT_Vector3 &position,
+                      float radius,
+                      const dtQueryFilter *filter,
+                      std::vector<std::pair<MT_Vector3, MT_Vector3>> &walls);
   int FindPolysAroundCircle(const MT_Vector3 &center,
                             float radius,
                             const dtQueryFilter *filter,
@@ -345,6 +353,8 @@ class KX_NavMeshObject : public KX_GameObject {
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, formationSlots);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findCover);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findPolysAroundShape);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, getWallSegments);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, pathDistance);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, reachable);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findPaths);

@@ -2851,6 +2851,103 @@ bool KX_NavMeshObject::FindRandomPointAroundCircle(const MT_Vector3 &center,
   return true;
 }
 
+KX_NavMeshObject::PolyInfo KX_NavMeshObject::GetPolyInfo(dtPolyRef ref, float cost)
+{
+  PolyInfo info;
+  info.flags = 0;
+  info.area = 0;
+  info.cost = cost * GetWorldScale();
+  const dtMeshTile *tile = nullptr;
+  const dtPoly *poly = nullptr;
+  if (dtStatusFailed(m_navMesh->getTileAndPolyByRef(ref, &tile, &poly)))
+    return info;
+  float c[3] = {0.f, 0.f, 0.f};
+  for (int j = 0; j < poly->vertCount; j++)
+    dtVadd(c, c, &tile->verts[poly->verts[j] * 3]);
+  dtVscale(c, c, 1.0f / std::max(1, (int)poly->vertCount));
+  float h;
+  if (dtStatusSucceed(m_navQuery->getPolyHeight(ref, c, &h)))
+    c[1] = h;
+  info.center = DetourToWorld(c);
+  info.flags = poly->flags;
+  info.area = poly->getArea();
+  return info;
+}
+
+int KX_NavMeshObject::FindPolysAroundShape(const std::vector<MT_Vector3> &shape,
+                                           const dtQueryFilter *filter,
+                                           std::vector<PolyInfo> &polys)
+{
+  polys.clear();
+  if (!m_navQuery || shape.size() < 3)
+    return 0;
+  if (!filter)
+    filter = &m_filter;
+  std::vector<float> verts(shape.size() * 3);
+  MT_Vector3 centroid(0.0f, 0.0f, 0.0f);
+  for (size_t i = 0; i < shape.size(); i++) {
+    WorldToDetour(shape[i], &verts[3 * i]);
+    centroid += shape[i];
+  }
+  centroid /= float(shape.size());
+  float dcentroid[3], dnearest[3];
+  WorldToDetour(centroid, dcentroid);
+  dtPolyRef startRef = 0;
+  nearestPoly(m_navQuery, dcentroid, polyPickExt, filter, &startRef, dnearest);
+  if (!startRef)
+    return 0;
+  static const int MAX_RESULT = 512;
+  dtPolyRef refs[MAX_RESULT];
+  float costs[MAX_RESULT];
+  int count = 0;
+  m_navQuery->findPolysAroundShape(
+      startRef, verts.data(), int(shape.size()), filter, refs, nullptr, costs, &count, MAX_RESULT);
+  for (int i = 0; i < count; i++)
+    polys.push_back(GetPolyInfo(refs[i], costs[i]));
+  return (int)polys.size();
+}
+
+int KX_NavMeshObject::GetWallSegments(const MT_Vector3 &position,
+                                      float radius,
+                                      const dtQueryFilter *filter,
+                                      std::vector<std::pair<MT_Vector3, MT_Vector3>> &walls)
+{
+  walls.clear();
+  if (!m_navQuery)
+    return 0;
+  if (!filter)
+    filter = &m_filter;
+  const float scale = GetWorldScale();
+  float dpos[3], dnearest[3];
+  WorldToDetour(position, dpos);
+  dtPolyRef startRef = 0;
+  nearestPoly(m_navQuery, dpos, polyPickExt, filter, &startRef, dnearest);
+  if (!startRef)
+    return 0;
+  /* the polygons around without overlapping each other, like a local boundary */
+  static const int MAX_POLYS = 64;
+  dtPolyRef refs[MAX_POLYS];
+  int npolys = 0;
+  m_navQuery->findLocalNeighbourhood(startRef, dnearest, radius / scale, filter, refs, nullptr, &npolys, MAX_POLYS);
+  const float r2 = dtSqr(radius / scale);
+  for (int i = 0; i < npolys; i++) {
+    static const int MAX_SEGS = DT_VERTS_PER_POLYGON * 2;
+    float segs[MAX_SEGS * 6];
+    dtPolyRef segRefs[MAX_SEGS];
+    int nsegs = 0;
+    m_navQuery->getPolyWallSegments(refs[i], filter, segs, segRefs, &nsegs, MAX_SEGS);
+    for (int k = 0; k < nsegs; k++) {
+      if (segRefs[k] != 0)
+        continue;
+      float t;
+      if (dtDistancePtSegSqr2D(dnearest, &segs[k * 6], &segs[k * 6 + 3], t) > r2)
+        continue;
+      walls.push_back(std::make_pair(DetourToWorld(&segs[k * 6]), DetourToWorld(&segs[k * 6 + 3])));
+    }
+  }
+  return (int)walls.size();
+}
+
 int KX_NavMeshObject::FindPolysAroundCircle(const MT_Vector3 &center,
                                             float radius,
                                             const dtQueryFilter *filter,
@@ -3241,6 +3338,8 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, formationSlots),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findCover),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPolysAroundShape),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, getWallSegments),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pathDistance),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, reachable),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPaths),
@@ -4154,6 +4253,93 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   }
   Py_DECREF(seq);
   return result;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findPolysAroundShape,
+                    "findPolysAroundShape(points, includeFlags=None, excludeFlags=None): polygons\n"
+                    "reached by a graph search from the center of a convex world polygon and touching\n"
+                    "it, as dicts {'center', 'flags', 'area', 'cost'}\n")
+{
+  PyObject *ob_points, *ob_include = nullptr, *ob_exclude = nullptr;
+  static const char *kwlist[] = {"points", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "O|OO:findPolysAroundShape",
+                                   const_cast<char **>(kwlist),
+                                   &ob_points,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("findPolysAroundShape")
+  PyObject *seq = PySequence_Fast(ob_points, "findPolysAroundShape(points): expected a sequence");
+  if (!seq)
+    return nullptr;
+  std::vector<MT_Vector3> shape;
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    MT_Vector3 v;
+    if (!PyVecTo(PySequence_Fast_GET_ITEM(seq, i), v)) {
+      Py_DECREF(seq);
+      return nullptr;
+    }
+    shape.push_back(v);
+  }
+  Py_DECREF(seq);
+  if (shape.size() < 3 || shape.size() > DT_VERTS_PER_POLYGON * 4) {
+    PyErr_SetString(PyExc_ValueError, "findPolysAroundShape(points): 3 to 24 points of a convex polygon");
+    return nullptr;
+  }
+  std::vector<PolyInfo> polys;
+  FindPolysAroundShape(shape, filter, polys);
+  PyObject *list = PyList_New(polys.size());
+  for (size_t i = 0; i < polys.size(); i++) {
+    PyList_SET_ITEM(list,
+                    i,
+                    Py_BuildValue("{s:N,s:i,s:i,s:f}",
+                                  "center",
+                                  PyObjectFrom(polys[i].center),
+                                  "flags",
+                                  (int)polys[i].flags,
+                                  "area",
+                                  (int)polys[i].area,
+                                  "cost",
+                                  polys[i].cost));
+  }
+  return list;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    getWallSegments,
+                    "getWallSegments(position, radius, includeFlags=None, excludeFlags=None): the\n"
+                    "navmesh wall segments within radius of position, as (start, end) tuples\n")
+{
+  PyObject *ob_pos, *ob_include = nullptr, *ob_exclude = nullptr;
+  float radius;
+  static const char *kwlist[] = {"position", "radius", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "Of|OO:getWallSegments",
+                                   const_cast<char **>(kwlist),
+                                   &ob_pos,
+                                   &radius,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  if (!(radius > 0.0f)) {
+    PyErr_SetString(PyExc_ValueError, "getWallSegments(radius): must be > 0");
+    return nullptr;
+  }
+  NAVMESH_PARSE_FILTER("getWallSegments")
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  std::vector<std::pair<MT_Vector3, MT_Vector3>> walls;
+  GetWallSegments(pos, radius, filter, walls);
+  PyObject *list = PyList_New(walls.size());
+  for (size_t i = 0; i < walls.size(); i++) {
+    PyList_SET_ITEM(list, i, Py_BuildValue("(NN)", PyObjectFrom(walls[i].first), PyObjectFrom(walls[i].second)));
+  }
+  return list;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

@@ -223,6 +223,22 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: a list of point lists, empty for pairs without a path
       :rtype: list
 
+   .. method:: findPolysAroundShape(points, includeFlags=None, excludeFlags=None)
+
+      Like :meth:`findPolysAroundCircle` with a convex world polygon (3 to 24 points) instead
+      of a circle: the polygons reached by a graph search from its center and touching it.
+
+      :return: dicts ``{'center', 'flags', 'area', 'cost'}``
+      :rtype: list of dict
+
+   .. method:: getWallSegments(position, radius, includeFlags=None, excludeFlags=None)
+
+      The walls of the navigation mesh around position (local neighbourhood of polygons):
+      boundaries to steer away from or to place things along.
+
+      :return: ``(start, end)`` tuples of world points, the segments within radius
+      :rtype: list of tuple
+
    .. method:: findCover(threat, center, radius, eyeHeight=1.5, minDistance=0.0, spacing=1.0, maxResults=8, includeFlags=None, excludeFlags=None)
 
       Cover search: points along the walls of the polygons reachable from center within
