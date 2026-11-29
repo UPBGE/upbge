@@ -97,7 +97,7 @@ static const EnumPropertyItem rna_enum_navmesh_flag_items[] = {
 #  include "BKE_context.hh"
 #  include "BKE_idprop.hh"
 #  include "BKE_sca.hh"
-#  include "BLI_string.h"
+#  include "BLI_string.hh"
 
 namespace blender {
 
