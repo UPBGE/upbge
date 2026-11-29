@@ -408,12 +408,14 @@ bool SCA_SteeringActuator::Update(double curtime)
               mypos, targpos, m_path, MAX_PATH_LENGTH, base, 0, &partial, m_pathLinks);
           m_pathPartial = partial;
           /* height of the object origin above the navmesh, kept while the
-           * object follows the surface */
+           * object follows the surface. Never below it: the navmesh lies up to a
+           * few voxels over the ground, unevenly, an origin at the feet would sink
+           * where it lies lower (UPBGE 0.36 put the origin on the navmesh) */
           MT_Vector3 surface;
           m_surfaceOffset = 0.0f;
           if (followSurface &&
               m_navmesh->FindNearestPoint(mypos, MT_Vector3(0.5f, 0.5f, 2.0f), base, surface)) {
-            m_surfaceOffset = mypos.z() - surface.z();
+            m_surfaceOffset = std::max(float(mypos.z() - surface.z()), 0.0f);
           }
           m_wayPointIdx = m_pathLen > 1 ? 1 : -1;
 
@@ -866,7 +868,7 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
     MT_Vector3 surface;
     m_surfaceOffset = 0.0f;
     if (m_navmesh->FindNearestPoint(mypos, MT_Vector3(0.5f, 0.5f, 2.0f), nullptr, surface))
-      m_surfaceOffset = mypos.z() - surface.z();
+      m_surfaceOffset = std::max(float(mypos.z() - surface.z()), 0.0f); /* never below it */
     GetCrowdParams(params);
     m_crowdAgent = m_navmesh->AddCrowdAgent(obj, params, m_surfaceOffset);
     m_crowdGeneration = m_navmesh->GetCrowdGeneration();
