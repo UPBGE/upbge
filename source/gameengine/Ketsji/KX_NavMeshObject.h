@@ -219,6 +219,21 @@ class KX_NavMeshObject : public KX_GameObject {
   std::vector<unsigned char> GetNavMeshData() const;
   bool SetNavMeshData(const unsigned char *data, size_t size, std::string &error);
   bool LoadStoredNavMeshData();
+  /* cover: navmesh points along walls hidden from a threat (physics rays) */
+  struct CoverPoint {
+    MT_Vector3 position;
+    MT_Vector3 normal; /* away from the wall that hides it */
+    float cost;        /* path cost from the search center */
+  };
+  int FindCover(const MT_Vector3 &threat,
+                KX_GameObject *threatObject,
+                const MT_Vector3 &center,
+                float radius,
+                float eyeHeight,
+                float minThreatDistance,
+                float spacing,
+                const dtQueryFilter *filter,
+                std::vector<CoverPoint> &result);
   /* cost zones (danger, crowds, smoke...): temporary path costs over an area */
   int AddCostZone(const MT_Vector3 &position, float radius, float height, float cost, float duration);
   bool RemoveCostZone(int id);
@@ -329,6 +344,7 @@ class KX_NavMeshObject : public KX_GameObject {
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, formationSlots);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findCover);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, addCostZone);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, removeCostZone);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getCostZones);

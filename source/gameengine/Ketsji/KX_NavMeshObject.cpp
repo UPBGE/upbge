@@ -47,6 +47,8 @@
 #include "SCA_LogicManager.h"
 #include "DNA_scene_types.h"
 #include "KX_PyMath.h"
+#include "KX_RayCast.h"
+#include "PHY_IPhysicsEnvironment.h"
 #include "RAS_IVertex.h"
 #include "RAS_Polygon.h"
 #include "Recast.h"
@@ -2042,6 +2044,126 @@ static float navmesh_poly_distance2d(const float *pos, const dtMeshTile *tile, c
   return sqrtf(best);
 }
 
+/* ------------------------------------------------------------------------
+ * Cover search: points along the walls of the polygons reachable from a
+ * center, moved off the wall by the agent radius, kept when a physics ray
+ * from the threat eye to the point eye hits something on the way. */
+
+int KX_NavMeshObject::FindCover(const MT_Vector3 &threat,
+                                KX_GameObject *threatObject,
+                                const MT_Vector3 &center,
+                                float radius,
+                                float eyeHeight,
+                                float minThreatDistance,
+                                float spacing,
+                                const dtQueryFilter *filter,
+                                std::vector<CoverPoint> &result)
+{
+  result.clear();
+  if (!m_navQuery)
+    return 0;
+  if (!filter)
+    filter = &m_filter;
+  const float scale = GetWorldScale();
+  float dcenter[3], dnearest[3];
+  WorldToDetour(center, dcenter);
+  dtPolyRef startRef = 0;
+  m_navQuery->findNearestPoly(dcenter, polyPickExt, filter, &startRef, dnearest);
+  if (!startRef)
+    return 0;
+  static const int MAX_POLYS = 256;
+  dtPolyRef refs[MAX_POLYS];
+  float costs[MAX_POLYS];
+  int npolys = 0;
+  m_navQuery->findPolysAroundCircle(
+      startRef, dnearest, radius / scale, filter, refs, nullptr, costs, &npolys, MAX_POLYS);
+
+  PHY_IPhysicsEnvironment *pe = GetScene()->GetPhysicsEnvironment();
+  PHY_IPhysicsController *ignore = threatObject ? threatObject->GetPhysicsController() : nullptr;
+  const MT_Vector3 up(0.0f, 0.0f, eyeHeight);
+  const MT_Vector3 threatEye = threat + up;
+  const float offset = GetAgentRadius() + 0.05f;
+
+  for (int i = 0; i < npolys; i++) {
+    static const int MAX_SEGS = DT_VERTS_PER_POLYGON * 2;
+    float segs[MAX_SEGS * 6];
+    dtPolyRef segRefs[MAX_SEGS];
+    int nsegs = 0;
+    m_navQuery->getPolyWallSegments(refs[i], filter, segs, segRefs, &nsegs, MAX_SEGS);
+    /* polygon center, the side the cover points go to */
+    const dtMeshTile *tile = nullptr;
+    const dtPoly *poly = nullptr;
+    if (dtStatusFailed(m_navMesh->getTileAndPolyByRef(refs[i], &tile, &poly)))
+      continue;
+    float pc[3] = {0, 0, 0};
+    for (int j = 0; j < poly->vertCount; j++)
+      dtVadd(pc, pc, &tile->verts[poly->verts[j] * 3]);
+    dtVscale(pc, pc, 1.0f / poly->vertCount);
+    const MT_Vector3 polyCenter = DetourToWorld(pc);
+
+    for (int k = 0; k < nsegs; k++) {
+      if (segRefs[k] != 0)
+        continue; /* a portal to another polygon, not a wall */
+      const MT_Vector3 a = DetourToWorld(&segs[k * 6]);
+      const MT_Vector3 b = DetourToWorld(&segs[k * 6 + 3]);
+      MT_Vector3 along = b - a;
+      along.z() = 0.0f;
+      const float len = along.length();
+      if (len < 1e-3f)
+        continue;
+      along /= len;
+      MT_Vector3 normal(-along.y(), along.x(), 0.0f);
+      MT_Vector3 toCenter = polyCenter - a;
+      toCenter.z() = 0.0f;
+      if (normal.dot(toCenter) < 0.0f)
+        normal = -normal;
+      const int samples = std::max(1, (int)(len / spacing));
+      for (int n = 0; n < samples; n++) {
+        const float t = (n + 0.5f) / samples;
+        MT_Vector3 p = a + (b - a) * t + normal * offset;
+        /* on the navmesh, with its height */
+        MT_Vector3 onMesh;
+        if (!FindNearestPoint(p, MT_Vector3(0.3f, 0.3f, 2.0f), filter, onMesh))
+          continue;
+        MT_Vector3 flat = onMesh - threat;
+        flat.z() = 0.0f;
+        if (flat.length() < minThreatDistance)
+          continue;
+        /* hidden: the ray from the threat eye hits something before the point
+         * eye. Hits right at the ray start (the threat standing inside its own
+         * collider) are skipped by casting again from behind them. */
+        const MT_Vector3 eye = onMesh + up;
+        MT_Vector3 from = threatEye;
+        bool hidden = false;
+        for (int tries = 0; tries < 3; tries++) {
+          RayCastData rayData("", false, (1u << OB_MAX_COL_MASKS) - 1);
+          KX_RayCast::Callback<KX_GameObject, RayCastData> callback(this, ignore, &rayData);
+          if (!KX_RayCast::RayTest(pe, from, eye, callback) || !rayData.m_hitObject)
+            break;
+          if ((callback.m_hitPoint - from).length() < 0.6f) {
+            from = callback.m_hitPoint + (eye - from).safe_normalized() * 0.6f;
+            continue;
+          }
+          /* a hit right at the point is an object standing there, not a cover */
+          hidden = (callback.m_hitPoint - eye).length() >= 0.25f;
+          break;
+        }
+        if (!hidden)
+          continue;
+        CoverPoint cover;
+        cover.position = onMesh;
+        cover.normal = normal;
+        cover.cost = costs[i] * scale + (onMesh - polyCenter).length();
+        result.push_back(cover);
+      }
+    }
+  }
+  std::sort(result.begin(), result.end(), [](const CoverPoint &x, const CoverPoint &y) {
+    return x.cost < y.cost;
+  });
+  return (int)result.size();
+}
+
 int KX_NavMeshObject::AddCostZone(
     const MT_Vector3 &position, float radius, float height, float cost, float duration)
 {
@@ -3096,6 +3218,7 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, formationSlots),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findCover),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, addCostZone),
     EXP_PYMETHODTABLE(KX_NavMeshObject, removeCostZone),
     EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getCostZones),
@@ -3874,6 +3997,70 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     return nullptr;
   }
   Py_RETURN_NONE;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findCover,
+                    "findCover(threat, center, radius, eyeHeight=1.5, minDistance=0.0, spacing=1.0,\n"
+                    "maxResults=8, includeFlags=None, excludeFlags=None): navmesh points along walls,\n"
+                    "reachable from center within radius, hidden from threat (a position or a game\n"
+                    "object, physics rays at eye height). Returns dicts {'position', 'normal', 'cost'}\n"
+                    "sorted by path cost from center\n")
+{
+  PyObject *ob_threat, *ob_center, *ob_include = nullptr, *ob_exclude = nullptr;
+  float radius, eyeHeight = 1.5f, minDistance = 0.0f, spacing = 1.0f;
+  int maxResults = 8;
+  static const char *kwlist[] = {"threat", "center", "radius", "eyeHeight", "minDistance", "spacing",
+                                 "maxResults", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OOf|fffiOO:findCover",
+                                   const_cast<char **>(kwlist),
+                                   &ob_threat,
+                                   &ob_center,
+                                   &radius,
+                                   &eyeHeight,
+                                   &minDistance,
+                                   &spacing,
+                                   &maxResults,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  if (!(radius > 0.0f) || !(spacing > 0.05f) || maxResults < 1) {
+    PyErr_SetString(PyExc_ValueError, "findCover(): radius > 0, spacing > 0.05, maxResults >= 1");
+    return nullptr;
+  }
+  NAVMESH_PARSE_FILTER("findCover")
+  MT_Vector3 threat, center;
+  KX_GameObject *threatObject = nullptr;
+  if (!PyVecTo(ob_threat, threat)) {
+    PyErr_Clear();
+    if (!ConvertPythonToGameObject(GetScene()->GetLogicManager(),
+                                   ob_threat,
+                                   &threatObject,
+                                   false,
+                                   "findCover(threat): a position or a KX_GameObject"))
+      return nullptr;
+    threat = threatObject->NodeGetWorldPosition();
+  }
+  if (!PyVecTo(ob_center, center))
+    return nullptr;
+  std::vector<CoverPoint> covers;
+  FindCover(threat, threatObject, center, radius, eyeHeight, minDistance, spacing, filter, covers);
+  const int n = std::min((int)covers.size(), maxResults);
+  PyObject *list = PyList_New(n);
+  for (int i = 0; i < n; i++) {
+    PyList_SET_ITEM(list,
+                    i,
+                    Py_BuildValue("{s:N,s:N,s:f}",
+                                  "position",
+                                  PyObjectFrom(covers[i].position),
+                                  "normal",
+                                  PyObjectFrom(covers[i].normal),
+                                  "cost",
+                                  covers[i].cost));
+  }
+  return list;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

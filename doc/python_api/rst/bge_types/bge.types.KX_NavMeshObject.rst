@@ -205,6 +205,19 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: whether the obstacle existed
       :rtype: bool
 
+   .. method:: findCover(threat, center, radius, eyeHeight=1.5, minDistance=0.0, spacing=1.0, maxResults=8, includeFlags=None, excludeFlags=None)
+
+      Cover search: points along the walls of the polygons reachable from center within
+      radius (path cost), moved off the wall by the agent radius, where a physics ray from the
+      threat eye (threat + eyeHeight) to the point eye is blocked by an object.
+
+      :arg threat: the threat position, or a game object (its own collider is ignored)
+      :arg spacing: distance between the points sampled along a wall
+      :arg minDistance: minimum horizontal distance between a cover point and the threat
+      :return: dicts ``{'position', 'normal', 'cost'}`` sorted by path cost from center, normal
+         points away from the wall next to the point
+      :rtype: list of dict
+
    .. method:: addCostZone(position, radius, cost, duration=0.0, height=4.0)
 
       Makes the polygons within radius of position (and within height of it vertically) cost
