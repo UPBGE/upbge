@@ -993,6 +993,13 @@ See :class:`bge.types.SCA_SteeringActuator.behavior`
 
    :value: 3
 
+.. data:: KX_STEERING_CROWD
+
+   Path following with local avoidance of the other crowd agents of the navigation mesh
+   (Detour crowd).
+
+   :value: 4
+
 .. _logic-trackto-actuator:
 
 -----------------

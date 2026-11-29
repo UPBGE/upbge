@@ -992,6 +992,9 @@ void BL_ConvertActuators(const char *maggiename,
           case ACT_STEERING_PATHFOLLOWING:
             mode = SCA_SteeringActuator::KX_STEERING_PATHFOLLOWING;
             break;
+          case ACT_STEERING_CROWD:
+            mode = SCA_SteeringActuator::KX_STEERING_CROWD;
+            break;
         }
 
         bool selfTerminated = (stAct->flag & ACT_STEERING_SELFTERMINATED) != 0;
@@ -1017,7 +1020,11 @@ void BL_ConvertActuators(const char *maggiename,
                                                                   stAct->pathlerpfactor,
                                                                   (int)stAct->include_flags,
                                                                   (int)stAct->exclude_flags,
-                                                                  stAct->wallavoidance);
+                                                                  stAct->wallavoidance,
+                                                                  stAct->agentradius > 0.0f ?
+                                                                      stAct->agentradius :
+                                                                      0.5f,
+                                                                  stAct->separation);
         baseact = tmpstact;
         break;
       }

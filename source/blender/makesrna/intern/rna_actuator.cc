@@ -2247,6 +2247,12 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
       {ACT_STEERING_SEEK, "SEEK", 0, "Seek", ""},
       {ACT_STEERING_FLEE, "FLEE", 0, "Flee", ""},
       {ACT_STEERING_PATHFOLLOWING, "PATHFOLLOWING", 0, "Path following", ""},
+      {ACT_STEERING_CROWD,
+       "CROWD",
+       0,
+       "Crowd",
+       "Path following with local avoidance of the other crowd agents of the navmesh "
+       "(Detour crowd)"},
       {0, nullptr, 0, nullptr, nullptr}};
 
   static const EnumPropertyItem facingaxis_items[] = {{1, "X", 0, "X", ""},
@@ -2320,6 +2326,19 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
   RNA_def_property_ui_text(prop,
                            "Wall Avoidance",
                            "Push away from navmesh walls closer than this distance (0 = disabled)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "agent_radius", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_float_sdna(prop, nullptr, "agentradius");
+  RNA_def_property_range(prop, 0.05, 100.0);
+  RNA_def_property_ui_text(prop, "Agent Radius", "Radius of the crowd agent");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "separation", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "separation");
+  RNA_def_property_range(prop, 0.0, 20.0);
+  RNA_def_property_ui_text(
+      prop, "Separation", "How strongly the crowd agent keeps apart from its neighbors (0 = off)");
   RNA_def_property_update(prop, NC_LOGIC, nullptr);
 
   prop = RNA_def_property(srna, "include_flags", PROP_INT, PROP_UNSIGNED);

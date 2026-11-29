@@ -2465,6 +2465,23 @@ static void draw_actuator_steering(blender::ui::Layout *layout, PointerRNA *ptr)
     col = &row->column(false);
     col->prop(ptr, "exclude_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
+  else if (RNA_enum_get(ptr, "mode") == ACT_STEERING_CROWD) {
+    row = &layout->row(false);
+    col = &row->column(false);
+    col->prop(ptr, "agent_radius", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col = &row->column(false);
+    col->prop(ptr, "separation", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row = &layout->row(false);
+    col = &row->column(false);
+    col->prop(ptr, "update_period", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col = &row->column(false);
+    col->prop(ptr, "show_visualization", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row = &layout->row(false);
+    col = &row->column(false);
+    col->prop(ptr, "include_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col = &row->column(false);
+    col->prop(ptr, "exclude_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  }
 }
 
 static void draw_actuator_mouse(blender::ui::Layout *layout, PointerRNA *ptr)

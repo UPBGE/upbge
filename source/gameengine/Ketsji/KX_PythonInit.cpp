@@ -1648,6 +1648,7 @@ PyMODINIT_FUNC initGameLogicPythonBinding()
   KX_MACRO_addTypesToDict(d, KX_STEERING_FLEE, SCA_SteeringActuator::KX_STEERING_FLEE);
   KX_MACRO_addTypesToDict(
       d, KX_STEERING_PATHFOLLOWING, SCA_SteeringActuator::KX_STEERING_PATHFOLLOWING);
+  KX_MACRO_addTypesToDict(d, KX_STEERING_CROWD, SCA_SteeringActuator::KX_STEERING_CROWD);
 
   /* KX_NavMeshObject render mode */
   KX_MACRO_addTypesToDict(d, RM_WALLS, KX_NavMeshObject::RM_WALLS);

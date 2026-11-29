@@ -525,6 +525,8 @@ void BKE_sca_init_actuator(bActuator *act)
       sta->flag = ACT_STEERING_AUTOMATICFACING | ACT_STEERING_LOCKZVEL;
       sta->facingaxis = 1;
       sta->pathlerpfactor = 0.15f;
+      sta->agentradius = 0.5f;
+      sta->separation = 2.0f;
       break;
     case ACT_MOUSE:
       act->data = MEM_new_zeroed(sizeof(bMouseActuator), "mouse act");

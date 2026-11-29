@@ -271,6 +271,8 @@ typedef struct bSteeringActuator {
   int updateTime;
   float pathlerpfactor;
   float wallavoidance; /* push away from walls within this distance, 0 = off */
+  float agentradius;   /* crowd agent radius, <= 0: 0.5 */
+  float separation;    /* crowd separation weight, 0 = off */
   Object *target = nullptr;
   Object *navmesh = nullptr;
 } bSteeringActuator;
@@ -606,6 +608,7 @@ typedef struct bActuator {
 #define ACT_STEERING_SEEK 0
 #define ACT_STEERING_FLEE 1
 #define ACT_STEERING_PATHFOLLOWING 2
+#define ACT_STEERING_CROWD 3
 /* steeringactuator->flag */
 #define ACT_STEERING_SELFTERMINATED 1
 #define ACT_STEERING_ENABLEVISUALIZATION 2

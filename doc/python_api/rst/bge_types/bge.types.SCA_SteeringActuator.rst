@@ -118,3 +118,23 @@ base class --- :class:`~bge.types.SCA_IActuator`
       jump or climb animation. Links are crossed in a straight line. (read-only)
 
       :type: int
+
+   .. attribute:: agentRadius
+
+      Crowd mode: radius of the crowd agent.
+
+      :type: float
+
+   .. attribute:: separation
+
+      Crowd mode: how strongly the agent keeps apart from its neighbors, 0 disables it.
+
+      :type: float
+
+   In crowd mode (:data:`~bge.logic.KX_STEERING_CROWD`) the object is an agent of the Detour
+   crowd of its navigation mesh: agents of the same navigation mesh avoid each other, follow
+   corridors and cross off-mesh links. The agent registers when the actuator is activated and
+   leaves the crowd when it is deactivated. ``velocity`` and ``acceleration`` are the agent
+   limits, ``distance`` the arrival distance and ``pathUpdatePeriod`` the minimum delay before
+   following a moving target again. Agents filtered by ``includeFlags``/``excludeFlags`` share
+   up to 16 different filters per navigation mesh.

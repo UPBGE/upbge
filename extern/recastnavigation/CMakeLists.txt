@@ -26,6 +26,7 @@
 set(INC 
 	Recast/Include
 	Detour/Include
+	DetourCrowd/Include
 )
 
 set(INC_SYS
@@ -54,6 +55,20 @@ set(SRC
 	Detour/Include/DetourNavMeshQuery.h
 	Detour/Include/DetourNode.h
 	Detour/Include/DetourStatus.h
+
+	DetourCrowd/Source/DetourCrowd.cpp
+	DetourCrowd/Source/DetourLocalBoundary.cpp
+	DetourCrowd/Source/DetourObstacleAvoidance.cpp
+	DetourCrowd/Source/DetourPathCorridor.cpp
+	DetourCrowd/Source/DetourPathQueue.cpp
+	DetourCrowd/Source/DetourProximityGrid.cpp
+
+	DetourCrowd/Include/DetourCrowd.h
+	DetourCrowd/Include/DetourLocalBoundary.h
+	DetourCrowd/Include/DetourObstacleAvoidance.h
+	DetourCrowd/Include/DetourPathCorridor.h
+	DetourCrowd/Include/DetourPathQueue.h
+	DetourCrowd/Include/DetourProximityGrid.h
 
 	Recast/Source/Recast.cpp
 	Recast/Source/RecastAlloc.cpp

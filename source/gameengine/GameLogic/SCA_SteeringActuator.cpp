@@ -65,7 +65,9 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
                                            float pathLerpFactor,
                                            unsigned short includeFlags,
                                            unsigned short excludeFlags,
-                                           float wallAvoidance)
+                                           float wallAvoidance,
+                                           float agentRadius,
+                                           float separation)
     : SCA_IActuator(gameobj, KX_ACT_STEERING),
       m_target(target),
       m_mode(mode),
@@ -89,6 +91,11 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_includeFlags(includeFlags),
       m_excludeFlags(excludeFlags),
       m_wallAvoidance(wallAvoidance),
+      m_agentRadius(agentRadius),
+      m_separation(separation),
+      m_crowdAgent(-1),
+      m_crowdGeneration(0),
+      m_crowdHasTarget(false),
       m_lockzvel(lockzvel),
       m_wayPointIdx(-1),
       m_steerVec(MT_Vector3(0, 0, 0)),
@@ -115,6 +122,7 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
 
 SCA_SteeringActuator::~SCA_SteeringActuator()
 {
+  RemoveCrowdAgent();
   if (m_navmesh)
     m_navmesh->UnregisterActuator(this);
   if (m_target)
@@ -131,6 +139,9 @@ EXP_Value *SCA_SteeringActuator::GetReplica()
 
 void SCA_SteeringActuator::ProcessReplica()
 {
+  /* the replica registers its own crowd agent */
+  m_crowdAgent = -1;
+  m_crowdHasTarget = false;
   if (m_target)
     m_target->RegisterActuator(this);
   if (m_navmesh)
@@ -152,7 +163,10 @@ bool SCA_SteeringActuator::UnlinkObject(SCA_IObject *clientobj)
     return true;
   }
   else if (clientobj == m_navmesh) {
+    /* its crowd goes with it */
     m_navmesh = nullptr;
+    m_crowdAgent = -1;
+    m_crowdHasTarget = false;
     return true;
   }
   return false;
@@ -241,6 +255,8 @@ bool SCA_SteeringActuator::Update(double curtime)
   bool bNegativeEvent = IsNegativeEvent();
   if (bNegativeEvent) {
     m_isActive = false;
+    /* an inactive actuator leaves the crowd */
+    RemoveCrowdAgent();
     m_pathBlendTime = 0.0f;  // Reset blending in negative event
   }
 
@@ -261,6 +277,7 @@ bool SCA_SteeringActuator::Update(double curtime)
   m_steerVec = MT_Vector3(0.0f, 0.0f, 0.0f);
   bool apply_steerforce = false;
   bool terminate = true;
+  bool crowdMode = false;
 
   switch (m_mode) {
     case KX_STEERING_SEEK:
@@ -367,7 +384,15 @@ bool SCA_SteeringActuator::Update(double curtime)
         }
       }
       break;
+    case KX_STEERING_CROWD:
+      if (m_navmesh && m_navmesh->GetNavMesh()) {
+        terminate = false;
+        crowdMode = true;
+        UpdateCrowdAgent(curtime, obj, mypos, targpos, terminate);
+      }
+      break;
   }
+  (void)crowdMode;
 
   if (apply_steerforce) {
     // Apply direction smoothing if active.
@@ -598,6 +623,153 @@ static bool getNavmeshNormal(dtNavMeshQuery *query,
   return false;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Crowd mode: the object is a detour crowd agent of the navmesh             */
+/* ------------------------------------------------------------------------- */
+
+void SCA_SteeringActuator::GetCrowdParams(dtCrowdAgentParams &params)
+{
+  const float scale = m_navmesh->GetWorldScale();
+  const float radius = m_agentRadius / scale;
+  memset(&params, 0, sizeof(params));
+  params.radius = radius;
+  params.height = radius * 4.0f;
+  params.maxAcceleration = m_acceleration / scale;
+  params.maxSpeed = m_velocity / scale;
+  params.collisionQueryRange = radius * 12.0f;
+  params.pathOptimizationRange = radius * 30.0f;
+  params.separationWeight = m_separation;
+  params.updateFlags = DT_CROWD_ANTICIPATE_TURNS | DT_CROWD_OPTIMIZE_VIS | DT_CROWD_OPTIMIZE_TOPO |
+                       DT_CROWD_OBSTACLE_AVOIDANCE;
+  if (m_separation > 0.0f)
+    params.updateFlags |= DT_CROWD_SEPARATION;
+  params.obstacleAvoidanceType = 3;
+  params.queryFilterType = (unsigned char)m_navmesh->GetCrowdFilter(m_includeFlags, m_excludeFlags);
+  params.userData = this;
+}
+
+void SCA_SteeringActuator::RemoveCrowdAgent()
+{
+  if (m_crowdAgent >= 0 && m_navmesh)
+    m_navmesh->RemoveCrowdAgent(m_crowdAgent, m_crowdGeneration);
+  m_crowdAgent = -1;
+  m_crowdHasTarget = false;
+}
+
+void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
+                                            KX_GameObject *obj,
+                                            const MT_Vector3 &mypos,
+                                            const MT_Vector3 &targpos,
+                                            bool &terminate)
+{
+  /* a new crowd (navmesh rebuilt, larger agent added) drops every agent */
+  if (m_crowdAgent >= 0 && m_crowdGeneration != m_navmesh->GetCrowdGeneration()) {
+    m_crowdAgent = -1;
+    m_crowdHasTarget = false;
+  }
+  dtCrowdAgentParams params;
+  if (m_crowdAgent < 0) {
+    /* the origin keeps its height above the navmesh */
+    MT_Vector3 surface;
+    m_surfaceOffset = 0.0f;
+    if (m_navmesh->FindNearestPoint(mypos, MT_Vector3(0.5f, 0.5f, 2.0f), nullptr, surface))
+      m_surfaceOffset = mypos.z() - surface.z();
+    GetCrowdParams(params);
+    m_crowdAgent = m_navmesh->AddCrowdAgent(obj, params, m_surfaceOffset);
+    m_crowdGeneration = m_navmesh->GetCrowdGeneration();
+    m_crowdHasTarget = false;
+    if (m_crowdAgent < 0)
+      return;
+  }
+  dtCrowd *crowd = m_navmesh->GetCrowd();
+  if (!crowd)
+    return;
+
+  /* parameters changed from python */
+  GetCrowdParams(params);
+  const dtCrowdAgent *ag = crowd->getAgent(m_crowdAgent);
+  if (params.radius > ag->params.radius + 1e-6f || params.radius < ag->params.radius - 1e-6f ||
+      params.maxSpeed != ag->params.maxSpeed || params.maxAcceleration != ag->params.maxAcceleration ||
+      params.separationWeight != ag->params.separationWeight ||
+      params.queryFilterType != ag->params.queryFilterType)
+  {
+    if (params.radius > crowd->getAgent(m_crowdAgent)->params.radius) {
+      /* may need a crowd with a larger radius: register again */
+      RemoveCrowdAgent();
+      return;
+    }
+    crowd->updateAgentParameters(m_crowdAgent, &params);
+  }
+
+  MT_Vector3 tovect = targpos - mypos;
+  tovect.z() = 0.0f;
+  if (tovect.length2() <= m_distance * m_distance) {
+    /* arrived: stop there */
+    if (m_crowdHasTarget) {
+      crowd->resetMoveTarget(m_crowdAgent);
+      m_crowdHasTarget = false;
+    }
+    terminate = true;
+  }
+  else {
+    const float moved = (targpos - m_crowdTarget).length();
+    const bool periodElapsed = m_pathUpdatePeriod >= 0 &&
+                               curtime - m_pathUpdateTime > ((double)m_pathUpdatePeriod / 1000.0);
+    if (!m_crowdHasTarget || (moved > m_agentRadius * 0.5f && (m_pathUpdatePeriod < 0 || periodElapsed)))
+    {
+      m_crowdHasTarget = m_navmesh->RequestCrowdTarget(m_crowdAgent, m_crowdGeneration, targpos);
+      m_crowdTarget = targpos;
+      m_pathUpdateTime = curtime;
+    }
+  }
+
+  m_navmesh->UpdateCrowd(curtime);
+  ag = crowd->getAgent(m_crowdAgent);
+  if (!ag || !ag->active)
+    return;
+
+  m_pathPartial = ag->partial;
+  m_offMeshLink = ag->state == DT_CROWDAGENT_STATE_OFFMESH ?
+                      m_navmesh->FindNearestOffMeshLink(ag->npos) :
+                      -1;
+  MT_Vector3 newpos = m_navmesh->DetourToWorld(ag->npos);
+  newpos.z() += m_surfaceOffset;
+  MT_Vector3 velocity = m_navmesh->DetourVecToWorld(ag->vel);
+  m_steerVec = velocity.fuzzyZero() ? MT_Vector3(0.0f, 0.0f, 0.0f) : velocity.normalized();
+
+  if (obj->IsDynamic()) {
+    /* physics moves the object, the crowd follows it (see UpdateCrowd) */
+    const MT_Vector3 curvel = obj->GetLinearVelocity();
+    velocity.z() = m_lockzvel ? 0.0f : curvel.z();
+    obj->setLinearVelocity(velocity, false);
+  }
+  else {
+    obj->ApplyMovement(newpos - mypos, false);
+  }
+  if (!velocity.fuzzyZero()) {
+    MT_Vector3 facing = velocity;
+    facing.z() = 0.0f;
+    if (!facing.fuzzyZero())
+      HandleActorFace(facing);
+  }
+
+  if (m_enableVisualization) {
+    const MT_Vector4 color = ag->partial ? MT_Vector4(1.0f, 0.4f, 0.0f, 1.0f) :
+                                           MT_Vector4(0.2f, 1.0f, 0.4f, 1.0f);
+    const MT_Vector3 center = newpos - MT_Vector3(0.0f, 0.0f, m_surfaceOffset - 0.05f);
+    MT_Vector3 prev = center + MT_Vector3(m_agentRadius, 0.0f, 0.0f);
+    for (int k = 1; k <= 16; k++) {
+      const float a = 2.0f * float(M_PI) * k / 16;
+      const MT_Vector3 cur = center + MT_Vector3(cosf(a), sinf(a), 0.0f) * m_agentRadius;
+      KX_RasterizerDrawDebugLine(prev, cur, color);
+      prev = cur;
+    }
+    KX_RasterizerDrawDebugLine(center, center + velocity, MT_Vector4(1.0f, 1.0f, 0.0f, 1.0f));
+    if (m_crowdHasTarget)
+      KX_RasterizerDrawDebugLine(center, m_crowdTarget, MT_Vector4(0.6f, 0.6f, 1.0f, 1.0f));
+  }
+}
+
 const dtQueryFilter *SCA_SteeringActuator::GetQueryFilter(dtQueryFilter &r_filter) const
 {
   const dtQueryFilter *base = m_navmesh->GetFilter();
@@ -768,6 +940,8 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
         "excludeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_excludeFlags),
     EXP_PYATTRIBUTE_FLOAT_RW(
         "wallAvoidance", 0.0f, 1000.0f, SCA_SteeringActuator, m_wallAvoidance),
+    EXP_PYATTRIBUTE_FLOAT_RW("agentRadius", 0.05f, 100.0f, SCA_SteeringActuator, m_agentRadius),
+    EXP_PYATTRIBUTE_FLOAT_RW("separation", 0.0f, 20.0f, SCA_SteeringActuator, m_separation),
     EXP_PYATTRIBUTE_FLOAT_RW("distance", 0.0f, 1000.0f, SCA_SteeringActuator, m_distance),
     EXP_PYATTRIBUTE_FLOAT_RW("velocity", 0.0f, 1000.0f, SCA_SteeringActuator, m_velocity),
     EXP_PYATTRIBUTE_FLOAT_RW("acceleration", 0.0f, 1000.0f, SCA_SteeringActuator, m_acceleration),
@@ -848,6 +1022,7 @@ int SCA_SteeringActuator::pyattr_set_navmesh(EXP_PyObjectPlus *self,
     return PY_SET_ATTR_FAIL;
   }
 
+  actuator->RemoveCrowdAgent();
   if (actuator->m_navmesh != nullptr)
     actuator->m_navmesh->UnregisterActuator(actuator);
 

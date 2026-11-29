@@ -35,6 +35,7 @@ class KX_NavMeshObject;
 struct KX_Obstacle;
 class KX_ObstacleSimulation;
 class dtQueryFilter;
+struct dtCrowdAgentParams;
 const int MAX_PATH_LENGTH = 128;
 
 class SCA_SteeringActuator : public SCA_IActuator {
@@ -63,6 +64,12 @@ class SCA_SteeringActuator : public SCA_IActuator {
   bool m_pathPartial;
   float m_surfaceOffset; /* origin height above the navmesh for non dynamic objects */
   int m_offMeshLink;     /* off-mesh link being crossed, -1 when none */
+  float m_agentRadius;   /* crowd mode */
+  float m_separation;
+  int m_crowdAgent; /* index in the navmesh crowd, -1 when not registered */
+  unsigned int m_crowdGeneration;
+  bool m_crowdHasTarget;
+  MT_Vector3 m_crowdTarget;
   int m_pathLinks[MAX_PATH_LENGTH]; /* off-mesh link starting at each path point, or -1 */
   int m_includeFlags; /* 0 = use the navmesh filter */
   int m_excludeFlags; /* 0 = use the navmesh filter */
@@ -79,6 +86,13 @@ class SCA_SteeringActuator : public SCA_IActuator {
   void HandleActorFace(MT_Vector3 &velocity);
   /** Navmesh filter with this actuator's flags (0 = inherit), r_filter is the storage. */
   const dtQueryFilter *GetQueryFilter(dtQueryFilter &r_filter) const;
+  void GetCrowdParams(dtCrowdAgentParams &params);
+  void RemoveCrowdAgent();
+  void UpdateCrowdAgent(double curtime,
+                        KX_GameObject *obj,
+                        const MT_Vector3 &mypos,
+                        const MT_Vector3 &targpos,
+                        bool &terminate);
 
  public:
   enum KX_STEERINGACT_MODE {
@@ -86,6 +100,7 @@ class SCA_SteeringActuator : public SCA_IActuator {
     KX_STEERING_SEEK,
     KX_STEERING_FLEE,
     KX_STEERING_PATHFOLLOWING,
+    KX_STEERING_CROWD,
     KX_STEERING_MAX
   };
 
@@ -107,7 +122,9 @@ class SCA_SteeringActuator : public SCA_IActuator {
                        float pathLerpFactor,
                        unsigned short includeFlags,
                        unsigned short excludeFlags,
-                       float wallAvoidance);
+                       float wallAvoidance,
+                       float agentRadius,
+                       float separation);
   virtual ~SCA_SteeringActuator();
   virtual bool Update(double curtime);
 

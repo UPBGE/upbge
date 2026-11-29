@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "DetourNavMesh.h"
+#include "DetourCrowd.h"
 #include "DetourNavMeshQuery.h"
 #include "EXP_PyObjectPlus.h"
 #include "KX_GameObject.h"
@@ -54,6 +55,21 @@ class KX_NavMeshObject : public KX_GameObject {
 
  protected:
   std::vector<OffMeshLink> m_links;
+
+  /* detour crowd, see AddCrowdAgent() */
+  struct CrowdAgent {
+    KX_GameObject *object = nullptr;
+    float heightOffset = 0.0f; /* object origin height above the navmesh */
+  };
+  dtCrowd *m_crowd;
+  float m_crowdMaxRadius;
+  double m_crowdTime;
+  unsigned int m_crowdGeneration;
+  std::vector<CrowdAgent> m_crowdAgents;
+  std::vector<std::pair<int, int>> m_crowdFilters; /* include/exclude flags of each filter */
+  bool EnsureCrowd(float radius);
+  void FreeCrowd();
+  void RefreshCrowdFilters();
 
   blender::Mesh *GetSourceMesh();
 
@@ -124,6 +140,23 @@ class KX_NavMeshObject : public KX_GameObject {
   unsigned short GetOffMeshLinkFlags(int index) const;
   bool SetOffMeshLinkFlags(int index, unsigned short flags);
 
+  /* detour crowd: agents in navmesh local space, the crowd is created with
+   * its first agent and stepped once per logic frame by UpdateCrowd() */
+  dtCrowd *GetCrowd()
+  {
+    return m_crowd;
+  }
+  unsigned int GetCrowdGeneration() const
+  {
+    return m_crowdGeneration;
+  }
+  int GetCrowdFilter(int includeFlags, int excludeFlags);
+  int AddCrowdAgent(KX_GameObject *obj, const dtCrowdAgentParams &params, float heightOffset);
+  void RemoveCrowdAgent(int idx, unsigned int generation);
+  bool RequestCrowdTarget(int idx, unsigned int generation, const MT_Vector3 &target);
+  void UpdateCrowd(double time);
+  int FindNearestOffMeshLink(const float *dpos) const;
+
   /* random and area queries */
   struct PolyInfo {
     MT_Vector3 center;
@@ -151,6 +184,7 @@ class KX_NavMeshObject : public KX_GameObject {
   void WorldToDetour(const MT_Vector3 &wpos, float *dpos);
   MT_Vector3 DetourToWorld(const float *dpos);
   MT_Vector3 DetourDirToWorld(const float *ddir);
+  MT_Vector3 DetourVecToWorld(const float *dvec);
 
   enum NavMeshRenderMode { RM_WALLS, RM_POLYS, RM_TRIS, RM_MAX };
 

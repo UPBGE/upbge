@@ -685,12 +685,21 @@ blender::Mesh *KX_NavMeshObject::GetSourceMesh()
   return (blender::Mesh *)ob_eval->data;
 }
 
-KX_NavMeshObject::KX_NavMeshObject() : KX_GameObject(), m_navMesh(nullptr), m_navQuery(nullptr)
+KX_NavMeshObject::KX_NavMeshObject()
+    : KX_GameObject(),
+      m_navMesh(nullptr),
+      m_navQuery(nullptr),
+      m_crowd(nullptr),
+      m_crowdMaxRadius(0.0f),
+      m_crowdTime(-1.0),
+      m_crowdGeneration(0)
 {
 }
 
 KX_NavMeshObject::~KX_NavMeshObject()
 {
+  /* before the navmesh it uses */
+  FreeCrowd();
   if (m_navQuery)
     delete m_navQuery;
   if (m_navMesh)
@@ -707,6 +716,11 @@ void KX_NavMeshObject::ProcessReplica()
   KX_GameObject::ProcessReplica();
   m_navMesh = nullptr; /* without this, building frees the navmesh we copied from */
   m_navQuery = nullptr;
+  /* the replica gets its own crowd */
+  m_crowd = nullptr;
+  m_crowdAgents.clear();
+  m_crowdFilters.clear();
+  m_crowdTime = -1.0;
   if (!BuildNavMesh()) {
     CM_FunctionError("unable to build navigation mesh");
     return;
@@ -968,6 +982,8 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
 
 bool KX_NavMeshObject::BuildNavMesh()
 {
+  /* the crowd uses the navmesh: its agents register again */
+  FreeCrowd();
   if (m_navMesh) {
     delete m_navMesh;
     m_navMesh = nullptr;
@@ -1256,6 +1272,210 @@ MT_Vector3 KX_NavMeshObject::DetourDirToWorld(const float *ddir)
   orientation.scale(scaling[0], scaling[1], scaling[2]);
   const MT_Vector3 dir(ddir[0], ddir[2], ddir[1]);
   return (orientation * dir).safe_normalized();
+}
+
+/* ------------------------------------------------------------------------
+ * Detour crowd: one crowd per navmesh, created with its first agent. Steering
+ * actuators in crowd mode register their object as an agent; the first one
+ * updated in a logic frame steps the simulation for all of them. */
+
+static const int CROWD_MAX_AGENTS = 256;
+
+MT_Vector3 KX_NavMeshObject::DetourVecToWorld(const float *dvec)
+{
+  MT_Matrix3x3 orientation = NodeGetWorldOrientation();
+  const MT_Vector3 &scaling = NodeGetWorldScaling();
+  orientation.scale(scaling[0], scaling[1], scaling[2]);
+  return orientation * MT_Vector3(dvec[0], dvec[2], dvec[1]);
+}
+
+int KX_NavMeshObject::FindNearestOffMeshLink(const float *dpos) const
+{
+  int best = -1;
+  float bestDist = FLT_MAX;
+  for (int i = 0; i < (int)m_links.size(); i++) {
+    float a[3], b[3], t;
+    m_links[i].start.getValue(a);
+    m_links[i].end.getValue(b);
+    flipAxes(a);
+    flipAxes(b);
+    const float d = dtDistancePtSegSqr2D(dpos, a, b, t);
+    if (d < bestDist) {
+      bestDist = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+void KX_NavMeshObject::FreeCrowd()
+{
+  if (m_crowd) {
+    dtFreeCrowd(m_crowd);
+    m_crowd = nullptr;
+  }
+  m_crowdAgents.clear();
+  m_crowdFilters.clear();
+  m_crowdTime = -1.0;
+  /* actuators holding an agent of the former crowd register again */
+  m_crowdGeneration++;
+}
+
+bool KX_NavMeshObject::EnsureCrowd(float radius)
+{
+  if (!m_navMesh)
+    return false;
+  if (m_crowd && radius <= m_crowdMaxRadius)
+    return true;
+  /* a larger agent needs a new crowd: the others register again */
+  FreeCrowd();
+  m_crowdMaxRadius = std::max(radius, 1.0f);
+  m_crowd = dtAllocCrowd();
+  if (!m_crowd || !m_crowd->init(CROWD_MAX_AGENTS, m_crowdMaxRadius, m_navMesh)) {
+    CM_Error("navmesh " << m_name << ": unable to create the detour crowd");
+    FreeCrowd();
+    return false;
+  }
+  m_crowdAgents.assign(CROWD_MAX_AGENTS, CrowdAgent());
+  /* obstacle avoidance qualities, as in the recast demo (agents use the last) */
+  dtObstacleAvoidanceParams params;
+  memcpy(&params, m_crowd->getObstacleAvoidanceParams(0), sizeof(params));
+  const unsigned char qualities[4][3] = {{5, 2, 1}, {5, 2, 2}, {7, 2, 3}, {7, 3, 3}};
+  for (int i = 0; i < 4; i++) {
+    params.velBias = 0.5f;
+    params.adaptiveDivs = qualities[i][0];
+    params.adaptiveRings = qualities[i][1];
+    params.adaptiveDepth = qualities[i][2];
+    m_crowd->setObstacleAvoidanceParams(i, &params);
+  }
+  /* filter 0 is the navmesh filter */
+  m_crowdFilters.push_back(std::make_pair(-1, -1));
+  return true;
+}
+
+int KX_NavMeshObject::GetCrowdFilter(int includeFlags, int excludeFlags)
+{
+  if (!m_crowd || (includeFlags <= 0 && excludeFlags <= 0))
+    return 0;
+  for (size_t i = 1; i < m_crowdFilters.size(); i++) {
+    if (m_crowdFilters[i].first == includeFlags && m_crowdFilters[i].second == excludeFlags)
+      return (int)i;
+  }
+  if ((int)m_crowdFilters.size() >= DT_CROWD_MAX_QUERY_FILTER_TYPE) {
+    CM_Warning("navmesh " << m_name << ": too many crowd filters, using the navmesh filter");
+    return 0;
+  }
+  m_crowdFilters.push_back(std::make_pair(includeFlags, excludeFlags));
+  RefreshCrowdFilters();
+  return (int)m_crowdFilters.size() - 1;
+}
+
+void KX_NavMeshObject::RefreshCrowdFilters()
+{
+  /* the crowd filters follow the navmesh filter (area costs, flags) */
+  for (size_t i = 0; i < m_crowdFilters.size(); i++) {
+    dtQueryFilter *filter = m_crowd->getEditableFilter((int)i);
+    *filter = m_filter;
+    if (m_crowdFilters[i].first > 0)
+      filter->setIncludeFlags((unsigned short)m_crowdFilters[i].first);
+    if (m_crowdFilters[i].second > 0)
+      filter->setExcludeFlags((unsigned short)m_crowdFilters[i].second);
+  }
+}
+
+int KX_NavMeshObject::AddCrowdAgent(KX_GameObject *obj,
+                                    const dtCrowdAgentParams &params,
+                                    float heightOffset)
+{
+  if (!EnsureCrowd(params.radius))
+    return -1;
+  float dpos[3];
+  WorldToDetour(obj->NodeGetWorldPosition() - MT_Vector3(0.0f, 0.0f, heightOffset), dpos);
+  const int idx = m_crowd->addAgent(dpos, &params);
+  if (idx < 0) {
+    CM_Warning("navmesh " << m_name << ": crowd full or agent " << obj->GetName()
+                          << " away from the navmesh");
+    return -1;
+  }
+  m_crowdAgents[idx].object = obj;
+  m_crowdAgents[idx].heightOffset = heightOffset;
+  return idx;
+}
+
+void KX_NavMeshObject::RemoveCrowdAgent(int idx, unsigned int generation)
+{
+  if (!m_crowd || generation != m_crowdGeneration || idx < 0 || idx >= CROWD_MAX_AGENTS)
+    return;
+  m_crowd->removeAgent(idx);
+  m_crowdAgents[idx] = CrowdAgent();
+}
+
+void KX_NavMeshObject::UpdateCrowd(double time)
+{
+  if (!m_crowd || time == m_crowdTime)
+    return;
+  const double dt = m_crowdTime < 0.0 ? 0.0 : time - m_crowdTime;
+  m_crowdTime = time;
+  if (dt <= 0.0)
+    return;
+
+  RefreshCrowdFilters();
+  /* objects moved by something else than the crowd (physics, scripts) */
+  for (int i = 0; i < CROWD_MAX_AGENTS; i++) {
+    const CrowdAgent &info = m_crowdAgents[i];
+    if (!info.object)
+      continue;
+    dtCrowdAgent *ag = m_crowd->getEditableAgent(i);
+    if (!ag || !ag->active || ag->state == DT_CROWDAGENT_STATE_OFFMESH)
+      continue;
+    float dpos[3];
+    WorldToDetour(info.object->NodeGetWorldPosition() - MT_Vector3(0.0f, 0.0f, info.heightOffset),
+                  dpos);
+    const float moved = dtVdist2DSqr(dpos, ag->npos);
+    if (moved < 1e-8f)
+      continue;
+    if (moved > dtSqr(ag->params.radius * 4.0f)) {
+      /* teleported: restart its corridor where it is now */
+      dtPolyRef ref = 0;
+      float nearest[3];
+      m_crowd->getNavMeshQuery()->findNearestPoly(
+          dpos, m_crowd->getQueryHalfExtents(), m_crowd->getFilter(ag->params.queryFilterType), &ref, nearest);
+      if (!ref)
+        continue;
+      ag->corridor.reset(ref, nearest);
+      dtVcopy(ag->npos, nearest);
+      if (ag->targetState == DT_CROWDAGENT_TARGET_VALID) {
+        const dtPolyRef targetRef = ag->targetRef;
+        float targetPos[3];
+        dtVcopy(targetPos, ag->targetPos);
+        m_crowd->requestMoveTarget(i, targetRef, targetPos);
+      }
+    }
+    else {
+      dpos[1] = ag->npos[1];
+      dtVcopy(ag->npos, dpos);
+    }
+  }
+  m_crowd->update((float)std::min(dt, 0.1), nullptr);
+}
+
+bool KX_NavMeshObject::RequestCrowdTarget(int idx, unsigned int generation, const MT_Vector3 &target)
+{
+  if (!m_crowd || generation != m_crowdGeneration)
+    return false;
+  const dtCrowdAgent *ag = m_crowd->getAgent(idx);
+  if (!ag || !ag->active)
+    return false;
+  float dpos[3], nearest[3];
+  WorldToDetour(target, dpos);
+  dtPolyRef ref = 0;
+  /* targets above the navmesh (centers of objects) are found too */
+  const float ext[3] = {m_crowd->getQueryHalfExtents()[0], polyPickExt[1], m_crowd->getQueryHalfExtents()[2]};
+  m_crowd->getNavMeshQuery()->findNearestPoly(
+      dpos, ext, m_crowd->getFilter(ag->params.queryFilterType), &ref, nearest);
+  if (!ref)
+    return false;
+  return m_crowd->requestMoveTarget(idx, ref, nearest);
 }
 
 bool KX_NavMeshObject::IsOffMeshLinkConnected(int index) const
