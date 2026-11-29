@@ -143,7 +143,182 @@ class OBJECT_OT_navmesh_data_clear(Operator):
         return {'FINISHED'}
 
 
+# ---------------------------------------------------------------------------
+# Validation of a navigation mesh, before running the game.
+
+def validate_navmesh(ob, scene=None, select=False):
+    """Problems of a navigation mesh object, as a dict of lists (see OBJECT_OT_navmesh_validate)."""
+    from mathutils import geometry
+    mesh = ob.data
+    mesh.calc_loop_triangles()
+    mw = ob.matrix_world
+    report = {"islands": [], "unconnected_links": [], "dropped_polygons": [], "unindexed_faces": [],
+              "empty_volumes": [], "info": []}
+    npolys = len(mesh.polygons)
+    if npolys == 0:
+        if "recast_navmesh_data" in ob:
+            report["info"].append("No faces: the game loads the stored navmesh data")
+        else:
+            report["info"].append("No faces and no stored data: nothing to navigate")
+        return report
+
+    recast = _face_values(mesh, ".recast_data", 0)
+    # faces connected through shared edges
+    parent = list(range(npolys))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a, b):
+        a, b = find(a), find(b)
+        if a != b:
+            parent[a] = b
+    edge_faces = {}
+    for poly in mesh.polygons:
+        for ek in poly.edge_keys:
+            edge_faces.setdefault(ek, []).append(poly.index)
+    for faces in edge_faces.values():
+        for f in faces[1:]:
+            union(faces[0], f)
+
+    # off-mesh links connect the faces near their endpoints
+    tris = [(tri.polygon_index, [mw @ mesh.vertices[v].co for v in tri.vertices]) for tri in mesh.loop_triangles]
+
+    def nearest_face(p):
+        best, best_d = None, 1e30
+        for index, (a, b, c) in tris:
+            q = geometry.closest_point_on_tri(p, a, b, c)
+            d = (q - p).length
+            if d < best_d:
+                best, best_d = index, d
+        return best, best_d
+    radius_attr = mesh.attributes.get(".recast_link_radius")
+    for e in mesh.edges:
+        if e.key in edge_faces:
+            continue
+        radius = radius_attr.data[e.index].value if radius_attr else 0.0
+        radius = radius if radius > 0.0 else 0.5
+        ends = []
+        for vi in e.vertices:
+            p = mw @ mesh.vertices[vi].co
+            face, d = nearest_face(p)
+            ends.append((face, d, p))
+        far = [p for face, d, p in ends if face is None or d > radius]
+        if far:
+            report["unconnected_links"].append(
+                "Link {:d}: endpoint {} is {:.2f} from the navmesh (radius {:.2f})".format(
+                    e.index, tuple(round(c, 2) for c in far[0]), max(d for _f, d, _p in ends), radius))
+        elif ends[0][0] is not None and ends[1][0] is not None:
+            union(ends[0][0], ends[1][0])
+
+    components = {}
+    for i in range(npolys):
+        components.setdefault(find(i), []).append(i)
+    if len(components) > 1:
+        sizes = sorted((sum(mesh.polygons[f].area for f in faces), len(faces)) for faces in components.values())
+        for area, count in sizes[:-1]:
+            report["islands"].append(
+                "Island of {:d} faces ({:.1f} m2) not connected to the main navmesh".format(count, area))
+
+    # navigation polygons the engine drops: border loops over 6 corners
+    groups = {}
+    for poly in mesh.polygons:
+        groups.setdefault(recast[poly.index], []).append(poly.index)
+    bad_faces = set()
+    for idx, faces in groups.items():
+        if idx <= 0:
+            report["unindexed_faces"].append("{:d} faces without a navigation polygon index".format(len(faces)))
+            bad_faces.update(faces)
+            continue
+        count = {}
+        for f in faces:
+            for ek in mesh.polygons[f].edge_keys:
+                count[ek] = count.get(ek, 0) + 1
+        border = [ek for ek, n in count.items() if n == 1]
+        nbrs = {}
+        for a, b in border:
+            nbrs.setdefault(a, []).append(b)
+            nbrs.setdefault(b, []).append(a)
+        if any(len(n) != 2 for n in nbrs.values()):
+            report["dropped_polygons"].append("Polygon {:d}: its border is not a single loop".format(idx))
+            bad_faces.update(faces)
+            continue
+        corners = 0
+        for v, (a, b) in nbrs.items():
+            pv, pa, pb = (mesh.vertices[i].co.xy for i in (v, a, b))
+            if abs((pa - pv).cross(pb - pv)) > 1e-3 * max((pa - pv).length * (pb - pv).length, 1e-9):
+                corners += 1
+        if corners > 6:
+            report["dropped_polygons"].append(
+                "Polygon {:d}: {:d} corners, the game keeps 6 at most".format(idx, corners))
+            bad_faces.update(faces)
+
+    if scene is not None:
+        centers = [mw @ p.center for p in mesh.polygons]
+        for vol in scene.objects:
+            if vol.type != 'MESH' or "recast_area_volume" not in vol or vol["recast_area_volume"] < 0:
+                continue  # a cut volume removes the faces it covers
+            pts = [(vol.matrix_world @ v.co).xy for v in vol.data.vertices]
+            if len(pts) < 3:
+                continue
+            hull = [pts[i] for i in geometry.convex_hull_2d(pts)]
+            zs = [(vol.matrix_world @ v.co).z for v in vol.data.vertices]
+            inside = any(min(zs) - 1.0 <= c.z <= max(zs) + 1.0 and
+                         geometry.intersect_point_tri_2d(c.xy, hull[0], hull[i], hull[i + 1])
+                         for c in centers for i in range(1, len(hull) - 1))
+            if not inside:
+                report["empty_volumes"].append("Area volume {} covers no navmesh face".format(vol.name))
+
+    if select:
+        to_select = set(bad_faces)
+        if len(components) > 1:
+            main = max(components.values(), key=len)
+            for faces in components.values():
+                if faces is not main:
+                    to_select.update(faces)
+        for poly in mesh.polygons:
+            poly.select = poly.index in to_select
+    return report
+
+
+class OBJECT_OT_navmesh_validate(Operator):
+    """Check the active navigation mesh: islands, off-mesh links away from the navmesh, polygons """ \
+        """the game drops, faces without index, area volumes covering nothing"""
+    bl_idname = "object.navmesh_validate"
+    bl_label = "Validate Navmesh"
+    bl_options = {'REGISTER'}
+
+    select: bpy.props.BoolProperty(
+        name="Select Problems",
+        description="Select the faces of the islands and of the dropped polygons",
+        default=False,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return (ob is not None and ob.type == 'MESH' and ob.game.physics_type == 'NAVMESH' and
+                ob.mode == 'OBJECT')
+
+    def execute(self, context):
+        ob = context.object
+        report = validate_navmesh(ob, context.scene, self.select)
+        keys = ("islands", "unconnected_links", "dropped_polygons", "unindexed_faces", "empty_volumes", "info")
+        lines = [line for key in keys for line in report[key]]
+        problems = sum(len(report[key]) for key in keys[:-1])
+        ob["recast_validation"] = "\n".join(lines) if lines else "No problem found"
+        for line in lines:
+            self.report({'WARNING'} if problems else {'INFO'}, line)
+        if not problems:
+            self.report({'INFO'}, "Navmesh {}: no problem found".format(ob.name))
+        return {'FINISHED'}
+
+
 classes = (
+    OBJECT_OT_navmesh_validate,
     OBJECT_OT_navmesh_data_clear,
     OBJECT_OT_navmesh_group_set,
     OBJECT_OT_navmesh_area_costs_add,
