@@ -302,6 +302,7 @@ class KX_NavMeshObject : public KX_GameObject {
                                      const EXP_PYATTRIBUTE_DEF *attrdef,
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, formationSlots);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getNavMeshData);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, setNavMeshData);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, requestPath);

@@ -127,6 +127,7 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_offMeshLink(-1),
       m_navState(NAV_IDLE),
       m_eventLink(-1),
+      m_formationOffset(0.0f, 0.0f, 0.0f),
       m_stuckTime(1.5f),
       m_stuck(false),
       m_stuckCount(0),
@@ -319,7 +320,18 @@ bool SCA_SteeringActuator::Update(double curtime)
 
   KX_GameObject *obj = (KX_GameObject *)GetParent();
   const MT_Vector3 &mypos = obj->NodeGetWorldPosition();
-  const MT_Vector3 &targpos = m_target->NodeGetWorldPosition();
+  /* formation: the target is a slot relative to the leader, kept on the
+   * navmesh by sliding from the leader to it (narrow corridors squeeze it) */
+  MT_Vector3 targpos = m_target->NodeGetWorldPosition();
+  if (!m_formationOffset.fuzzyZero()) {
+    const MT_Vector3 leader = targpos;
+    targpos = leader + m_target->NodeGetWorldOrientation() * m_formationOffset;
+    MT_Vector3 onMesh;
+    if (m_navmesh && m_navmesh->MoveAlongSurface(leader, targpos, nullptr, onMesh)) {
+      onMesh.z() = targpos.z();
+      targpos = onMesh;
+    }
+  }
   MT_Vector3 vectotarg = targpos - mypos;
   MT_Vector3 vectotarg2d = vectotarg;
   vectotarg2d.z() = 0.0f;
@@ -1144,6 +1156,10 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
     EXP_PYATTRIBUTE_INT_RO("offMeshLink", SCA_SteeringActuator, m_offMeshLink),
     EXP_PYATTRIBUTE_RO_FUNCTION("navState", SCA_SteeringActuator, pyattr_get_navState),
     EXP_PYATTRIBUTE_FLOAT_RW("stuckTime", 0.0f, 60.0f, SCA_SteeringActuator, m_stuckTime),
+    EXP_PYATTRIBUTE_RW_FUNCTION("formationOffset",
+                                SCA_SteeringActuator,
+                                pyattr_get_formationOffset,
+                                pyattr_set_formationOffset),
     EXP_PYATTRIBUTE_BOOL_RO("stuck", SCA_SteeringActuator, m_stuck),
     EXP_PYATTRIBUTE_INT_RO("stuckCount", SCA_SteeringActuator, m_stuckCount),
     EXP_PYATTRIBUTE_INT_RW(
@@ -1243,6 +1259,25 @@ int SCA_SteeringActuator::pyattr_set_navmesh(EXP_PyObjectPlus *self,
   if (actuator->m_navmesh)
     actuator->m_navmesh->RegisterActuator(actuator);
 
+  return PY_SET_ATTR_SUCCESS;
+}
+
+PyObject *SCA_SteeringActuator::pyattr_get_formationOffset(EXP_PyObjectPlus *self,
+                                                           const struct EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  SCA_SteeringActuator *actuator = static_cast<SCA_SteeringActuator *>(self);
+  return PyObjectFrom(actuator->m_formationOffset);
+}
+
+int SCA_SteeringActuator::pyattr_set_formationOffset(EXP_PyObjectPlus *self,
+                                                     const struct EXP_PYATTRIBUTE_DEF *attrdef,
+                                                     PyObject *value)
+{
+  SCA_SteeringActuator *actuator = static_cast<SCA_SteeringActuator *>(self);
+  MT_Vector3 offset(0.0f, 0.0f, 0.0f);
+  if (value != Py_None && !PyVecTo(value, offset))
+    return PY_SET_ATTR_FAIL;
+  actuator->m_formationOffset = offset;
   return PY_SET_ATTR_SUCCESS;
 }
 

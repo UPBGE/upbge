@@ -187,6 +187,19 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: whether the obstacle existed
       :rtype: bool
 
+   .. method:: formationSlots(shape, count, spacing=1.5)
+
+      Formation slots for :attr:`~bge.types.SCA_SteeringActuator.formationOffset`, in the leader
+      frame (x right, y forward)::
+
+         for act, slot in zip(followers, navmesh.formationSlots('WEDGE', len(followers), 1.5)):
+             act.formationOffset = slot
+
+      :arg shape: ``'LINE'``, ``'COLUMN'``, ``'WEDGE'``, ``'CIRCLE'`` or ``'BOX'``
+      :type shape: string
+      :return: the slots
+      :rtype: list of :class:`mathutils.Vector`
+
    .. method:: getNavMeshData()
 
       The navigation mesh data: every Detour tile with its off-mesh links and the flags and

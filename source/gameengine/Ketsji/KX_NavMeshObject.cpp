@@ -2903,6 +2903,7 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, getAreaCost),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, formationSlots),
     EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getNavMeshData),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setNavMeshData),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, requestPath),
@@ -3660,6 +3661,64 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     return nullptr;
   }
   Py_RETURN_NONE;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    formationSlots,
+                    "formationSlots(shape, count, spacing=1.5): formation offsets for steering\n"
+                    "actuators (formationOffset), in the leader frame (x right, y forward).\n"
+                    "shape: 'LINE', 'COLUMN', 'WEDGE', 'CIRCLE' or 'BOX'\n")
+{
+  const char *shape;
+  int count;
+  float spacing = 1.5f;
+  static const char *kwlist[] = {"shape", "count", "spacing", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(
+          args, kwds, "si|f:formationSlots", const_cast<char **>(kwlist), &shape, &count, &spacing))
+    return nullptr;
+  if (count < 0 || count > 10000 || !(spacing > 0.0f)) {
+    PyErr_SetString(PyExc_ValueError, "formationSlots(): count within 0..10000, spacing > 0");
+    return nullptr;
+  }
+  std::vector<MT_Vector3> slots;
+  const std::string s(shape);
+  for (int i = 0; i < count; i++) {
+    float x = 0.0f, y = 0.0f;
+    if (s == "LINE") {
+      x = (i - (count - 1) * 0.5f) * spacing;
+      y = -spacing;
+    }
+    else if (s == "COLUMN") {
+      y = -(i + 1) * spacing;
+    }
+    else if (s == "WEDGE") {
+      const int row = i / 2 + 1;
+      x = (i % 2 ? 1.0f : -1.0f) * row * spacing * 0.7f;
+      y = -row * spacing;
+    }
+    else if (s == "CIRCLE") {
+      const float radius = std::max(spacing, count * spacing / (2.0f * float(M_PI)));
+      const float a = 2.0f * float(M_PI) * i / std::max(count, 1);
+      x = radius * sinf(a);
+      y = radius * cosf(a);
+    }
+    else if (s == "BOX") {
+      const int cols = std::max(1, (int)ceilf(sqrtf((float)count)));
+      x = (i % cols - (cols - 1) * 0.5f) * spacing;
+      y = -(i / cols + 1) * spacing;
+    }
+    else {
+      PyErr_Format(PyExc_ValueError,
+                   "formationSlots(): unknown shape '%s' (LINE, COLUMN, WEDGE, CIRCLE, BOX)",
+                   shape);
+      return nullptr;
+    }
+    slots.push_back(MT_Vector3(x, y, 0.0f));
+  }
+  PyObject *list = PyList_New(slots.size());
+  for (size_t i = 0; i < slots.size(); i++)
+    PyList_SET_ITEM(list, i, PyObjectFrom(slots[i]));
+  return list;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

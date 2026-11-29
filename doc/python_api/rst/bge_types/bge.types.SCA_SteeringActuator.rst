@@ -171,3 +171,13 @@ base class --- :class:`~bge.types.SCA_IActuator`
       Number of times the agent got stuck. (read-only)
 
       :type: int
+
+   .. attribute:: formationOffset
+
+      Formation slot of the agent in the frame of its target, the leader (x right, y forward):
+      the agent goes to the leader position plus the slot turned by the leader orientation. The
+      slot is kept on the navigation mesh by sliding from the leader to it, so a formation
+      squeezes through narrow corridors and opens again after them. A null vector (or None)
+      follows the target itself. See :meth:`~bge.types.KX_NavMeshObject.formationSlots`.
+
+      :type: :class:`mathutils.Vector`

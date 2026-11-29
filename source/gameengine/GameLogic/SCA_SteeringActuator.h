@@ -71,6 +71,8 @@ class SCA_SteeringActuator : public SCA_IActuator {
   enum NavState { NAV_IDLE, NAV_MOVING, NAV_ARRIVED, NAV_UNREACHABLE, NAV_STUCK };
   NavState m_navState;
   int m_eventLink; /* link of the last nav_link_enter message, -1 when none */
+  /* formation slot in the leader (target) frame, zero = the target itself */
+  MT_Vector3 m_formationOffset;
   /* stuck detection: no progress during m_stuckTime seconds */
   float m_stuckTime; /* 0 disables it */
   bool m_stuck;
@@ -175,6 +177,11 @@ class SCA_SteeringActuator : public SCA_IActuator {
   static int pyattr_set_navmesh(EXP_PyObjectPlus *self,
                                 const struct EXP_PYATTRIBUTE_DEF *attrdef,
                                 PyObject *value);
+  static PyObject *pyattr_get_formationOffset(EXP_PyObjectPlus *self,
+                                             const struct EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_formationOffset(EXP_PyObjectPlus *self,
+                                        const struct EXP_PYATTRIBUTE_DEF *attrdef,
+                                        PyObject *value);
   static PyObject *pyattr_get_navState(EXP_PyObjectPlus *self,
                                       const struct EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_steeringVec(EXP_PyObjectPlus *self,
