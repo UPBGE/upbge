@@ -317,7 +317,101 @@ class OBJECT_OT_navmesh_validate(Operator):
         return {'FINISHED'}
 
 
+# ---------------------------------------------------------------------------
+# Pruning: the faces the agents can't reach from a point (the recast demo prune tool).
+
+def navmesh_reachable_faces(ob, seed):
+    """Faces reachable from the face nearest to seed (world space), through shared edges and
+    off-mesh links (one way links in their direction). None when the mesh has no faces."""
+    from mathutils import geometry
+    mesh = ob.data
+    if not mesh.polygons:
+        return None
+    mesh.calc_loop_triangles()
+    mw = ob.matrix_world
+    tris = [(tri.polygon_index, [mw @ mesh.vertices[v].co for v in tri.vertices]) for tri in mesh.loop_triangles]
+
+    def nearest_face(p):
+        best, best_d = None, 1e30
+        for index, (a, b, c) in tris:
+            d = (geometry.closest_point_on_tri(p, a, b, c) - p).length
+            if d < best_d:
+                best, best_d = index, d
+        return best, best_d
+
+    neighbours = [set() for _ in mesh.polygons]
+    edge_faces = {}
+    for poly in mesh.polygons:
+        for ek in poly.edge_keys:
+            edge_faces.setdefault(ek, []).append(poly.index)
+    for faces in edge_faces.values():
+        for a in faces:
+            neighbours[a].update(f for f in faces if f != a)
+    oneway = mesh.attributes.get(".recast_link_oneway")
+    radius_attr = mesh.attributes.get(".recast_link_radius")
+    for e in mesh.edges:
+        if e.key in edge_faces:
+            continue
+        radius = radius_attr.data[e.index].value if radius_attr else 0.0
+        radius = radius if radius > 0.0 else 0.5
+        (fa, da), (fb, db) = (nearest_face(mw @ mesh.vertices[v].co) for v in e.vertices)
+        if fa is None or fb is None or da > radius or db > radius:
+            continue
+        way = oneway.data[e.index].value if oneway else 0
+        if way in {0, 1}:
+            neighbours[fa].add(fb)
+        if way in {0, 2}:
+            neighbours[fb].add(fa)
+    start, _d = nearest_face(seed)
+    reached = {start}
+    todo = [start]
+    while todo:
+        for n in neighbours[todo.pop()]:
+            if n not in reached:
+                reached.add(n)
+                todo.append(n)
+    return reached
+
+
+class OBJECT_OT_navmesh_prune(Operator):
+    """Block the faces the agents can't reach from the 3D cursor (flags 0): islands, closed """         """rooms, roofs (undo with Set Polygon Flags)"""
+    bl_idname = "object.navmesh_prune"
+    bl_label = "Prune Unreachable"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    flags: bpy.props.IntProperty(
+        name="Flags",
+        description="Flags of the unreachable faces (0 blocks every filter)",
+        default=0, min=0, max=65535,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return (ob is not None and ob.type == 'MESH' and ob.game.physics_type == 'NAVMESH' and
+                ob.mode == 'OBJECT' and len(ob.data.polygons) > 0)
+
+    def execute(self, context):
+        ob = context.object
+        mesh = ob.data
+        reached = navmesh_reachable_faces(ob, context.scene.cursor.location)
+        attr = mesh.attributes.get(".recast_flags")
+        if attr is None:
+            attr = mesh.attributes.new(".recast_flags", 'INT', 'FACE')
+            attr.data.foreach_set("value", [1] * len(mesh.polygons))
+        pruned = 0
+        for poly in mesh.polygons:
+            if poly.index not in reached:
+                attr.data[poly.index].value = self.flags
+                pruned += 1
+        mesh.update()
+        self.report({'INFO'}, "{:d} of {:d} faces can't be reached from the 3D cursor".format(
+            pruned, len(mesh.polygons)))
+        return {'FINISHED'}
+
+
 classes = (
+    OBJECT_OT_navmesh_prune,
     OBJECT_OT_navmesh_validate,
     OBJECT_OT_navmesh_data_clear,
     OBJECT_OT_navmesh_group_set,

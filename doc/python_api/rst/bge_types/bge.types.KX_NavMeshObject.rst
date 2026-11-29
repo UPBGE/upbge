@@ -249,6 +249,18 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: dicts ``{'center', 'flags', 'area', 'cost'}``
       :rtype: list of dict
 
+   .. method:: pruneUnreachable(seed, flags=0)
+
+      The polygons agents can't reach from seed (through the polygon links, off-mesh links in
+      their direction) get flags: 0 blocks them for every filter. The editor has the same tool
+      on the navmesh faces (Prune Unreachable, from the 3D cursor). Tile builds reset the
+      flags of their tiles.
+
+      :arg seed: a world point on the navigation mesh
+      :return: the number of polygons changed
+      :rtype: int
+      :raises ValueError: seed is not on the navigation mesh
+
    .. method:: getWallSegments(position, radius, includeFlags=None, excludeFlags=None)
 
       The walls of the navigation mesh around position (local neighbourhood of polygons):

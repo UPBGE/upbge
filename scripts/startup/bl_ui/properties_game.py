@@ -446,6 +446,7 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             row = layout.row()
             row.operator("object.navmesh_validate")
             row.operator("object.navmesh_validate", text="Select Problems").select = True
+            layout.operator("object.navmesh_prune")
             if "recast_validation" in ob:
                 box = layout.box()
                 for line in ob["recast_validation"].split("\n")[:12]:

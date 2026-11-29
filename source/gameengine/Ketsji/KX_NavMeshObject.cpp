@@ -2353,6 +2353,54 @@ bool KX_NavMeshObject::LoadStoredNavMeshData()
 }
 
 /* ------------------------------------------------------------------------
+ * Pruning (the recast demo prune tool): the polygons not reachable from a
+ * seed, through the polygon links (off-mesh links in their direction), get
+ * the given flags. */
+
+int KX_NavMeshObject::PruneUnreachable(const MT_Vector3 &seed, unsigned short flags)
+{
+  if (!m_navMesh || !m_navQuery)
+    return -1;
+  dtPolyRef start = 0;
+  float dpos[3];
+  WorldToDetour(seed, dpos);
+  nearestPoly(m_navQuery, dpos, polyPickExt, &m_filter, &start, nullptr);
+  if (!start)
+    return -1;
+  const dtNavMesh *navmesh = m_navMesh;
+  std::set<dtPolyRef> reached = {start};
+  std::vector<dtPolyRef> todo = {start};
+  while (!todo.empty()) {
+    const dtPolyRef ref = todo.back();
+    todo.pop_back();
+    const dtMeshTile *tile;
+    const dtPoly *poly;
+    if (dtStatusFailed(navmesh->getTileAndPolyByRef(ref, &tile, &poly)))
+      continue;
+    for (unsigned int l = poly->firstLink; l != DT_NULL_LINK; l = tile->links[l].next) {
+      const dtPolyRef next = tile->links[l].ref;
+      if (next && reached.insert(next).second)
+        todo.push_back(next);
+    }
+  }
+  int pruned = 0;
+  for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+    const dtMeshTile *tile = navmesh->getTile(i);
+    if (!tile || !tile->header)
+      continue;
+    const dtPolyRef base = navmesh->getPolyRefBase(tile);
+    for (int k = 0; k < tile->header->polyCount; k++) {
+      const dtPolyRef ref = base | (dtPolyRef)k;
+      if (reached.count(ref))
+        continue;
+      m_navMesh->setPolyFlags(ref, flags);
+      pruned++;
+    }
+  }
+  return pruned;
+}
+
+/* ------------------------------------------------------------------------
  * Cost zones: the polygons overlapping a zone get a reserved area id whose
  * cost is the zone cost, the crowd filters follow the navmesh area costs. */
 
@@ -3769,6 +3817,7 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, updateStreaming),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findCover),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPolysAroundShape),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pruneUnreachable),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, getWallSegments),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pathDistance),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, reachable),
@@ -4700,6 +4749,32 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   }
   Py_DECREF(seq);
   return result;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    pruneUnreachable,
+                    "pruneUnreachable(seed, flags=0): the polygons agents can't reach from seed get\n"
+                    "flags (0 blocks every filter). Returns the number of polygons changed\n")
+{
+  PyObject *ob_seed;
+  int flags = 0;
+  static const char *kwlist[] = {"seed", "flags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(
+          args, kwds, "O|i:pruneUnreachable", const_cast<char **>(kwlist), &ob_seed, &flags))
+    return nullptr;
+  MT_Vector3 seed;
+  if (!PyVecTo(ob_seed, seed))
+    return nullptr;
+  if (flags < 0 || flags > 0xffff) {
+    PyErr_SetString(PyExc_ValueError, "pruneUnreachable(): flags within 0..65535");
+    return nullptr;
+  }
+  const int pruned = PruneUnreachable(seed, (unsigned short)flags);
+  if (pruned < 0) {
+    PyErr_SetString(PyExc_ValueError, "pruneUnreachable(): seed is not on the navigation mesh");
+    return nullptr;
+  }
+  return PyLong_FromLong(pruned);
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

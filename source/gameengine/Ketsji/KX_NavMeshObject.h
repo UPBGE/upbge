@@ -351,6 +351,8 @@ class KX_NavMeshObject : public KX_GameObject {
                                    const dtQueryFilter *filter,
                                    MT_Vector3 &result);
   PolyInfo GetPolyInfo(dtPolyRef ref, float cost);
+  /* flags of the polygons not reachable from seed, -1 when seed is off the navmesh */
+  int PruneUnreachable(const MT_Vector3 &seed, unsigned short flags);
   int FindPolysAroundShape(const std::vector<MT_Vector3> &shape,
                            const dtQueryFilter *filter,
                            std::vector<PolyInfo> &polys);
@@ -417,6 +419,7 @@ class KX_NavMeshObject : public KX_GameObject {
   static PyObject *pyattr_get_streamedTileCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findCover);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findPolysAroundShape);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, pruneUnreachable);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, getWallSegments);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, pathDistance);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, reachable);
