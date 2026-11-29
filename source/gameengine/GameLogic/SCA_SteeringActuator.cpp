@@ -848,8 +848,11 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
   }
 
   MT_Vector3 tovect = targpos - mypos;
+  const float tovectZ = fabsf(tovect.z());
   tovect.z() = 0.0f;
-  if (tovect.length2() <= m_distance * m_distance) {
+  /* on the target floor: under (or over) the target on another floor is not there, the
+   * crowd first heads there when its quick partial path ends below the target */
+  if (tovect.length2() <= m_distance * m_distance && tovectZ <= std::max(m_distance, 2.0f)) {
     /* arrived: stop there */
     if (m_crowdHasTarget) {
       crowd->resetMoveTarget(m_crowdAgent);
