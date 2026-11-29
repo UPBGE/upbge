@@ -38,6 +38,7 @@
 #include "BL_Converter.h"
 #include "CM_Message.h"
 #include "DetourCommon.h"
+#include "DetourPathCorridor.h"
 #include "DetourTileCache.h"
 #include "DetourNavMeshBuilder.h"
 #include "DetourNode.h"
@@ -2353,6 +2354,234 @@ bool KX_NavMeshObject::LoadStoredNavMeshData()
 }
 
 /* ------------------------------------------------------------------------
+ * Smooth path (the recast demo "Pathfind Follow"): the polygon path walked in
+ * small steps along the navmesh surface, over the off-mesh links. */
+
+static bool navmesh_in_range(const float *a, const float *b, float r, float h)
+{
+  const float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  return (dx * dx + dz * dz) < r * r && fabsf(dy) < h;
+}
+
+/* a later polygon of the path next to the first one: take the shortcut (U-turns at tile edges) */
+static int navmesh_fixup_shortcuts(dtPolyRef *path, int npath, const dtNavMesh *navmesh)
+{
+  if (npath < 3)
+    return npath;
+  const dtMeshTile *tile = nullptr;
+  const dtPoly *poly = nullptr;
+  if (dtStatusFailed(navmesh->getTileAndPolyByRef(path[0], &tile, &poly)))
+    return npath;
+  std::vector<dtPolyRef> neis;
+  for (unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next) {
+    if (tile->links[k].ref)
+      neis.push_back(tile->links[k].ref);
+  }
+  int cut = 0;
+  for (int i = std::min(6, npath) - 1; i > 1 && cut == 0; i--) {
+    if (std::find(neis.begin(), neis.end(), path[i]) != neis.end())
+      cut = i;
+  }
+  if (cut > 1) {
+    const int offset = cut - 1;
+    npath -= offset;
+    for (int i = 1; i < npath; i++)
+      path[i] = path[i + offset];
+  }
+  return npath;
+}
+
+static bool navmesh_steer_target(const dtNavMeshQuery *query,
+                                 const float *start,
+                                 const float *end,
+                                 float minDist,
+                                 const dtPolyRef *path,
+                                 int npath,
+                                 float *steerPos,
+                                 unsigned char &steerFlag,
+                                 dtPolyRef &steerRef)
+{
+  float pts[3 * 3];
+  unsigned char flags[3];
+  dtPolyRef refs[3];
+  int n = 0;
+  query->findStraightPath(start, end, path, npath, pts, flags, refs, &n, 3);
+  int ns = 0;
+  while (ns < n) {
+    if ((flags[ns] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) || !navmesh_in_range(&pts[ns * 3], start, minDist, 1000.0f))
+      break;
+    ns++;
+  }
+  if (ns >= n)
+    return false;
+  dtVcopy(steerPos, &pts[ns * 3]);
+  steerPos[1] = start[1];
+  steerFlag = flags[ns];
+  steerRef = refs[ns];
+  return true;
+}
+
+int KX_NavMeshObject::FindSmoothPath(const MT_Vector3 &from,
+                                     const MT_Vector3 &to,
+                                     const dtQueryFilter *filter,
+                                     float step,
+                                     int maxPoints,
+                                     std::vector<MT_Vector3> &points)
+{
+  points.clear();
+  if (!m_navMesh || !m_navQuery)
+    return 0;
+  if (!filter)
+    filter = &m_filter;
+  float spos[3], epos[3];
+  WorldToDetour(from, spos);
+  WorldToDetour(to, epos);
+  dtPolyRef startRef = 0, endRef = 0;
+  nearestPoly(m_navQuery, spos, polyPickExt, filter, &startRef, nullptr);
+  nearestPoly(m_navQuery, epos, polyPickExt, filter, &endRef, nullptr);
+  if (!startRef || !endRef)
+    return 0;
+  static const int MAX_POLYS = 2048;
+  std::vector<dtPolyRef> polys(MAX_POLYS);
+  int npolys = 0;
+  m_navQuery->findPath(startRef, endRef, spos, epos, filter, polys.data(), &npolys, MAX_POLYS);
+  if (!npolys)
+    return 0;
+  const float dstep = step / GetWorldScale();
+  static const float SLOP = 0.01f;
+  float iterPos[3], targetPos[3];
+  m_navQuery->closestPointOnPoly(startRef, spos, iterPos, nullptr);
+  m_navQuery->closestPointOnPoly(polys[npolys - 1], epos, targetPos, nullptr);
+  points.push_back(DetourToWorld(iterPos));
+  while (npolys && (int)points.size() < maxPoints) {
+    float steerPos[3];
+    unsigned char steerFlag;
+    dtPolyRef steerRef;
+    if (!navmesh_steer_target(m_navQuery, iterPos, targetPos, SLOP, polys.data(), npolys, steerPos, steerFlag, steerRef))
+      break;
+    const bool endOfPath = (steerFlag & DT_STRAIGHTPATH_END) != 0;
+    const bool offMesh = (steerFlag & DT_STRAIGHTPATH_OFFMESH_CONNECTION) != 0;
+    float delta[3];
+    dtVsub(delta, steerPos, iterPos);
+    float len = sqrtf(dtVdot(delta, delta));
+    /* don't move past the end or an off-mesh link */
+    len = ((endOfPath || offMesh) && len < dstep) ? 1.0f : dstep / len;
+    float moveTgt[3], result[3];
+    dtVmad(moveTgt, iterPos, delta, len);
+    dtPolyRef visited[16];
+    int nvisited = 0;
+    m_navQuery->moveAlongSurface(polys[0], iterPos, moveTgt, filter, result, visited, &nvisited, 16);
+    npolys = dtMergeCorridorStartMoved(polys.data(), npolys, MAX_POLYS, visited, nvisited);
+    npolys = navmesh_fixup_shortcuts(polys.data(), npolys, m_navMesh);
+    float h = 0.0f;
+    if (dtStatusSucceed(m_navQuery->getPolyHeight(polys[0], result, &h)))
+      result[1] = h;
+    dtVcopy(iterPos, result);
+    if (endOfPath && navmesh_in_range(iterPos, steerPos, SLOP, 1.0f)) {
+      dtVcopy(iterPos, targetPos);
+      points.push_back(DetourToWorld(iterPos));
+      break;
+    }
+    if (offMesh && navmesh_in_range(iterPos, steerPos, SLOP, 1.0f)) {
+      /* over the off-mesh link: its start, then its end */
+      dtPolyRef prevRef = 0, polyRef = polys[0];
+      int npos = 0;
+      while (npos < npolys && polyRef != steerRef) {
+        prevRef = polyRef;
+        polyRef = polys[npos];
+        npos++;
+      }
+      for (int i = npos; i < npolys; i++)
+        polys[i - npos] = polys[i];
+      npolys -= npos;
+      float linkStart[3], linkEnd[3];
+      if (dtStatusSucceed(m_navMesh->getOffMeshConnectionPolyEndPoints(prevRef, polyRef, linkStart, linkEnd))) {
+        points.push_back(DetourToWorld(linkStart));
+        dtVcopy(iterPos, linkEnd);
+        float eh = 0.0f;
+        if (npolys && dtStatusSucceed(m_navQuery->getPolyHeight(polys[0], iterPos, &eh)))
+          iterPos[1] = eh;
+      }
+    }
+    points.push_back(DetourToWorld(iterPos));
+  }
+  return (int)points.size();
+}
+
+/* ------------------------------------------------------------------------
+ * Nearest target by walking distance: one Dijkstra search from the start
+ * (findPolysAroundCircle), the path to each reached target read back from
+ * it (getPathFromDijkstraSearch, detour 1.6). */
+
+int KX_NavMeshObject::FindNearestTarget(const MT_Vector3 &from,
+                                        const std::vector<MT_Vector3> &targets,
+                                        const dtQueryFilter *filter,
+                                        float maxDistance,
+                                        float *r_distance,
+                                        std::vector<MT_Vector3> &r_points)
+{
+  r_points.clear();
+  if (!m_navQuery || targets.empty())
+    return -1;
+  if (!filter)
+    filter = &m_filter;
+  float spos[3], snear[3];
+  WorldToDetour(from, spos);
+  dtPolyRef startRef = 0;
+  nearestPoly(m_navQuery, spos, polyPickExt, filter, &startRef, snear);
+  if (!startRef)
+    return -1;
+  const float radius = maxDistance > 0.0f ? maxDistance / GetWorldScale() : FLT_MAX;
+  dtPolyRef dummyRef[1];
+  int count = 0;
+  /* the results don't matter, the node pool keeps the search */
+  m_navQuery->findPolysAroundCircle(startRef, snear, radius, filter, dummyRef, nullptr, nullptr, &count, 1);
+  int best = -1;
+  float bestLen = FLT_MAX;
+  static const int MAX_POLYS = 2048;
+  std::vector<dtPolyRef> path(MAX_POLYS);
+  std::vector<std::vector<dtPolyRef>> paths(targets.size());
+  for (size_t i = 0; i < targets.size(); i++) {
+    float tpos[3];
+    WorldToDetour(targets[i], tpos);
+    dtPolyRef ref = 0;
+    nearestPoly(m_navQuery, tpos, polyPickExt, filter, &ref, nullptr);
+    int npath = 0;
+    if (!ref || dtStatusFailed(m_navQuery->getPathFromDijkstraSearch(ref, path.data(), &npath, MAX_POLYS)) ||
+        npath == 0)
+      continue;
+    /* walking distance along the straight path */
+    float straight[3 * 256];
+    int nstraight = 0;
+    m_navQuery->findStraightPath(snear, tpos, path.data(), npath, straight, nullptr, nullptr, &nstraight, 256);
+    float len = 0.0f;
+    for (int k = 1; k < nstraight; k++)
+      len += dtVdist(&straight[(k - 1) * 3], &straight[k * 3]);
+    if (nstraight > 0 && len < bestLen) {
+      bestLen = len;
+      best = int(i);
+      r_points.clear();
+      for (int k = 0; k < nstraight; k++)
+        r_points.push_back(DetourToWorld(&straight[k * 3]));
+    }
+  }
+  if (best >= 0 && r_distance)
+    *r_distance = bestLen * GetWorldScale();
+  return best;
+}
+
+int KX_NavMeshObject::GetObstacleState(int id)
+{
+  auto it = m_obstacles.find(id);
+  if (it == m_obstacles.end())
+    return -1;
+  if (!it->second.ref || m_obstacleQueue.count(id) || !m_tileCache)
+    return 0;
+  const dtTileCacheObstacle *ob = m_tileCache->getObstacleByRef(it->second.ref);
+  return (ob && ob->state == DT_OBSTACLE_PROCESSED) ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------------
  * Pruning (the recast demo prune tool): the polygons not reachable from a
  * seed, through the polygon links (off-mesh links in their direction), get
  * the given flags. */
@@ -3818,6 +4047,9 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findCover),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPolysAroundShape),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pruneUnreachable),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findSmoothPath),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findNearestTarget),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, getObstacleState),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, getWallSegments),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pathDistance),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, reachable),
@@ -4749,6 +4981,105 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   }
   Py_DECREF(seq);
   return result;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findSmoothPath,
+                    "findSmoothPath(start, goal, stepSize=0.5, maxPoints=2048, includeFlags=None,\n"
+                    "excludeFlags=None): the path walked along the navmesh surface in steps\n")
+{
+  PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
+  float step = 0.5f;
+  int maxPoints = 2048;
+  static const char *kwlist[] = {
+      "start", "goal", "stepSize", "maxPoints", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|fiOO:findSmoothPath",
+                                   const_cast<char **>(kwlist),
+                                   &ob_from,
+                                   &ob_to,
+                                   &step,
+                                   &maxPoints,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("findSmoothPath")
+  MT_Vector3 from, to;
+  if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
+    return nullptr;
+  if (!(step > 0.0f) || maxPoints < 2) {
+    PyErr_SetString(PyExc_ValueError, "findSmoothPath(): stepSize must be > 0, maxPoints >= 2");
+    return nullptr;
+  }
+  std::vector<MT_Vector3> points;
+  FindSmoothPath(from, to, filter, step, maxPoints, points);
+  PyObject *list = PyList_New(points.size());
+  for (size_t i = 0; i < points.size(); i++)
+    PyList_SET_ITEM(list, i, PyObjectFrom(points[i]));
+  return list;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findNearestTarget,
+                    "findNearestTarget(start, targets, maxDistance=0.0, includeFlags=None,\n"
+                    "excludeFlags=None): the target nearest by walking, one graph search for all.\n"
+                    "Returns a dict {'index', 'distance', 'points'} or None\n")
+{
+  PyObject *ob_from, *ob_targets, *ob_include = nullptr, *ob_exclude = nullptr;
+  float maxDistance = 0.0f;
+  static const char *kwlist[] = {
+      "start", "targets", "maxDistance", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|fOO:findNearestTarget",
+                                   const_cast<char **>(kwlist),
+                                   &ob_from,
+                                   &ob_targets,
+                                   &maxDistance,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("findNearestTarget")
+  MT_Vector3 from;
+  if (!PyVecTo(ob_from, from))
+    return nullptr;
+  PyObject *seq = PySequence_Fast(ob_targets, "findNearestTarget(targets): expected a sequence");
+  if (!seq)
+    return nullptr;
+  std::vector<MT_Vector3> targets;
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    MT_Vector3 v;
+    if (!PyVecTo(PySequence_Fast_GET_ITEM(seq, i), v)) {
+      Py_DECREF(seq);
+      return nullptr;
+    }
+    targets.push_back(v);
+  }
+  Py_DECREF(seq);
+  float distance = 0.0f;
+  std::vector<MT_Vector3> points;
+  const int index = FindNearestTarget(from, targets, filter, maxDistance, &distance, points);
+  if (index < 0)
+    Py_RETURN_NONE;
+  PyObject *list = PyList_New(points.size());
+  for (size_t i = 0; i < points.size(); i++)
+    PyList_SET_ITEM(list, i, PyObjectFrom(points[i]));
+  return Py_BuildValue("{s:i,s:f,s:N}", "index", index, "distance", distance, "points", list);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    getObstacleState,
+                    "getObstacleState(id): 'pending' (its tiles are not built yet), 'built' or\n"
+                    "None (no such obstacle)\n")
+{
+  int id;
+  if (!PyArg_ParseTuple(args, "i:getObstacleState", &id))
+    return nullptr;
+  const int state = GetObstacleState(id);
+  if (state < 0)
+    Py_RETURN_NONE;
+  return PyUnicode_FromString(state ? "built" : "pending");
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

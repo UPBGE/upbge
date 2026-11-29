@@ -249,6 +249,32 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: dicts ``{'center', 'flags', 'area', 'cost'}``
       :rtype: list of dict
 
+   .. method:: findSmoothPath(start, goal, stepSize=0.5, maxPoints=2048, includeFlags=None, excludeFlags=None)
+
+      The path walked from start to goal in steps of stepSize along the navigation mesh surface
+      (the recast demo "Pathfind Follow"), off-mesh links in one step: trajectory previews,
+      curves, cameras.
+
+      :return: world points, empty when goal can't be reached
+      :rtype: list of :class:`mathutils.Vector`
+
+   .. method:: findNearestTarget(start, targets, maxDistance=0.0, includeFlags=None, excludeFlags=None)
+
+      The target nearest to start by walking, from one graph search for all of them (Dijkstra,
+      ``getPathFromDijkstraSearch``): the closest health pack, exit or cover. The search covers
+      the polygons within maxDistance (0: as far as the query node pool goes).
+
+      :arg targets: world points
+      :return: ``{'index', 'distance', 'points'}`` (the straight path to it) or None when no
+         target is reached
+      :rtype: dict or None
+
+   .. method:: getObstacleState(id)
+
+      :return: ``'pending'`` while the tiles of an obstacle change are not built (asyncRebuild),
+         ``'built'``, None when there is no such obstacle
+      :rtype: str or None
+
    .. method:: pruneUnreachable(seed, flags=0)
 
       The polygons agents can't reach from seed (through the polygon links, off-mesh links in

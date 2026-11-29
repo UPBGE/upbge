@@ -351,6 +351,22 @@ class KX_NavMeshObject : public KX_GameObject {
                                    const dtQueryFilter *filter,
                                    MT_Vector3 &result);
   PolyInfo GetPolyInfo(dtPolyRef ref, float cost);
+  /* the path walked in steps along the surface (recast demo "Pathfind Follow") */
+  int FindSmoothPath(const MT_Vector3 &from,
+                     const MT_Vector3 &to,
+                     const dtQueryFilter *filter,
+                     float step,
+                     int maxPoints,
+                     std::vector<MT_Vector3> &points);
+  /* index of the target nearest by walking (one Dijkstra search), -1 when none is reached */
+  int FindNearestTarget(const MT_Vector3 &from,
+                        const std::vector<MT_Vector3> &targets,
+                        const dtQueryFilter *filter,
+                        float maxDistance,
+                        float *r_distance,
+                        std::vector<MT_Vector3> &r_points);
+  /* -1 no obstacle, 0 pending, 1 built */
+  int GetObstacleState(int id);
   /* flags of the polygons not reachable from seed, -1 when seed is off the navmesh */
   int PruneUnreachable(const MT_Vector3 &seed, unsigned short flags);
   int FindPolysAroundShape(const std::vector<MT_Vector3> &shape,
@@ -420,6 +436,9 @@ class KX_NavMeshObject : public KX_GameObject {
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findCover);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findPolysAroundShape);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, pruneUnreachable);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findSmoothPath);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findNearestTarget);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, getObstacleState);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, getWallSegments);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, pathDistance);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, reachable);
