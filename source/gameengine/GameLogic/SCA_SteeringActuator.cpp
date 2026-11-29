@@ -42,8 +42,43 @@
 #include "Recast.h"
 
 #include <algorithm>
+#include <memory>
 
 using namespace blender;
+
+/* Query filter making some polygons expensive (where the agent got stuck). */
+class SCA_PenaltyFilter : public dtQueryFilter {
+ public:
+  SCA_PenaltyFilter(const dtQueryFilter &base,
+                    const std::vector<std::pair<unsigned long long, double>> &penalties)
+      : dtQueryFilter(base), m_penalties(penalties)
+  {
+  }
+  float getCost(const float *pa,
+                const float *pb,
+                const dtPolyRef prevRef,
+                const dtMeshTile *prevTile,
+                const dtPoly *prevPoly,
+                const dtPolyRef curRef,
+                const dtMeshTile *curTile,
+                const dtPoly *curPoly,
+                const dtPolyRef nextRef,
+                const dtMeshTile *nextTile,
+                const dtPoly *nextPoly) const override
+  {
+    float cost = dtQueryFilter::getCost(
+        pa, pb, prevRef, prevTile, prevPoly, curRef, curTile, curPoly, nextRef, nextTile, nextPoly);
+    for (const auto &pen : m_penalties) {
+      if (pen.first == (unsigned long long)curRef)
+        return cost * 50.0f;
+    }
+    return cost;
+  }
+
+ private:
+  const std::vector<std::pair<unsigned long long, double>> &m_penalties;
+};
+
 
 /* ------------------------------------------------------------------------- */
 /* Native functions                                                          */
@@ -92,6 +127,12 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_offMeshLink(-1),
       m_navState(NAV_IDLE),
       m_eventLink(-1),
+      m_stuckTime(1.5f),
+      m_stuck(false),
+      m_stuckCount(0),
+      m_progressDist(0.0f),
+      m_progressClock(-1.0),
+      m_sidestepUntil(-1.0),
       m_includeFlags(includeFlags),
       m_excludeFlags(excludeFlags),
       m_wallAvoidance(wallAvoidance),
@@ -254,6 +295,8 @@ bool SCA_SteeringActuator::Update(double curtime)
     m_isActive = true;
     // Reset the blending when activate
     m_pathBlendTime = 0.0f;
+    m_progressClock = -1.0;
+    m_stuck = false;
     m_lastSteerDir = MT_Vector3(0, 0, 0);
   }
   bool bNegativeEvent = IsNegativeEvent();
@@ -322,6 +365,18 @@ bool SCA_SteeringActuator::Update(double curtime)
           /* 0 = inherit the navmesh filter */
           dtQueryFilter actfilter;
           const dtQueryFilter *base = GetQueryFilter(actfilter);
+          /* polygons that got the agent stuck cost more for a while */
+          m_penalties.erase(std::remove_if(m_penalties.begin(),
+                                           m_penalties.end(),
+                                           [&](const std::pair<unsigned long long, double> &pen) {
+                                             return pen.second < curtime;
+                                           }),
+                            m_penalties.end());
+          std::unique_ptr<SCA_PenaltyFilter> penaltyFilter;
+          if (!m_penalties.empty()) {
+            penaltyFilter.reset(new SCA_PenaltyFilter(*base, m_penalties));
+            base = penaltyFilter.get();
+          }
           m_pathLen = m_navmesh->FindPath(
               mypos, targpos, m_path, MAX_PATH_LENGTH, base, 0, &partial, m_pathLinks);
           m_pathPartial = partial;
@@ -357,7 +412,9 @@ bool SCA_SteeringActuator::Update(double curtime)
           };
           MT_Vector3 waypoint;
           linkTarget(waypoint);
-          const bool flat = followSurface && m_offMeshLink < 0;
+          /* waypoints are reached in the xy plane (dynamic objects too: their
+           * origin is above the navmesh), in 3D along off-mesh links */
+          const bool flat = m_offMeshLink < 0;
           MT_Vector3 towaypoint = waypoint - mypos;
           if (flat)
             towaypoint.z() = 0.0f;
@@ -413,7 +470,9 @@ bool SCA_SteeringActuator::Update(double curtime)
     SetNavState(arrived ? NAV_ARRIVED : NAV_UNREACHABLE);
   }
   else {
-    SetNavState(NAV_MOVING);
+    if (m_mode != KX_STEERING_FLEE && m_offMeshLink < 0)
+      CheckStuck(curtime, obj->NodeGetWorldPosition(), targpos);
+    SetNavState(m_stuck ? NAV_STUCK : NAV_MOVING);
   }
   UpdateLinkEvent(m_offMeshLink);
 
@@ -532,6 +591,14 @@ bool SCA_SteeringActuator::Update(double curtime)
     if (m_simulation && m_obstacle) {
       m_obstacle->dvel[0] = 0.f;
       m_obstacle->dvel[1] = 0.f;
+    }
+    /* a dynamic object stops when it no longer steers (arrived, no path),
+     * instead of sliding on with its last steering velocity */
+    if (terminate && !crowdMode && obj->IsDynamic()) {
+      MT_Vector3 vel = obj->GetLinearVelocity();
+      vel.x() = 0.0f;
+      vel.y() = 0.0f;
+      obj->setLinearVelocity(vel, false);
     }
     // Reset blending when no force is applied
     m_pathBlendTime = 0.0f;
@@ -735,6 +802,14 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
     terminate = true;
   }
   else {
+    if (m_sidestepUntil >= 0.0) {
+      if (curtime < m_sidestepUntil) {
+        m_navmesh->UpdateCrowd(curtime);
+        goto apply;
+      }
+      m_sidestepUntil = -1.0;
+      m_crowdHasTarget = false;
+    }
     const float moved = (targpos - m_crowdTarget).length();
     const bool periodElapsed = m_pathUpdatePeriod >= 0 &&
                                curtime - m_pathUpdateTime > ((double)m_pathUpdatePeriod / 1000.0);
@@ -747,6 +822,7 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
   }
 
   m_navmesh->UpdateCrowd(curtime);
+apply:
   ag = crowd->getAgent(m_crowdAgent);
   if (!ag || !ag->active)
     return;
@@ -790,6 +866,79 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
     KX_RasterizerDrawDebugLine(center, center + velocity, MT_Vector4(1.0f, 1.0f, 0.0f, 1.0f));
     if (m_crowdHasTarget)
       KX_RasterizerDrawDebugLine(center, m_crowdTarget, MT_Vector4(0.6f, 0.6f, 1.0f, 1.0f));
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Stuck detection and recovery                                              */
+/* ------------------------------------------------------------------------- */
+
+void SCA_SteeringActuator::CheckStuck(double curtime, const MT_Vector3 &mypos, const MT_Vector3 &targpos)
+{
+  MT_Vector3 totarget = targpos - mypos;
+  totarget.z() = 0.0f;
+  const float dist = totarget.length();
+  if (m_stuckTime <= 0.0f || m_progressClock < 0.0) {
+    m_progressClock = curtime;
+    m_progressPos = mypos;
+    m_progressDist = dist;
+    m_stuck = false;
+    return;
+  }
+  if (curtime - m_progressClock < m_stuckTime)
+    return;
+  /* a tenth of the distance it could cover: neither moved nor got closer */
+  const float expected = std::max(0.1f, m_velocity * m_stuckTime * 0.1f);
+  MT_Vector3 moved = mypos - m_progressPos;
+  moved.z() = 0.0f;
+  m_stuck = moved.length() < expected && m_progressDist - dist < expected;
+  if (m_stuck) {
+    m_stuckCount++;
+    RecoverFromStuck(curtime, mypos, targpos);
+  }
+  m_progressClock = curtime;
+  m_progressPos = mypos;
+  m_progressDist = dist;
+}
+
+void SCA_SteeringActuator::RecoverFromStuck(double curtime,
+                                            const MT_Vector3 &mypos,
+                                            const MT_Vector3 &targpos)
+{
+  if (!m_navmesh)
+    return;
+  if (m_mode == KX_STEERING_PATHFOLLOWING && m_wayPointIdx > 0) {
+    /* the polygons ahead (towards the next waypoint, the agent one included) cost more for a while,
+     * then plan again: another route if there is one */
+    const MT_Vector3 waypoint(&m_path[3 * m_wayPointIdx]);
+    MT_Vector3 dir = waypoint - mypos;
+    dir.z() = 0.0f;
+    if (!dir.fuzzyZero()) {
+      const float reach = std::max(3.0f, m_agentRadius * 6.0f);
+      std::vector<dtPolyRef> refs;
+      dtQueryFilter actfilter;
+      m_navmesh->GetRayPolys(mypos, mypos + dir.normalized() * reach, GetQueryFilter(actfilter), refs);
+      /* the agent polygon too: a corridor is often one polygon, going back out
+       * of it then costs less than crossing it */
+      for (size_t i = 0; i < refs.size(); i++)
+        m_penalties.push_back(std::make_pair((unsigned long long)refs[i], curtime + 8.0));
+    }
+    m_pathUpdateTime = -1.0;
+  }
+  else if (m_mode == KX_STEERING_CROWD && m_crowdAgent >= 0 && m_navmesh->GetCrowd()) {
+    /* step aside, alternating sides, then follow the target again */
+    MT_Vector3 dir = targpos - mypos;
+    dir.z() = 0.0f;
+    if (dir.fuzzyZero())
+      return;
+    MT_Vector3 side = MT_Vector3(-dir.y(), dir.x(), 0.0f).normalized();
+    if (m_stuckCount % 2)
+      side = -side;
+    float dvel[3];
+    m_navmesh->WorldVecToDetour(side * (m_velocity * 0.7f), dvel);
+    m_navmesh->GetCrowd()->requestMoveVelocity(m_crowdAgent, dvel);
+    m_crowdHasTarget = true; /* keep the velocity request until the sidestep ends */
+    m_sidestepUntil = curtime + 0.7;
   }
 }
 
@@ -994,6 +1143,9 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
     EXP_PYATTRIBUTE_BOOL_RO("pathPartial", SCA_SteeringActuator, m_pathPartial),
     EXP_PYATTRIBUTE_INT_RO("offMeshLink", SCA_SteeringActuator, m_offMeshLink),
     EXP_PYATTRIBUTE_RO_FUNCTION("navState", SCA_SteeringActuator, pyattr_get_navState),
+    EXP_PYATTRIBUTE_FLOAT_RW("stuckTime", 0.0f, 60.0f, SCA_SteeringActuator, m_stuckTime),
+    EXP_PYATTRIBUTE_BOOL_RO("stuck", SCA_SteeringActuator, m_stuck),
+    EXP_PYATTRIBUTE_INT_RO("stuckCount", SCA_SteeringActuator, m_stuckCount),
     EXP_PYATTRIBUTE_INT_RW(
         "includeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_includeFlags),
     EXP_PYATTRIBUTE_INT_RW(

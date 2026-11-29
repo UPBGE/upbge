@@ -170,6 +170,12 @@ class KX_NavMeshObject : public KX_GameObject {
                 float *pathCost = nullptr);
 
   bool FindPolyByPosition(const MT_Vector3 &pos, dtPolyRef *ref);
+  /** polygons crossed by a navmesh ray from 'from' towards 'to', the start one first */
+  int GetRayPolys(const MT_Vector3 &from,
+                  const MT_Vector3 &to,
+                  const dtQueryFilter *filter,
+                  std::vector<dtPolyRef> &refs);
+  void WorldVecToDetour(const MT_Vector3 &wvec, float *dvec);
   bool FindNearestPoint(const MT_Vector3 &pos,
                         const MT_Vector3 &halfExtents,
                         const dtQueryFilter *filter,

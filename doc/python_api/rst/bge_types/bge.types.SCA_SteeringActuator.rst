@@ -150,3 +150,24 @@ base class --- :class:`~bge.types.SCA_IActuator`
       sensor reacts to them without any script.
 
       :type: string
+
+   .. attribute:: stuckTime
+
+      Seconds without progress (neither moving nor getting closer to the target) after which the
+      agent is stuck, 0 disables the detection (default 1.5). A stuck path following agent makes
+      the polygons ahead of it expensive for a while and plans again (another route when the
+      target is in another polygon), a crowd agent steps aside and follows its target again.
+
+      :type: float
+
+   .. attribute:: stuck
+
+      Whether the agent is stuck. (read-only)
+
+      :type: boolean
+
+   .. attribute:: stuckCount
+
+      Number of times the agent got stuck. (read-only)
+
+      :type: int

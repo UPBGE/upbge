@@ -2318,6 +2318,41 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
   return t;
 }
 
+int KX_NavMeshObject::GetRayPolys(const MT_Vector3 &from,
+                                  const MT_Vector3 &to,
+                                  const dtQueryFilter *filter,
+                                  std::vector<dtPolyRef> &refs)
+{
+  refs.clear();
+  if (!m_navQuery)
+    return 0;
+  if (!filter)
+    filter = &m_filter;
+  float spos[3], epos[3];
+  WorldToDetour(from, spos);
+  WorldToDetour(to, epos);
+  dtPolyRef sref = 0;
+  m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sref, nullptr);
+  if (!sref)
+    return 0;
+  dtPolyRef polys[MAX_PATH_LEN];
+  dtRaycastHit hit;
+  memset(&hit, 0, sizeof(hit));
+  hit.path = polys;
+  hit.maxPath = MAX_PATH_LEN;
+  m_navQuery->raycast(sref, spos, epos, filter, 0, &hit);
+  refs.assign(polys, polys + hit.pathCount);
+  return (int)refs.size();
+}
+
+void KX_NavMeshObject::WorldVecToDetour(const MT_Vector3 &wvec, float *dvec)
+{
+  float a[3], b[3];
+  WorldToDetour(NodeGetWorldPosition(), a);
+  WorldToDetour(NodeGetWorldPosition() + wvec, b);
+  dtVsub(dvec, b, a);
+}
+
 bool KX_NavMeshObject::FindPolyByPosition(const MT_Vector3 &pos, dtPolyRef *ref)
 {
   if (ref)

@@ -27,6 +27,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "MT_Matrix3x3.h"
 #include "SCA_IActuator.h"
@@ -70,6 +71,17 @@ class SCA_SteeringActuator : public SCA_IActuator {
   enum NavState { NAV_IDLE, NAV_MOVING, NAV_ARRIVED, NAV_UNREACHABLE, NAV_STUCK };
   NavState m_navState;
   int m_eventLink; /* link of the last nav_link_enter message, -1 when none */
+  /* stuck detection: no progress during m_stuckTime seconds */
+  float m_stuckTime; /* 0 disables it */
+  bool m_stuck;
+  int m_stuckCount;
+  MT_Vector3 m_progressPos;
+  float m_progressDist;
+  double m_progressClock; /* < 0: start a new window */
+  std::vector<std::pair<unsigned long long, double>> m_penalties; /* poly ref, expiry time */
+  double m_sidestepUntil; /* crowd recovery */
+  void CheckStuck(double curtime, const MT_Vector3 &mypos, const MT_Vector3 &targpos);
+  void RecoverFromStuck(double curtime, const MT_Vector3 &mypos, const MT_Vector3 &targpos);
   void SendNavMessage(const std::string &subject, const std::string &body);
   void SetNavState(NavState state);
   void UpdateLinkEvent(int link);
