@@ -34,6 +34,7 @@ set(INC
 	Recast/Include
 	Detour/Include
 	DetourCrowd/Include
+	DetourTileCache/Include
 )
 
 set(INC_SYS
@@ -76,6 +77,12 @@ set(SRC
 	DetourCrowd/Include/DetourPathCorridor.h
 	DetourCrowd/Include/DetourPathQueue.h
 	DetourCrowd/Include/DetourProximityGrid.h
+
+	DetourTileCache/Source/DetourTileCache.cpp
+	DetourTileCache/Source/DetourTileCacheBuilder.cpp
+
+	DetourTileCache/Include/DetourTileCache.h
+	DetourTileCache/Include/DetourTileCacheBuilder.h
 
 	Recast/Source/Recast.cpp
 	Recast/Source/RecastAlloc.cpp

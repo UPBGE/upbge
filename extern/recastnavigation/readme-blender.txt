@@ -1,11 +1,11 @@
-Recast, Detour and DetourCrowd are taken from recastnavigation master
+Recast, Detour, DetourCrowd and DetourTileCache are taken from recastnavigation master
 (v1.6.0-367-g9f4ce64):
 https://github.com/recastnavigation/recastnavigation
 Local change: Detour/Source/DetourNavMesh.cpp flushes stderr after its
 tile warning.
 
-The Recast/, Detour/ and DetourCrowd/ libraries are vendored (Include/ and
-Source/). DetourTileCache, DebugUtils and RecastDemo are not included.
+The Recast/, Detour/, DetourCrowd/ and DetourTileCache/ libraries are
+vendored (Include/ and Source/). DebugUtils and RecastDemo are not included.
 
 The following additional files were added:
   * recast-capi.cpp
