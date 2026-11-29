@@ -2475,10 +2475,13 @@ static void draw_actuator_steering(blender::ui::Layout *layout, PointerRNA *ptr)
 
   if (mode == ACT_STEERING_PATHFOLLOWING || mode == ACT_STEERING_CROWD) {
     /* polygon flags of the agent filter (names: Scene, Navigation, Flags & Areas) */
-    layout->label(IFACE_("Polygon Flags:"), ICON_NONE);
-    row = &layout->row(false);
-    row->prop(ptr, "include_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
-    row->prop(ptr, "exclude_flags", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    /* toggles named by the scene flag names (Scene, Navigation, Flags & Areas) */
+    layout->label(IFACE_("Include Flags (none: navmesh filter):"), ICON_NONE);
+    row = &layout->row(true);
+    row->prop(ptr, "include_flags_named", blender::ui::ITEM_R_EXPAND, std::nullopt, ICON_NONE);
+    layout->label(IFACE_("Exclude Flags:"), ICON_NONE);
+    row = &layout->row(true);
+    row->prop(ptr, "exclude_flags_named", blender::ui::ITEM_R_EXPAND, std::nullopt, ICON_NONE);
     layout->prop(ptr, "show_visualization", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 }

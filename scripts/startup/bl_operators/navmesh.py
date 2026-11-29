@@ -410,7 +410,125 @@ class OBJECT_OT_navmesh_prune(Operator):
         return {'FINISHED'}
 
 
+# ---------------------------------------------------------------------------
+# Named polygon flags: the flag fields as toggles named by the scene flag names.
+
+def navmesh_named_flags(scene):
+    """(bit index, name) of the named flags of the scene."""
+    return [(i, name) for i, name in enumerate(navmesh_flag_names(scene)) if name]
+
+
+def draw_flag_toggles(layout, scene, value, setup, columns=4):
+    """A toggle per named flag, pressed when the bit is set in value: setup(op) fills the target
+    of the object.navmesh_flag_toggle operator."""
+    flow = layout.grid_flow(columns=columns, even_columns=True, align=True)
+    for bit, name in navmesh_named_flags(scene):
+        op = flow.operator("object.navmesh_flag_toggle", text=name, depress=bool(value & (1 << bit)))
+        setup(op)
+        op.bit = bit
+    others = ~sum(1 << bit for bit, _name in navmesh_named_flags(scene)) & 0xffff
+    unnamed = value & others
+    # every unnamed flag set is the "all flags" of an include filter: nothing to tell
+    if unnamed and unnamed != others:
+        layout.label(text="Unnamed flags set: {:d}".format(unnamed), icon='INFO')
+
+
+class OBJECT_OT_navmesh_flag_toggle(Operator):
+    """Toggle a named polygon flag"""
+    bl_idname = "object.navmesh_flag_toggle"
+    bl_label = "Toggle Navmesh Flag"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+
+    target: bpy.props.EnumProperty(
+        items=(
+            ('LINK', "Link", "Flags of an off-mesh link (edge index)"),
+            ('PROP', "Property", "An int custom property of the active object"),
+        ),
+    )
+    index: bpy.props.IntProperty(name="Edge Index", default=-1)
+    prop: bpy.props.StringProperty(name="Property")
+    default: bpy.props.IntProperty(name="Default", description="Value of a missing property", default=0)
+    bit: bpy.props.IntProperty(name="Bit", min=0, max=15)
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and ob.type == 'MESH'
+
+    def execute(self, context):
+        ob = context.object
+        mask = 1 << self.bit
+        if self.target == 'LINK':
+            mesh = ob.data
+            if ob.mode != 'OBJECT' or not (0 <= self.index < len(mesh.edges)):
+                return {'CANCELLED'}
+            attr = mesh.attributes.get(".recast_link_flags")
+            if attr is None:
+                attr = mesh.attributes.new(".recast_link_flags", 'INT', 'EDGE')
+                attr.data.foreach_set("value", [1] * len(mesh.edges))
+            attr.data[self.index].value ^= mask
+            mesh.update()
+        else:
+            ob[self.prop] = int(ob.get(self.prop, self.default)) ^ mask
+        return {'FINISHED'}
+
+
+def _area_items(self, context):
+    # dynamic enum items must stay referenced while they are used
+    scene = context.scene if context else None
+    names = navmesh_area_names(scene) if scene is not None and hasattr(scene, "navmesh_area_names") else []
+    count = max(len(names), 1) + 4
+    items = [(str(i), "{:d} {:s}".format(i, names[i]) if i < len(names) and names[i] else "Area {:d}".format(i),
+              "Area id {:d}".format(i), i) for i in range(count)]
+    _area_items.cache = items
+    return items
+
+
+class MESH_OT_navmesh_face_flags(Operator):
+    """Set the polygon flags (by name) and the area of the selected navmesh faces"""
+    bl_idname = "mesh.navmesh_face_flags"
+    bl_label = "Set Flags & Area"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    set_flags: bpy.props.BoolProperty(name="Set Flags", default=True)
+    flags: bpy.props.BoolVectorProperty(name="Flags", size=16, default=(True,) + (False,) * 15)
+    set_area: bpy.props.BoolProperty(name="Set Area", default=False)
+    area: bpy.props.EnumProperty(name="Area", items=_area_items)
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return (ob is not None and ob.type == 'MESH' and ob.mode == 'EDIT' and
+                ob.game.physics_type == 'NAVMESH')
+
+    def invoke(self, context, _event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+        layout.prop(self, "set_flags")
+        col = layout.column()
+        col.active = self.set_flags
+        flow = col.grid_flow(columns=4, even_columns=True, align=True)
+        for bit, name in navmesh_named_flags(scene):
+            flow.prop(self, "flags", index=bit, text=name, toggle=True)
+        if not any(self.flags):
+            col.label(text="No flag: blocked for every agent", icon='INFO')
+        layout.prop(self, "set_area")
+        row = layout.row()
+        row.active = self.set_area
+        row.prop(self, "area", text="")
+
+    def execute(self, _context):
+        mask = sum(1 << i for i, on in enumerate(self.flags) if on)
+        return bpy.ops.mesh.navmesh_face_set(flags=mask if self.set_flags else -1,
+                                             area=int(self.area) if self.set_area else -1)
+
+
 classes = (
+    OBJECT_OT_navmesh_flag_toggle,
+    MESH_OT_navmesh_face_flags,
     OBJECT_OT_navmesh_prune,
     OBJECT_OT_navmesh_validate,
     OBJECT_OT_navmesh_data_clear,

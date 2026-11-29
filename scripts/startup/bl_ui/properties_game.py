@@ -17,6 +17,7 @@
 # ##### END GPL LICENSE BLOCK #####
 
 # <pep8 compliant>
+import bpy
 from bpy.types import Panel, Menu
 
 import re
@@ -480,6 +481,11 @@ def _navmesh_area_name(scene, area):
     return "Area {:d}".format(area)
 
 
+def draw_flag_toggles(layout, scene, value, setup):
+    from bl_operators.navmesh import draw_flag_toggles as draw
+    draw(layout, scene, value, setup)
+
+
 class PHYSICS_PT_navmesh(NavmeshButtonsPanel, Panel):
     bl_label = "Navigation Mesh"
 
@@ -516,10 +522,12 @@ class PHYSICS_PT_navmesh_polygons(NavmeshButtonsPanel, Panel):
         layout = self.layout
         layout.label(text="Edit mode: the selected faces")
         row = layout.row(align=True)
-        row.operator("mesh.navmesh_face_set", text="Set Flags / Area")
+        if hasattr(bpy.types, "MESH_OT_navmesh_face_flags"):
+            row.operator("mesh.navmesh_face_flags", text="Set Flags & Area")
+        else:
+            row.operator("mesh.navmesh_face_set", text="Set Flags / Area")
         row.operator("mesh.navmesh_face_copy", text="Copy")
         row.operator("mesh.navmesh_face_add", text="New Polygon")
-        _navmesh_flag_legend(layout, context.scene)
 
 
 class PHYSICS_PT_navmesh_links(NavmeshButtonsPanel, Panel):
@@ -550,11 +558,18 @@ class PHYSICS_PT_navmesh_links(NavmeshButtonsPanel, Panel):
             box.label(text="Link {:d} (edge {:d})".format(i, e.index), icon='CON_TRACKTO')
             grid = box.grid_flow(columns=3, align=True)
             for name, label in ((".recast_link_oneway", "One Way"), (".recast_link_radius", "Radius"),
-                                (".recast_link_flags", "Flags"), (".recast_link_area", "Area"),
-                                (".recast_link_arc", "Arc"), (".recast_link_speed", "Speed")):
+                                (".recast_link_area", "Area"), (".recast_link_arc", "Arc"),
+                                (".recast_link_speed", "Speed")):
                 attr = attrs[name]
                 if attr is not None:
                     grid.prop(attr.data[e.index], "value", text=label)
+            flags = attrs[".recast_link_flags"]
+            value = flags.data[e.index].value if flags is not None else 1
+
+            def setup(op, index=e.index):
+                op.target = 'LINK'
+                op.index = index
+            draw_flag_toggles(box, context.scene, value, setup)
         if len(wires) > self.MAX_SHOWN:
             layout.label(text="{:d} more links".format(len(wires) - self.MAX_SHOWN))
 
@@ -578,9 +593,15 @@ class PHYSICS_PT_navmesh_filter(NavmeshButtonsPanel, Panel):
             layout.operator("object.navmesh_area_costs_remove")
         else:
             layout.operator("object.navmesh_area_costs_add")
-        for key, label in (("recast_include_flags", "Include Flags"), ("recast_exclude_flags", "Exclude Flags")):
-            if key in ob:
-                layout.prop(ob, '["{:s}"]'.format(key), text=label)
+        for key, label, default in (("recast_include_flags", "Include", 0xffff),
+                                    ("recast_exclude_flags", "Exclude", 0)):
+            layout.label(text=label + " flags:")
+
+            def setup(op, key=key, default=default):
+                op.target = 'PROP'
+                op.prop = key
+                op.default = default
+            draw_flag_toggles(layout, context.scene, int(ob.get(key, default)), setup)
 
 
 class PHYSICS_PT_navmesh_group(NavmeshButtonsPanel, Panel):

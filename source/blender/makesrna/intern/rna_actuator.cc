@@ -73,11 +73,31 @@ static const EnumPropertyItem actuator_type_items[] = {
     {ACT_VISIBILITY, "VISIBILITY", 0, "Visibility", ""},
     {0, nullptr, 0, nullptr, nullptr}};
 
+/* the 16 polygon flags, named by the scene flag names (Scene.navmesh_flag_names, a python
+ * property: in the scene system properties) */
+static const EnumPropertyItem rna_enum_navmesh_flag_items[] = {
+    {1 << 0, "FLAG_1", 0, "Flag 1", ""},       {1 << 1, "FLAG_2", 0, "Flag 2", ""},
+    {1 << 2, "FLAG_3", 0, "Flag 3", ""},       {1 << 3, "FLAG_4", 0, "Flag 4", ""},
+    {1 << 4, "FLAG_5", 0, "Flag 5", ""},       {1 << 5, "FLAG_6", 0, "Flag 6", ""},
+    {1 << 6, "FLAG_7", 0, "Flag 7", ""},       {1 << 7, "FLAG_8", 0, "Flag 8", ""},
+    {1 << 8, "FLAG_9", 0, "Flag 9", ""},       {1 << 9, "FLAG_10", 0, "Flag 10", ""},
+    {1 << 10, "FLAG_11", 0, "Flag 11", ""},    {1 << 11, "FLAG_12", 0, "Flag 12", ""},
+    {1 << 12, "FLAG_13", 0, "Flag 13", ""},    {1 << 13, "FLAG_14", 0, "Flag 14", ""},
+    {1 << 14, "FLAG_15", 0, "Flag 15", ""},
+    /* bit 16 doesn't fit the signed short RNA reads the DNA field as: include_flags has it */
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
 }  // namespace blender
 
 #ifdef RNA_RUNTIME
 
+#  include <string>
+
+#  include "BKE_context.hh"
+#  include "BKE_idprop.hh"
 #  include "BKE_sca.hh"
+#  include "BLI_string.h"
 
 namespace blender {
 
@@ -631,6 +651,47 @@ static void rna_SteeringActuator_avoidance_quality_set(PointerRNA *ptr, int valu
   bSteeringActuator *sa = (bSteeringActuator *)((bActuator *)ptr->data)->data;
   sa->crowdflag = char((sa->crowdflag & ~ACT_STEERING_CROWD_QUALITY_MASK) |
                        ((3 - std::clamp(value, 0, 3)) << ACT_STEERING_CROWD_QUALITY_SHIFT));
+}
+
+static const EnumPropertyItem *rna_SteeringActuator_flags_itemf(bContext *C,
+                                                                 PointerRNA * /*ptr*/,
+                                                                 PropertyRNA * /*prop*/,
+                                                                 bool *r_free)
+{
+  std::string text = "Walk,Swim,Door,Jump";
+  Scene *scene = C ? CTX_data_scene(C) : nullptr;
+  if (scene && scene->id.system_properties) {
+    IDProperty *names = IDP_GetPropertyFromGroup_null(scene->id.system_properties,
+                                                      "navmesh_flag_names");
+    if (names && names->type == IDP_STRING) {
+      text = IDP_string_get(names);
+    }
+  }
+  /* the item names must outlive the call: one buffer per flag */
+  static char buffers[16][64];
+  EnumPropertyItem *items = nullptr;
+  int totitem = 0;
+  size_t start = 0;
+  for (int bit = 0; bit < 15 && start <= text.size(); bit++) {
+    size_t end = text.find(',', start);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    std::string name = text.substr(start, end - start);
+    start = end + 1;
+    const size_t a = name.find_first_not_of(' '), b = name.find_last_not_of(' ');
+    name = a == std::string::npos ? std::string() : name.substr(a, b - a + 1);
+    if (name.empty()) {
+      continue;
+    }
+    STRNCPY(buffers[bit], name.c_str());
+    EnumPropertyItem item = rna_enum_navmesh_flag_items[bit];
+    item.name = buffers[bit];
+    RNA_enum_item_add(&items, &totitem, &item);
+  }
+  RNA_enum_item_end(&items, &totitem);
+  *r_free = true;
+  return items;
 }
 
 }  // namespace blender
@@ -2393,6 +2454,25 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
   RNA_def_property_int_sdna(prop, nullptr, "include_flags");
   RNA_def_property_ui_text(
       prop, "Include Flags", "Poly flags the actor may traverse (0 = use the navmesh filter)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  /* the same flags as toggles named by the scene flag names */
+  prop = RNA_def_property(srna, "include_flags_named", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_bitflag_sdna(prop, nullptr, "include_flags");
+  RNA_def_property_flag(prop, PROP_ENUM_FLAG);
+  RNA_def_property_enum_items(prop, rna_enum_navmesh_flag_items);
+  RNA_def_property_enum_funcs(prop, nullptr, nullptr, "rna_SteeringActuator_flags_itemf");
+  RNA_def_property_ui_text(
+      prop, "Include Flags", "Poly flags the actor may traverse (none = use the navmesh filter)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "exclude_flags_named", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_bitflag_sdna(prop, nullptr, "exclude_flags");
+  RNA_def_property_flag(prop, PROP_ENUM_FLAG);
+  RNA_def_property_enum_items(prop, rna_enum_navmesh_flag_items);
+  RNA_def_property_enum_funcs(prop, nullptr, nullptr, "rna_SteeringActuator_flags_itemf");
+  RNA_def_property_ui_text(
+      prop, "Exclude Flags", "Poly flags the actor avoids (none = use the navmesh filter)");
   RNA_def_property_update(prop, NC_LOGIC, nullptr);
 
   prop = RNA_def_property(srna, "exclude_flags", PROP_INT, PROP_UNSIGNED);
