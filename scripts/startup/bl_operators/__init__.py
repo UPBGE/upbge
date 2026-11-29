@@ -64,6 +64,7 @@ def register():
     from . import (
         bone_selection_sets,
         copy_global_transform,
+        navmesh,
     )
 
     for mod in _modules_loaded:
@@ -72,6 +73,7 @@ def register():
 
     bone_selection_sets.register()
     copy_global_transform.register()
+    navmesh.register()
 
 
 def unregister():
@@ -79,8 +81,10 @@ def unregister():
     from . import (
         bone_selection_sets,
         copy_global_transform,
+        navmesh,
     )
 
+    navmesh.unregister()
     bone_selection_sets.unregister()
     copy_global_transform.unregister()
 

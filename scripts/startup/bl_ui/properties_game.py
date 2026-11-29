@@ -434,6 +434,8 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             layout.prop(ob, "hide_render", text="Invisible")
 
         elif physics_type == 'NAVMESH':
+            if hasattr(context.scene, "navmesh_overlay"):
+                layout.prop(context.scene, "navmesh_overlay", text="Overlay")
             layout.operator("mesh.navmesh_face_copy")
             layout.operator("mesh.navmesh_face_add")
             layout.operator("mesh.navmesh_face_set")
@@ -719,6 +721,8 @@ class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
 
         layout.operator("mesh.navmesh_make", text="Build Navigation Mesh")
         layout.operator("mesh.navmesh_bake_tiled", text="Bake Tiled Navmesh Data")
+        if hasattr(context.scene, "navmesh_overlay"):
+            layout.prop(context.scene, "navmesh_overlay", text="Overlay")
 
         col = layout.column()
         col.label(text="Rasterization:")
