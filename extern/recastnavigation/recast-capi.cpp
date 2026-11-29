@@ -414,6 +414,16 @@ void recast_polyMeshGetCell(struct recast_polyMesh *mesh, float *cs, float *ch)
 		*ch = pmesh->ch;
 }
 
+unsigned char *recast_polyMeshGetAreas(struct recast_polyMesh *mesh, int *npolys)
+{
+	rcPolyMesh *pmesh = (rcPolyMesh *)mesh;
+
+	if (npolys)
+		*npolys = pmesh->npolys;
+
+	return pmesh->areas;
+}
+
 unsigned short *recast_polyMeshGetPolys(struct recast_polyMesh *mesh, int *npolys, int *nvp)
 {
 	rcPolyMesh *pmesh = (rcPolyMesh *)mesh;

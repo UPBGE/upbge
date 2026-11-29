@@ -157,6 +157,8 @@ void recast_polyMeshGetCell(struct recast_polyMesh *mesh, float *cs, float *ch);
 
 unsigned short *recast_polyMeshGetPolys(struct recast_polyMesh *mesh, int *npolys, int *nvp);
 
+unsigned char *recast_polyMeshGetAreas(struct recast_polyMesh *mesh, int *npolys);
+
 /* Poly mesh detail */
 
 struct recast_polyMeshDetail *recast_newPolyMeshDetail(void);

@@ -470,6 +470,17 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             row.prop(game, "fh_distance")
             row.prop(game, "use_fh_normal")
 
+        if ob.type == 'MESH' and physics_type != 'NAVMESH':
+            # area volume used when baking a navmesh with this object selected
+            box = layout.box()
+            if "recast_area_volume" in ob:
+                row = box.row()
+                row.label(text="Navmesh Area Volume")
+                row.prop(ob, '["recast_area_volume"]', text="Area")
+                box.operator("object.navmesh_volume_clear")
+            else:
+                box.operator("object.navmesh_volume_set")
+
 
 class PHYSICS_PT_game_collision_bounds(PhysicsButtonsPanel, Panel):
     bl_label = "Collision Bounds"

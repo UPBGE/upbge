@@ -44,6 +44,7 @@
 #include "BLI_set.hh"
 
 #include "BKE_context.hh"
+#include "BKE_idprop.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_layer.hh"
 #include "BKE_library.hh"
@@ -135,6 +136,113 @@ static void createVertsTrisData(
   *tris_r = tris;
 }
 
+/* ------------------------------------------------------------------------
+ * Area volumes: a mesh object with the "recast_area_volume" custom property
+ * is not baked as geometry, the walkable area inside its convex hull (in the
+ * xy plane, within its height range) gets that area id instead: 0..62, or -1
+ * to cut the navmesh. */
+
+static const unsigned char RECAST_NULL_AREA = 0;      /* RC_NULL_AREA */
+static const unsigned char RECAST_WALKABLE_AREA = 63; /* RC_WALKABLE_AREA */
+
+struct NavmeshVolume {
+  std::vector<float> verts; /* convex hull, recast space (x, height, y) */
+  float hmin, hmax;
+  unsigned char area; /* recast area id */
+};
+
+static bool navmesh_volume_area(Object *ob, int *r_area)
+{
+  if (!ob->id.properties) {
+    return false;
+  }
+  IDProperty *prop = IDP_GetPropertyFromGroup_null(ob->id.properties, "recast_area_volume");
+  if (!prop || prop->type != IDP_INT) {
+    return false;
+  }
+  *r_area = IDP_int_get(prop);
+  return true;
+}
+
+/* Andrew's monotone chain, counter clockwise */
+static std::vector<float2> convex_hull_2d(std::vector<float2> pts)
+{
+  std::sort(pts.begin(), pts.end(), [](const float2 &a, const float2 &b) {
+    return a.x < b.x || (a.x == b.x && a.y < b.y);
+  });
+  pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+  if (pts.size() < 3) {
+    return pts;
+  }
+  auto cross = [](const float2 &o, const float2 &a, const float2 &b) {
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  };
+  std::vector<float2> hull(pts.size() * 2);
+  size_t k = 0;
+  for (size_t i = 0; i < pts.size(); i++) {
+    while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0.0f) {
+      k--;
+    }
+    hull[k++] = pts[i];
+  }
+  for (size_t i = pts.size() - 1, t = k + 1; i > 0; i--) {
+    while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i - 1]) <= 0.0f) {
+      k--;
+    }
+    hull[k++] = pts[i - 1];
+  }
+  hull.resize(k - 1);
+  return hull;
+}
+
+static bool navmesh_volume_build(
+    Depsgraph *depsgraph, Object *ob, int area, float agent_radius, NavmeshVolume &vol)
+{
+  Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
+  const Mesh *me = (const Mesh *)ob_eval->data;
+  const Span<float3> positions = me->vert_positions();
+  if (positions.size() < 3) {
+    return false;
+  }
+  std::vector<float2> pts;
+  vol.hmin = FLT_MAX;
+  vol.hmax = -FLT_MAX;
+  for (const float3 &co : positions) {
+    float wco[3];
+    mul_v3_m4v3(wco, ob->object_to_world().ptr(), co);
+    pts.push_back(float2(wco[0], wco[1]));
+    vol.hmin = std::min(vol.hmin, wco[2]);
+    vol.hmax = std::max(vol.hmax, wco[2]);
+  }
+  const std::vector<float2> hull = convex_hull_2d(pts);
+  if (hull.size() < 3) {
+    return false;
+  }
+  for (const float2 &h : hull) {
+    vol.verts.push_back(h.x);
+    vol.verts.push_back(vol.hmin); /* swap Y/Z */
+    vol.verts.push_back(h.y);
+  }
+  vol.area = area < 0  ? RECAST_NULL_AREA :
+             area == 0 ? RECAST_WALKABLE_AREA :
+                         (unsigned char)std::min(area, 62);
+  if (vol.area == RECAST_NULL_AREA && agent_radius > 0.0f) {
+    /* areas are marked after the erosion: grow a cut by the agent radius so
+     * agents keep clear of it like of any other obstacle */
+    std::vector<float> grown(vol.verts.size() * 4);
+    const int n = recast_offsetPoly(vol.verts.data(),
+                                    int(vol.verts.size() / 3),
+                                    agent_radius,
+                                    grown.data(),
+                                    int(grown.size() / 3));
+    if (n >= 3) {
+      grown.resize(n * 3);
+      vol.verts = grown;
+    }
+  }
+  return true;
+}
+
 static bool buildNavMesh(const RecastData *recastParams,
                          int nverts,
                          float *verts,
@@ -142,6 +250,7 @@ static bool buildNavMesh(const RecastData *recastParams,
                          int *tris,
                          struct recast_polyMesh **pmesh,
                          struct recast_polyMeshDetail **dmesh,
+                         const std::vector<NavmeshVolume> &volumes,
                          ReportList *reports)
 {
   float bmin[3], bmax[3];
@@ -220,6 +329,16 @@ static bool buildNavMesh(const RecastData *recastParams,
 
     BKE_report(reports, RPT_ERROR, "Failed to erode walkable area");
     return false;
+  }
+
+  /* area volumes (regions, contours and polygons then follow the areas) */
+  for (const NavmeshVolume &vol : volumes) {
+    recast_markConvexPolyArea(vol.verts.data(),
+                              int(vol.verts.size() / 3),
+                              vol.hmin,
+                              vol.hmax,
+                              vol.area,
+                              chf);
   }
 
   if (recastParams->partitioning == RC_PARTITION_WATERSHED) {
@@ -545,6 +664,18 @@ static Object *createRepresentation(bContext *C,
       &em->bm->pdata, CD_RECAST, CD_SET_DEFAULT, 0, "createRepresentation recastData");
   CustomData_bmesh_init_pool(&em->bm->pdata, 0, BM_FACE);
 
+  /* polygon areas other than the default walkable one (area volumes) */
+  int nareas = 0;
+  const unsigned char *areas = recast_polyMeshGetAreas(pmesh, &nareas);
+  int area_offset = -1;
+  for (i = 0; i < nareas; i++) {
+    if (areas[i] != RECAST_WALKABLE_AREA) {
+      BM_data_layer_add_named(em->bm, &em->bm->pdata, CD_PROP_INT32, ".recast_area");
+      area_offset = CustomData_get_offset_named(&em->bm->pdata, CD_PROP_INT32, ".recast_area");
+      break;
+    }
+  }
+
   /* create verts and faces for detailed mesh */
   meshes = recast_polyMeshDetailGetMeshes(dmesh, &nmeshes);
   polys = recast_polyMeshGetPolys(pmesh, nullptr, &nvp);
@@ -599,6 +730,9 @@ static Object *createRepresentation(bContext *C,
       /* set navigation polygon idx to the custom layer */
       polygonIdx = (int *)CustomData_bmesh_get(&em->bm->pdata, newFace->head.data, CD_RECAST);
       *polygonIdx = i + 1; /* add 1 to avoid zero idx */
+      if (area_offset != -1) {
+        BM_ELEM_CD_SET_INT(newFace, area_offset, areas[i] == RECAST_WALKABLE_AREA ? 0 : areas[i]);
+      }
     }
   }
 
@@ -631,11 +765,22 @@ static wmOperatorStatus navmesh_create_exec(bContext *C, wmOperator *op)
   LinkNode *obs = nullptr;
   Base *navmeshBase = nullptr;
 
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+  std::vector<NavmeshVolume> volumes;
   CTX_DATA_BEGIN (C, Base *, base, selected_editable_bases) {
     if (base->object->type == OB_MESH) {
+      int area;
       if (base->object->body_type == OB_BODY_TYPE_NAVMESH) {
         if (!navmeshBase || base == view_layer->basact) {
           navmeshBase = base;
+        }
+      }
+      else if (navmesh_volume_area(base->object, &area)) {
+        NavmeshVolume vol;
+        if (navmesh_volume_build(
+                depsgraph, base->object, area, scene->gm.recastData.agentradius, vol))
+        {
+          volumes.push_back(std::move(vol));
         }
       }
       else {
@@ -657,7 +802,8 @@ static wmOperatorStatus navmesh_create_exec(bContext *C, wmOperator *op)
     createVertsTrisData(C, obs, &nverts, &verts, &ntris, &tris);
     BLI_linklist_free(obs, nullptr);
     if ((ok = buildNavMesh(
-             &scene->gm.recastData, nverts, verts, ntris, tris, &pmesh, &dmesh, op->reports))) {
+             &scene->gm.recastData, nverts, verts, ntris, tris, &pmesh, &dmesh, volumes, op->reports)))
+    {
       createRepresentation(C, pmesh, dmesh, navmeshBase);
     }
 

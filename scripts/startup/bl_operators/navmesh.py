@@ -59,7 +59,55 @@ class OBJECT_OT_navmesh_area_costs_remove(Operator):
         return {'FINISHED'}
 
 
+class OBJECT_OT_navmesh_volume_set(Operator):
+    """Use the selected mesh objects as navmesh area volumes (baked with them selected, """ \
+        """the walkable area inside their convex hull gets this area id, -1 cuts it)"""
+    bl_idname = "object.navmesh_volume_set"
+    bl_label = "Set Navmesh Area Volume"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    area: bpy.props.IntProperty(
+        name="Area",
+        description="Area id of the walkable area inside the volume, -1 removes it from the navmesh",
+        min=-1,
+        max=NAVMESH_MAX_AREAS - 2,
+        default=1,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and ob.type == 'MESH' and ob.game.physics_type != 'NAVMESH'
+
+    def execute(self, context):
+        obs = [ob for ob in context.selected_objects if ob.type == 'MESH'] or [context.object]
+        for ob in obs:
+            ob["recast_area_volume"] = self.area
+            ob.id_properties_ui("recast_area_volume").update(min=-1, max=NAVMESH_MAX_AREAS - 2)
+        return {'FINISHED'}
+
+
+class OBJECT_OT_navmesh_volume_clear(Operator):
+    """Bake the selected mesh objects as navmesh geometry again"""
+    bl_idname = "object.navmesh_volume_clear"
+    bl_label = "Clear Navmesh Area Volume"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and "recast_area_volume" in ob
+
+    def execute(self, context):
+        for ob in context.selected_objects or [context.object]:
+            if "recast_area_volume" in ob:
+                del ob["recast_area_volume"]
+        return {'FINISHED'}
+
+
 classes = (
     OBJECT_OT_navmesh_area_costs_add,
     OBJECT_OT_navmesh_area_costs_remove,
+    OBJECT_OT_navmesh_volume_set,
+    OBJECT_OT_navmesh_volume_clear,
 )
