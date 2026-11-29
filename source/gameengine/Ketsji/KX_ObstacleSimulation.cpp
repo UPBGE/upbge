@@ -233,10 +233,10 @@ void KX_ObstacleSimulation::AddObstacleForObj(KX_GameObject *gameobj)
 void KX_ObstacleSimulation::AddObstaclesForNavMesh(KX_NavMeshObject *navmeshobj)
 {
   const dtNavMesh *navmesh = navmeshobj->GetNavMesh();
-  if (navmesh) {
-    const dtMeshTile *tile = navmesh->getTile(0);
+  for (int ti = 0; navmesh && ti < navmesh->getMaxTiles(); ti++) {
+    const dtMeshTile *tile = navmesh->getTile(ti);
     if (!tile || !tile->header)
-      return;
+      continue;
     for (int pi = 0; pi < tile->header->polyCount; pi++) {
       const dtPoly *poly = &tile->polys[pi];
       if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)

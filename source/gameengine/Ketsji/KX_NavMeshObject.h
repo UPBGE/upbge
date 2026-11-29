@@ -33,6 +33,9 @@
 #include "DetourNavMeshQuery.h"
 #include "EXP_PyObjectPlus.h"
 #include "KX_GameObject.h"
+#include "KX_NavMeshTileBuilder.h"
+
+#include <string>
 
 class KX_NavMeshObject : public KX_GameObject {
   Py_Header
@@ -73,6 +76,16 @@ class KX_NavMeshObject : public KX_GameObject {
   void RefreshCrowdFilters();
 
   blender::Mesh *GetSourceMesh();
+
+  /* runtime tiled navmesh (buildTiled) */
+  bool m_tiled;
+  KX_NavMeshBuildSettings m_tileSettings;
+  std::vector<std::string> m_tileSources; /* names of the objects baked */
+  float m_tileOrigin[3];
+  int m_tilesX, m_tilesY;
+  bool CollectTileGeometry(KX_NavMeshGeometry &geom);
+  int BuildTiles(const KX_NavMeshGeometry &geom, int x0, int y0, int x1, int y1);
+  bool BuildTiledNavMesh();
 
   bool BuildVertIndArrays(float *&vertices,
                           int &nverts,
@@ -127,6 +140,17 @@ class KX_NavMeshObject : public KX_GameObject {
                           float *hitPos,
                           float *hitNormal,
                           bool *wallFound);
+
+  /* runtime tiled navmesh: built from the meshes of the named objects, the
+   * tiles under moved geometry can be built again */
+  KX_NavMeshBuildSettings GetDefaultBuildSettings();
+  int BuildTiled(const std::vector<std::string> &sources, const KX_NavMeshBuildSettings &settings);
+  int RebuildTiles(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
+  int GetTileCount() const;
+  bool IsTiled() const
+  {
+    return m_tiled;
+  }
 
   /* off-mesh links */
   int GetOffMeshLinkCount() const
@@ -223,6 +247,9 @@ class KX_NavMeshObject : public KX_GameObject {
                                      const EXP_PYATTRIBUTE_DEF *attrdef,
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, buildTiled);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, rebuildTiles);
+  static PyObject *pyattr_get_tileCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getOffMeshLinks);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, setOffMeshLinkFlags);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findRandomPoint);

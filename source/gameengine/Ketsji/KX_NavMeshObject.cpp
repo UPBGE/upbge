@@ -40,7 +40,11 @@
 #include "DetourCommon.h"
 #include "DetourNavMeshBuilder.h"
 #include "KX_Globals.h"
+#include "KX_NavMeshTileBuilder.h"
 #include "KX_ObstacleSimulation.h"
+#include "KX_Scene.h"
+#include "SCA_LogicManager.h"
+#include "DNA_scene_types.h"
 #include "KX_PyMath.h"
 #include "RAS_IVertex.h"
 #include "RAS_Polygon.h"
@@ -742,8 +746,12 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_crowdMaxRadius(0.0f),
       m_crowdTime(-1.0),
       m_crowdGeneration(0),
-      m_filterAuthored(false)
+      m_filterAuthored(false),
+      m_tiled(false),
+      m_tilesX(0),
+      m_tilesY(0)
 {
+  m_tileOrigin[0] = m_tileOrigin[1] = m_tileOrigin[2] = 0.0f;
 }
 
 KX_NavMeshObject::~KX_NavMeshObject()
@@ -1043,6 +1051,16 @@ bool KX_NavMeshObject::BuildNavMesh()
   if (m_navQuery) {
     delete m_navQuery;
     m_navQuery = nullptr;
+  }
+
+  if (m_tiled) {
+    /* runtime tiled navmesh (buildTiled), no authored off-mesh links */
+    m_links.clear();
+    if (!m_filterAuthored) {
+      readAuthoredFilter(GetBlenderObject(), m_filter);
+      m_filterAuthored = true;
+    }
+    return BuildTiledNavMesh();
   }
 
   if (GetMeshCount() == 0) {
@@ -1535,6 +1553,198 @@ bool KX_NavMeshObject::RequestCrowdTarget(int idx, unsigned int generation, cons
   return m_crowd->requestMoveTarget(idx, ref, nearest);
 }
 
+/* ------------------------------------------------------------------------
+ * Tiled navmesh built at runtime from game objects (buildTiled()): every tile
+ * is baked by recast in the engine, tiles under moved geometry can be baked
+ * again (rebuildTiles()) while agents keep using the rest of the navmesh. */
+
+KX_NavMeshBuildSettings KX_NavMeshObject::GetDefaultBuildSettings()
+{
+  KX_NavMeshBuildSettings s;
+  blender::Scene *scene = GetScene() ? GetScene()->GetBlenderScene() : nullptr;
+  if (scene) {
+    const blender::RecastData &rd = scene->gm.recastData;
+    s.cellSize = rd.cellsize;
+    s.cellHeight = rd.cellheight;
+    s.agentHeight = rd.agentheight;
+    s.agentRadius = rd.agentradius;
+    s.agentClimb = rd.agentmaxclimb;
+    s.maxSlope = rd.agentmaxslope * 180.0f / float(M_PI);
+    s.regionMinSize = rd.regionminsize;
+    s.regionMergeSize = rd.regionmergesize;
+    s.edgeMaxLen = rd.edgemaxlen;
+    s.edgeMaxError = rd.edgemaxerror;
+    s.vertsPerPoly = rd.vertsperpoly;
+    s.detailSampleDist = rd.detailsampledist;
+    s.detailSampleMaxError = rd.detailsamplemaxerror;
+  }
+  return s;
+}
+
+bool KX_NavMeshObject::CollectTileGeometry(KX_NavMeshGeometry &geom)
+{
+  using namespace blender;
+  geom.verts.clear();
+  geom.tris.clear();
+  EXP_ListValue<KX_GameObject> *objects = GetScene()->GetObjectList();
+  for (KX_GameObject *gameobj : objects) {
+    if (gameobj == this ||
+        std::find(m_tileSources.begin(), m_tileSources.end(), gameobj->GetName()) ==
+            m_tileSources.end())
+    {
+      continue;
+    }
+    Object *ob = gameobj->GetBlenderObject();
+    if (!ob || ob->type != OB_MESH) {
+      continue;
+    }
+    bContext *C = KX_GetActiveEngine()->GetContext();
+    Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
+    Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
+    const Mesh *me = (const Mesh *)ob_eval->data;
+    const Span<float3> positions = me->vert_positions();
+    const Span<int3> corner_tris = me->corner_tris();
+    const Span<int> corner_verts = me->corner_verts();
+
+    /* game object world transform (not the blender one) to detour space */
+    MT_Matrix3x3 orientation = gameobj->NodeGetWorldOrientation();
+    const MT_Vector3 &scaling = gameobj->NodeGetWorldScaling();
+    orientation.scale(scaling[0], scaling[1], scaling[2]);
+    const MT_Transform world(gameobj->NodeGetWorldPosition(), orientation);
+    const int base = int(geom.verts.size() / 3);
+    for (const float3 &co : positions) {
+      float dpos[3];
+      WorldToDetour(world(MT_Vector3(co.x, co.y, co.z)), dpos);
+      geom.verts.insert(geom.verts.end(), dpos, dpos + 3);
+    }
+    for (const int3 &tri : corner_tris) {
+      /* y/z swap flips the winding */
+      geom.tris.push_back(base + corner_verts[tri[0]]);
+      geom.tris.push_back(base + corner_verts[tri[2]]);
+      geom.tris.push_back(base + corner_verts[tri[1]]);
+    }
+  }
+  geom.ComputeBounds();
+  return !geom.tris.empty();
+}
+
+int KX_NavMeshObject::BuildTiles(const KX_NavMeshGeometry &geom, int x0, int y0, int x1, int y1)
+{
+  const float tileWorld = m_tileSettings.tileSize * m_tileSettings.cellSize;
+  int built = 0;
+  for (int ty = std::max(y0, 0); ty <= std::min(y1, m_tilesY - 1); ty++) {
+    for (int tx = std::max(x0, 0); tx <= std::min(x1, m_tilesX - 1); tx++) {
+      m_navMesh->removeTile(m_navMesh->getTileRefAt(tx, ty, 0), nullptr, nullptr);
+      const float tmin[3] = {m_tileOrigin[0] + tx * tileWorld, m_tileOrigin[1], m_tileOrigin[2] + ty * tileWorld};
+      const float tmax[3] = {m_tileOrigin[0] + (tx + 1) * tileWorld, m_tileOrigin[1], m_tileOrigin[2] + (ty + 1) * tileWorld};
+      int size = 0;
+      unsigned char *data = KX_BuildNavMeshTile(geom, m_tileSettings, tx, ty, tmin, tmax, &size);
+      if (!data) {
+        continue;
+      }
+      if (dtStatusFailed(m_navMesh->addTile(data, size, DT_TILE_FREE_DATA, 0, nullptr))) {
+        dtFree(data);
+        continue;
+      }
+      built++;
+    }
+  }
+  return built;
+}
+
+int KX_NavMeshObject::BuildTiled(const std::vector<std::string> &sources,
+                                 const KX_NavMeshBuildSettings &settings)
+{
+  m_tiled = true;
+  m_tileSources = sources;
+  m_tileSettings = settings;
+  return BuildNavMesh() ? GetTileCount() : 0;
+}
+
+bool KX_NavMeshObject::BuildTiledNavMesh()
+{
+  KX_NavMeshGeometry geom;
+  if (!CollectTileGeometry(geom)) {
+    CM_Error("navmesh " << m_name << ": no mesh geometry to build the tiles from");
+    return false;
+  }
+  const float tileWorld = m_tileSettings.tileSize * m_tileSettings.cellSize;
+  dtVcopy(m_tileOrigin, geom.bmin);
+  m_tilesX = std::max(1, (int)ceilf((geom.bmax[0] - geom.bmin[0]) / tileWorld));
+  m_tilesY = std::max(1, (int)ceilf((geom.bmax[2] - geom.bmin[2]) / tileWorld));
+
+  /* tile and polygon bits of the 22 (or 48 with DT_POLYREF64) reference bits */
+  const unsigned int tiles = dtNextPow2((unsigned int)(m_tilesX * m_tilesY));
+  const int tileBits = std::min((int)dtIlog2(tiles), sizeof(dtPolyRef) == 8 ? 20 : 14);
+  const int polyBits = (sizeof(dtPolyRef) == 8 ? 48 : 22) - tileBits;
+  dtNavMeshParams params;
+  dtVcopy(params.orig, m_tileOrigin);
+  params.tileWidth = tileWorld;
+  params.tileHeight = tileWorld;
+  params.maxTiles = 1 << tileBits;
+  params.maxPolys = 1 << std::min(polyBits, 20);
+  m_navMesh = new dtNavMesh;
+  if (dtStatusFailed(m_navMesh->init(&params))) {
+    delete m_navMesh;
+    m_navMesh = nullptr;
+    return false;
+  }
+  const int built = BuildTiles(geom, 0, 0, m_tilesX - 1, m_tilesY - 1);
+  m_navQuery = new dtNavMeshQuery;
+  if (dtStatusFailed(m_navQuery->init(m_navMesh, 4096))) {
+    delete m_navQuery;
+    m_navQuery = nullptr;
+    return false;
+  }
+  return built > 0;
+}
+
+int KX_NavMeshObject::RebuildTiles(const MT_Vector3 &wmin, const MT_Vector3 &wmax)
+{
+  if (!m_tiled || !m_navMesh)
+    return 0;
+  KX_NavMeshGeometry geom;
+  CollectTileGeometry(geom);
+  if (geom.tris.empty()) {
+    /* nothing left: the tiles are cleared */
+    geom.ComputeBounds();
+  }
+  /* height range of the original build, kept for the tile bounds */
+  geom.bmin[1] = std::min(geom.bmin[1], m_tileOrigin[1]);
+  /* detour space bounds of the world box */
+  float dmin[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, dmax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+  for (int c = 0; c < 8; c++) {
+    const MT_Vector3 corner(c & 1 ? wmax[0] : wmin[0], c & 2 ? wmax[1] : wmin[1], c & 4 ? wmax[2] : wmin[2]);
+    float d[3];
+    WorldToDetour(corner, d);
+    dtVmin(dmin, d);
+    dtVmax(dmax, d);
+  }
+  const float tileWorld = m_tileSettings.tileSize * m_tileSettings.cellSize;
+  const int x0 = (int)floorf((dmin[0] - m_tileOrigin[0]) / tileWorld);
+  const int y0 = (int)floorf((dmin[2] - m_tileOrigin[2]) / tileWorld);
+  const int x1 = (int)floorf((dmax[0] - m_tileOrigin[0]) / tileWorld);
+  const int y1 = (int)floorf((dmax[2] - m_tileOrigin[2]) / tileWorld);
+  const int count = (std::min(x1, m_tilesX - 1) - std::max(x0, 0) + 1) *
+                    (std::min(y1, m_tilesY - 1) - std::max(y0, 0) + 1);
+  BuildTiles(geom, x0, y0, x1, y1);
+  return std::max(count, 0);
+}
+
+int KX_NavMeshObject::GetTileCount() const
+{
+  if (!m_navMesh)
+    return 0;
+  const dtNavMesh *navmesh = m_navMesh;
+  int count = 0;
+  for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+    const dtMeshTile *tile = navmesh->getTile(i);
+    if (tile && tile->header)
+      count++;
+  }
+  return count;
+}
+
 bool KX_NavMeshObject::IsOffMeshLinkConnected(int index) const
 {
   if (!m_navMesh || index < 0 || index >= (int)m_links.size() || !m_links[index].ref)
@@ -1589,90 +1799,92 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
   if (!m_navMesh)
     return;
   const dtNavMesh *navmesh = m_navMesh;
-  const dtMeshTile *tile = navmesh->getTile(0);
-  if (!tile || !tile->header)
-    return;
   MT_Vector4 color(0.0f, 1.0f, 1.0f, 1.0f);
 
-  switch (renderMode) {
-    case RM_POLYS:
-    case RM_WALLS:
-      for (int pi = 0; pi < tile->header->polyCount; pi++) {
-        const dtPoly *poly = &tile->polys[pi];
-        if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
-          continue;
-
-        for (int i = 0, j = (int)poly->vertCount - 1; i < (int)poly->vertCount; j = i++) {
-          if (poly->neis[j] && renderMode == RM_WALLS)
+  for (int ti = 0; ti < navmesh->getMaxTiles(); ti++) {
+    const dtMeshTile *tile = navmesh->getTile(ti);
+    if (!tile || !tile->header)
+      continue;
+    switch (renderMode) {
+      case RM_POLYS:
+      case RM_WALLS:
+        for (int pi = 0; pi < tile->header->polyCount; pi++) {
+          const dtPoly *poly = &tile->polys[pi];
+          if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
             continue;
-          const float *vif = &tile->verts[poly->verts[i] * 3];
-          const float *vjf = &tile->verts[poly->verts[j] * 3];
-          MT_Vector3 vi(vif[0], vif[2], vif[1]);
-          MT_Vector3 vj(vjf[0], vjf[2], vjf[1]);
-          vi = TransformToWorldCoords(vi);
-          vj = TransformToWorldCoords(vj);
-          KX_RasterizerDrawDebugLine(vi, vj, color);
-        }
-      }
-      break;
-    case RM_AREAS:
-    case RM_FLAGS:
-      /* detail triangles tinted by area id or flags (flags 0, blocked: red) */
-      for (int i = 0; i < tile->header->polyCount; ++i) {
-        const dtPoly *p = &tile->polys[i];
-        if (p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
-          continue;
-        const MT_Vector4 polyColor = renderMode == RM_AREAS ?
-                                         navmesh_value_color(p->getArea()) :
-                                     p->flags == 0 ? MT_Vector4(1.0f, 0.1f, 0.1f, 1.0f) :
-                                                     navmesh_value_color(p->flags);
-        const dtPolyDetail *pd = &tile->detailMeshes[i];
-        for (int j = 0; j < pd->triCount; ++j) {
-          const unsigned char *t = &tile->detailTris[(pd->triBase + j) * 4];
-          MT_Vector3 tri[3];
-          for (int k = 0; k < 3; ++k) {
-            const float *v = t[k] < p->vertCount ?
-                                 &tile->verts[p->verts[t[k]] * 3] :
-                                 &tile->detailVerts[(pd->vertBase + (t[k] - p->vertCount)) * 3];
-            tri[k] = DetourToWorld(v);
-            tri[k].z() += 0.02f;
-          }
-          /* edges plus a line to the centroid fill the triangle a bit */
-          const MT_Vector3 c = (tri[0] + tri[1] + tri[2]) / 3.0f;
-          for (int k = 0; k < 3; k++) {
-            KX_RasterizerDrawDebugLine(tri[k], tri[(k + 1) % 3], polyColor);
-            KX_RasterizerDrawDebugLine(tri[k], c, polyColor * 0.6f);
-          }
-        }
-      }
-      break;
-    case RM_TRIS:
-      for (int i = 0; i < tile->header->polyCount; ++i) {
-        const dtPoly *p = &tile->polys[i];
-        if (p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
-          continue;
-        const dtPolyDetail *pd = &tile->detailMeshes[i];
 
-        for (int j = 0; j < pd->triCount; ++j) {
-          const unsigned char *t = &tile->detailTris[(pd->triBase + j) * 4];
-          MT_Vector3 tri[3];
-          for (int k = 0; k < 3; ++k) {
-            const float *v;
-            if (t[k] < p->vertCount)
-              v = &tile->verts[p->verts[t[k]] * 3];
-            else
-              v = &tile->detailVerts[(pd->vertBase + (t[k] - p->vertCount)) * 3];
-            tri[k] = DetourToWorld(v);
+          for (int i = 0, j = (int)poly->vertCount - 1; i < (int)poly->vertCount; j = i++) {
+            if (poly->neis[j] && renderMode == RM_WALLS)
+              continue;
+            const float *vif = &tile->verts[poly->verts[i] * 3];
+            const float *vjf = &tile->verts[poly->verts[j] * 3];
+            MT_Vector3 vi(vif[0], vif[2], vif[1]);
+            MT_Vector3 vj(vjf[0], vjf[2], vjf[1]);
+            vi = TransformToWorldCoords(vi);
+            vj = TransformToWorldCoords(vj);
+            KX_RasterizerDrawDebugLine(vi, vj, color);
           }
-
-          for (int k = 0; k < 3; k++)
-            KX_RasterizerDrawDebugLine(tri[k], tri[(k + 1) % 3], color);
         }
-      }
-      break;
-    default:
-      /* pass */
-      break;
+        break;
+      case RM_AREAS:
+      case RM_FLAGS:
+        /* detail triangles tinted by area id or flags (flags 0, blocked: red) */
+        for (int i = 0; i < tile->header->polyCount; ++i) {
+          const dtPoly *p = &tile->polys[i];
+          if (p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+            continue;
+          const MT_Vector4 polyColor = renderMode == RM_AREAS ?
+                                           navmesh_value_color(p->getArea()) :
+                                       p->flags == 0 ? MT_Vector4(1.0f, 0.1f, 0.1f, 1.0f) :
+                                                       navmesh_value_color(p->flags);
+          const dtPolyDetail *pd = &tile->detailMeshes[i];
+          for (int j = 0; j < pd->triCount; ++j) {
+            const unsigned char *t = &tile->detailTris[(pd->triBase + j) * 4];
+            MT_Vector3 tri[3];
+            for (int k = 0; k < 3; ++k) {
+              const float *v = t[k] < p->vertCount ?
+                                   &tile->verts[p->verts[t[k]] * 3] :
+                                   &tile->detailVerts[(pd->vertBase + (t[k] - p->vertCount)) * 3];
+              tri[k] = DetourToWorld(v);
+              tri[k].z() += 0.02f;
+            }
+            /* edges plus a line to the centroid fill the triangle a bit */
+            const MT_Vector3 c = (tri[0] + tri[1] + tri[2]) / 3.0f;
+            for (int k = 0; k < 3; k++) {
+              KX_RasterizerDrawDebugLine(tri[k], tri[(k + 1) % 3], polyColor);
+              KX_RasterizerDrawDebugLine(tri[k], c, polyColor * 0.6f);
+            }
+          }
+        }
+        break;
+      case RM_TRIS:
+        for (int i = 0; i < tile->header->polyCount; ++i) {
+          const dtPoly *p = &tile->polys[i];
+          if (p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+            continue;
+          const dtPolyDetail *pd = &tile->detailMeshes[i];
+
+          for (int j = 0; j < pd->triCount; ++j) {
+            const unsigned char *t = &tile->detailTris[(pd->triBase + j) * 4];
+            MT_Vector3 tri[3];
+            for (int k = 0; k < 3; ++k) {
+              const float *v;
+              if (t[k] < p->vertCount)
+                v = &tile->verts[p->verts[t[k]] * 3];
+              else
+                v = &tile->detailVerts[(pd->vertBase + (t[k] - p->vertCount)) * 3];
+              tri[k] = DetourToWorld(v);
+            }
+
+            for (int k = 0; k < 3; k++)
+              KX_RasterizerDrawDebugLine(tri[k], tri[(k + 1) % 3], color);
+          }
+        }
+        break;
+      default:
+        /* pass */
+        break;
+    }
   }
 
   /* off-mesh links as arcs: yellow both ways, orange one way, red when not
@@ -1844,30 +2056,32 @@ bool KX_NavMeshObject::FindPolyByPosition(const MT_Vector3 &pos, dtPolyRef *ref)
   if (!m_navMesh)
     return false;
   const dtNavMesh *navmesh = m_navMesh;
-  const dtMeshTile *tile = navmesh->getTile(0);
-  if (!tile || !tile->header)
-    return false;
   float dpos[3];
   WorldToDetour(pos, dpos);
   dtPolyRef best = 0;
   float bestDist = FLT_MAX;
-  const dtPolyRef base = navmesh->getPolyRefBase(tile);
-  for (unsigned int i = 0; i < tile->header->polyCount; i++) {
-    const dtPoly *p = &tile->polys[i];
-    if (p->vertCount < 3 || p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+  for (int ti = 0; ti < navmesh->getMaxTiles(); ti++) {
+    const dtMeshTile *tile = navmesh->getTile(ti);
+    if (!tile || !tile->header)
       continue;
-    float verts[DT_VERTS_PER_POLYGON * 3];
-    for (int j = 0; j < p->vertCount; j++)
-      dtVcopy(&verts[j * 3], &tile->verts[p->verts[j] * 3]);
-    if (!dtPointInPolygon(dpos, verts, p->vertCount))
-      continue;
-    float h;
-    if (!m_navQuery || !dtStatusSucceed(m_navQuery->getPolyHeight(base | (dtPolyRef)i, dpos, &h)))
-      continue;
-    const float dist = fabsf(h - dpos[1]);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = base | (dtPolyRef)i;
+    const dtPolyRef base = navmesh->getPolyRefBase(tile);
+    for (unsigned int i = 0; i < tile->header->polyCount; i++) {
+      const dtPoly *p = &tile->polys[i];
+      if (p->vertCount < 3 || p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+        continue;
+      float verts[DT_VERTS_PER_POLYGON * 3];
+      for (int j = 0; j < p->vertCount; j++)
+        dtVcopy(&verts[j * 3], &tile->verts[p->verts[j] * 3]);
+      if (!dtPointInPolygon(dpos, verts, p->vertCount))
+        continue;
+      float h;
+      if (!m_navQuery || !dtStatusSucceed(m_navQuery->getPolyHeight(base | (dtPolyRef)i, dpos, &h)))
+        continue;
+      const float dist = fabsf(h - dpos[1]);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = base | (dtPolyRef)i;
+      }
     }
   }
   if (ref)
@@ -2315,6 +2529,7 @@ PyTypeObject KX_NavMeshObject::Type = {PyVarObject_HEAD_INIT(nullptr, 0) "KX_Nav
 PyAttributeDef KX_NavMeshObject::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION("includeFlags", KX_NavMeshObject, pyattr_get_includeFlags, pyattr_set_includeFlags),
     EXP_PYATTRIBUTE_RW_FUNCTION("excludeFlags", KX_NavMeshObject, pyattr_get_excludeFlags, pyattr_set_excludeFlags),
+    EXP_PYATTRIBUTE_RO_FUNCTION("tileCount", KX_NavMeshObject, pyattr_get_tileCount),
     EXP_PYATTRIBUTE_NULL  // Sentinel
 };
 
@@ -2383,6 +2598,8 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, getAreaCost),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, buildTiled),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, rebuildTiles),
     EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getOffMeshLinks),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setOffMeshLinkFlags),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findRandomPoint),
@@ -2741,6 +2958,137 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     return nullptr;
   }
   return PyBool_FromLong(SetOffMeshLinkFlags(index, (unsigned short)flags));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    buildTiled,
+                    "buildTiled(objects, settings=None): build a tiled navigation mesh at runtime\n"
+                    "from the meshes of the given game objects (or object names, every object with\n"
+                    "that name is used). settings: dict overriding the scene recast settings\n"
+                    "(cellSize, cellHeight, agentHeight, agentRadius, agentClimb, maxSlope,\n"
+                    "regionMinSize, regionMergeSize, edgeMaxLen, edgeMaxError, vertsPerPoly,\n"
+                    "detailSampleDist, detailSampleMaxError, tileSize). Returns the tile count\n")
+{
+  PyObject *ob_objects, *ob_settings = nullptr;
+  static const char *kwlist[] = {"objects", "settings", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "O|O:buildTiled",
+                                   const_cast<char **>(kwlist),
+                                   &ob_objects,
+                                   &ob_settings))
+    return nullptr;
+
+  PyObject *seq = PySequence_Fast(ob_objects, "buildTiled(objects): expected a sequence");
+  if (!seq)
+    return nullptr;
+  std::vector<std::string> sources;
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    PyObject *item = PySequence_Fast_GET_ITEM(seq, i);
+    if (PyUnicode_Check(item)) {
+      sources.push_back(PyUnicode_AsUTF8(item));
+      continue;
+    }
+    KX_GameObject *gameobj;
+    if (!ConvertPythonToGameObject(GetScene()->GetLogicManager(),
+                                   item,
+                                   &gameobj,
+                                   false,
+                                   "buildTiled(objects): KX_NavMeshObject"))
+    {
+      Py_DECREF(seq);
+      return nullptr;
+    }
+    sources.push_back(gameobj->GetName());
+  }
+  Py_DECREF(seq);
+
+  KX_NavMeshBuildSettings settings = GetDefaultBuildSettings();
+  if (ob_settings && ob_settings != Py_None) {
+    if (!PyDict_Check(ob_settings)) {
+      PyErr_SetString(PyExc_TypeError, "buildTiled(settings): expected a dict");
+      return nullptr;
+    }
+    struct {
+      const char *name;
+      float *value;
+    } floats[] = {{"cellSize", &settings.cellSize},
+                  {"cellHeight", &settings.cellHeight},
+                  {"agentHeight", &settings.agentHeight},
+                  {"agentRadius", &settings.agentRadius},
+                  {"agentClimb", &settings.agentClimb},
+                  {"maxSlope", &settings.maxSlope},
+                  {"regionMinSize", &settings.regionMinSize},
+                  {"regionMergeSize", &settings.regionMergeSize},
+                  {"edgeMaxLen", &settings.edgeMaxLen},
+                  {"edgeMaxError", &settings.edgeMaxError},
+                  {"detailSampleDist", &settings.detailSampleDist},
+                  {"detailSampleMaxError", &settings.detailSampleMaxError}};
+    PyObject *key, *value;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(ob_settings, &pos, &key, &value)) {
+      const char *name = PyUnicode_Check(key) ? PyUnicode_AsUTF8(key) : "";
+      bool found = false;
+      for (auto &f : floats) {
+        if (STREQ(name, f.name)) {
+          const double v = PyFloat_AsDouble(value);
+          if ((v == -1.0 && PyErr_Occurred()) || !(v >= 0.0)) {
+            PyErr_Format(PyExc_ValueError, "buildTiled(settings): %s must be a number >= 0", name);
+            return nullptr;
+          }
+          *f.value = (float)v;
+          found = true;
+        }
+      }
+      if (STREQ(name, "vertsPerPoly") || STREQ(name, "tileSize")) {
+        const long v = PyLong_AsLong(value);
+        if (v == -1 && PyErr_Occurred())
+          return nullptr;
+        (STREQ(name, "tileSize") ? settings.tileSize : settings.vertsPerPoly) = (int)v;
+        found = true;
+      }
+      if (!found) {
+        PyErr_Format(PyExc_KeyError, "buildTiled(settings): unknown setting '%s'", name);
+        return nullptr;
+      }
+    }
+  }
+  if (settings.cellSize <= 0.0f || settings.cellHeight <= 0.0f || settings.tileSize < 8 ||
+      settings.tileSize > 1024 || settings.vertsPerPoly < 3)
+  {
+    PyErr_SetString(PyExc_ValueError,
+                    "buildTiled(settings): cellSize and cellHeight must be > 0, tileSize within "
+                    "8..1024, vertsPerPoly >= 3");
+    return nullptr;
+  }
+  return PyLong_FromLong(BuildTiled(sources, settings));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    rebuildTiles,
+                    "rebuildTiles(min, max): build again the tiles of a tiled navigation mesh\n"
+                    "overlapping the world box min..max from the current geometry of its objects\n"
+                    "(moved, added or removed). Returns the number of tiles rebuilt\n")
+{
+  PyObject *ob_min, *ob_max;
+  if (!PyArg_ParseTuple(args, "OO:rebuildTiles", &ob_min, &ob_max))
+    return nullptr;
+  if (!m_tiled) {
+    PyErr_SetString(PyExc_RuntimeError, "rebuildTiles(): the navigation mesh is not tiled (buildTiled)");
+    return nullptr;
+  }
+  MT_Vector3 wmin, wmax;
+  if (!PyVecTo(ob_min, wmin) || !PyVecTo(ob_max, wmax))
+    return nullptr;
+  return PyLong_FromLong(RebuildTiles(wmin, wmax));
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_tileCount(EXP_PyObjectPlus *self_v,
+                                                 const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
+  (void)attrdef;
+  return PyLong_FromLong(self->GetTileCount());
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

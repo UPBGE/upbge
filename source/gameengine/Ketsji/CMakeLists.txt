@@ -93,6 +93,7 @@ set(SRC
   KX_MeshProxy.cpp
   KX_MotionState.cpp
   KX_NavMeshObject.cpp
+  KX_NavMeshTileBuilder.cpp
   KX_ObColorIpoSGController.cpp
   KX_ObstacleSimulation.cpp
   KX_PolyProxy.cpp
@@ -148,6 +149,7 @@ set(SRC
   KX_MeshProxy.h
   KX_MotionState.h
   KX_NavMeshObject.h
+  KX_NavMeshTileBuilder.h
   KX_ObColorIpoSGController.h
   KX_ObstacleSimulation.h
   KX_PhysicsEngineEnums.h

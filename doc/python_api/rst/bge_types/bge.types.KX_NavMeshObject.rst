@@ -93,6 +93,39 @@ base class --- :class:`~bge.types.KX_GameObject`
          within maxRadius, or None when pos is not over the navigation mesh
       :rtype: tuple
 
+   .. attribute:: tileCount
+
+      Number of tiles of the navigation mesh (1 for an authored navigation mesh). (read-only)
+
+      :type: int
+
+   .. method:: buildTiled(objects, settings=None)
+
+      Builds a tiled navigation mesh at runtime from the meshes of the given game objects,
+      replacing the authored one: large worlds, procedural levels. Positions keep using world
+      space, the navigation mesh object transform still applies.
+
+      :arg objects: game objects or object names (every object with that name is used, added
+         objects included)
+      :type objects: list
+      :arg settings: overrides of the scene navigation mesh settings: ``cellSize``,
+         ``cellHeight``, ``agentHeight``, ``agentRadius``, ``agentClimb``, ``maxSlope``
+         (degrees), ``regionMinSize``, ``regionMergeSize``, ``edgeMaxLen``, ``edgeMaxError``,
+         ``vertsPerPoly``, ``detailSampleDist``, ``detailSampleMaxError`` and ``tileSize``
+         (cells per tile side, default 32)
+      :type settings: dict
+      :return: the number of tiles built
+      :rtype: int
+
+   .. method:: rebuildTiles(min, max)
+
+      Builds again the tiles of a tiled navigation mesh overlapping the world box min..max from
+      the current geometry of its objects (moved, added or removed objects): agents keep using
+      the rest of the navigation mesh and replan through the new tiles.
+
+      :return: the number of tiles rebuilt
+      :rtype: int
+
    .. method:: getOffMeshLinks()
 
       Off-mesh links connect two points of the navigation mesh that walking can't join
