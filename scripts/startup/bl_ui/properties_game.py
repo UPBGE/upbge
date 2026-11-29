@@ -741,6 +741,13 @@ class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
         row.prop(rd, "cell_height")
 
         col = layout.column()
+        col.label(text="Filtering:")
+        row = col.row(align=True)
+        row.prop(rd, "use_filter_low_hanging_obstacles", toggle=True)
+        row.prop(rd, "use_filter_ledge_spans", toggle=True)
+        row.prop(rd, "use_filter_low_height_spans", toggle=True)
+
+        col = layout.column()
         col.label(text="Agent:")
         split = col.split()
 

@@ -308,9 +308,15 @@ static bool buildNavMesh(const RecastData *recastParams,
   MEM_delete(triflags);
 
   /* ** Step 3: Filter walkables surfaces ** */
-  recast_filterLowHangingWalkableObstacles(walkableClimb, solid);
-  recast_filterLedgeSpans(walkableHeight, walkableClimb, solid);
-  recast_filterWalkableLowHeightSpans(walkableHeight, solid);
+  if (!(recastParams->filterflag & RECAST_FILTER_SKIP_LOW_HANGING)) {
+    recast_filterLowHangingWalkableObstacles(walkableClimb, solid);
+  }
+  if (!(recastParams->filterflag & RECAST_FILTER_SKIP_LEDGES)) {
+    recast_filterLedgeSpans(walkableHeight, walkableClimb, solid);
+  }
+  if (!(recastParams->filterflag & RECAST_FILTER_SKIP_LOW_HEIGHT)) {
+    recast_filterWalkableLowHeightSpans(walkableHeight, solid);
+  }
 
   /* ** Step 4: Partition walkable surface to simple regions ** */
 
@@ -1050,6 +1056,9 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
   settings.detailSampleDist = rd.detailsampledist;
   settings.detailSampleMaxError = rd.detailsamplemaxerror;
   settings.tileSize = RNA_int_get(op->ptr, "tile_size");
+  settings.filterLowHanging = !(rd.filterflag & RECAST_FILTER_SKIP_LOW_HANGING);
+  settings.filterLedges = !(rd.filterflag & RECAST_FILTER_SKIP_LEDGES);
+  settings.filterLowHeight = !(rd.filterflag & RECAST_FILTER_SKIP_LOW_HEIGHT);
 
   /* detour connects an off-mesh link to its own tile and the 8 around it only */
   const float tileWorld = settings.tileSize * settings.cellSize;

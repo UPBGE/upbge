@@ -759,9 +759,15 @@ typedef struct RecastData {
   float detailsampledist = 6.0f;
   float detailsamplemaxerror = 1.0f;
   char partitioning = RC_PARTITION_WATERSHED;
-  char _pad1 = 0;
+  /** RECAST_FILTER_SKIP_*: filters left out (0: every filter, as before) */
+  char filterflag = 0;
   short _pad2[5] = {};
 } RecastData;
+
+/* RecastData.filterflag */
+#define RECAST_FILTER_SKIP_LOW_HANGING (1 << 0)
+#define RECAST_FILTER_SKIP_LEDGES (1 << 1)
+#define RECAST_FILTER_SKIP_LOW_HEIGHT (1 << 2)
 
 /* GameData.stereoflag */
 #define STEREO_NOSTEREO 1

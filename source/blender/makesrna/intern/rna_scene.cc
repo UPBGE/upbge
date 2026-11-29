@@ -6399,6 +6399,30 @@ static void rna_def_scene_game_recast_data(BlenderRNA *brna)
       prop, "Merged Region Size", "Minimum regions size (smaller regions will be merged)");
   RNA_def_property_update(prop, NC_SCENE, NULL);
 
+  prop = RNA_def_property(srna, "use_filter_low_hanging_obstacles", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "filterflag", RECAST_FILTER_SKIP_LOW_HANGING);
+  RNA_def_property_ui_text(prop,
+                           "Low Hanging Obstacles",
+                           "Walkable surfaces up to the climb height above another walkable surface "
+                           "become walkable (curbs, stairs)");
+  RNA_def_property_update(prop, NC_SCENE, nullptr);
+
+  prop = RNA_def_property(srna, "use_filter_ledge_spans", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "filterflag", RECAST_FILTER_SKIP_LEDGES);
+  RNA_def_property_ui_text(prop,
+                           "Ledge Spans",
+                           "Remove the walkable area on ledges: cells with a drop over the climb "
+                           "height next to them");
+  RNA_def_property_update(prop, NC_SCENE, nullptr);
+
+  prop = RNA_def_property(srna, "use_filter_low_height_spans", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "filterflag", RECAST_FILTER_SKIP_LOW_HEIGHT);
+  RNA_def_property_ui_text(prop,
+                           "Low Height Spans",
+                           "Remove the walkable area with less free height above than the agent "
+                           "height (under tables, low ceilings)");
+  RNA_def_property_update(prop, NC_SCENE, nullptr);
+
   prop = RNA_def_property(srna, "partitioning", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_bitflag_sdna(prop, NULL, "partitioning");
   RNA_def_property_enum_items(prop, rna_enum_partitioning_items);

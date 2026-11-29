@@ -168,8 +168,10 @@ base class --- :class:`~bge.types.KX_GameObject`
       :arg settings: overrides of the scene navigation mesh settings: ``cellSize``,
          ``cellHeight``, ``agentHeight``, ``agentRadius``, ``agentClimb``, ``maxSlope``
          (degrees), ``regionMinSize``, ``regionMergeSize``, ``edgeMaxLen``, ``edgeMaxError``,
-         ``vertsPerPoly``, ``detailSampleDist``, ``detailSampleMaxError`` and ``tileSize``
-         (cells per tile side, default 32, 255 at most)
+         ``vertsPerPoly``, ``detailSampleDist``, ``detailSampleMaxError``, ``tileSize``
+         (cells per tile side, default 32, 255 at most) and the heightfield filters
+         ``filterLowHanging``, ``filterLedges``, ``filterLowHeight`` (booleans, default from
+         the scene Filtering settings)
       :type settings: dict
       :return: the number of tiles built
       :rtype: int

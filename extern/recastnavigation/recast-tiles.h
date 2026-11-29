@@ -46,6 +46,10 @@ struct RecastTileSettings {
   float detailSampleDist = 6.0f;
   float detailSampleMaxError = 1.0f;
   int tileSize = 32; /* cells */
+  /* heightfield filters */
+  bool filterLowHanging = true;
+  bool filterLedges = true;
+  bool filterLowHeight = true;
 };
 
 /**

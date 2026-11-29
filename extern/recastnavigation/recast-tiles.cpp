@@ -167,9 +167,15 @@ static bool tile_compact_heightfield(rcContext &ctx,
   {
     return false;
   }
-  rcFilterLowHangingWalkableObstacles(&ctx, cfg.walkableClimb, *solid);
-  rcFilterLedgeSpans(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid);
-  rcFilterWalkableLowHeightSpans(&ctx, cfg.walkableHeight, *solid);
+  if (s.filterLowHanging) {
+    rcFilterLowHangingWalkableObstacles(&ctx, cfg.walkableClimb, *solid);
+  }
+  if (s.filterLedges) {
+    rcFilterLedgeSpans(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid);
+  }
+  if (s.filterLowHeight) {
+    rcFilterWalkableLowHeightSpans(&ctx, cfg.walkableHeight, *solid);
+  }
 
   r_chf.reset(rcAllocCompactHeightfield());
   if (!r_chf || !rcBuildCompactHeightfield(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid, *r_chf)) {

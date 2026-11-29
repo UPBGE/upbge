@@ -1669,6 +1669,9 @@ KX_NavMeshBuildSettings KX_NavMeshObject::GetDefaultBuildSettings()
     s.vertsPerPoly = rd.vertsperpoly;
     s.detailSampleDist = rd.detailsampledist;
     s.detailSampleMaxError = rd.detailsamplemaxerror;
+    s.filterLowHanging = !(rd.filterflag & RECAST_FILTER_SKIP_LOW_HANGING);
+    s.filterLedges = !(rd.filterflag & RECAST_FILTER_SKIP_LEDGES);
+    s.filterLowHeight = !(rd.filterflag & RECAST_FILTER_SKIP_LOW_HEIGHT);
   }
   return s;
 }
@@ -4229,6 +4232,21 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
             return nullptr;
           }
           *f.value = (float)v;
+          found = true;
+        }
+      }
+      struct {
+        const char *name;
+        bool *value;
+      } bools[] = {{"filterLowHanging", &settings.filterLowHanging},
+                   {"filterLedges", &settings.filterLedges},
+                   {"filterLowHeight", &settings.filterLowHeight}};
+      for (auto &b : bools) {
+        if (STREQ(name, b.name)) {
+          const int v = PyObject_IsTrue(value);
+          if (v == -1)
+            return nullptr;
+          *b.value = v != 0;
           found = true;
         }
       }
