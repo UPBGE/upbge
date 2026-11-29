@@ -138,7 +138,6 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_stuckCount(0),
       m_progressDist(0.0f),
       m_progressClock(-1.0),
-      m_sidestepUntil(-1.0),
       m_includeFlags(includeFlags),
       m_excludeFlags(excludeFlags),
       m_wallAvoidance(wallAvoidance),
@@ -855,14 +854,6 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
     terminate = true;
   }
   else {
-    if (m_sidestepUntil >= 0.0) {
-      if (curtime < m_sidestepUntil) {
-        m_navmesh->UpdateCrowd(curtime);
-        goto apply;
-      }
-      m_sidestepUntil = -1.0;
-      m_crowdHasTarget = false;
-    }
     const float moved = (targpos - m_crowdTarget).length();
     const bool periodElapsed = m_pathUpdatePeriod >= 0 &&
                                curtime - m_pathUpdateTime > ((double)m_pathUpdatePeriod / 1000.0);
@@ -875,7 +866,6 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
   }
 
   m_navmesh->UpdateCrowd(curtime);
-apply:
   ag = crowd->getAgent(m_crowdAgent);
   if (!ag || !ag->active)
     return;
@@ -997,6 +987,20 @@ void SCA_SteeringActuator::CheckStuck(double curtime, const MT_Vector3 &mypos, c
   MT_Vector3 moved = mypos - m_progressPos;
   moved.z() = 0.0f;
   m_stuck = moved.length() < expected && m_progressDist - dist < expected;
+  if (m_stuck && m_mode == KX_STEERING_CROWD && m_crowdAgent >= 0 && m_navmesh &&
+      m_navmesh->GetCrowd())
+  {
+    /* waiting behind other agents is congestion, not being stuck: stepping
+     * aside would only push into them */
+    const dtCrowdAgent *ag = m_navmesh->GetCrowd()->getAgent(m_crowdAgent);
+    const float near = ag->params.radius * 3.0f;
+    for (int i = 0; ag && i < ag->nneis; i++) {
+      if (ag->neis[i].dist < near * near) {
+        m_stuck = false;
+        break;
+      }
+    }
+  }
   if (m_stuck) {
     m_stuckCount++;
     RecoverFromStuck(curtime, mypos, targpos);
@@ -1030,20 +1034,9 @@ void SCA_SteeringActuator::RecoverFromStuck(double curtime,
     }
     m_pathUpdateTime = -1.0;
   }
-  else if (m_mode == KX_STEERING_CROWD && m_crowdAgent >= 0 && m_navmesh->GetCrowd()) {
-    /* step aside, alternating sides, then follow the target again */
-    MT_Vector3 dir = targpos - mypos;
-    dir.z() = 0.0f;
-    if (dir.fuzzyZero())
-      return;
-    MT_Vector3 side = MT_Vector3(-dir.y(), dir.x(), 0.0f).normalized();
-    if (m_stuckCount % 2)
-      side = -side;
-    float dvel[3];
-    m_navmesh->WorldVecToDetour(side * (m_velocity * 0.7f), dvel);
-    m_navmesh->GetCrowd()->requestMoveVelocity(m_crowdAgent, dvel);
-    m_crowdHasTarget = true; /* keep the velocity request until the sidestep ends */
-    m_sidestepUntil = curtime + 0.7;
+  else if (m_mode == KX_STEERING_CROWD && m_crowdAgent >= 0) {
+    /* plan the corridor again (a velocity sidestep would push into others) */
+    m_crowdHasTarget = false;
   }
 }
 

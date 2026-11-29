@@ -88,7 +88,6 @@ class SCA_SteeringActuator : public SCA_IActuator {
   float m_progressDist;
   double m_progressClock; /* < 0: start a new window */
   std::vector<std::pair<unsigned long long, double>> m_penalties; /* poly ref, expiry time */
-  double m_sidestepUntil; /* crowd recovery */
   void CheckStuck(double curtime, const MT_Vector3 &mypos, const MT_Vector3 &targpos);
   void RecoverFromStuck(double curtime, const MT_Vector3 &mypos, const MT_Vector3 &targpos);
   void SendNavMessage(const std::string &subject, const std::string &body);

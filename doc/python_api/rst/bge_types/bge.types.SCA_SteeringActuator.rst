@@ -156,7 +156,8 @@ base class --- :class:`~bge.types.SCA_IActuator`
       Seconds without progress (neither moving nor getting closer to the target) after which the
       agent is stuck, 0 disables the detection (default 1.5). A stuck path following agent makes
       the polygons ahead of it expensive for a while and plans again (another route when the
-      target is in another polygon), a crowd agent steps aside and follows its target again.
+      target is in another polygon), a crowd agent plans its corridor again. A crowd agent
+      waiting behind close neighbors is congested, not stuck.
 
       :type: float
 
