@@ -485,7 +485,15 @@ bool SCA_SteeringActuator::Update(double curtime)
             if (m_wayPointIdx >= m_pathLen) {
               m_wayPointIdx = -1;
               m_offMeshLink = -1;
-              terminate = true;
+              if (!m_pathPartial && vectotarg2d.length2() > m_distance * m_distance) {
+                /* the end of a path to where the target was: it moved since (a leader,
+                 * a formation slot), plan again next frame instead of stopping until the
+                 * next update period */
+                m_pathUpdateTime = -1.0;
+              }
+              else {
+                terminate = true;
+              }
             }
             else {
               linkTarget(waypoint);
@@ -583,7 +591,14 @@ bool SCA_SteeringActuator::Update(double curtime)
       m_steerVec.z() = 0;
     if (!m_steerVec.fuzzyZero())
       m_steerVec.normalize();
-    MT_Vector3 newvel = m_velocity * m_steerVec;
+    float speed = m_velocity;
+    if (m_mode == KX_STEERING_PATHFOLLOWING && !m_formationOffset.fuzzyZero()) {
+      /* a formation follower slows down near its slot: it matches the leader pace
+       * (trailing the slot a little) instead of reaching it, stopping and starting again */
+      static const float FORMATION_GAIN = 4.0f; /* speed per meter to the slot, 1/s */
+      speed = std::min(speed, float(vectotarg2d.length()) * FORMATION_GAIN);
+    }
+    MT_Vector3 newvel = speed * m_steerVec;
 
     // adjust velocity to avoid obstacles
     if (m_simulation && m_obstacle /*&& !newvel.fuzzyZero()*/) {
