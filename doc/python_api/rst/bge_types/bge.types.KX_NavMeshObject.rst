@@ -187,6 +187,31 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: whether the obstacle existed
       :rtype: bool
 
+   .. method:: getNavMeshData()
+
+      The navigation mesh data: every Detour tile with its off-mesh links and the flags and
+      areas changed at runtime, to save a runtime built navigation mesh or a navigation mesh
+      state.
+
+      :return: the data
+      :rtype: bytes
+
+   .. method:: setNavMeshData(data)
+
+      Replaces the navigation mesh by data from :meth:`getNavMeshData`, without converting or
+      baking anything. The loaded navigation mesh is not tiled anymore for :meth:`rebuildTiles`
+      and obstacles. Crowd agents register again and pending path requests are dropped.
+
+      A navigation mesh object with a ``recast_navmesh_data`` bytes custom property loads it
+      when the game starts (and on :meth:`rebuild`) instead of converting its mesh::
+
+         # in Blender, once the data was saved to a file from the game
+         bpy.data.objects["Navmesh"]["recast_navmesh_data"] = open(path, "rb").read()
+
+      :arg data: the data
+      :type data: bytes
+      :raises ValueError: invalid or truncated data
+
    .. method:: getOffMeshLinks()
 
       Off-mesh links connect two points of the navigation mesh that walking can't join

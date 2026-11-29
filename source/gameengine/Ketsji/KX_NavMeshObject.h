@@ -188,6 +188,10 @@ class KX_NavMeshObject : public KX_GameObject {
   int BuildTiled(const std::vector<std::string> &sources, const KX_NavMeshBuildSettings &settings);
   int RebuildTiles(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
   int GetTileCount() const;
+  /* every tile in one buffer, loaded back without baking */
+  std::vector<unsigned char> GetNavMeshData() const;
+  bool SetNavMeshData(const unsigned char *data, size_t size, std::string &error);
+  bool LoadStoredNavMeshData();
   /* dynamic obstacles of a tiled navmesh: their tiles are built again at once */
   int AddObstacle(const Obstacle &ob);
   bool MoveObstacle(int id, const MT_Vector3 &position, float angle);
@@ -292,6 +296,8 @@ class KX_NavMeshObject : public KX_GameObject {
                                      const EXP_PYATTRIBUTE_DEF *attrdef,
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
+  EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getNavMeshData);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, setNavMeshData);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, requestPath);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, pollPath);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, cancelPath);

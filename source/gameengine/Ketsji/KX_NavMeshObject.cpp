@@ -1057,6 +1057,15 @@ bool KX_NavMeshObject::BuildNavMesh()
     m_navQuery = nullptr;
   }
 
+  /* navmesh data stored on the object: nothing to convert */
+  if (!m_tiled && LoadStoredNavMeshData()) {
+    if (!m_filterAuthored) {
+      readAuthoredFilter(GetBlenderObject(), m_filter);
+      m_filterAuthored = true;
+    }
+    return true;
+  }
+
   if (m_tiled) {
     /* runtime tiled navmesh (buildTiled), no authored off-mesh links */
     m_links.clear();
@@ -1807,6 +1816,156 @@ bool KX_NavMeshObject::RemoveObstacle(int id)
   ObstacleBounds(it->second, wmin, wmax);
   m_obstacles.erase(it);
   RebuildTilesCached(wmin, wmax);
+  return true;
+}
+
+/* ------------------------------------------------------------------------
+ * Navmesh data snapshot: every Detour tile (polygons, detail meshes, off-mesh
+ * links, runtime flags and areas) in one byte buffer, loaded back without
+ * converting or baking anything. */
+
+static const char NAVMESH_DATA_MAGIC[4] = {'K', 'X', 'N', 'M'};
+static const int NAVMESH_DATA_VERSION = 1;
+
+struct NavMeshDataHeader {
+  char magic[4];
+  int version;
+  int refBits; /* sizeof(dtPolyRef) * 8 */
+  int tileCount;
+  dtNavMeshParams params;
+};
+
+std::vector<unsigned char> KX_NavMeshObject::GetNavMeshData() const
+{
+  std::vector<unsigned char> out;
+  if (!m_navMesh)
+    return out;
+  const dtNavMesh *navmesh = m_navMesh;
+  NavMeshDataHeader header;
+  memcpy(header.magic, NAVMESH_DATA_MAGIC, 4);
+  header.version = NAVMESH_DATA_VERSION;
+  header.refBits = int(sizeof(dtPolyRef) * 8);
+  header.tileCount = GetTileCount();
+  header.params = *navmesh->getParams();
+  out.insert(out.end(), (unsigned char *)&header, (unsigned char *)&header + sizeof(header));
+  for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+    const dtMeshTile *tile = navmesh->getTile(i);
+    if (!tile || !tile->header || !tile->dataSize)
+      continue;
+    const int size = tile->dataSize;
+    out.insert(out.end(), (unsigned char *)&size, (unsigned char *)&size + sizeof(size));
+    out.insert(out.end(), tile->data, tile->data + size);
+  }
+  return out;
+}
+
+bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, std::string &error)
+{
+  NavMeshDataHeader header;
+  if (size < sizeof(header)) {
+    error = "data too short";
+    return false;
+  }
+  memcpy(&header, data, sizeof(header));
+  if (memcmp(header.magic, NAVMESH_DATA_MAGIC, 4) != 0 || header.version != NAVMESH_DATA_VERSION) {
+    error = "not navigation mesh data (getNavMeshData)";
+    return false;
+  }
+  if (header.refBits != int(sizeof(dtPolyRef) * 8)) {
+    error = "data saved with another polygon reference size (WITH_GAMEENGINE_RECAST_POLYREF64)";
+    return false;
+  }
+  dtNavMesh *navmesh = new dtNavMesh;
+  if (dtStatusFailed(navmesh->init(&header.params))) {
+    delete navmesh;
+    error = "invalid navigation mesh parameters";
+    return false;
+  }
+  size_t pos = sizeof(header);
+  for (int t = 0; t < header.tileCount; t++) {
+    int tileSize = 0;
+    if (pos + sizeof(tileSize) > size) {
+      delete navmesh;
+      error = "truncated data";
+      return false;
+    }
+    memcpy(&tileSize, data + pos, sizeof(tileSize));
+    pos += sizeof(tileSize);
+    if (tileSize <= 0 || pos + tileSize > size) {
+      delete navmesh;
+      error = "truncated data";
+      return false;
+    }
+    unsigned char *tileData = (unsigned char *)dtAlloc(tileSize, DT_ALLOC_PERM);
+    memcpy(tileData, data + pos, tileSize);
+    pos += tileSize;
+    if (dtStatusFailed(navmesh->addTile(tileData, tileSize, DT_TILE_FREE_DATA, 0, nullptr))) {
+      dtFree(tileData);
+      delete navmesh;
+      error = "invalid tile data";
+      return false;
+    }
+  }
+
+  /* replace the navmesh: crowd, requests and tiled sources do not apply */
+  FreeCrowd();
+  m_pathRequests.clear();
+  delete m_navQuery;
+  m_navQuery = nullptr;
+  delete m_navMesh;
+  m_navMesh = navmesh;
+  m_tiled = false;
+  m_obstacles.clear();
+  m_navQuery = new dtNavMeshQuery;
+  if (dtStatusFailed(m_navQuery->init(m_navMesh, 4096))) {
+    error = "unable to create the query";
+    delete m_navQuery;
+    m_navQuery = nullptr;
+    return false;
+  }
+
+  /* off-mesh links back from the tiles */
+  m_links.clear();
+  const dtNavMesh *cnav = m_navMesh;
+  for (int i = 0; i < cnav->getMaxTiles(); i++) {
+    const dtMeshTile *tile = cnav->getTile(i);
+    if (!tile || !tile->header)
+      continue;
+    const dtPolyRef base = cnav->getPolyRefBase(tile);
+    for (int k = 0; k < tile->header->offMeshConCount; k++) {
+      const dtOffMeshConnection &con = tile->offMeshCons[k];
+      if (con.userId >= m_links.size())
+        m_links.resize(con.userId + 1);
+      OffMeshLink &link = m_links[con.userId];
+      link.start = MT_Vector3(con.pos[0], con.pos[2], con.pos[1]);
+      link.end = MT_Vector3(con.pos[3], con.pos[5], con.pos[4]);
+      link.radius = con.rad;
+      link.bidirectional = (con.flags & DT_OFFMESH_CON_BIDIR) != 0;
+      const dtPoly &poly = tile->polys[con.poly];
+      link.flags = poly.flags;
+      link.area = poly.getArea();
+      link.ref = base | (dtPolyRef)con.poly;
+    }
+  }
+  return true;
+}
+
+/* navmesh data stored in the object (recast_navmesh_data bytes property) */
+bool KX_NavMeshObject::LoadStoredNavMeshData()
+{
+  using namespace blender;
+  Object *ob = GetBlenderObject();
+  if (!ob || !ob->id.properties)
+    return false;
+  IDProperty *prop = IDP_GetPropertyFromGroup_null(ob->id.properties, "recast_navmesh_data");
+  if (!prop || prop->type != IDP_STRING || prop->subtype != IDP_STRING_SUB_BYTE)
+    return false;
+  std::string error;
+  /* bytes properties keep their length (len includes no terminator for bytes) */
+  if (!SetNavMeshData((const unsigned char *)IDP_string_get(prop), prop->len, error)) {
+    CM_Warning("navmesh " << m_name << ": stored navmesh data ignored, " << error);
+    return false;
+  }
   return true;
 }
 
@@ -2709,6 +2868,8 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, getAreaCost),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
+    EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getNavMeshData),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, setNavMeshData),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, requestPath),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pollPath),
     EXP_PYMETHODTABLE(KX_NavMeshObject, cancelPath),
@@ -3437,6 +3598,33 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   if (!PyArg_ParseTuple(args, "i:cancelPath", &id))
     return nullptr;
   return PyBool_FromLong(m_pathRequests.erase(id) > 0);
+}
+
+EXP_PYMETHODDEF_DOC_NOARGS(KX_NavMeshObject,
+                           getNavMeshData,
+                           "getNavMeshData(): the navigation mesh data (every tile, with the runtime\n"
+                           "flags and areas) as bytes, for setNavMeshData() or the recast_navmesh_data\n"
+                           "property of the navigation mesh object\n")
+{
+  const std::vector<unsigned char> data = GetNavMeshData();
+  return PyBytes_FromStringAndSize((const char *)data.data(), (Py_ssize_t)data.size());
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    setNavMeshData,
+                    "setNavMeshData(data): replace the navigation mesh by data from getNavMeshData()\n")
+{
+  Py_buffer buffer;
+  if (!PyArg_ParseTuple(args, "y*:setNavMeshData", &buffer))
+    return nullptr;
+  std::string error;
+  const bool ok = SetNavMeshData((const unsigned char *)buffer.buf, (size_t)buffer.len, error);
+  PyBuffer_Release(&buffer);
+  if (!ok) {
+    PyErr_Format(PyExc_ValueError, "setNavMeshData(): %s", error.c_str());
+    return nullptr;
+  }
+  Py_RETURN_NONE;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
