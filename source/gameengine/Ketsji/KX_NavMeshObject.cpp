@@ -39,6 +39,7 @@
 #include "CM_Message.h"
 #include "DetourCommon.h"
 #include "DetourNavMeshBuilder.h"
+#include "DetourNode.h"
 #include "KX_Globals.h"
 #include "KX_NavMeshTileBuilder.h"
 #include "KX_ObstacleSimulation.h"
@@ -749,6 +750,7 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_filterAuthored(false),
       m_tiled(false),
       m_nextObstacle(0),
+      m_nextPathRequest(0),
       m_tilesX(0),
       m_tilesY(0)
 {
@@ -1041,8 +1043,9 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
 
 bool KX_NavMeshObject::BuildNavMesh()
 {
-  /* the crowd uses the navmesh: its agents register again */
+  /* the crowd and the path requests use the navmesh */
   FreeCrowd();
+  m_pathRequests.clear();
   if (m_navMesh) {
     delete m_navMesh;
     m_navMesh = nullptr;
@@ -1212,7 +1215,8 @@ bool KX_NavMeshObject::BuildNavMesh()
   params.cs = cs;
   params.ch = cs;
   params.walkableHeight = 2.0f;
-  params.walkableRadius = 0.0f;
+  /* the any angle search limits its raycasts to 50 agent radii */
+  params.walkableRadius = GetDefaultBuildSettings().agentRadius / GetWorldScale();
   params.walkableClimb = 1.0f;
   params.buildBvTree = true;
 
@@ -2006,6 +2010,44 @@ MT_Vector3 KX_NavMeshObject::TransformToWorldCoords(const MT_Vector3 &lpos)
   return wpos;
 }
 
+int KX_NavMeshObject::StraightPath(const float *spos,
+                                   const float *epos,
+                                   const dtPolyRef *polys,
+                                   int npolys,
+                                   float *path,
+                                   int maxPathLen,
+                                   int options,
+                                   int *pathLinks)
+{
+  int pathLen = 0;
+  std::vector<unsigned char> pointFlags(maxPathLen);
+  std::vector<dtPolyRef> pointRefs(maxPathLen);
+  m_navQuery->findStraightPath(spos,
+                               epos,
+                               polys,
+                               npolys,
+                               path,
+                               pointFlags.data(),
+                               pointRefs.data(),
+                               &pathLen,
+                               maxPathLen,
+                               options);
+  for (int i = 0; i < pathLen; i++) {
+    MT_Vector3 waypoint = DetourToWorld(&path[i * 3]);
+    waypoint.getValue(&path[i * 3]);
+    if (pathLinks) {
+      pathLinks[i] = -1;
+      if (pointFlags[i] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) {
+        const dtOffMeshConnection *con = m_navMesh->getOffMeshConnectionByRef(pointRefs[i]);
+        if (con) {
+          pathLinks[i] = (int)con->userId;
+        }
+      }
+    }
+  }
+  return pathLen;
+}
+
 int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
                                const MT_Vector3 &to,
                                float *path,
@@ -2013,7 +2055,8 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
                                const dtQueryFilter *filter,
                                int options,
                                bool *partial,
-                               int *pathLinks)
+                               int *pathLinks,
+                               bool anyAngle)
 {
   if (!m_navQuery)
     return 0;
@@ -2027,47 +2070,31 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
   dtPolyRef sPolyRef = 0, ePolyRef = 0;
   m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sPolyRef, nullptr);
   m_navQuery->findNearestPoly(epos, polyPickExt, filter, &ePolyRef, nullptr);
+  if (!sPolyRef || !ePolyRef)
+    return 0;
 
-  int pathLen = 0;
-  if (sPolyRef && ePolyRef) {
-    dtPolyRef *polys = new dtPolyRef[maxPathLen];
-    int npolys = 0;
-    dtStatus status = m_navQuery->findPath(
-        sPolyRef, ePolyRef, spos, epos, filter, polys, &npolys, maxPathLen);
-    if (npolys) {
-      if (partial)
-        *partial = (status & DT_PARTIAL_RESULT) != 0;
-      std::vector<unsigned char> pointFlags(maxPathLen);
-      std::vector<dtPolyRef> pointRefs(maxPathLen);
-      m_navQuery->findStraightPath(spos,
-                                   epos,
-                                   polys,
-                                   npolys,
-                                   path,
-                                   pointFlags.data(),
-                                   pointRefs.data(),
-                                   &pathLen,
-                                   maxPathLen,
-                                   options);
-      for (int i = 0; i < pathLen; i++) {
-        MT_Vector3 waypoint = DetourToWorld(&path[i * 3]);
-        waypoint.getValue(&path[i * 3]);
-        if (pathLinks) {
-          pathLinks[i] = -1;
-          if (pointFlags[i] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) {
-            const dtOffMeshConnection *con = m_navMesh->getOffMeshConnectionByRef(pointRefs[i]);
-            if (con) {
-              pathLinks[i] = (int)con->userId;
-            }
-          }
-        }
-      }
+  std::vector<dtPolyRef> polys(maxPathLen);
+  int npolys = 0;
+  dtStatus status;
+  if (anyAngle) {
+    /* the sliced search is the one offering the any angle (raycast) option */
+    status = m_navQuery->initSlicedFindPath(
+        sPolyRef, ePolyRef, spos, epos, filter, DT_FINDPATH_ANY_ANGLE);
+    while (dtStatusInProgress(status)) {
+      status = m_navQuery->updateSlicedFindPath(1 << 20, nullptr);
     }
-
-    delete[] polys;
+    if (dtStatusSucceed(status))
+      status = m_navQuery->finalizeSlicedFindPath(polys.data(), &npolys, maxPathLen);
   }
-
-  return pathLen;
+  else {
+    status = m_navQuery->findPath(
+        sPolyRef, ePolyRef, spos, epos, filter, polys.data(), &npolys, maxPathLen);
+  }
+  if (!npolys)
+    return 0;
+  if (partial)
+    *partial = (status & DT_PARTIAL_RESULT) != 0;
+  return StraightPath(spos, epos, polys.data(), npolys, path, maxPathLen, options, pathLinks);
 }
 
 float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
@@ -2076,7 +2103,8 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
                                 bool *clear,
                                 float *hitPos,
                                 float *hitNormal,
-                                bool *onMesh)
+                                bool *onMesh,
+                                float *pathCost)
 {
   if (!m_navQuery) {
     if (clear)
@@ -2098,9 +2126,16 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
   bool hitWall = false;
   if (sPolyRef) {
     dtPolyRef polys[MAX_PATH_LEN];
-    int npolys = 0;
     float dnormal[3] = {0.f, 0.f, 0.f};
-    m_navQuery->raycast(sPolyRef, spos, epos, filter, &t, dnormal, polys, &npolys, MAX_PATH_LEN);
+    dtRaycastHit hit;
+    memset(&hit, 0, sizeof(hit));
+    hit.path = polys;
+    hit.maxPath = MAX_PATH_LEN;
+    m_navQuery->raycast(sPolyRef, spos, epos, filter, pathCost ? DT_RAYCAST_USE_COSTS : 0, &hit);
+    t = hit.t;
+    dtVcopy(dnormal, hit.hitNormal);
+    if (pathCost)
+      *pathCost = hit.pathCost * GetWorldScale();
     if (t <= 1.f) {
       /* detour uses FLT_MAX when the ray reaches the end unblocked */
       hitWall = true;
@@ -2674,6 +2709,9 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, getAreaCost),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, requestPath),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pollPath),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, cancelPath),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, buildTiled),
     EXP_PYMETHODTABLE(KX_NavMeshObject, rebuildTiles),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, addObstacle),
@@ -2711,10 +2749,12 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                                  "info",
                                  "passFunction",
                                  "costFunction",
+                                 "anyAngle",
                                  nullptr};
+  int anyAngle = 0;
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "OO|iOOpOO:findPath",
+                                   "OO|iOOpOOp:findPath",
                                    const_cast<char **>(kwlist),
                                    &ob_from,
                                    &ob_to,
@@ -2723,7 +2763,8 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                                    &ob_exclude,
                                    &info,
                                    &passFunction,
-                                   &costFunction))
+                                   &costFunction,
+                                   &anyAngle))
     return nullptr;
   if (!navmesh_check_callable(passFunction, "findPath(passFunction)") ||
       !navmesh_check_callable(costFunction, "findPath(costFunction)"))
@@ -2747,7 +2788,8 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   float path[MAX_PATH_LEN * 3];
   int links[MAX_PATH_LEN];
   NAVMESH_PYTHON_FILTER(passFunction, costFunction)
-  int pathLen = FindPath(from, to, path, MAX_PATH_LEN, filter, options, &partial, links);
+  int pathLen = FindPath(
+      from, to, path, MAX_PATH_LEN, filter, options, &partial, links, anyAngle != 0);
   NAVMESH_PYTHON_FILTER_CHECK()
 
   if (info && pathLen == 0)
@@ -3283,6 +3325,121 @@ PyObject *KX_NavMeshObject::pyattr_get_obstacleCount(EXP_PyObjectPlus *self_v,
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    requestPath,
+                    "requestPath(start, goal, includeFlags=None, excludeFlags=None, anyAngle=False):\n"
+                    "start a path search spread over several pollPath() calls. Returns its id\n")
+{
+  PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
+  int anyAngle = 0;
+  static const char *kwlist[] = {"start", "goal", "includeFlags", "excludeFlags", "anyAngle", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|OOp:requestPath",
+                                   const_cast<char **>(kwlist),
+                                   &ob_from,
+                                   &ob_to,
+                                   &ob_include,
+                                   &ob_exclude,
+                                   &anyAngle))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("requestPath")
+  MT_Vector3 from, to;
+  if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
+    return nullptr;
+  if (!m_navMesh) {
+    PyErr_SetString(PyExc_RuntimeError, "requestPath(): no navigation mesh");
+    return nullptr;
+  }
+
+  /* the sliced search keeps a pointer to the filter: use the stored request */
+  const int id = m_nextPathRequest++;
+  PathRequest &request = m_pathRequests[id];
+  request.filter = filter ? *filter : m_filter;
+  request.valid = false;
+  WorldToDetour(from, request.spos);
+  WorldToDetour(to, request.epos);
+  request.query.reset(dtAllocNavMeshQuery(), dtFreeNavMeshQuery);
+  /* as many nodes as the direct searches, for the same results */
+  const int maxNodes = m_navQuery ? m_navQuery->getNodePool()->getMaxNodes() : 2048;
+  if (request.query && dtStatusSucceed(request.query->init(m_navMesh, maxNodes))) {
+    dtPolyRef sref = 0, eref = 0;
+    request.query->findNearestPoly(request.spos, polyPickExt, &request.filter, &sref, nullptr);
+    request.query->findNearestPoly(request.epos, polyPickExt, &request.filter, &eref, nullptr);
+    if (sref && eref) {
+      request.valid = !dtStatusFailed(request.query->initSlicedFindPath(
+          sref, eref, request.spos, request.epos, &request.filter, anyAngle ? DT_FINDPATH_ANY_ANGLE : 0));
+    }
+  }
+  return PyLong_FromLong(id);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    pollPath,
+                    "pollPath(id, maxIterations=100): advance a requested path search by at most\n"
+                    "maxIterations nodes. Returns None while it searches, then a dict {'points',\n"
+                    "'partial', 'offMeshLinks', 'failed'} (the request is then forgotten)\n")
+{
+  int id, maxIterations = 100;
+  static const char *kwlist[] = {"id", "maxIterations", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(
+          args, kwds, "i|i:pollPath", const_cast<char **>(kwlist), &id, &maxIterations))
+    return nullptr;
+  auto it = m_pathRequests.find(id);
+  if (it == m_pathRequests.end()) {
+    PyErr_Format(PyExc_KeyError, "pollPath(): no path request %d (done, cancelled or the navigation mesh was rebuilt)", id);
+    return nullptr;
+  }
+  PathRequest &request = it->second;
+  float path[MAX_PATH_LEN * 3];
+  int links[MAX_PATH_LEN];
+  int pathLen = 0;
+  bool partial = true;
+  bool failed = !request.valid;
+  if (request.valid) {
+    int done = 0;
+    dtStatus status = request.query->updateSlicedFindPath(std::max(1, maxIterations), &done);
+    if (dtStatusInProgress(status))
+      Py_RETURN_NONE;
+    dtPolyRef polys[MAX_PATH_LEN];
+    int npolys = 0;
+    if (dtStatusSucceed(status))
+      status = request.query->finalizeSlicedFindPath(polys, &npolys, MAX_PATH_LEN);
+    failed = dtStatusFailed(status) || npolys == 0;
+    if (!failed) {
+      partial = (status & DT_PARTIAL_RESULT) != 0;
+      pathLen = StraightPath(request.spos, request.epos, polys, npolys, path, MAX_PATH_LEN, 0, links);
+    }
+  }
+  m_pathRequests.erase(it);
+
+  PyObject *pointList = PyList_New(pathLen);
+  PyObject *linkList = PyList_New(pathLen);
+  for (int i = 0; i < pathLen; i++) {
+    PyList_SET_ITEM(pointList, i, PyObjectFrom(MT_Vector3(&path[3 * i])));
+    PyList_SET_ITEM(linkList, i, PyLong_FromLong(links[i]));
+  }
+  return Py_BuildValue("{s:N,s:O,s:N,s:O}",
+                       "points",
+                       pointList,
+                       "partial",
+                       partial ? Py_True : Py_False,
+                       "offMeshLinks",
+                       linkList,
+                       "failed",
+                       failed ? Py_True : Py_False);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    cancelPath,
+                    "cancelPath(id): forget a requested path search. Returns whether it existed\n")
+{
+  int id;
+  if (!PyArg_ParseTuple(args, "i:cancelPath", &id))
+    return nullptr;
+  return PyBool_FromLong(m_pathRequests.erase(id) > 0);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     findRandomPoint,
                     "findRandomPoint(includeFlags=None, excludeFlags=None):\n"
                     "Returns a random point on the navigation mesh (polygons weighted by area) or None\n")
@@ -3433,17 +3590,19 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   PyObject *passFunction = nullptr, *costFunction = nullptr;
   int includeFlags = -1, excludeFlags = -1, info = 0;
   static const char *kwlist[] = {
-      "start", "goal", "includeFlags", "excludeFlags", "info", "passFunction", nullptr};
+      "start", "goal", "includeFlags", "excludeFlags", "info", "passFunction", "useCosts", nullptr};
+  int useCosts = 0;
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "OO|OOpO:raycast",
+                                   "OO|OOpOp:raycast",
                                    const_cast<char **>(kwlist),
                                    &ob_from,
                                    &ob_to,
                                    &ob_include,
                                    &ob_exclude,
                                    &info,
-                                   &passFunction))
+                                   &passFunction,
+                                   &useCosts))
     return nullptr;
   if (!navmesh_check_callable(passFunction, "raycast(passFunction)"))
     return nullptr;
@@ -3459,7 +3618,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
       m_filter, includeFlags, excludeFlags, filterOverride);
 
   bool clear = false, onMesh = false;
-  float hitPos[3], hitNormal[3];
+  float hitPos[3], hitNormal[3], cost = 0.0f;
   NAVMESH_PYTHON_FILTER(passFunction, costFunction)
   float hit = Raycast(from,
                       to,
@@ -3467,24 +3626,34 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                       &clear,
                       info ? hitPos : nullptr,
                       info ? hitNormal : nullptr,
-                      &onMesh);
+                      &onMesh,
+                      useCosts ? &cost : nullptr);
   NAVMESH_PYTHON_FILTER_CHECK()
   if (info) {
     if (!onMesh)
       Py_RETURN_NONE;
+    PyObject *result;
     if (clear) {
-      return Py_BuildValue(
+      result = Py_BuildValue(
           "{s:f,s:O,s:O,s:O}", "t", hit, "clear", Py_True, "position", Py_None, "normal", Py_None);
     }
-    return Py_BuildValue("{s:f,s:O,s:N,s:N}",
-                         "t",
-                         hit,
-                         "clear",
-                         Py_False,
-                         "position",
-                         PyObjectFrom(MT_Vector3(hitPos)),
-                         "normal",
-                         PyObjectFrom(MT_Vector3(hitNormal)));
+    else {
+      result = Py_BuildValue("{s:f,s:O,s:N,s:N}",
+                             "t",
+                             hit,
+                             "clear",
+                             Py_False,
+                             "position",
+                             PyObjectFrom(MT_Vector3(hitPos)),
+                             "normal",
+                             PyObjectFrom(MT_Vector3(hitNormal)));
+    }
+    if (useCosts && result) {
+      PyObject *pycost = PyFloat_FromDouble(cost);
+      PyDict_SetItemString(result, "cost", pycost);
+      Py_DECREF(pycost);
+    }
+    return result;
   }
   return PyFloat_FromDouble(hit);
 }

@@ -36,6 +36,7 @@
 #include "KX_NavMeshTileBuilder.h"
 
 #include <map>
+#include <memory>
 #include <string>
 
 class KX_NavMeshObject : public KX_GameObject {
@@ -102,6 +103,16 @@ class KX_NavMeshObject : public KX_GameObject {
 
  protected:
   std::map<int, Obstacle> m_obstacles;
+
+  /* path searches spread over frames (requestPath/pollPath) */
+  struct PathRequest {
+    std::shared_ptr<dtNavMeshQuery> query;
+    dtQueryFilter filter;
+    float spos[3], epos[3];
+    bool valid;
+  };
+  std::map<int, PathRequest> m_pathRequests;
+  int m_nextPathRequest;
   int m_nextObstacle;
   void ObstacleBounds(const Obstacle &ob, MT_Vector3 &wmin, MT_Vector3 &wmax);
   int RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
@@ -138,14 +149,25 @@ class KX_NavMeshObject : public KX_GameObject {
                const dtQueryFilter *filter = nullptr,
                int options = 0,
                bool *partial = nullptr,
-               int *pathLinks = nullptr);
+               int *pathLinks = nullptr,
+               bool anyAngle = false);
+  /** straight path (world space) along a polygon corridor */
+  int StraightPath(const float *spos,
+                   const float *epos,
+                   const dtPolyRef *polys,
+                   int npolys,
+                   float *path,
+                   int maxPathLen,
+                   int options,
+                   int *pathLinks);
   float Raycast(const MT_Vector3 &from,
                 const MT_Vector3 &to,
                 const dtQueryFilter *filter = nullptr,
                 bool *clear = nullptr,
                 float *hitPos = nullptr,
                 float *hitNormal = nullptr,
-                bool *onMesh = nullptr);
+                bool *onMesh = nullptr,
+                float *pathCost = nullptr);
 
   bool FindPolyByPosition(const MT_Vector3 &pos, dtPolyRef *ref);
   bool FindNearestPoint(const MT_Vector3 &pos,
@@ -270,6 +292,9 @@ class KX_NavMeshObject : public KX_GameObject {
                                      const EXP_PYATTRIBUTE_DEF *attrdef,
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, requestPath);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, pollPath);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, cancelPath);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, buildTiled);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, rebuildTiles);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, addObstacle);

@@ -43,7 +43,7 @@ base class --- :class:`~bge.types.KX_GameObject`
 
       :type: int
 
-   .. method:: findPath(start, goal, options=0, includeFlags=None, excludeFlags=None, info=False, passFunction=None, costFunction=None)
+   .. method:: findPath(start, goal, options=0, includeFlags=None, excludeFlags=None, info=False, passFunction=None, costFunction=None, anyAngle=False)
 
       Finds the path from start to goal points.
 
@@ -57,10 +57,35 @@ base class --- :class:`~bge.types.KX_GameObject`
       :arg info: return a dict ``{'points', 'partial', 'offMeshLinks'}`` (None when there is no
          path), offMeshLinks holds for each point the off-mesh link starting there or -1
       :type info: bool
+      :arg anyAngle: shortcut the polygon corridor with raycasts during the search (straighter
+         paths on fine or regular navigation meshes, a bit slower)
+      :type anyAngle: bool
       :return: a path as a list of points
       :rtype: list of points
 
-   .. method:: raycast(start, goal, includeFlags=None, excludeFlags=None, info=False, passFunction=None)
+   .. method:: requestPath(start, goal, includeFlags=None, excludeFlags=None, anyAngle=False)
+
+      Starts a path search spread over several frames (many agents, long paths): advance it
+      with :meth:`pollPath`. Pending requests are dropped when the navigation mesh is rebuilt.
+
+      :return: the request id
+      :rtype: int
+
+   .. method:: pollPath(id, maxIterations=100)
+
+      Advances a requested search by at most maxIterations nodes.
+
+      :return: None while it searches, then a dict ``{'points', 'partial', 'offMeshLinks',
+         'failed'}`` (failed when start or goal is not over the navigation mesh), the request is
+         then forgotten
+      :rtype: dict or None
+
+   .. method:: cancelPath(id)
+
+      :return: whether the request existed
+      :rtype: bool
+
+   .. method:: raycast(start, goal, includeFlags=None, excludeFlags=None, info=False, passFunction=None, useCosts=False)
 
       Raycast from start to goal points along the navigation mesh surface.
 
@@ -69,7 +94,8 @@ base class --- :class:`~bge.types.KX_GameObject`
       :arg goal: the goal point
       :type goal: 3D Vector
       :arg info: return a dict ``{'t', 'clear', 'position', 'normal'}`` (None when start is
-         not over the navigation mesh)
+         not over the navigation mesh), plus ``'cost'`` (path cost of the ray with the area costs)
+         when useCosts is True
       :type info: bool
       :return: the hit factor, 0..1 (1 means the ray reached the goal)
       :rtype: float
