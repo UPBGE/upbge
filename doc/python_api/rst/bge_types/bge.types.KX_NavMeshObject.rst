@@ -239,6 +239,20 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: ``(start, end)`` tuples of world points, the segments within radius
       :rtype: list of tuple
 
+   .. attribute:: asyncRebuild
+
+      Bake the tiles of :meth:`rebuildTiles` and of the obstacles in a background thread: the
+      calls return at once and the new tiles replace the old ones at the end of a later logic
+      frame (in call order), the old tiles stay usable meanwhile. Default False.
+
+      :type: bool
+
+   .. attribute:: pendingTiles
+
+      Number of tiles still baking in the background. (read-only)
+
+      :type: int
+
    .. method:: setStreaming(enable)
 
       Tile streaming for large worlds: True keeps a copy of every tile of the navigation mesh

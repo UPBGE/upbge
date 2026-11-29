@@ -83,6 +83,7 @@
 #include "KX_MotionState.h"
 #include "KX_NetworkMessageScene.h"
 #include "KX_NodeRelationships.h"
+#include "KX_NavMeshObject.h"
 #include "KX_ObstacleSimulation.h"
 #include "KX_PyMath.h"
 #include "PHY_IPhysicsController.h"
@@ -2597,6 +2598,9 @@ void KX_Scene::LogicEndFrame()
   // prepare obstacle simulation for new frame
   if (m_obstacleSimulation)
     m_obstacleSimulation->UpdateObstacles();
+
+  // navmesh tiles baked in the background
+  KX_NavMeshObject::UpdateTileJobs();
 
   for (KX_FontObject *font : m_fontlist) {
     font->UpdateTextFromProperty();

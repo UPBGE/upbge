@@ -36,7 +36,10 @@
 #include "KX_NavMeshTileBuilder.h"
 
 #include <array>
+#include <deque>
+#include <future>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 
@@ -127,6 +130,28 @@ class KX_NavMeshObject : public KX_GameObject {
     bool loaded;
   };
   bool m_streaming;
+
+  /* tiles baked in the background (asyncRebuild), applied in order at the end of
+   * the logic frames */
+  struct TileResult {
+    int tx, ty;
+    unsigned char *data; /* nullptr: the tile is empty now */
+    int size;
+  };
+  /* futures can't be copied: a replica starts without jobs */
+  struct TileJobQueue : std::deque<std::future<std::vector<TileResult>>> {
+    TileJobQueue() = default;
+    TileJobQueue(const TileJobQueue &) {}
+    TileJobQueue &operator=(const TileJobQueue &)
+    {
+      return *this;
+    }
+  };
+  TileJobQueue m_tileJobs;
+  int m_pendingTiles;
+  bool m_asyncRebuild;
+  void ApplyTileJobs(bool wait, bool discard);
+  static std::set<KX_NavMeshObject *> &PendingNavMeshes();
   std::map<std::array<int, 3>, StreamedTile> m_tileStore;
   int m_nextCostZone;
   void ExpireCostZones();
@@ -245,6 +270,8 @@ class KX_NavMeshObject : public KX_GameObject {
                 float spacing,
                 const dtQueryFilter *filter,
                 std::vector<CoverPoint> &result);
+  /** applies the finished background tiles of every navmesh (end of a logic frame) */
+  static void UpdateTileJobs();
   /* tile streaming (large worlds): load only the tiles around a position */
   void SetStreaming(bool enable);
   void UpdateStreaming(const MT_Vector3 &center, float radius, int *r_loaded, int *r_unloaded);
@@ -366,6 +393,7 @@ class KX_NavMeshObject : public KX_GameObject {
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, formationSlots);
+  static PyObject *pyattr_get_pendingTiles(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, setStreaming);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, updateStreaming);
   static PyObject *pyattr_get_streamedTileCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);

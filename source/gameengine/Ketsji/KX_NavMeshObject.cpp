@@ -59,6 +59,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 
 using namespace blender;
 
@@ -781,6 +782,8 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_nextPathRequest(0),
       m_nextCostZone(0),
       m_streaming(false),
+      m_pendingTiles(0),
+      m_asyncRebuild(false),
       m_tilesX(0),
       m_tilesY(0)
 {
@@ -789,6 +792,7 @@ KX_NavMeshObject::KX_NavMeshObject()
 
 KX_NavMeshObject::~KX_NavMeshObject()
 {
+  ApplyTileJobs(true, true);
   /* before the navmesh it uses */
   FreeCrowd();
   if (m_navQuery)
@@ -807,7 +811,8 @@ void KX_NavMeshObject::ProcessReplica()
   KX_GameObject::ProcessReplica();
   m_navMesh = nullptr; /* without this, building frees the navmesh we copied from */
   m_navQuery = nullptr;
-  /* the replica gets its own crowd */
+  /* the replica gets its own crowd, no background tiles */
+  m_pendingTiles = 0;
   m_crowd = nullptr;
   m_crowdAgents.clear();
   m_crowdFilters.clear();
@@ -1073,7 +1078,8 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
 
 bool KX_NavMeshObject::BuildNavMesh()
 {
-  /* the crowd, the path requests and the cost zones use the navmesh */
+  /* the crowd, the path requests, the background tiles and the cost zones use the navmesh */
+  ApplyTileJobs(true, true);
   FreeCrowd();
   m_pathRequests.clear();
   for (auto &item : m_costZones)
@@ -1743,8 +1749,79 @@ int KX_NavMeshObject::BuildTiles(const KX_NavMeshGeometry &geom, int x0, int y0,
     }
     obstacles.push_back(dob);
   }
+  if (m_asyncRebuild && m_navMesh && GetTileCount() > 0) {
+    /* bake in a worker thread from copies, apply at the end of a logic frame */
+    auto geomCopy = std::make_shared<KX_NavMeshGeometry>(geom);
+    const KX_NavMeshBuildSettings settings = m_tileSettings;
+    std::array<float, 3> origin = {m_tileOrigin[0], m_tileOrigin[1], m_tileOrigin[2]};
+    const int ax0 = std::max(x0, 0), ay0 = std::max(y0, 0);
+    const int ax1 = std::min(x1, m_tilesX - 1), ay1 = std::min(y1, m_tilesY - 1);
+    if (ax1 < ax0 || ay1 < ay0)
+      return 0;
+    m_tileJobs.push_back(std::async(std::launch::async, [=]() {
+      std::vector<TileResult> results;
+      const float tileWorld = settings.tileSize * settings.cellSize;
+      for (int ty = ay0; ty <= ay1; ty++) {
+        for (int tx = ax0; tx <= ax1; tx++) {
+          const float tmin[3] = {origin[0] + tx * tileWorld, origin[1], origin[2] + ty * tileWorld};
+          const float tmax[3] = {origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
+          TileResult r;
+          r.tx = tx;
+          r.ty = ty;
+          r.size = 0;
+          r.data = recast_tiles_build_tile(*geomCopy, settings, tx, ty, tmin, tmax, obstacles, &r.size);
+          results.push_back(r);
+        }
+      }
+      return results;
+    }));
+    const int count = (ax1 - ax0 + 1) * (ay1 - ay0 + 1);
+    m_pendingTiles += count;
+    PendingNavMeshes().insert(this);
+    return count;
+  }
   return recast_tiles_build(
       m_navMesh, geom, m_tileSettings, m_tileOrigin, m_tilesX, m_tilesY, x0, y0, x1, y1, obstacles);
+}
+
+std::set<KX_NavMeshObject *> &KX_NavMeshObject::PendingNavMeshes()
+{
+  static std::set<KX_NavMeshObject *> pending;
+  return pending;
+}
+
+void KX_NavMeshObject::ApplyTileJobs(bool wait, bool discard)
+{
+  /* in submission order: a later job on the same tile must win */
+  while (!m_tileJobs.empty()) {
+    std::future<std::vector<TileResult>> &job = m_tileJobs.front();
+    if (!wait && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+      break;
+    std::vector<TileResult> results = job.get();
+    m_tileJobs.pop_front();
+    for (TileResult &r : results) {
+      m_pendingTiles--;
+      if (discard || !m_navMesh) {
+        if (r.data)
+          dtFree(r.data);
+        continue;
+      }
+      m_navMesh->removeTile(m_navMesh->getTileRefAt(r.tx, r.ty, 0), nullptr, nullptr);
+      if (r.data && dtStatusFailed(m_navMesh->addTile(r.data, r.size, DT_TILE_FREE_DATA, 0, nullptr)))
+        dtFree(r.data);
+    }
+  }
+  if (m_tileJobs.empty()) {
+    m_pendingTiles = 0;
+    PendingNavMeshes().erase(this);
+  }
+}
+
+void KX_NavMeshObject::UpdateTileJobs()
+{
+  const std::set<KX_NavMeshObject *> pending = PendingNavMeshes();
+  for (KX_NavMeshObject *nav : pending)
+    nav->ApplyTileJobs(false, false);
 }
 
 int KX_NavMeshObject::BuildTiled(const std::vector<std::string> &sources,
@@ -1880,6 +1957,7 @@ bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, st
     return false;
 
   /* replace the navmesh: crowd, requests, streaming and tiled sources do not apply */
+  ApplyTileJobs(true, true);
   m_tileStore.clear();
   m_streaming = false;
   FreeCrowd();
@@ -3278,6 +3356,8 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION("excludeFlags", KX_NavMeshObject, pyattr_get_excludeFlags, pyattr_set_excludeFlags),
     EXP_PYATTRIBUTE_RO_FUNCTION("tileCount", KX_NavMeshObject, pyattr_get_tileCount),
     EXP_PYATTRIBUTE_RO_FUNCTION("streamedTileCount", KX_NavMeshObject, pyattr_get_streamedTileCount),
+    EXP_PYATTRIBUTE_RO_FUNCTION("pendingTiles", KX_NavMeshObject, pyattr_get_pendingTiles),
+    EXP_PYATTRIBUTE_BOOL_RW("asyncRebuild", KX_NavMeshObject, m_asyncRebuild),
     EXP_PYATTRIBUTE_RO_FUNCTION("agentRadius", KX_NavMeshObject, pyattr_get_agentRadius),
     EXP_PYATTRIBUTE_RO_FUNCTION("navmeshGroup", KX_NavMeshObject, pyattr_get_navmeshGroup),
     EXP_PYATTRIBUTE_RO_FUNCTION("obstacleCount", KX_NavMeshObject, pyattr_get_obstacleCount),
@@ -4392,6 +4472,13 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   int loaded, unloaded;
   UpdateStreaming(center, radius, &loaded, &unloaded);
   return Py_BuildValue("(ii)", loaded, unloaded);
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_pendingTiles(EXP_PyObjectPlus *self_v,
+                                                    const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  (void)attrdef;
+  return PyLong_FromLong(static_cast<KX_NavMeshObject *>(self_v)->m_pendingTiles);
 }
 
 PyObject *KX_NavMeshObject::pyattr_get_streamedTileCount(EXP_PyObjectPlus *self_v,
