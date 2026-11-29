@@ -3241,6 +3241,9 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, formationSlots),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findCover),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pathDistance),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, reachable),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPaths),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, addCostZone),
     EXP_PYMETHODTABLE(KX_NavMeshObject, removeCostZone),
     EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getCostZones),
@@ -4019,6 +4022,138 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     return nullptr;
   }
   Py_RETURN_NONE;
+}
+
+/* walking distance of a full path, -1 when there is none */
+static float navmesh_path_length(const float *path, int len)
+{
+  float total = 0.0f;
+  for (int i = 0; i + 1 < len; i++) {
+    total += (MT_Vector3(&path[3 * (i + 1)]) - MT_Vector3(&path[3 * i])).length();
+  }
+  return total;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    pathDistance,
+                    "pathDistance(start, goal, includeFlags=None, excludeFlags=None, anyAngle=False):\n"
+                    "walking distance along the path from start to goal, None when goal can't be reached\n")
+{
+  PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
+  int anyAngle = 0;
+  static const char *kwlist[] = {"start", "goal", "includeFlags", "excludeFlags", "anyAngle", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|OOp:pathDistance",
+                                   const_cast<char **>(kwlist),
+                                   &ob_from,
+                                   &ob_to,
+                                   &ob_include,
+                                   &ob_exclude,
+                                   &anyAngle))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("pathDistance")
+  MT_Vector3 from, to;
+  if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
+    return nullptr;
+  float path[MAX_PATH_LEN * 3];
+  bool partial = false;
+  const int len = FindPath(from, to, path, MAX_PATH_LEN, filter, 0, &partial, nullptr, anyAngle != 0);
+  if (len == 0 || partial)
+    Py_RETURN_NONE;
+  return PyFloat_FromDouble(navmesh_path_length(path, len));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    reachable,
+                    "reachable(start, goal, maxDistance=None, includeFlags=None, excludeFlags=None):\n"
+                    "whether goal can be reached from start, within maxDistance walking when given\n")
+{
+  PyObject *ob_from, *ob_to, *ob_max = nullptr, *ob_include = nullptr, *ob_exclude = nullptr;
+  static const char *kwlist[] = {"start", "goal", "maxDistance", "includeFlags", "excludeFlags", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "OO|OOO:reachable",
+                                   const_cast<char **>(kwlist),
+                                   &ob_from,
+                                   &ob_to,
+                                   &ob_max,
+                                   &ob_include,
+                                   &ob_exclude))
+    return nullptr;
+  NAVMESH_PARSE_FILTER("reachable")
+  double maxDistance = -1.0;
+  if (ob_max && ob_max != Py_None) {
+    maxDistance = PyFloat_AsDouble(ob_max);
+    if (maxDistance == -1.0 && PyErr_Occurred())
+      return nullptr;
+  }
+  MT_Vector3 from, to;
+  if (!PyVecTo(ob_from, from) || !PyVecTo(ob_to, to))
+    return nullptr;
+  float path[MAX_PATH_LEN * 3];
+  bool partial = false;
+  const int len = FindPath(from, to, path, MAX_PATH_LEN, filter, 0, &partial, nullptr);
+  if (len == 0 || partial)
+    Py_RETURN_FALSE;
+  return PyBool_FromLong(maxDistance < 0.0 || navmesh_path_length(path, len) <= maxDistance);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    findPaths,
+                    "findPaths(pairs, options=0, includeFlags=None, excludeFlags=None, anyAngle=False):\n"
+                    "paths of several (start, goal) pairs at once, a list of point lists\n")
+{
+  PyObject *ob_pairs, *ob_include = nullptr, *ob_exclude = nullptr;
+  int options = 0, anyAngle = 0;
+  static const char *kwlist[] = {"pairs", "options", "includeFlags", "excludeFlags", "anyAngle", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "O|iOOp:findPaths",
+                                   const_cast<char **>(kwlist),
+                                   &ob_pairs,
+                                   &options,
+                                   &ob_include,
+                                   &ob_exclude,
+                                   &anyAngle))
+    return nullptr;
+  if (options != 0 && options != PATH_AREA_CROSSINGS && options != PATH_ALL_CROSSINGS) {
+    PyErr_Format(PyExc_ValueError, "findPaths(options): invalid options value %d", options);
+    return nullptr;
+  }
+  NAVMESH_PARSE_FILTER("findPaths")
+  PyObject *seq = PySequence_Fast(ob_pairs, "findPaths(pairs): expected a sequence of (start, goal)");
+  if (!seq)
+    return nullptr;
+  const Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+  PyObject *result = PyList_New(n);
+  float path[MAX_PATH_LEN * 3];
+  for (Py_ssize_t i = 0; i < n; i++) {
+    PyObject *pair = PySequence_Fast_GET_ITEM(seq, i);
+    MT_Vector3 from, to;
+    if (!PySequence_Check(pair) || PySequence_Size(pair) != 2) {
+      PyErr_SetString(PyExc_TypeError, "findPaths(pairs): each item must be (start, goal)");
+      Py_DECREF(seq);
+      Py_DECREF(result);
+      return nullptr;
+    }
+    PyObject *a = PySequence_GetItem(pair, 0), *b = PySequence_GetItem(pair, 1);
+    const bool ok = PyVecTo(a, from) && PyVecTo(b, to);
+    Py_DECREF(a);
+    Py_DECREF(b);
+    if (!ok) {
+      Py_DECREF(seq);
+      Py_DECREF(result);
+      return nullptr;
+    }
+    const int len = FindPath(from, to, path, MAX_PATH_LEN, filter, options, nullptr, nullptr, anyAngle != 0);
+    PyObject *points = PyList_New(len);
+    for (int k = 0; k < len; k++)
+      PyList_SET_ITEM(points, k, PyObjectFrom(MT_Vector3(&path[3 * k])));
+    PyList_SET_ITEM(result, i, points);
+  }
+  Py_DECREF(seq);
+  return result;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

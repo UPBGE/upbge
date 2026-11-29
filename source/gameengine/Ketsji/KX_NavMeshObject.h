@@ -345,6 +345,9 @@ class KX_NavMeshObject : public KX_GameObject {
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, formationSlots);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findCover);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, pathDistance);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, reachable);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, findPaths);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, addCostZone);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, removeCostZone);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getCostZones);

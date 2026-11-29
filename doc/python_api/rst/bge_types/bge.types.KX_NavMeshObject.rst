@@ -205,6 +205,24 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: whether the obstacle existed
       :rtype: bool
 
+   .. method:: pathDistance(start, goal, includeFlags=None, excludeFlags=None, anyAngle=False)
+
+      :return: the walking distance along the path from start to goal, None when goal can't
+         be reached (no path or a partial one)
+      :rtype: float or None
+
+   .. method:: reachable(start, goal, maxDistance=None, includeFlags=None, excludeFlags=None)
+
+      :return: whether goal can be reached from start, within maxDistance walking when given
+      :rtype: bool
+
+   .. method:: findPaths(pairs, options=0, includeFlags=None, excludeFlags=None, anyAngle=False)
+
+      Paths of several ``(start, goal)`` pairs in one call.
+
+      :return: a list of point lists, empty for pairs without a path
+      :rtype: list
+
    .. method:: findCover(threat, center, radius, eyeHeight=1.5, minDistance=0.0, spacing=1.0, maxResults=8, includeFlags=None, excludeFlags=None)
 
       Cover search: points along the walls of the polygons reachable from center within
