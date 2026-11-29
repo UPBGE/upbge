@@ -29,4 +29,3 @@
 
 using KX_NavMeshBuildSettings = RecastTileSettings;
 using KX_NavMeshGeometry = RecastTileGeometry;
-using KX_NavMeshObstacle = RecastTileObstacle;

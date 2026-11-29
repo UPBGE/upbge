@@ -38,6 +38,7 @@
 #include "BL_Converter.h"
 #include "CM_Message.h"
 #include "DetourCommon.h"
+#include "DetourTileCache.h"
 #include "DetourNavMeshBuilder.h"
 #include "DetourNode.h"
 #include "KX_Globals.h"
@@ -55,6 +56,7 @@
 #include "recast-capi.h"
 
 #include <algorithm>
+#include <climits>
 #include <array>
 #include <map>
 #include <memory>
@@ -778,6 +780,8 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_crowdGeneration(0),
       m_filterAuthored(false),
       m_tiled(false),
+      m_tileCache(nullptr),
+      m_obstacleOps(0),
       m_nextObstacle(0),
       m_nextPathRequest(0),
       m_nextCostZone(0),
@@ -795,6 +799,7 @@ KX_NavMeshObject::~KX_NavMeshObject()
   ApplyTileJobs(true, true);
   /* before the navmesh it uses */
   FreeCrowd();
+  recast_tilecache_free(m_tileCache);
   if (m_navQuery)
     delete m_navQuery;
   if (m_navMesh)
@@ -811,6 +816,9 @@ void KX_NavMeshObject::ProcessReplica()
   KX_GameObject::ProcessReplica();
   m_navMesh = nullptr; /* without this, building frees the navmesh we copied from */
   m_navQuery = nullptr;
+  m_tileCache = nullptr; /* the obstacles are added again to the replica tile cache */
+  m_obstacleOps = 0;
+  m_obstacleRemovals.clear();
   /* the replica gets its own crowd, no background tiles */
   m_pendingTiles = 0;
   m_crowd = nullptr;
@@ -1087,6 +1095,10 @@ bool KX_NavMeshObject::BuildNavMesh()
   m_costZones.clear();
   m_tileStore.clear();
   m_streaming = false;
+  recast_tilecache_free(m_tileCache);
+  m_tileCache = nullptr;
+  m_obstacleOps = 0;
+  m_obstacleRemovals.clear();
   if (m_navMesh) {
     delete m_navMesh;
     m_navMesh = nullptr;
@@ -1725,63 +1737,63 @@ bool KX_NavMeshObject::CollectTileGeometry(KX_NavMeshGeometry &geom)
   return !geom.tris.empty();
 }
 
+/* ------------------------------------------------------------------------
+ * Tiled navmeshes keep their tiles in a DetourTileCache: the geometry is rasterized into
+ * heightfield layers once, the obstacles are cut from the layers and the navmesh tiles built
+ * again from them (no rasterization). */
+
 int KX_NavMeshObject::BuildTiles(const KX_NavMeshGeometry &geom, int x0, int y0, int x1, int y1)
 {
+  x0 = std::max(x0, 0);
+  y0 = std::max(y0, 0);
+  x1 = std::min(x1, m_tilesX - 1);
+  y1 = std::min(y1, m_tilesY - 1);
+  if (!m_navMesh || !m_tileCache || x1 < x0 || y1 < y0)
+    return 0;
   const float tileWorld = m_tileSettings.tileSize * m_tileSettings.cellSize;
-  /* obstacles in detour space */
-  const float scale = GetWorldScale();
-  std::vector<KX_NavMeshObstacle> obstacles;
-  for (const auto &item : m_obstacles) {
-    const Obstacle &ob = item.second;
-    KX_NavMeshObstacle dob;
-    dob.box = ob.box;
-    WorldToDetour(ob.position, dob.pos);
-    dob.radius = ob.radius / scale;
-    dob.height = ob.height / scale;
-    if (ob.box) {
-      const float c = cosf(ob.angle), sn = sinf(ob.angle);
-      const float sx[4] = {-1, 1, 1, -1}, sy[4] = {-1, -1, 1, 1};
-      for (int k = 0; k < 4; k++) {
-        const float lx = sx[k] * ob.halfExtents[0], ly = sy[k] * ob.halfExtents[1];
-        const MT_Vector3 corner = ob.position + MT_Vector3(lx * c - ly * sn, lx * sn + ly * c, 0.0f);
-        WorldToDetour(corner, dob.corners[k]);
-      }
-    }
-    obstacles.push_back(dob);
-  }
-  if (m_asyncRebuild && m_navMesh && GetTileCount() > 0) {
-    /* bake in a worker thread from copies, apply at the end of a logic frame */
+  if (m_asyncRebuild && GetTileCount() > 0) {
+    /* rasterize the layers in a worker thread from copies, swap them in at the end of a
+     * logic frame (the old tiles stay until then) */
     auto geomCopy = std::make_shared<KX_NavMeshGeometry>(geom);
     const KX_NavMeshBuildSettings settings = m_tileSettings;
     std::array<float, 3> origin = {m_tileOrigin[0], m_tileOrigin[1], m_tileOrigin[2]};
-    const int ax0 = std::max(x0, 0), ay0 = std::max(y0, 0);
-    const int ax1 = std::min(x1, m_tilesX - 1), ay1 = std::min(y1, m_tilesY - 1);
-    if (ax1 < ax0 || ay1 < ay0)
-      return 0;
     m_tileJobs.push_back(std::async(std::launch::async, [=]() {
       std::vector<TileResult> results;
-      const float tileWorld = settings.tileSize * settings.cellSize;
-      for (int ty = ay0; ty <= ay1; ty++) {
-        for (int tx = ax0; tx <= ax1; tx++) {
+      for (int ty = y0; ty <= y1; ty++) {
+        for (int tx = x0; tx <= x1; tx++) {
           const float tmin[3] = {origin[0] + tx * tileWorld, origin[1], origin[2] + ty * tileWorld};
-          const float tmax[3] = {origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
+          const float tmax[3] = {
+              origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
           TileResult r;
           r.tx = tx;
           r.ty = ty;
-          r.size = 0;
-          r.data = recast_tiles_build_tile(*geomCopy, settings, tx, ty, tmin, tmax, obstacles, &r.size);
-          results.push_back(r);
+          recast_tiles_build_layers(*geomCopy, settings, tx, ty, tmin, tmax, r.layers);
+          results.push_back(std::move(r));
         }
       }
       return results;
     }));
-    const int count = (ax1 - ax0 + 1) * (ay1 - ay0 + 1);
+    const int count = (x1 - x0 + 1) * (y1 - y0 + 1);
     m_pendingTiles += count;
     PendingNavMeshes().insert(this);
     return count;
   }
-  return recast_tiles_build(
-      m_navMesh, geom, m_tileSettings, m_tileOrigin, m_tilesX, m_tilesY, x0, y0, x1, y1, obstacles);
+  int built = 0;
+  std::vector<std::vector<unsigned char>> layers;
+  for (int ty = y0; ty <= y1; ty++) {
+    for (int tx = x0; tx <= x1; tx++) {
+      const float tmin[3] = {m_tileOrigin[0] + tx * tileWorld, m_tileOrigin[1], m_tileOrigin[2] + ty * tileWorld};
+      const float tmax[3] = {
+          m_tileOrigin[0] + (tx + 1) * tileWorld, m_tileOrigin[1], m_tileOrigin[2] + (ty + 1) * tileWorld};
+      recast_tiles_build_layers(geom, m_tileSettings, tx, ty, tmin, tmax, layers);
+      if (recast_tilecache_set_tile(m_tileCache, m_navMesh, tx, ty, layers) > 0)
+        built++;
+    }
+  }
+  /* the obstacles over the new layers cut them again */
+  ReaddObstacles(x0, y0, x1, y1);
+  FlushTileCache(-1.0);
+  return built;
 }
 
 std::set<KX_NavMeshObject *> &KX_NavMeshObject::PendingNavMeshes()
@@ -1793,28 +1805,40 @@ std::set<KX_NavMeshObject *> &KX_NavMeshObject::PendingNavMeshes()
 void KX_NavMeshObject::ApplyTileJobs(bool wait, bool discard)
 {
   /* in submission order: a later job on the same tile must win */
+  bool changed = false;
   while (!m_tileJobs.empty()) {
     std::future<std::vector<TileResult>> &job = m_tileJobs.front();
     if (!wait && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
       break;
     std::vector<TileResult> results = job.get();
     m_tileJobs.pop_front();
+    int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
     for (TileResult &r : results) {
       m_pendingTiles--;
-      if (discard || !m_navMesh) {
-        if (r.data)
-          dtFree(r.data);
+      if (discard || !m_navMesh || !m_tileCache)
         continue;
-      }
-      m_navMesh->removeTile(m_navMesh->getTileRefAt(r.tx, r.ty, 0), nullptr, nullptr);
-      if (r.data && dtStatusFailed(m_navMesh->addTile(r.data, r.size, DT_TILE_FREE_DATA, 0, nullptr)))
-        dtFree(r.data);
+      recast_tilecache_set_tile(m_tileCache, m_navMesh, r.tx, r.ty, r.layers);
+      x0 = std::min(x0, r.tx);
+      y0 = std::min(y0, r.ty);
+      x1 = std::max(x1, r.tx);
+      y1 = std::max(y1, r.ty);
+      changed = true;
     }
+    if (x0 <= x1)
+      ReaddObstacles(x0, y0, x1, y1);
   }
-  if (m_tileJobs.empty()) {
+  if (m_tileJobs.empty())
     m_pendingTiles = 0;
-    PendingNavMeshes().erase(this);
+
+  /* obstacle changes: a few tiles per frame, all of them when waiting */
+  if (m_tileCache && ObstacleWork() > 0 && !discard) {
+    FlushTileCache(wait || !m_asyncRebuild ? -1.0 : 1.0);
+    changed = true;
   }
+  if (changed && m_streaming)
+    SyncStreamedTiles();
+  if (m_tileJobs.empty() && (ObstacleWork() == 0 || discard))
+    PendingNavMeshes().erase(this);
 }
 
 void KX_NavMeshObject::UpdateTileJobs()
@@ -1822,6 +1846,166 @@ void KX_NavMeshObject::UpdateTileJobs()
   const std::set<KX_NavMeshObject *> pending = PendingNavMeshes();
   for (KX_NavMeshObject *nav : pending)
     nav->ApplyTileJobs(false, false);
+}
+
+/* a few requests at a time: dtTileCache drops the tiles of the requests over its 64 tile
+ * update list */
+static const int TILE_CACHE_MAX_OPS = 6;
+
+int KX_NavMeshObject::ObstacleWork() const
+{
+  return m_obstacleOps + int(m_obstacleRemovals.size() + m_obstacleQueue.size());
+}
+
+void KX_NavMeshObject::FlushTileCache(double budgetMs)
+{
+  if (!m_tileCache || !m_navMesh)
+    return;
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 1000000; i++) {
+    if (m_obstacleOps == 0) {
+      /* the tile cache is done: its next requests, removals first (their slots are reused) */
+      int n = 0;
+      while (!m_obstacleRemovals.empty() && n < TILE_CACHE_MAX_OPS) {
+        if (dtStatusSucceed(m_tileCache->removeObstacle(m_obstacleRemovals.front())))
+          m_obstacleOps++;
+        m_obstacleRemovals.pop_front();
+        n++;
+      }
+      while (!m_obstacleQueue.empty() && n < TILE_CACHE_MAX_OPS) {
+        const int id = *m_obstacleQueue.begin();
+        auto it = m_obstacles.find(id);
+        if (it != m_obstacles.end() && it->second.ref == 0 && !TileCacheAdd(it->second)) {
+          if (m_obstacleOps > 0)
+            break; /* no free obstacle slot until the removals are done */
+          CM_Warning("navmesh " << m_name << ": too many obstacles, " << RECAST_TILE_MAX_OBSTACLES << " at most");
+        }
+        m_obstacleQueue.erase(m_obstacleQueue.begin());
+        n++;
+      }
+      if (m_obstacleOps == 0)
+        break;
+    }
+    /* each update builds one tile layer */
+    bool upToDate = false;
+    m_tileCache->update(0.0f, m_navMesh, &upToDate);
+    if (upToDate)
+      m_obstacleOps = 0;
+    if (budgetMs >= 0.0 &&
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budgetMs)
+    {
+      break;
+    }
+  }
+  if (m_streaming)
+    SyncStreamedTiles();
+}
+
+bool KX_NavMeshObject::TileCacheAdd(Obstacle &ob)
+{
+  ob.ref = 0;
+  if (!m_tileCache)
+    return false;
+  /* grown by the agent radius: the layers are eroded before the obstacles are cut */
+  const float grow = m_tileSettings.agentRadius;
+  const float scale = GetWorldScale();
+  float bottom[3], top[3];
+  WorldToDetour(ob.position, bottom);
+  WorldToDetour(ob.position + MT_Vector3(0.0f, 0.0f, ob.height), top);
+  /* dtMarkBoxArea and dtMarkCylinderArea test the cell corners: half a cell back tests their
+   * centers */
+  const float cs = m_tileSettings.cellSize;
+  dtStatus status;
+  if (ob.box) {
+    /* footprint corners in detour space give the size and the rotation around y */
+    const float c = cosf(ob.angle), sn = sinf(ob.angle);
+    const float sx[4] = {-1, 1, 1, -1}, sy[4] = {-1, -1, 1, 1};
+    float corners[4][3];
+    for (int k = 0; k < 4; k++) {
+      const float lx = sx[k] * ob.halfExtents[0], ly = sy[k] * ob.halfExtents[1];
+      WorldToDetour(ob.position + MT_Vector3(lx * c - ly * sn, lx * sn + ly * c, 0.0f), corners[k]);
+    }
+    const float ux = corners[1][0] - corners[0][0], uz = corners[1][2] - corners[0][2];
+    const float vx = corners[3][0] - corners[0][0], vz = corners[3][2] - corners[0][2];
+    const float center[3] = {(corners[0][0] + corners[2][0]) * 0.5f - 0.5f * cs,
+                             (bottom[1] + top[1]) * 0.5f,
+                             (corners[0][2] + corners[2][2]) * 0.5f - 0.5f * cs};
+    const float half[3] = {sqrtf(ux * ux + uz * uz) * 0.5f + grow,
+                           fabsf(top[1] - bottom[1]) * 0.5f,
+                           sqrtf(vx * vx + vz * vz) * 0.5f + grow};
+    /* dtMarkBoxArea: local x = cos(a) dx - sin(a) dz */
+    const float yRadians = atan2f(-uz, ux);
+    status = m_tileCache->addBoxObstacle(center, half, yRadians, &ob.ref);
+  }
+  else {
+    const float pos[3] = {bottom[0] - 0.5f * cs, std::min(bottom[1], top[1]), bottom[2] - 0.5f * cs};
+    status = m_tileCache->addObstacle(pos, ob.radius / scale + grow, fabsf(top[1] - bottom[1]), &ob.ref);
+  }
+  if (dtStatusFailed(status)) {
+    ob.ref = 0;
+    return false;
+  }
+  m_obstacleOps++;
+  return true;
+}
+
+void KX_NavMeshObject::QueueObstacle(int id, Obstacle &ob)
+{
+  /* out of the tile cache first, cut again by the next requests */
+  if (ob.ref)
+    m_obstacleRemovals.push_back(ob.ref);
+  ob.ref = 0;
+  m_obstacleQueue.insert(id);
+  PendingNavMeshes().insert(this);
+}
+
+void KX_NavMeshObject::ReaddObstacles(int x0, int y0, int x1, int y1)
+{
+  /* their tile cache entries reference the replaced layers */
+  const float tileWorld = m_tileSettings.tileSize * m_tileSettings.cellSize;
+  const float scale = GetWorldScale();
+  for (auto &item : m_obstacles) {
+    Obstacle &ob = item.second;
+    const float r = (ob.box ? ob.halfExtents.length() : ob.radius) / scale + m_tileSettings.agentRadius +
+                    m_tileSettings.cellSize;
+    float d[3];
+    WorldToDetour(ob.position, d);
+    if (d[0] + r < m_tileOrigin[0] + x0 * tileWorld || d[0] - r > m_tileOrigin[0] + (x1 + 1) * tileWorld ||
+        d[2] + r < m_tileOrigin[2] + y0 * tileWorld || d[2] - r > m_tileOrigin[2] + (y1 + 1) * tileWorld)
+    {
+      continue;
+    }
+    QueueObstacle(item.first, ob);
+  }
+}
+
+void KX_NavMeshObject::SyncStreamedTiles()
+{
+  /* tiles the tile cache built again: stored, and taken out again when unloaded */
+  if (!m_navMesh || !m_streaming)
+    return;
+  std::vector<dtTileRef> unload;
+  const dtNavMesh *navmesh = m_navMesh;
+  for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+    const dtMeshTile *tile = navmesh->getTile(i);
+    if (!tile || !tile->header || !tile->dataSize)
+      continue;
+    auto it = m_tileStore.find({tile->header->x, tile->header->y, tile->header->layer});
+    if (it == m_tileStore.end()) {
+      StreamedTile st;
+      dtVcopy(st.bmin, tile->header->bmin);
+      dtVcopy(st.bmax, tile->header->bmax);
+      st.loaded = true;
+      it = m_tileStore.emplace(std::array<int, 3>{tile->header->x, tile->header->y, tile->header->layer},
+                               std::move(st)).first;
+    }
+    if (!it->second.loaded) {
+      it->second.data.assign(tile->data, tile->data + tile->dataSize);
+      unload.push_back(navmesh->getTileRef(tile));
+    }
+  }
+  for (dtTileRef ref : unload)
+    m_navMesh->removeTile(ref, nullptr, nullptr);
 }
 
 int KX_NavMeshObject::BuildTiled(const std::vector<std::string> &sources,
@@ -1840,10 +2024,19 @@ bool KX_NavMeshObject::BuildTiledNavMesh()
     CM_Error("navmesh " << m_name << ": no mesh geometry to build the tiles from");
     return false;
   }
-  m_navMesh = recast_tiles_create_navmesh(geom, m_tileSettings, m_tileOrigin, &m_tilesX, &m_tilesY);
+  m_navMesh = recast_tiles_create_navmesh(
+      geom, m_tileSettings, m_tileOrigin, &m_tilesX, &m_tilesY, RECAST_TILE_LAYERS);
   if (!m_navMesh) {
     return false;
   }
+  m_tileCache = recast_tilecache_create(m_tileSettings, m_tileOrigin, m_tilesX, m_tilesY);
+  if (!m_tileCache) {
+    CM_Error("navmesh " << m_name << ": unable to create the tile cache");
+    return false;
+  }
+  /* a rebuild (or a replica) keeps its obstacles: BuildTiles queues them all */
+  for (auto &item : m_obstacles)
+    item.second.ref = 0;
   const int built = BuildTiles(geom, 0, 0, m_tilesX - 1, m_tilesY - 1);
   m_navQuery = new dtNavMeshQuery;
   if (dtStatusFailed(m_navQuery->init(m_navMesh, 4096))) {
@@ -1890,23 +2083,17 @@ int KX_NavMeshObject::RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector
   return std::max(count, 0);
 }
 
-void KX_NavMeshObject::ObstacleBounds(const Obstacle &ob, MT_Vector3 &wmin, MT_Vector3 &wmax)
-{
-  const float r = ob.box ? ob.halfExtents.length() : ob.radius;
-  const float margin = r + m_tileSettings.agentRadius * GetWorldScale() + m_tileSettings.cellSize;
-  wmin = ob.position - MT_Vector3(margin, margin, 0.0f);
-  wmax = ob.position + MT_Vector3(margin, margin, ob.height);
-}
-
 int KX_NavMeshObject::AddObstacle(const Obstacle &ob)
 {
-  if (!m_tiled || !m_navMesh)
+  if (!m_tiled || !m_navMesh || !m_tileCache || m_obstacles.size() >= RECAST_TILE_MAX_OBSTACLES)
     return -1;
   const int id = m_nextObstacle++;
-  m_obstacles[id] = ob;
-  MT_Vector3 wmin, wmax;
-  ObstacleBounds(ob, wmin, wmax);
-  RebuildTilesCached(wmin, wmax);
+  Obstacle &added = m_obstacles[id];
+  added = ob;
+  added.ref = 0;
+  QueueObstacle(id, added);
+  if (!m_asyncRebuild)
+    FlushTileCache(-1.0);
   return id;
 }
 
@@ -1915,14 +2102,11 @@ bool KX_NavMeshObject::MoveObstacle(int id, const MT_Vector3 &position, float an
   auto it = m_obstacles.find(id);
   if (it == m_obstacles.end())
     return false;
-  /* the tiles it leaves and the tiles it enters */
-  MT_Vector3 amin, amax, bmin, bmax;
-  ObstacleBounds(it->second, amin, amax);
   it->second.position = position;
   it->second.angle = angle;
-  ObstacleBounds(it->second, bmin, bmax);
-  RebuildTilesCached(MT_Vector3(std::min(amin[0], bmin[0]), std::min(amin[1], bmin[1]), std::min(amin[2], bmin[2])),
-                     MT_Vector3(std::max(amax[0], bmax[0]), std::max(amax[1], bmax[1]), std::max(amax[2], bmax[2])));
+  QueueObstacle(id, it->second);
+  if (!m_asyncRebuild)
+    FlushTileCache(-1.0);
   return true;
 }
 
@@ -1931,10 +2115,14 @@ bool KX_NavMeshObject::RemoveObstacle(int id)
   auto it = m_obstacles.find(id);
   if (it == m_obstacles.end())
     return false;
-  MT_Vector3 wmin, wmax;
-  ObstacleBounds(it->second, wmin, wmax);
+  if (it->second.ref) {
+    m_obstacleRemovals.push_back(it->second.ref);
+    PendingNavMeshes().insert(this);
+  }
+  m_obstacleQueue.erase(id);
   m_obstacles.erase(it);
-  RebuildTilesCached(wmin, wmax);
+  if (!m_asyncRebuild)
+    FlushTileCache(-1.0);
   return true;
 }
 
@@ -1968,6 +2156,11 @@ bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, st
   m_navMesh = navmesh;
   m_tiled = false;
   m_obstacles.clear();
+  m_obstacleQueue.clear();
+  recast_tilecache_free(m_tileCache);
+  m_tileCache = nullptr;
+  m_obstacleOps = 0;
+  m_obstacleRemovals.clear();
   m_navQuery = new dtNavMeshQuery;
   if (dtStatusFailed(m_navQuery->init(m_navMesh, 4096))) {
     error = "unable to create the query";
@@ -3914,11 +4107,11 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     }
   }
   if (settings.cellSize <= 0.0f || settings.cellHeight <= 0.0f || settings.tileSize < 8 ||
-      settings.tileSize > 1024 || settings.vertsPerPoly < 3)
+      settings.tileSize > 255 || settings.vertsPerPoly < 3)
   {
     PyErr_SetString(PyExc_ValueError,
                     "buildTiled(settings): cellSize and cellHeight must be > 0, tileSize within "
-                    "8..1024, vertsPerPoly >= 3");
+                    "8..255 (tile cache layers), vertsPerPoly >= 3");
     return nullptr;
   }
   return PyLong_FromLong(BuildTiled(sources, settings));
@@ -4478,7 +4671,8 @@ PyObject *KX_NavMeshObject::pyattr_get_pendingTiles(EXP_PyObjectPlus *self_v,
                                                     const EXP_PYATTRIBUTE_DEF *attrdef)
 {
   (void)attrdef;
-  return PyLong_FromLong(static_cast<KX_NavMeshObject *>(self_v)->m_pendingTiles);
+  const KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
+  return PyLong_FromLong(self->m_pendingTiles + self->ObstacleWork());
 }
 
 PyObject *KX_NavMeshObject::pyattr_get_streamedTileCount(EXP_PyObjectPlus *self_v,

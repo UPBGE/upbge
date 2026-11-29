@@ -28,6 +28,7 @@
 #include <vector>
 
 class dtNavMesh;
+class dtTileCache;
 
 /** Recast settings, world units (see RecastData of the scene). */
 struct RecastTileSettings {
@@ -57,37 +58,28 @@ struct RecastTileGeometry {
   void ComputeBounds();
 };
 
-/** Dynamic obstacle in detour space, cut from the walkable area. */
-struct RecastTileObstacle {
-  bool box;            /* cylinder when false */
-  float pos[3];        /* cylinder bottom center */
-  float radius;        /* cylinder */
-  float height;
-  float corners[4][3]; /* box footprint, y = bottom */
-};
-
 /**
  * Builds the detour tile data of tile (tx, ty) whose xz bounds are tileMin..tileMax.
  * Returns the data (owned by the caller, dtFree) or nullptr when the tile is empty.
  */
 unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
-                                   const RecastTileSettings &settings,
-                                   int tx,
-                                   int ty,
-                                   const float *tileMin,
-                                   const float *tileMax,
-                                   const std::vector<RecastTileObstacle> &obstacles,
-                                   int *r_dataSize);
+                                       const RecastTileSettings &settings,
+                                       int tx,
+                                       int ty,
+                                       const float *tileMin,
+                                       const float *tileMax,
+                                       int *r_dataSize);
 
 /**
- * A tiled navmesh (empty) covering the geometry bounds: r_origin is the corner of tile (0, 0).
- * Returns nullptr on failure.
+ * A tiled navmesh (empty) covering the geometry bounds: r_origin is the corner of tile (0, 0),
+ * room for layersPerTile tiles (layers) at each grid cell. Returns nullptr on failure.
  */
 dtNavMesh *recast_tiles_create_navmesh(const RecastTileGeometry &geom,
                                        const RecastTileSettings &settings,
                                        float r_origin[3],
                                        int *r_tilesX,
-                                       int *r_tilesY);
+                                       int *r_tilesY,
+                                       int layersPerTile = 1);
 
 /** Builds (again) the tiles x0..x1, y0..y1 of the grid. Returns the number of tiles added. */
 int recast_tiles_build(dtNavMesh *navmesh,
@@ -99,8 +91,7 @@ int recast_tiles_build(dtNavMesh *navmesh,
                        int x0,
                        int y0,
                        int x1,
-                       int y1,
-                       const std::vector<RecastTileObstacle> &obstacles);
+                       int y1);
 
 /** Every tile of a navmesh in one buffer (format of KX_NavMeshObject.getNavMeshData). */
 void recast_navmesh_serialize(const dtNavMesh *navmesh, std::vector<unsigned char> &out);
@@ -112,3 +103,42 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data, size_t size, st
 int recast_tiles_bake(const RecastTileGeometry &geom,
                       const RecastTileSettings &settings,
                       std::vector<unsigned char> &out);
+
+/* DetourTileCache tiled navmeshes (runtime obstacles) */
+
+/** Room for tile layers (floors) at each grid cell. */
+#define RECAST_TILE_LAYERS 4
+#define RECAST_TILE_MAX_OBSTACLES 1024
+
+/**
+ * The heightfield layers of tile (tx, ty) for a tile cache (one per floor), rasterized from the
+ * geometry. Thread safe. Returns the number of layers (0: empty tile).
+ */
+int recast_tiles_build_layers(const RecastTileGeometry &geom,
+                              const RecastTileSettings &settings,
+                              int tx,
+                              int ty,
+                              const float *tileMin,
+                              const float *tileMax,
+                              std::vector<std::vector<unsigned char>> &r_layers);
+
+/**
+ * A tile cache for a navmesh of recast_tiles_create_navmesh (same origin, RECAST_TILE_LAYERS):
+ * walkable polygons get area 0 and flag 1. nullptr when tileSize is over 255 cells.
+ */
+dtTileCache *recast_tilecache_create(const RecastTileSettings &settings,
+                                     const float origin[3],
+                                     int tilesX,
+                                     int tilesY);
+void recast_tilecache_free(dtTileCache *tc);
+
+/**
+ * Replaces the layers of tile (tx, ty) and builds its navmesh tiles. Obstacles already in the
+ * tile cache don't cut the new layers until they are added again. Returns the navmesh tiles
+ * built.
+ */
+int recast_tilecache_set_tile(dtTileCache *tc,
+                              dtNavMesh *navmesh,
+                              int tx,
+                              int ty,
+                              const std::vector<std::vector<unsigned char>> &layers);

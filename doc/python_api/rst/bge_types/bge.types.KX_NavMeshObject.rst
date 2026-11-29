@@ -139,7 +139,8 @@ base class --- :class:`~bge.types.KX_GameObject`
 
    .. attribute:: tileCount
 
-      Number of tiles of the navigation mesh (1 for an authored navigation mesh). (read-only)
+      Number of tiles of the navigation mesh (1 for an authored navigation mesh). A tiled
+      navigation mesh has one tile per floor (layer) of each grid cell. (read-only)
 
       :type: int
 
@@ -149,6 +150,10 @@ base class --- :class:`~bge.types.KX_GameObject`
       replacing the authored one: large worlds, procedural levels. Positions keep using world
       space, the navigation mesh object transform still applies.
 
+      The tiles are kept in a DetourTileCache: every grid cell is rasterized once into one
+      heightfield layer per floor, the obstacles are cut from the layers. Its polygons have no
+      detail mesh (heights within ``cellHeight``) and ``tileSize`` is 255 cells at most.
+
       :arg objects: game objects or object names (every object with that name is used, added
          objects included)
       :type objects: list
@@ -156,7 +161,7 @@ base class --- :class:`~bge.types.KX_GameObject`
          ``cellHeight``, ``agentHeight``, ``agentRadius``, ``agentClimb``, ``maxSlope``
          (degrees), ``regionMinSize``, ``regionMergeSize``, ``edgeMaxLen``, ``edgeMaxError``,
          ``vertsPerPoly``, ``detailSampleDist``, ``detailSampleMaxError`` and ``tileSize``
-         (cells per tile side, default 32)
+         (cells per tile side, default 32, 255 at most)
       :type settings: dict
       :return: the number of tiles built
       :rtype: int
@@ -179,16 +184,18 @@ base class --- :class:`~bge.types.KX_GameObject`
    .. method:: addObstacle(position, radius, height=2.0)
 
       Cuts a cylinder (bottom center at position) out of a tiled navigation mesh
-      (:meth:`buildTiled`), grown by the agent radius. Only the tiles it overlaps are built
-      again (about 0.5 ms per tile).
+      (:meth:`buildTiled`), grown by the agent radius. Only the floors it overlaps are cut, the
+      layers of the tiles it touches are built again (about 0.1 ms per tile layer, nothing is
+      rasterized). An obstacle touches 8 tile layers at most: keep it smaller than a tile.
+      The obstacles stay through :meth:`rebuildTiles` and :meth:`rebuild`, 1024 at most.
 
-      :return: the obstacle id
+      :return: the obstacle id, -1 when there are too many
       :rtype: int
 
    .. method:: addBoxObstacle(position, halfExtents, angle=0.0)
 
-      Cuts a box (bottom center at position, rotated by angle radians around z) out of a tiled
-      navigation mesh.
+      Cuts a box (bottom center at position, half sizes x, y, z, rotated by angle radians around
+      z) out of a tiled navigation mesh, grown by the agent radius (square corners).
 
       :return: the obstacle id
       :rtype: int
@@ -241,15 +248,18 @@ base class --- :class:`~bge.types.KX_GameObject`
 
    .. attribute:: asyncRebuild
 
-      Bake the tiles of :meth:`rebuildTiles` and of the obstacles in a background thread: the
-      calls return at once and the new tiles replace the old ones at the end of a later logic
-      frame (in call order), the old tiles stay usable meanwhile. Default False.
+      Bake the tiles of :meth:`rebuildTiles` in a background thread and spread the obstacle
+      changes over the next frames (about 1 ms of tile builds per frame): the calls return at
+      once and the new tiles replace the old ones at the end of a later logic frame (in call
+      order), the old tiles stay usable meanwhile. Default False: the tiles are built in the
+      call.
 
       :type: bool
 
    .. attribute:: pendingTiles
 
-      Number of tiles still baking in the background. (read-only)
+      Number of tiles still baking in the background plus the obstacle changes not built
+      yet. (read-only)
 
       :type: int
 

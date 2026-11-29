@@ -35,6 +35,8 @@
 #include "KX_GameObject.h"
 #include "KX_NavMeshTileBuilder.h"
 
+class dtTileCache;
+
 #include <array>
 #include <deque>
 #include <future>
@@ -105,6 +107,7 @@ class KX_NavMeshObject : public KX_GameObject {
     float height;
     MT_Vector3 halfExtents; /* box, x and y */
     float angle;            /* box rotation around z */
+    unsigned int ref;       /* dtObstacleRef in the tile cache, 0 when not in it */
   };
 
  protected:
@@ -135,8 +138,7 @@ class KX_NavMeshObject : public KX_GameObject {
    * the logic frames */
   struct TileResult {
     int tx, ty;
-    unsigned char *data; /* nullptr: the tile is empty now */
-    int size;
+    std::vector<std::vector<unsigned char>> layers; /* tile cache layers, none: empty tile */
   };
   /* futures can't be copied: a replica starts without jobs */
   struct TileJobQueue : std::deque<std::future<std::vector<TileResult>>> {
@@ -167,7 +169,20 @@ class KX_NavMeshObject : public KX_GameObject {
   std::map<int, PathRequest> m_pathRequests;
   int m_nextPathRequest;
   int m_nextObstacle;
-  void ObstacleBounds(const Obstacle &ob, MT_Vector3 &wmin, MT_Vector3 &wmax);
+  /* tile cache of the tiled navmesh, obstacle requests not built yet */
+  dtTileCache *m_tileCache;
+  int m_obstacleOps;
+  /* waiting to be sent to the tile cache, a few at a time */
+  std::deque<unsigned int> m_obstacleRemovals;
+  std::set<int> m_obstacleQueue;
+  int ObstacleWork() const;
+  bool TileCacheAdd(Obstacle &ob);
+  /* the obstacle (moved or on new layers) is cut again */
+  void QueueObstacle(int id, Obstacle &ob);
+  void ReaddObstacles(int x0, int y0, int x1, int y1);
+  /* builds the requested tile cache tiles, budgetMs < 0: all of them */
+  void FlushTileCache(double budgetMs);
+  void SyncStreamedTiles();
   int RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
 
   bool BuildVertIndArrays(float *&vertices,
@@ -278,7 +293,8 @@ class KX_NavMeshObject : public KX_GameObject {
   /* cost zones (danger, crowds, smoke...): temporary path costs over an area */
   int AddCostZone(const MT_Vector3 &position, float radius, float height, float cost, float duration);
   bool RemoveCostZone(int id);
-  /* dynamic obstacles of a tiled navmesh: their tiles are built again at once */
+  /* dynamic obstacles of a tiled navmesh (DetourTileCache): their tiles are built again from
+   * the tile cache layers, at once or over the next frames with asyncRebuild */
   int AddObstacle(const Obstacle &ob);
   bool MoveObstacle(int id, const MT_Vector3 &position, float angle);
   bool RemoveObstacle(int id);

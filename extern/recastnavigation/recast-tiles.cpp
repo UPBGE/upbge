@@ -34,6 +34,8 @@
 #include "DetourNavMesh.h"
 #include "DetourCommon.h"
 #include "DetourNavMeshBuilder.h"
+#include "DetourTileCache.h"
+#include "DetourTileCacheBuilder.h"
 #include "Recast.h"
 
 void RecastTileGeometry::ComputeBounds()
@@ -84,22 +86,19 @@ struct DetailDeleter {
 
 }  // namespace
 
-unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
-                                   const RecastTileSettings &s,
-                                   int tx,
-                                   int ty,
-                                   const float *tileMin,
-                                   const float *tileMax,
-                                   const std::vector<RecastTileObstacle> &obstacles,
-                                   int *r_dataSize)
+/* Rasterizes the triangles overlapping tile tileMin..tileMax (plus its border) into an eroded
+ * compact heightfield. False when the tile has nothing walkable. */
+static bool tile_compact_heightfield(rcContext &ctx,
+                                     const RecastTileGeometry &geom,
+                                     const RecastTileSettings &s,
+                                     const float *tileMin,
+                                     const float *tileMax,
+                                     rcConfig &cfg,
+                                     std::unique_ptr<rcCompactHeightfield, CompactDeleter> &r_chf)
 {
-  *r_dataSize = 0;
   if (geom.tris.empty()) {
-    return nullptr;
+    return false;
   }
-  rcContext ctx(false);
-
-  rcConfig cfg;
   memset(&cfg, 0, sizeof(cfg));
   cfg.cs = s.cellSize;
   cfg.ch = s.cellHeight;
@@ -148,7 +147,7 @@ unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
     tris.insert(tris.end(), geom.tris.begin() + t, geom.tris.begin() + t + 3);
   }
   if (tris.empty()) {
-    return nullptr;
+    return false;
   }
   const int ntris = int(tris.size() / 3);
   const int nverts = int(geom.verts.size() / 3);
@@ -156,7 +155,7 @@ unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
   std::unique_ptr<rcHeightfield, HeightfieldDeleter> solid(rcAllocHeightfield());
   if (!solid || !rcCreateHeightfield(&ctx, *solid, cfg.width, cfg.height, cfg.bmin, cfg.bmax, cfg.cs, cfg.ch))
   {
-    return nullptr;
+    return false;
   }
   std::vector<unsigned char> areas(ntris, 0);
   rcMarkWalkableTriangles(
@@ -164,34 +163,34 @@ unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
   if (!rcRasterizeTriangles(
           &ctx, geom.verts.data(), nverts, tris.data(), areas.data(), ntris, *solid, cfg.walkableClimb))
   {
-    return nullptr;
+    return false;
   }
   rcFilterLowHangingWalkableObstacles(&ctx, cfg.walkableClimb, *solid);
   rcFilterLedgeSpans(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid);
   rcFilterWalkableLowHeightSpans(&ctx, cfg.walkableHeight, *solid);
 
-  std::unique_ptr<rcCompactHeightfield, CompactDeleter> chf(rcAllocCompactHeightfield());
-  if (!chf || !rcBuildCompactHeightfield(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid, *chf)) {
-    return nullptr;
+  r_chf.reset(rcAllocCompactHeightfield());
+  if (!r_chf || !rcBuildCompactHeightfield(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid, *r_chf)) {
+    return false;
   }
   solid.reset();
-  if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf)) {
+  return rcErodeWalkableArea(&ctx, cfg.walkableRadius, *r_chf);
+}
+
+unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
+                                       const RecastTileSettings &s,
+                                       int tx,
+                                       int ty,
+                                       const float *tileMin,
+                                       const float *tileMax,
+                                       int *r_dataSize)
+{
+  *r_dataSize = 0;
+  rcContext ctx(false);
+  rcConfig cfg;
+  std::unique_ptr<rcCompactHeightfield, CompactDeleter> chf;
+  if (!tile_compact_heightfield(ctx, geom, s, tileMin, tileMax, cfg, chf)) {
     return nullptr;
-  }
-  /* obstacles, grown by the agent radius (the erosion is done) */
-  for (const RecastTileObstacle &ob : obstacles) {
-    if (ob.box) {
-      float footprint[12], grown[12 * 4];
-      memcpy(footprint, ob.corners, sizeof(footprint));
-      const int n = rcOffsetPoly(footprint, 4, s.agentRadius, grown, 16);
-      if (n >= 3) {
-        rcMarkConvexPolyArea(
-            &ctx, grown, n, ob.corners[0][1], ob.corners[0][1] + ob.height, RC_NULL_AREA, *chf);
-      }
-    }
-    else {
-      rcMarkCylinderArea(&ctx, ob.pos, ob.radius + s.agentRadius, ob.height, RC_NULL_AREA, *chf);
-    }
   }
   if (!rcBuildDistanceField(&ctx, *chf) ||
       !rcBuildRegions(&ctx, *chf, cfg.borderSize, cfg.minRegionArea, cfg.mergeRegionArea))
@@ -266,14 +265,15 @@ dtNavMesh *recast_tiles_create_navmesh(const RecastTileGeometry &geom,
                                        const RecastTileSettings &s,
                                        float r_origin[3],
                                        int *r_tilesX,
-                                       int *r_tilesY)
+                                       int *r_tilesY,
+                                       int layersPerTile)
 {
   const float tileWorld = s.tileSize * s.cellSize;
   dtVcopy(r_origin, geom.bmin);
   *r_tilesX = std::max(1, (int)ceilf((geom.bmax[0] - geom.bmin[0]) / tileWorld));
   *r_tilesY = std::max(1, (int)ceilf((geom.bmax[2] - geom.bmin[2]) / tileWorld));
   /* tile and polygon bits of the 22 (or 48 with DT_POLYREF64) reference bits */
-  const unsigned int tiles = dtNextPow2((unsigned int)(*r_tilesX * *r_tilesY));
+  const unsigned int tiles = dtNextPow2((unsigned int)(*r_tilesX * *r_tilesY * std::max(layersPerTile, 1)));
   const int tileBits = std::min((int)dtIlog2(tiles), sizeof(dtPolyRef) == 8 ? 20 : 14);
   const int polyBits = (sizeof(dtPolyRef) == 8 ? 48 : 22) - tileBits;
   dtNavMeshParams params;
@@ -299,8 +299,7 @@ int recast_tiles_build(dtNavMesh *navmesh,
                        int x0,
                        int y0,
                        int x1,
-                       int y1,
-                       const std::vector<RecastTileObstacle> &obstacles)
+                       int y1)
 {
   const float tileWorld = s.tileSize * s.cellSize;
   int built = 0;
@@ -311,7 +310,7 @@ int recast_tiles_build(dtNavMesh *navmesh,
       const float tmax[3] = {
           origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
       int size = 0;
-      unsigned char *data = recast_tiles_build_tile(geom, s, tx, ty, tmin, tmax, obstacles, &size);
+      unsigned char *data = recast_tiles_build_tile(geom, s, tx, ty, tmin, tmax, &size);
       if (!data) {
         continue;
       }
@@ -323,6 +322,192 @@ int recast_tiles_build(dtNavMesh *navmesh,
     }
   }
   return built;
+}
+
+/* ------------------------------------------------------------------------
+ * DetourTileCache: every tile is kept as heightfield layers. Obstacles are cut from the
+ * layers and the navmesh tiles built again from them, without rasterizing the geometry. */
+
+namespace {
+
+/* layers are a few kB: stored as they are */
+struct RawTileCacheCompressor : public dtTileCacheCompressor {
+  int maxCompressedSize(const int bufferSize) override
+  {
+    return bufferSize;
+  }
+  dtStatus compress(const unsigned char *buffer,
+                    const int bufferSize,
+                    unsigned char *compressed,
+                    const int maxCompressedSize,
+                    int *compressedSize) override
+  {
+    if (bufferSize > maxCompressedSize) {
+      return DT_FAILURE | DT_BUFFER_TOO_SMALL;
+    }
+    memcpy(compressed, buffer, bufferSize);
+    *compressedSize = bufferSize;
+    return DT_SUCCESS;
+  }
+  dtStatus decompress(const unsigned char *compressed,
+                      const int compressedSize,
+                      unsigned char *buffer,
+                      const int maxBufferSize,
+                      int *bufferSize) override
+  {
+    if (compressedSize > maxBufferSize) {
+      return DT_FAILURE | DT_BUFFER_TOO_SMALL;
+    }
+    memcpy(buffer, compressed, compressedSize);
+    *bufferSize = compressedSize;
+    return DT_SUCCESS;
+  }
+};
+
+/* walkable polygons: area 0 (the default of the authored navmeshes), walk flag */
+struct WalkableMeshProcess : public dtTileCacheMeshProcess {
+  void process(dtNavMeshCreateParams *params, unsigned char *polyAreas, unsigned short *polyFlags) override
+  {
+    for (int i = 0; i < params->polyCount; i++) {
+      if (polyAreas[i] == DT_TILECACHE_WALKABLE_AREA) {
+        polyAreas[i] = 0;
+      }
+      polyFlags[i] = 1;
+    }
+  }
+};
+
+struct LayerSetDeleter {
+  void operator()(rcHeightfieldLayerSet *p) const
+  {
+    rcFreeHeightfieldLayerSet(p);
+  }
+};
+
+/* stateless, shared by every tile cache (only used from the main thread, the layers are
+ * built with the compressor alone) */
+RawTileCacheCompressor g_tileCompressor;
+WalkableMeshProcess g_tileMeshProcess;
+dtTileCacheAlloc g_tileAlloc;
+
+}  // namespace
+
+int recast_tiles_build_layers(const RecastTileGeometry &geom,
+                              const RecastTileSettings &s,
+                              int tx,
+                              int ty,
+                              const float *tileMin,
+                              const float *tileMax,
+                              std::vector<std::vector<unsigned char>> &r_layers)
+{
+  r_layers.clear();
+  rcContext ctx(false);
+  rcConfig cfg;
+  std::unique_ptr<rcCompactHeightfield, CompactDeleter> chf;
+  if (!tile_compact_heightfield(ctx, geom, s, tileMin, tileMax, cfg, chf)) {
+    return 0;
+  }
+  std::unique_ptr<rcHeightfieldLayerSet, LayerSetDeleter> lset(rcAllocHeightfieldLayerSet());
+  if (!lset || !rcBuildHeightfieldLayers(&ctx, *chf, cfg.borderSize, cfg.walkableHeight, *lset)) {
+    return 0;
+  }
+  for (int i = 0; i < lset->nlayers && r_layers.size() < 255; i++) {
+    const rcHeightfieldLayer &layer = lset->layers[i];
+    dtTileCacheLayerHeader header;
+    memset(&header, 0, sizeof(header));
+    header.magic = DT_TILECACHE_MAGIC;
+    header.version = DT_TILECACHE_VERSION;
+    header.tx = tx;
+    header.ty = ty;
+    header.tlayer = int(r_layers.size());
+    dtVcopy(header.bmin, layer.bmin);
+    dtVcopy(header.bmax, layer.bmax);
+    header.width = (unsigned char)layer.width;
+    header.height = (unsigned char)layer.height;
+    header.minx = (unsigned char)layer.minx;
+    header.maxx = (unsigned char)layer.maxx;
+    header.miny = (unsigned char)layer.miny;
+    header.maxy = (unsigned char)layer.maxy;
+    header.hmin = (unsigned short)layer.hmin;
+    header.hmax = (unsigned short)layer.hmax;
+    unsigned char *data = nullptr;
+    int size = 0;
+    if (dtStatusFailed(dtBuildTileCacheLayer(
+            &g_tileCompressor, &header, layer.heights, layer.areas, layer.cons, &data, &size)))
+    {
+      continue;
+    }
+    r_layers.emplace_back(data, data + size);
+    dtFree(data);
+  }
+  return int(r_layers.size());
+}
+
+dtTileCache *recast_tilecache_create(const RecastTileSettings &s,
+                                     const float origin[3],
+                                     int tilesX,
+                                     int tilesY)
+{
+  /* the layer header stores the tile size in a byte */
+  if (s.tileSize < 1 || s.tileSize > 255) {
+    return nullptr;
+  }
+  dtTileCacheParams params;
+  memset(&params, 0, sizeof(params));
+  dtVcopy(params.orig, origin);
+  params.cs = s.cellSize;
+  params.ch = s.cellHeight;
+  params.width = s.tileSize;
+  params.height = s.tileSize;
+  params.walkableHeight = s.agentHeight;
+  params.walkableRadius = s.agentRadius;
+  params.walkableClimb = s.agentClimb;
+  params.maxSimplificationError = s.edgeMaxError;
+  params.maxTiles = tilesX * tilesY * RECAST_TILE_LAYERS;
+  params.maxObstacles = RECAST_TILE_MAX_OBSTACLES;
+  dtTileCache *tc = dtAllocTileCache();
+  if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, &g_tileCompressor, &g_tileMeshProcess))) {
+    dtFreeTileCache(tc);
+    return nullptr;
+  }
+  return tc;
+}
+
+int recast_tilecache_set_tile(dtTileCache *tc,
+                              dtNavMesh *navmesh,
+                              int tx,
+                              int ty,
+                              const std::vector<std::vector<unsigned char>> &layers)
+{
+  /* the old layers and their navmesh tiles */
+  const int MAX_AT = 64;
+  dtCompressedTileRef refs[MAX_AT];
+  const int nold = tc->getTilesAt(tx, ty, refs, MAX_AT);
+  for (int i = 0; i < nold; i++) {
+    tc->removeTile(refs[i], nullptr, nullptr);
+  }
+  const dtMeshTile *tiles[MAX_AT];
+  const int nnav = static_cast<const dtNavMesh *>(navmesh)->getTilesAt(tx, ty, tiles, MAX_AT);
+  for (int i = 0; i < nnav; i++) {
+    navmesh->removeTile(navmesh->getTileRef(tiles[i]), nullptr, nullptr);
+  }
+
+  for (const std::vector<unsigned char> &layer : layers) {
+    unsigned char *data = (unsigned char *)dtAlloc(int(layer.size()), DT_ALLOC_PERM);
+    memcpy(data, layer.data(), layer.size());
+    dtCompressedTileRef ref = 0;
+    if (dtStatusFailed(tc->addTile(data, int(layer.size()), DT_COMPRESSEDTILE_FREE_DATA, &ref))) {
+      dtFree(data);
+      continue;
+    }
+    tc->buildNavMeshTile(ref, navmesh);
+  }
+  return static_cast<const dtNavMesh *>(navmesh)->getTilesAt(tx, ty, tiles, MAX_AT);
+}
+
+void recast_tilecache_free(dtTileCache *tc)
+{
+  dtFreeTileCache(tc);
 }
 
 static const char NAVMESH_DATA_MAGIC[4] = {'K', 'X', 'N', 'M'};
@@ -428,7 +613,7 @@ int recast_tiles_bake(const RecastTileGeometry &geom,
     return 0;
   }
   const int built = recast_tiles_build(
-      navmesh, geom, s, origin, tilesX, tilesY, 0, 0, tilesX - 1, tilesY - 1, {});
+      navmesh, geom, s, origin, tilesX, tilesY, 0, 0, tilesX - 1, tilesY - 1);
   if (built > 0) {
     recast_navmesh_serialize(navmesh, out);
   }
