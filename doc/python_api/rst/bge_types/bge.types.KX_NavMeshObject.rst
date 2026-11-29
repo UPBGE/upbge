@@ -184,7 +184,8 @@ base class --- :class:`~bge.types.KX_GameObject`
    .. method:: addObstacle(position, radius, height=2.0)
 
       Cuts a cylinder (bottom center at position) out of a tiled navigation mesh
-      (:meth:`buildTiled`), grown by the agent radius. Only the floors it overlaps are cut, the
+      (:meth:`buildTiled`, or tiled navigation mesh data: editor bake, :meth:`setNavMeshData`),
+      grown by the agent radius. Only the floors it overlaps are cut, the
       layers of the tiles it touches are built again (about 0.1 ms per tile layer, nothing is
       rasterized). An obstacle touches 8 tile layers at most: keep it smaller than a tile.
       The obstacles stay through :meth:`rebuildTiles` and :meth:`rebuild`, 1024 at most.
@@ -340,7 +341,9 @@ base class --- :class:`~bge.types.KX_GameObject`
 
       The navigation mesh data: every Detour tile with its off-mesh links and the flags and
       areas changed at runtime, to save a runtime built navigation mesh or a navigation mesh
-      state.
+      state. A tiled navigation mesh adds its tile cache layers, so the loaded one can have
+      obstacles. The obstacles are not saved: the tiles they cut stay cut until an obstacle
+      change builds them again (remove them first for a clean navigation mesh).
 
       :return: the data
       :rtype: bytes
@@ -349,7 +352,9 @@ base class --- :class:`~bge.types.KX_GameObject`
 
       Replaces the navigation mesh by data from :meth:`getNavMeshData`, without converting or
       baking anything. The loaded navigation mesh is not tiled anymore for :meth:`rebuildTiles`
-      and obstacles. Crowd agents register again and pending path requests are dropped.
+      (it has no source objects), it takes obstacles when the data has tile cache layers (a
+      tiled navigation mesh, or the editor "Bake Tiled Navmesh Data"). Crowd agents register
+      again, pending path requests and the obstacles are dropped.
 
       A navigation mesh object with a ``recast_navmesh_data`` bytes custom property loads it
       when the game starts (and on :meth:`rebuild`) instead of converting its mesh::

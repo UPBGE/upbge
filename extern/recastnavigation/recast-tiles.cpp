@@ -511,7 +511,8 @@ void recast_tilecache_free(dtTileCache *tc)
 }
 
 static const char NAVMESH_DATA_MAGIC[4] = {'K', 'X', 'N', 'M'};
-static const int NAVMESH_DATA_VERSION = 1;
+/* version 2: the tile cache layers (if any) follow the navmesh tiles */
+static const int NAVMESH_DATA_VERSION = 2;
 
 struct NavMeshDataHeader {
   char magic[4];
@@ -521,7 +522,14 @@ struct NavMeshDataHeader {
   dtNavMeshParams params;
 };
 
-void recast_navmesh_serialize(const dtNavMesh *navmesh, std::vector<unsigned char> &out)
+template<typename T> static void data_append(std::vector<unsigned char> &out, const T &value)
+{
+  out.insert(out.end(), (const unsigned char *)&value, (const unsigned char *)&value + sizeof(T));
+}
+
+void recast_navmesh_serialize(const dtNavMesh *navmesh,
+                              std::vector<unsigned char> &out,
+                              const dtTileCache *tc)
 {
   out.clear();
   if (!navmesh) {
@@ -539,27 +547,72 @@ void recast_navmesh_serialize(const dtNavMesh *navmesh, std::vector<unsigned cha
       header.tileCount++;
     }
   }
-  out.insert(out.end(), (unsigned char *)&header, (unsigned char *)&header + sizeof(header));
+  data_append(out, header);
   for (int i = 0; i < navmesh->getMaxTiles(); i++) {
     const dtMeshTile *tile = navmesh->getTile(i);
     if (!tile || !tile->header || !tile->dataSize) {
       continue;
     }
     const int size = tile->dataSize;
-    out.insert(out.end(), (unsigned char *)&size, (unsigned char *)&size + sizeof(size));
+    data_append(out, size);
     out.insert(out.end(), tile->data, tile->data + size);
+  }
+
+  /* tile cache: its parameters and its layers */
+  int layerCount = 0;
+  if (tc) {
+    for (int i = 0; i < tc->getTileCount(); i++) {
+      const dtCompressedTile *tile = tc->getTile(i);
+      if (tile->header && tile->data && tile->dataSize) {
+        layerCount++;
+      }
+    }
+  }
+  const int hasCache = tc ? 1 : 0;
+  data_append(out, hasCache);
+  if (!tc) {
+    return;
+  }
+  data_append(out, *tc->getParams());
+  data_append(out, layerCount);
+  for (int i = 0; i < tc->getTileCount(); i++) {
+    const dtCompressedTile *tile = tc->getTile(i);
+    if (!tile->header || !tile->data || !tile->dataSize) {
+      continue;
+    }
+    data_append(out, tile->dataSize);
+    out.insert(out.end(), tile->data, tile->data + tile->dataSize);
   }
 }
 
-dtNavMesh *recast_navmesh_deserialize(const unsigned char *data, size_t size, std::string &error)
+template<typename T>
+static bool data_read(const unsigned char *data, size_t size, size_t &pos, T &r_value)
 {
+  if (pos + sizeof(T) > size) {
+    return false;
+  }
+  memcpy(&r_value, data + pos, sizeof(T));
+  pos += sizeof(T);
+  return true;
+}
+
+dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
+                                      size_t size,
+                                      std::string &error,
+                                      dtTileCache **r_tc)
+{
+  if (r_tc) {
+    *r_tc = nullptr;
+  }
   NavMeshDataHeader header;
-  if (size < sizeof(header)) {
+  size_t pos = 0;
+  if (!data_read(data, size, pos, header)) {
     error = "data too short";
     return nullptr;
   }
-  memcpy(&header, data, sizeof(header));
-  if (memcmp(header.magic, NAVMESH_DATA_MAGIC, 4) != 0 || header.version != NAVMESH_DATA_VERSION) {
+  if (memcmp(header.magic, NAVMESH_DATA_MAGIC, 4) != 0 || header.version < 1 ||
+      header.version > NAVMESH_DATA_VERSION)
+  {
     error = "not navigation mesh data (getNavMeshData)";
     return nullptr;
   }
@@ -567,24 +620,14 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data, size_t size, st
     error = "data saved with another polygon reference size (WITH_GAMEENGINE_RECAST_POLYREF64)";
     return nullptr;
   }
-  dtNavMesh *navmesh = new dtNavMesh;
+  std::unique_ptr<dtNavMesh> navmesh(new dtNavMesh);
   if (dtStatusFailed(navmesh->init(&header.params))) {
-    delete navmesh;
     error = "invalid navigation mesh parameters";
     return nullptr;
   }
-  size_t pos = sizeof(header);
   for (int t = 0; t < header.tileCount; t++) {
     int tileSize = 0;
-    if (pos + sizeof(tileSize) > size) {
-      delete navmesh;
-      error = "truncated data";
-      return nullptr;
-    }
-    memcpy(&tileSize, data + pos, sizeof(tileSize));
-    pos += sizeof(tileSize);
-    if (tileSize <= 0 || pos + tileSize > size) {
-      delete navmesh;
+    if (!data_read(data, size, pos, tileSize) || tileSize <= 0 || pos + tileSize > size) {
       error = "truncated data";
       return nullptr;
     }
@@ -593,12 +636,58 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data, size_t size, st
     pos += tileSize;
     if (dtStatusFailed(navmesh->addTile(tileData, tileSize, DT_TILE_FREE_DATA, 0, nullptr))) {
       dtFree(tileData);
-      delete navmesh;
       error = "invalid tile data";
       return nullptr;
     }
   }
-  return navmesh;
+  if (header.version < 2) {
+    return navmesh.release();
+  }
+
+  int hasCache = 0;
+  if (!data_read(data, size, pos, hasCache)) {
+    error = "truncated data";
+    return nullptr;
+  }
+  if (!hasCache) {
+    return navmesh.release();
+  }
+  dtTileCacheParams params;
+  int layerCount = 0;
+  if (!data_read(data, size, pos, params) || !data_read(data, size, pos, layerCount) || layerCount < 0)
+  {
+    error = "truncated data";
+    return nullptr;
+  }
+  if (!r_tc) {
+    /* the caller doesn't use the layers */
+    return navmesh.release();
+  }
+  dtTileCache *tc = dtAllocTileCache();
+  if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, &g_tileCompressor, &g_tileMeshProcess))) {
+    dtFreeTileCache(tc);
+    error = "invalid tile cache parameters";
+    return nullptr;
+  }
+  for (int i = 0; i < layerCount; i++) {
+    int layerSize = 0;
+    if (!data_read(data, size, pos, layerSize) || layerSize <= 0 || pos + layerSize > size) {
+      dtFreeTileCache(tc);
+      error = "truncated data";
+      return nullptr;
+    }
+    unsigned char *layer = (unsigned char *)dtAlloc(layerSize, DT_ALLOC_PERM);
+    memcpy(layer, data + pos, layerSize);
+    pos += layerSize;
+    if (dtStatusFailed(tc->addTile(layer, layerSize, DT_COMPRESSEDTILE_FREE_DATA, nullptr))) {
+      dtFree(layer);
+      dtFreeTileCache(tc);
+      error = "invalid tile cache layer";
+      return nullptr;
+    }
+  }
+  *r_tc = tc;
+  return navmesh.release();
 }
 
 int recast_tiles_bake(const RecastTileGeometry &geom,
@@ -608,15 +697,38 @@ int recast_tiles_bake(const RecastTileGeometry &geom,
   out.clear();
   float origin[3];
   int tilesX = 0, tilesY = 0;
-  dtNavMesh *navmesh = recast_tiles_create_navmesh(geom, s, origin, &tilesX, &tilesY);
+  std::unique_ptr<dtNavMesh> navmesh(
+      recast_tiles_create_navmesh(geom, s, origin, &tilesX, &tilesY, RECAST_TILE_LAYERS));
   if (!navmesh) {
     return 0;
   }
-  const int built = recast_tiles_build(
-      navmesh, geom, s, origin, tilesX, tilesY, 0, 0, tilesX - 1, tilesY - 1);
-  if (built > 0) {
-    recast_navmesh_serialize(navmesh, out);
+  dtTileCache *tc = recast_tilecache_create(s, origin, tilesX, tilesY);
+  if (!tc) {
+    return 0;
   }
-  delete navmesh;
+  /* same tiles as a runtime buildTiled: the game can cut obstacles from the stored layers */
+  const float tileWorld = s.tileSize * s.cellSize;
+  std::vector<std::vector<unsigned char>> layers;
+  for (int ty = 0; ty < tilesY; ty++) {
+    for (int tx = 0; tx < tilesX; tx++) {
+      const float tmin[3] = {origin[0] + tx * tileWorld, origin[1], origin[2] + ty * tileWorld};
+      const float tmax[3] = {
+          origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
+      recast_tiles_build_layers(geom, s, tx, ty, tmin, tmax, layers);
+      recast_tilecache_set_tile(tc, navmesh.get(), tx, ty, layers);
+    }
+  }
+  int built = 0;
+  const dtNavMesh *cnav = navmesh.get();
+  for (int i = 0; i < cnav->getMaxTiles(); i++) {
+    const dtMeshTile *tile = cnav->getTile(i);
+    if (tile && tile->header && tile->dataSize) {
+      built++;
+    }
+  }
+  if (built > 0) {
+    recast_navmesh_serialize(navmesh.get(), out, tc);
+  }
+  dtFreeTileCache(tc);
   return built;
 }

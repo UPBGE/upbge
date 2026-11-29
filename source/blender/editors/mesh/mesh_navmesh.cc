@@ -996,7 +996,8 @@ void MESH_OT_navmesh_bake_tiled(wmOperatorType *ot)
   ot->name = "Bake Tiled Navmesh Data";
   ot->description =
       "Bake the selected mesh objects into tiled navmesh data stored on the selected (or a new) "
-      "navmesh object, loaded by the game engine as it is";
+      "navmesh object, loaded by the game engine as it is, with the tile cache layers the game "
+      "cuts obstacles from";
   ot->idname = "MESH_OT_navmesh_bake_tiled";
 
   /* api callbacks */
@@ -1005,7 +1006,7 @@ void MESH_OT_navmesh_bake_tiled(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_int(ot->srna, "tile_size", 32, 8, 1024, "Tile Size", "Tile side in cells", 16, 256);
+  RNA_def_int(ot->srna, "tile_size", 32, 8, 255, "Tile Size", "Tile side in cells (255 at most: tile cache layers)", 16, 255);
 }
 
 /* Detour polygons take the flags and area of one of their faces, so keep

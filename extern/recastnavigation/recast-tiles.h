@@ -93,13 +93,27 @@ int recast_tiles_build(dtNavMesh *navmesh,
                        int x1,
                        int y1);
 
-/** Every tile of a navmesh in one buffer (format of KX_NavMeshObject.getNavMeshData). */
-void recast_navmesh_serialize(const dtNavMesh *navmesh, std::vector<unsigned char> &out);
+/**
+ * Every tile of a navmesh in one buffer (format of KX_NavMeshObject.getNavMeshData), with the
+ * layers of its tile cache when given.
+ */
+void recast_navmesh_serialize(const dtNavMesh *navmesh,
+                              std::vector<unsigned char> &out,
+                              const dtTileCache *tc = nullptr);
 
-/** The navmesh of a serialized buffer, nullptr with an error message when invalid. */
-dtNavMesh *recast_navmesh_deserialize(const unsigned char *data, size_t size, std::string &error);
+/**
+ * The navmesh of a serialized buffer, nullptr with an error message when invalid. r_tc gets the
+ * tile cache of the stored layers (nullptr when the data has none).
+ */
+dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
+                                      size_t size,
+                                      std::string &error,
+                                      dtTileCache **r_tc = nullptr);
 
-/** Bakes the whole tiled navmesh of the geometry and serializes it. Returns the tile count. */
+/**
+ * Bakes the whole tiled navmesh of the geometry with a tile cache (the tiles of a runtime
+ * buildTiled) and serializes it with its layers. Returns the tile count (one per layer).
+ */
 int recast_tiles_bake(const RecastTileGeometry &geom,
                       const RecastTileSettings &settings,
                       std::vector<unsigned char> &out);

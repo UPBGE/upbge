@@ -1110,8 +1110,18 @@ bool KX_NavMeshObject::BuildNavMesh()
     m_navQuery = nullptr;
   }
 
-  /* navmesh data stored on the object: nothing to convert */
+  /* navmesh data stored on the object: nothing to convert, the obstacles are cut again from
+   * its layers */
+  std::map<int, Obstacle> obstacles = m_obstacles;
   if (!m_tiled && LoadStoredNavMeshData()) {
+    if (m_tileCache) {
+      m_obstacles = obstacles;
+      for (auto &item : m_obstacles) {
+        item.second.ref = 0;
+        QueueObstacle(item.first, item.second);
+      }
+      FlushTileCache(-1.0);
+    }
     if (!m_filterAuthored) {
       readAuthoredFilter(GetBlenderObject(), m_filter);
       m_filterAuthored = true;
@@ -1907,14 +1917,15 @@ bool KX_NavMeshObject::TileCacheAdd(Obstacle &ob)
   if (!m_tileCache)
     return false;
   /* grown by the agent radius: the layers are eroded before the obstacles are cut */
-  const float grow = m_tileSettings.agentRadius;
+  const dtTileCacheParams *params = m_tileCache->getParams();
+  const float grow = params->walkableRadius;
   const float scale = GetWorldScale();
   float bottom[3], top[3];
   WorldToDetour(ob.position, bottom);
   WorldToDetour(ob.position + MT_Vector3(0.0f, 0.0f, ob.height), top);
   /* dtMarkBoxArea and dtMarkCylinderArea test the cell corners: half a cell back tests their
    * centers */
-  const float cs = m_tileSettings.cellSize;
+  const float cs = params->cs;
   dtStatus status;
   if (ob.box) {
     /* footprint corners in detour space give the size and the rotation around y */
@@ -2085,7 +2096,7 @@ int KX_NavMeshObject::RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector
 
 int KX_NavMeshObject::AddObstacle(const Obstacle &ob)
 {
-  if (!m_tiled || !m_navMesh || !m_tileCache || m_obstacles.size() >= RECAST_TILE_MAX_OBSTACLES)
+  if (!m_navMesh || !m_tileCache || m_obstacles.size() >= RECAST_TILE_MAX_OBSTACLES)
     return -1;
   const int id = m_nextObstacle++;
   Obstacle &added = m_obstacles[id];
@@ -2134,13 +2145,15 @@ bool KX_NavMeshObject::RemoveObstacle(int id)
 std::vector<unsigned char> KX_NavMeshObject::GetNavMeshData() const
 {
   std::vector<unsigned char> out;
-  recast_navmesh_serialize(m_navMesh, out);
+  /* with the tile cache layers: the loaded navmesh can have obstacles */
+  recast_navmesh_serialize(m_navMesh, out, m_tileCache);
   return out;
 }
 
 bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, std::string &error)
 {
-  dtNavMesh *navmesh = recast_navmesh_deserialize(data, size, error);
+  dtTileCache *tileCache = nullptr;
+  dtNavMesh *navmesh = recast_navmesh_deserialize(data, size, error, &tileCache);
   if (!navmesh)
     return false;
 
@@ -2158,7 +2171,7 @@ bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, st
   m_obstacles.clear();
   m_obstacleQueue.clear();
   recast_tilecache_free(m_tileCache);
-  m_tileCache = nullptr;
+  m_tileCache = tileCache; /* stored layers (tiled data): obstacles can be added */
   m_obstacleOps = 0;
   m_obstacleRemovals.clear();
   m_navQuery = new dtNavMeshQuery;
@@ -4161,7 +4174,9 @@ PyObject *KX_NavMeshObject::pyattr_get_tileCount(EXP_PyObjectPlus *self_v,
 static bool navmesh_check_tiled(bool tiled, const char *func)
 {
   if (!tiled) {
-    PyErr_Format(PyExc_RuntimeError, "%s(): obstacles need a tiled navigation mesh (buildTiled)", func);
+    PyErr_Format(PyExc_RuntimeError,
+                 "%s(): obstacles need a tiled navigation mesh (buildTiled or tiled navmesh data)",
+                 func);
     return false;
   }
   return true;
@@ -4178,7 +4193,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   if (!PyArg_ParseTupleAndKeywords(
           args, kwds, "Of|f:addObstacle", const_cast<char **>(kwlist), &ob_pos, &radius, &height))
     return nullptr;
-  if (!navmesh_check_tiled(m_tiled, "addObstacle"))
+  if (!navmesh_check_tiled(m_tileCache != nullptr, "addObstacle"))
     return nullptr;
   if (!(radius > 0.0f) || !(height > 0.0f)) {
     PyErr_SetString(PyExc_ValueError, "addObstacle(): radius and height must be > 0");
@@ -4207,7 +4222,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   if (!PyArg_ParseTupleAndKeywords(
           args, kwds, "OO|f:addBoxObstacle", const_cast<char **>(kwlist), &ob_pos, &ob_ext, &angle))
     return nullptr;
-  if (!navmesh_check_tiled(m_tiled, "addBoxObstacle"))
+  if (!navmesh_check_tiled(m_tileCache != nullptr, "addBoxObstacle"))
     return nullptr;
   Obstacle ob;
   MT_Vector3 ext;
