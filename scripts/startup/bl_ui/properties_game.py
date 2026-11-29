@@ -731,7 +731,9 @@ class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
         rd = context.scene.game_settings.recast_data
 
         layout.operator("mesh.navmesh_make", text="Build Navigation Mesh")
-        layout.operator("mesh.navmesh_bake_tiled", text="Bake Tiled Navmesh Data")
+        row = layout.row(align=True)
+        row.operator("mesh.navmesh_bake_tiled", text="Bake Tiled Navmesh Data")
+        row.operator("mesh.navmesh_rebake_tiles", text="Rebake Tiles")
         if hasattr(context.scene, "navmesh_overlay"):
             layout.prop(context.scene, "navmesh_overlay", text="Overlay")
 

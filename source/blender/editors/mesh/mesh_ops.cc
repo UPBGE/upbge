@@ -205,6 +205,7 @@ void ED_operatortypes_mesh()
 #ifdef WITH_GAMEENGINE
   WM_operatortype_append(MESH_OT_navmesh_make);
   WM_operatortype_append(MESH_OT_navmesh_bake_tiled);
+  WM_operatortype_append(MESH_OT_navmesh_rebake_tiles);
   WM_operatortype_append(MESH_OT_navmesh_face_copy);
   WM_operatortype_append(MESH_OT_navmesh_face_set);
   WM_operatortype_append(MESH_OT_navmesh_link_add);

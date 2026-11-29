@@ -133,6 +133,20 @@ int recast_tiles_bake(const RecastTileGeometry &geom,
                       const RecastTileSettings &settings,
                       std::vector<unsigned char> &out);
 
+/**
+ * Builds again the tiles of serialized tiled navmesh data (recast_tiles_bake) overlapping the
+ * box rmin..rmax (detour space) from the geometry, with its links. The settings must match the
+ * bake (tileSize comes from the data). Returns the tiles built, -1 with an error message.
+ */
+int recast_tiles_rebake(const unsigned char *data,
+                        size_t size,
+                        const RecastTileGeometry &geom,
+                        RecastTileSettings settings,
+                        const float rmin[3],
+                        const float rmax[3],
+                        std::vector<unsigned char> &out,
+                        std::string &error);
+
 /* DetourTileCache tiled navmeshes (runtime obstacles) */
 
 /** Room for tile layers (floors) at each grid cell. */

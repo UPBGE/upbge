@@ -30,6 +30,10 @@
  *  \ingroup edmesh
  */
 
+#include <set>
+#include <sstream>
+#include <string>
+
 #include "MEM_guardedalloc.h"
 
 #include "DNA_meshdata_types.h"
@@ -48,6 +52,7 @@
 #include "BKE_idprop.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_layer.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_mesh.hh"
@@ -949,79 +954,80 @@ static void navmesh_tiled_links(const Mesh *me, std::vector<RecastTileLink> &lin
   }
 }
 
-static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
-{
-  Scene *scene = CTX_data_scene(C);
-  ViewLayer *view_layer = CTX_data_view_layer(C);
-  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+/* a mesh object baked into tiled navmesh data: geometry or area volume */
+struct NavmeshTiledSource {
+  Object *ob;
+  bool volume;
+  int area;
+};
 
-  Object *nav = nullptr;
-  std::vector<Object *> geometry;
-  std::vector<std::pair<Object *, int>> volume_objects;
-  CTX_DATA_BEGIN (C, Base *, base, selected_editable_bases) {
-    Object *ob = base->object;
-    if (ob->type != OB_MESH) {
+/* the sources of a tiled bake, recorded on the navmesh object (recast_tile_sources): one line
+ * per object, "G|V xmin ymin zmin xmax ymax zmax name", bounds in detour space */
+struct NavmeshTiledRecord {
+  bool volume;
+  float bmin[3], bmax[3];
+  std::string name;
+};
+
+static std::vector<NavmeshTiledRecord> navmesh_tiled_records(Object *nav)
+{
+  std::vector<NavmeshTiledRecord> records;
+  IDProperty *prop = nav->id.properties ?
+                         IDP_GetPropertyFromGroup_null(nav->id.properties, "recast_tile_sources") :
+                         nullptr;
+  if (!prop || prop->type != IDP_STRING) {
+    return records;
+  }
+  std::istringstream lines(IDP_string_get(prop));
+  std::string line;
+  while (std::getline(lines, line)) {
+    std::istringstream in(line);
+    std::string kind;
+    NavmeshTiledRecord r;
+    if (!(in >> kind >> r.bmin[0] >> r.bmin[1] >> r.bmin[2] >> r.bmax[0] >> r.bmax[1] >> r.bmax[2])) {
       continue;
     }
-    int area;
-    if (ob->body_type == OB_BODY_TYPE_NAVMESH) {
-      if (!nav || base == view_layer->basact) {
-        nav = ob;
-      }
+    std::getline(in, r.name);
+    if (!r.name.empty() && r.name[0] == ' ') {
+      r.name.erase(0, 1);
     }
-    else if (navmesh_volume_area(ob, &area)) {
-      volume_objects.emplace_back(ob, area);
-    }
-    else {
-      geometry.push_back(ob);
+    r.volume = kind == "V";
+    if (!r.name.empty()) {
+      records.push_back(r);
     }
   }
-  CTX_DATA_END;
-  if (geometry.empty()) {
-    BKE_report(op->reports, RPT_ERROR, "Select the mesh objects to bake (and the navmesh object)");
-    return OPERATOR_CANCELLED;
-  }
-  if (!nav) {
-    float co[3] = {0.0f, 0.0f, 0.0f}, rot[3] = {0.0f, 0.0f, 0.0f};
-    nav = blender::ed::object::add_type(C, OB_MESH, "Navmesh", co, rot, false, 0);
-    nav->gameflag &= ~OB_COLLISION;
-    nav->gameflag |= OB_NAVMESH;
-    nav->body_type = OB_BODY_TYPE_NAVMESH;
-  }
+  return records;
+}
 
-  /* the geometry in the navmesh object space, y up (detour space) */
+static void navmesh_tiled_set_records(Object *nav, const std::vector<NavmeshTiledRecord> &records)
+{
+  std::ostringstream out;
+  for (const NavmeshTiledRecord &r : records) {
+    out << (r.volume ? "V" : "G") << " " << r.bmin[0] << " " << r.bmin[1] << " " << r.bmin[2]
+        << " " << r.bmax[0] << " " << r.bmax[1] << " " << r.bmax[2] << " " << r.name << "\n";
+  }
+  const std::string text = out.str();
+  IDP_ReplaceInGroup(
+      IDP_EnsureProperties(&nav->id),
+      blender::bke::idprop::create("recast_tile_sources", StringRefNull(text.c_str())).release());
+}
+
+/* the sources in the navmesh object space, y up (detour space), with their bounds */
+static void navmesh_tiled_geometry(Depsgraph *depsgraph,
+                                   Object *nav,
+                                   const std::vector<NavmeshTiledSource> &sources,
+                                   float agent_radius,
+                                   RecastTileGeometry &geom,
+                                   std::vector<NavmeshTiledRecord> &r_records)
+{
   float imat[4][4];
   invert_m4_m4(imat, nav->object_to_world().ptr());
-  RecastTileGeometry geom;
-  for (Object *ob : geometry) {
-    Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
-    const Mesh *me = (const Mesh *)ob_eval->data;
-    const Span<float3> positions = me->vert_positions();
-    const Span<int3> corner_tris = me->corner_tris();
-    const Span<int> corner_verts = me->corner_verts();
-    float mat[4][4];
-    mul_m4_m4m4(mat, imat, ob->object_to_world().ptr());
-    const int base = int(geom.verts.size() / 3);
-    for (const float3 &co : positions) {
-      float lco[3];
-      mul_v3_m4v3(lco, mat, co);
-      geom.verts.push_back(lco[0]);
-      geom.verts.push_back(lco[2]);
-      geom.verts.push_back(lco[1]);
-    }
-    for (const int3 &tri : corner_tris) {
-      geom.tris.push_back(base + corner_verts[tri[0]]);
-      geom.tris.push_back(base + corner_verts[tri[2]]);
-      geom.tris.push_back(base + corner_verts[tri[1]]);
-    }
-  }
-  geom.ComputeBounds();
-  /* the selected area volumes, in the navmesh object space */
-  for (const auto &[ob, area] : volume_objects) {
-    Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
+  r_records.clear();
+  for (const NavmeshTiledSource &src : sources) {
+    Object *ob_eval = DEG_get_evaluated(depsgraph, src.ob);
     const Mesh *me = (const Mesh *)ob_eval->data;
     float mat[4][4];
-    mul_m4_m4m4(mat, imat, ob->object_to_world().ptr());
+    mul_m4_m4m4(mat, imat, src.ob->object_to_world().ptr());
     std::vector<float> points;
     for (const float3 &co : me->vert_positions()) {
       float lco[3];
@@ -1030,17 +1036,44 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
       points.push_back(lco[2]);
       points.push_back(lco[1]);
     }
-    RecastTileVolume vol;
-    if (recast_tiles_make_volume(points, area, scene->gm.recastData.agentradius, vol)) {
-      geom.volumes.push_back(std::move(vol));
+    NavmeshTiledRecord rec;
+    rec.volume = src.volume;
+    rec.name = src.ob->id.name + 2;
+    copy_v3_fl(rec.bmin, FLT_MAX);
+    copy_v3_fl(rec.bmax, -FLT_MAX);
+    for (size_t i = 0; i + 2 < points.size(); i += 3) {
+      minmax_v3v3_v3(rec.bmin, rec.bmax, &points[i]);
+    }
+    if (points.empty()) {
+      continue;
+    }
+    r_records.push_back(rec);
+    if (src.volume) {
+      RecastTileVolume vol;
+      if (recast_tiles_make_volume(points, src.area, agent_radius, vol)) {
+        geom.volumes.push_back(std::move(vol));
+      }
+      continue;
+    }
+    const int base = int(geom.verts.size() / 3);
+    geom.verts.insert(geom.verts.end(), points.begin(), points.end());
+    const Span<int3> corner_tris = me->corner_tris();
+    const Span<int> corner_verts = me->corner_verts();
+    for (const int3 &tri : corner_tris) {
+      geom.tris.push_back(base + corner_verts[tri[0]]);
+      geom.tris.push_back(base + corner_verts[tri[2]]);
+      geom.tris.push_back(base + corner_verts[tri[1]]);
     }
   }
+  geom.ComputeBounds();
   /* the off-mesh links of the navmesh object, built in the tiles and stored with the data */
   if (nav->data) {
     navmesh_tiled_links((const Mesh *)nav->data, geom.links);
   }
+}
 
-  const RecastData &rd = scene->gm.recastData;
+static RecastTileSettings navmesh_tile_settings(const RecastData &rd, int tile_size)
+{
   RecastTileSettings settings;
   settings.cellSize = rd.cellsize;
   settings.cellHeight = rd.cellheight;
@@ -1055,10 +1088,57 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
   settings.vertsPerPoly = rd.vertsperpoly;
   settings.detailSampleDist = rd.detailsampledist;
   settings.detailSampleMaxError = rd.detailsamplemaxerror;
-  settings.tileSize = RNA_int_get(op->ptr, "tile_size");
+  settings.tileSize = tile_size;
   settings.filterLowHanging = !(rd.filterflag & RECAST_FILTER_SKIP_LOW_HANGING);
   settings.filterLedges = !(rd.filterflag & RECAST_FILTER_SKIP_LEDGES);
   settings.filterLowHeight = !(rd.filterflag & RECAST_FILTER_SKIP_LOW_HEIGHT);
+  return settings;
+}
+
+static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
+{
+  Scene *scene = CTX_data_scene(C);
+  ViewLayer *view_layer = CTX_data_view_layer(C);
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+
+  Object *nav = nullptr;
+  std::vector<NavmeshTiledSource> sources;
+  bool has_geometry = false;
+  CTX_DATA_BEGIN (C, Base *, base, selected_editable_bases) {
+    Object *ob = base->object;
+    if (ob->type != OB_MESH) {
+      continue;
+    }
+    int area = 0;
+    if (ob->body_type == OB_BODY_TYPE_NAVMESH) {
+      if (!nav || base == view_layer->basact) {
+        nav = ob;
+      }
+    }
+    else {
+      const bool volume = navmesh_volume_area(ob, &area);
+      sources.push_back({ob, volume, area});
+      has_geometry |= !volume;
+    }
+  }
+  CTX_DATA_END;
+  if (!has_geometry) {
+    BKE_report(op->reports, RPT_ERROR, "Select the mesh objects to bake (and the navmesh object)");
+    return OPERATOR_CANCELLED;
+  }
+  if (!nav) {
+    float co[3] = {0.0f, 0.0f, 0.0f}, rot[3] = {0.0f, 0.0f, 0.0f};
+    nav = blender::ed::object::add_type(C, OB_MESH, "Navmesh", co, rot, false, 0);
+    nav->gameflag &= ~OB_COLLISION;
+    nav->gameflag |= OB_NAVMESH;
+    nav->body_type = OB_BODY_TYPE_NAVMESH;
+  }
+
+  const RecastData &rd = scene->gm.recastData;
+  RecastTileGeometry geom;
+  std::vector<NavmeshTiledRecord> records;
+  navmesh_tiled_geometry(depsgraph, nav, sources, rd.agentradius, geom, records);
+  const RecastTileSettings settings = navmesh_tile_settings(rd, RNA_int_get(op->ptr, "tile_size"));
 
   /* detour connects an off-mesh link to its own tile and the 8 around it only */
   const float tileWorld = settings.tileSize * settings.cellSize;
@@ -1084,6 +1164,7 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
   navmesh_set_bytes_property(nav, "recast_navmesh_data", data);
+  navmesh_tiled_set_records(nav, records);
   IDProperty *props = IDP_EnsureProperties(&nav->id);
   IDP_ReplaceInGroup(props, blender::bke::idprop::create("recast_agent_radius", double(rd.agentradius)).release());
   IDP_ReplaceInGroup(props, blender::bke::idprop::create("recast_agent_height", double(rd.agentheight)).release());
@@ -1117,6 +1198,131 @@ void MESH_OT_navmesh_bake_tiled(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   RNA_def_int(ot->srna, "tile_size", 32, 8, 255, "Tile Size", "Tile side in cells (255 at most: tile cache layers)", 16, 255);
+}
+
+/* Rebake the tiles under the selected objects (where they were baked and where they are now),
+ * or under the 3D cursor, from the sources recorded by the tiled bake. */
+static wmOperatorStatus navmesh_rebake_tiles_exec(bContext *C, wmOperator *op)
+{
+  Main *bmain = CTX_data_main(C);
+  Scene *scene = CTX_data_scene(C);
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+  Object *nav = CTX_data_active_object(C);
+  if (!nav || nav->body_type != OB_BODY_TYPE_NAVMESH || !nav->id.properties ||
+      !IDP_GetPropertyFromGroup_null(nav->id.properties, "recast_navmesh_data"))
+  {
+    BKE_report(op->reports, RPT_ERROR, "The active object must be a navmesh with tiled navmesh data");
+    return OPERATOR_CANCELLED;
+  }
+  std::vector<NavmeshTiledRecord> old_records = navmesh_tiled_records(nav);
+  if (old_records.empty()) {
+    BKE_report(op->reports, RPT_ERROR, "The navmesh data has no source list: bake it with Bake Tiled first");
+    return OPERATOR_CANCELLED;
+  }
+
+  /* the current sources: the recorded objects still there and the selected meshes */
+  std::vector<NavmeshTiledSource> sources;
+  std::set<std::string> names;
+  float rmin[3], rmax[3];
+  copy_v3_fl(rmin, FLT_MAX);
+  copy_v3_fl(rmax, -FLT_MAX);
+  std::set<std::string> selected;
+  CTX_DATA_BEGIN (C, Base *, base, selected_editable_bases) {
+    Object *ob = base->object;
+    if (ob != nav && ob->type == OB_MESH && ob->body_type != OB_BODY_TYPE_NAVMESH) {
+      selected.insert(ob->id.name + 2);
+    }
+  }
+  CTX_DATA_END;
+  for (const NavmeshTiledRecord &r : old_records) {
+    Object *ob = (Object *)BKE_libblock_find_name(bmain, ID_OB, r.name.c_str());
+    if (!ob || ob->type != OB_MESH) {
+      /* removed: its old place is built again without it */
+      minmax_v3v3_v3(rmin, rmax, r.bmin);
+      minmax_v3v3_v3(rmin, rmax, r.bmax);
+      continue;
+    }
+    if (selected.count(r.name)) {
+      minmax_v3v3_v3(rmin, rmax, r.bmin);
+      minmax_v3v3_v3(rmin, rmax, r.bmax);
+    }
+    int area = 0;
+    const bool volume = navmesh_volume_area(ob, &area);
+    sources.push_back({ob, volume, area});
+    names.insert(r.name);
+  }
+  for (const std::string &name : selected) {
+    if (!names.count(name)) {
+      Object *ob = (Object *)BKE_libblock_find_name(bmain, ID_OB, name.c_str());
+      int area = 0;
+      const bool volume = navmesh_volume_area(ob, &area);
+      sources.push_back({ob, volume, area});
+    }
+  }
+
+  const RecastData &rd = scene->gm.recastData;
+  RecastTileGeometry geom;
+  std::vector<NavmeshTiledRecord> records;
+  navmesh_tiled_geometry(depsgraph, nav, sources, rd.agentradius, geom, records);
+  for (const NavmeshTiledRecord &r : records) {
+    if (selected.count(r.name)) {
+      minmax_v3v3_v3(rmin, rmax, r.bmin);
+      minmax_v3v3_v3(rmin, rmax, r.bmax);
+    }
+  }
+  if (rmin[0] > rmax[0]) {
+    /* nothing selected or removed: the tiles under the 3D cursor */
+    float imat[4][4], lco[3];
+    invert_m4_m4(imat, nav->object_to_world().ptr());
+    mul_v3_m4v3(lco, imat, scene->cursor.location);
+    const float d[3] = {lco[0], lco[2], lco[1]};
+    copy_v3_v3(rmin, d);
+    copy_v3_v3(rmax, d);
+  }
+  /* the agent radius erodes the walkable area around the objects too */
+  const float margin = rd.agentradius + rd.cellsize;
+  rmin[0] -= margin;
+  rmin[2] -= margin;
+  rmax[0] += margin;
+  rmax[2] += margin;
+
+  IDProperty *prop = IDP_GetPropertyFromGroup_null(nav->id.properties, "recast_navmesh_data");
+  std::vector<unsigned char> data;
+  std::string error;
+  const int tiles = recast_tiles_rebake((const unsigned char *)IDP_string_get(prop),
+                                        size_t(prop->len),
+                                        geom,
+                                        navmesh_tile_settings(rd, 0),
+                                        rmin,
+                                        rmax,
+                                        data,
+                                        error);
+  if (tiles < 0) {
+    BKE_reportf(op->reports, RPT_ERROR, "Unable to rebake the tiles: %s", error.c_str());
+    return OPERATOR_CANCELLED;
+  }
+  navmesh_set_bytes_property(nav, "recast_navmesh_data", data);
+  navmesh_tiled_set_records(nav, records);
+  DEG_id_tag_update(&nav->id, ID_RECALC_SYNC_TO_EVAL);
+  WM_event_add_notifier(C, NC_OBJECT | ND_DRAW, nav);
+  BKE_reportf(op->reports, RPT_INFO, "Rebaked %d navmesh tiles of %s", tiles, nav->id.name + 2);
+  return OPERATOR_FINISHED;
+}
+
+void MESH_OT_navmesh_rebake_tiles(wmOperatorType *ot)
+{
+  /* identifiers */
+  ot->name = "Rebake Tiles";
+  ot->description =
+      "Bake again the tiles of the active navmesh data under the selected objects (moved, added "
+      "or removed since the bake), or under the 3D cursor";
+  ot->idname = "MESH_OT_navmesh_rebake_tiles";
+
+  /* api callbacks */
+  ot->exec = navmesh_rebake_tiles_exec;
+
+  /* flags */
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 }
 
 /* Detour polygons take the flags and area of one of their faces, so keep

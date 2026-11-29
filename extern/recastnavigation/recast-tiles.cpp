@@ -853,6 +853,62 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
   return navmesh.release();
 }
 
+int recast_tiles_rebake(const unsigned char *data,
+                        size_t size,
+                        const RecastTileGeometry &geom,
+                        RecastTileSettings s,
+                        const float rmin[3],
+                        const float rmax[3],
+                        std::vector<unsigned char> &out,
+                        std::string &error)
+{
+  out.clear();
+  dtTileCache *tc = nullptr;
+  std::unique_ptr<dtNavMesh> navmesh(recast_navmesh_deserialize(data, size, error, &tc, nullptr));
+  if (!navmesh) {
+    return -1;
+  }
+  if (!tc) {
+    error = "the data has no tile cache layers, bake it again";
+    return -1;
+  }
+  const dtTileCacheParams *p = tc->getParams();
+  if (fabsf(p->cs - s.cellSize) > 1e-5f || fabsf(p->ch - s.cellHeight) > 1e-5f ||
+      fabsf(p->walkableRadius - s.agentRadius) > 1e-5f ||
+      fabsf(p->walkableHeight - s.agentHeight) > 1e-5f ||
+      fabsf(p->walkableClimb - s.agentClimb) > 1e-5f)
+  {
+    recast_tilecache_free(tc);
+    error = "the navmesh settings changed since the bake, bake it again";
+    return -1;
+  }
+  s.tileSize = p->width;
+  /* the links of the tiles built from now on */
+  if (LinkMeshProcess *process = tilecache_process(tc)) {
+    process->SetLinks(geom.links);
+  }
+  const float tileWorld = p->width * p->cs;
+  const int x0 = (int)floorf((rmin[0] - p->orig[0]) / tileWorld);
+  const int y0 = (int)floorf((rmin[2] - p->orig[2]) / tileWorld);
+  const int x1 = (int)floorf((rmax[0] - p->orig[0]) / tileWorld);
+  const int y1 = (int)floorf((rmax[2] - p->orig[2]) / tileWorld);
+  int built = 0;
+  std::vector<std::vector<unsigned char>> layers;
+  for (int ty = y0; ty <= y1; ty++) {
+    for (int tx = x0; tx <= x1; tx++) {
+      const float tmin[3] = {p->orig[0] + tx * tileWorld, p->orig[1], p->orig[2] + ty * tileWorld};
+      const float tmax[3] = {
+          p->orig[0] + (tx + 1) * tileWorld, p->orig[1], p->orig[2] + (ty + 1) * tileWorld};
+      recast_tiles_build_layers(geom, s, tx, ty, tmin, tmax, layers);
+      recast_tilecache_set_tile(tc, navmesh.get(), tx, ty, layers);
+      built++;
+    }
+  }
+  recast_navmesh_serialize(navmesh.get(), out, tc, &geom.links);
+  recast_tilecache_free(tc);
+  return built;
+}
+
 int recast_tiles_bake(const RecastTileGeometry &geom,
                       const RecastTileSettings &s,
                       std::vector<unsigned char> &out)
