@@ -55,6 +55,15 @@ struct KX_NavMeshGeometry {
   void ComputeBounds();
 };
 
+/** Dynamic obstacle in detour space, cut from the walkable area. */
+struct KX_NavMeshObstacle {
+  bool box;            /* cylinder when false */
+  float pos[3];        /* cylinder bottom center */
+  float radius;        /* cylinder */
+  float height;
+  float corners[4][3]; /* box footprint, y = bottom */
+};
+
 /**
  * Builds the detour tile data of tile (tx, ty) whose xz bounds are tileMin..tileMax.
  * Returns the data (owned by the caller, dtFree) or nullptr when the tile is empty.
@@ -65,4 +74,5 @@ unsigned char *KX_BuildNavMeshTile(const KX_NavMeshGeometry &geom,
                                    int ty,
                                    const float *tileMin,
                                    const float *tileMax,
+                                   const std::vector<KX_NavMeshObstacle> &obstacles,
                                    int *r_dataSize);

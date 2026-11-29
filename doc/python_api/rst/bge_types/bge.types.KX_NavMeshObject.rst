@@ -126,6 +126,41 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: the number of tiles rebuilt
       :rtype: int
 
+   .. attribute:: obstacleCount
+
+      Number of dynamic obstacles. (read-only)
+
+      :type: int
+
+   .. method:: addObstacle(position, radius, height=2.0)
+
+      Cuts a cylinder (bottom center at position) out of a tiled navigation mesh
+      (:meth:`buildTiled`), grown by the agent radius. Only the tiles it overlaps are built
+      again (about 0.5 ms per tile).
+
+      :return: the obstacle id
+      :rtype: int
+
+   .. method:: addBoxObstacle(position, halfExtents, angle=0.0)
+
+      Cuts a box (bottom center at position, rotated by angle radians around z) out of a tiled
+      navigation mesh.
+
+      :return: the obstacle id
+      :rtype: int
+
+   .. method:: moveObstacle(id, position, angle=None)
+
+      Moves an obstacle (doors, vehicles...): the tiles it leaves and enters are built again.
+
+      :return: whether the obstacle exists
+      :rtype: bool
+
+   .. method:: removeObstacle(id)
+
+      :return: whether the obstacle existed
+      :rtype: bool
+
    .. method:: getOffMeshLinks()
 
       Off-mesh links connect two points of the navigation mesh that walking can't join

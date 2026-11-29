@@ -89,6 +89,7 @@ unsigned char *KX_BuildNavMeshTile(const KX_NavMeshGeometry &geom,
                                    int ty,
                                    const float *tileMin,
                                    const float *tileMax,
+                                   const std::vector<KX_NavMeshObstacle> &obstacles,
                                    int *r_dataSize)
 {
   *r_dataSize = 0;
@@ -173,7 +174,25 @@ unsigned char *KX_BuildNavMeshTile(const KX_NavMeshGeometry &geom,
     return nullptr;
   }
   solid.reset();
-  if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf) || !rcBuildDistanceField(&ctx, *chf) ||
+  if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf)) {
+    return nullptr;
+  }
+  /* obstacles, grown by the agent radius (the erosion is done) */
+  for (const KX_NavMeshObstacle &ob : obstacles) {
+    if (ob.box) {
+      float footprint[12], grown[12 * 4];
+      memcpy(footprint, ob.corners, sizeof(footprint));
+      const int n = rcOffsetPoly(footprint, 4, s.agentRadius, grown, 16);
+      if (n >= 3) {
+        rcMarkConvexPolyArea(
+            &ctx, grown, n, ob.corners[0][1], ob.corners[0][1] + ob.height, RC_NULL_AREA, *chf);
+      }
+    }
+    else {
+      rcMarkCylinderArea(&ctx, ob.pos, ob.radius + s.agentRadius, ob.height, RC_NULL_AREA, *chf);
+    }
+  }
+  if (!rcBuildDistanceField(&ctx, *chf) ||
       !rcBuildRegions(&ctx, *chf, cfg.borderSize, cfg.minRegionArea, cfg.mergeRegionArea))
   {
     return nullptr;

@@ -35,6 +35,7 @@
 #include "KX_GameObject.h"
 #include "KX_NavMeshTileBuilder.h"
 
+#include <map>
 #include <string>
 
 class KX_NavMeshObject : public KX_GameObject {
@@ -83,9 +84,27 @@ class KX_NavMeshObject : public KX_GameObject {
   std::vector<std::string> m_tileSources; /* names of the objects baked */
   float m_tileOrigin[3];
   int m_tilesX, m_tilesY;
+  KX_NavMeshGeometry m_tileGeometry; /* cached geometry of the sources */
   bool CollectTileGeometry(KX_NavMeshGeometry &geom);
   int BuildTiles(const KX_NavMeshGeometry &geom, int x0, int y0, int x1, int y1);
   bool BuildTiledNavMesh();
+
+ public:
+  /** dynamic obstacle, world space */
+  struct Obstacle {
+    bool box;
+    MT_Vector3 position; /* bottom center */
+    float radius;        /* cylinder */
+    float height;
+    MT_Vector3 halfExtents; /* box, x and y */
+    float angle;            /* box rotation around z */
+  };
+
+ protected:
+  std::map<int, Obstacle> m_obstacles;
+  int m_nextObstacle;
+  void ObstacleBounds(const Obstacle &ob, MT_Vector3 &wmin, MT_Vector3 &wmax);
+  int RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
 
   bool BuildVertIndArrays(float *&vertices,
                           int &nverts,
@@ -147,6 +166,10 @@ class KX_NavMeshObject : public KX_GameObject {
   int BuildTiled(const std::vector<std::string> &sources, const KX_NavMeshBuildSettings &settings);
   int RebuildTiles(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
   int GetTileCount() const;
+  /* dynamic obstacles of a tiled navmesh: their tiles are built again at once */
+  int AddObstacle(const Obstacle &ob);
+  bool MoveObstacle(int id, const MT_Vector3 &position, float angle);
+  bool RemoveObstacle(int id);
   bool IsTiled() const
   {
     return m_tiled;
@@ -249,6 +272,11 @@ class KX_NavMeshObject : public KX_GameObject {
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, buildTiled);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, rebuildTiles);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, addObstacle);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, addBoxObstacle);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, moveObstacle);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, removeObstacle);
+  static PyObject *pyattr_get_obstacleCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_tileCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getOffMeshLinks);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, setOffMeshLinkFlags);

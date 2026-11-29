@@ -748,6 +748,7 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_crowdGeneration(0),
       m_filterAuthored(false),
       m_tiled(false),
+      m_nextObstacle(0),
       m_tilesX(0),
       m_tilesY(0)
 {
@@ -1631,6 +1632,27 @@ bool KX_NavMeshObject::CollectTileGeometry(KX_NavMeshGeometry &geom)
 int KX_NavMeshObject::BuildTiles(const KX_NavMeshGeometry &geom, int x0, int y0, int x1, int y1)
 {
   const float tileWorld = m_tileSettings.tileSize * m_tileSettings.cellSize;
+  /* obstacles in detour space */
+  const float scale = GetWorldScale();
+  std::vector<KX_NavMeshObstacle> obstacles;
+  for (const auto &item : m_obstacles) {
+    const Obstacle &ob = item.second;
+    KX_NavMeshObstacle dob;
+    dob.box = ob.box;
+    WorldToDetour(ob.position, dob.pos);
+    dob.radius = ob.radius / scale;
+    dob.height = ob.height / scale;
+    if (ob.box) {
+      const float c = cosf(ob.angle), sn = sinf(ob.angle);
+      const float sx[4] = {-1, 1, 1, -1}, sy[4] = {-1, -1, 1, 1};
+      for (int k = 0; k < 4; k++) {
+        const float lx = sx[k] * ob.halfExtents[0], ly = sy[k] * ob.halfExtents[1];
+        const MT_Vector3 corner = ob.position + MT_Vector3(lx * c - ly * sn, lx * sn + ly * c, 0.0f);
+        WorldToDetour(corner, dob.corners[k]);
+      }
+    }
+    obstacles.push_back(dob);
+  }
   int built = 0;
   for (int ty = std::max(y0, 0); ty <= std::min(y1, m_tilesY - 1); ty++) {
     for (int tx = std::max(x0, 0); tx <= std::min(x1, m_tilesX - 1); tx++) {
@@ -1638,7 +1660,8 @@ int KX_NavMeshObject::BuildTiles(const KX_NavMeshGeometry &geom, int x0, int y0,
       const float tmin[3] = {m_tileOrigin[0] + tx * tileWorld, m_tileOrigin[1], m_tileOrigin[2] + ty * tileWorld};
       const float tmax[3] = {m_tileOrigin[0] + (tx + 1) * tileWorld, m_tileOrigin[1], m_tileOrigin[2] + (ty + 1) * tileWorld};
       int size = 0;
-      unsigned char *data = KX_BuildNavMeshTile(geom, m_tileSettings, tx, ty, tmin, tmax, &size);
+      unsigned char *data = KX_BuildNavMeshTile(
+          geom, m_tileSettings, tx, ty, tmin, tmax, obstacles, &size);
       if (!data) {
         continue;
       }
@@ -1663,7 +1686,7 @@ int KX_NavMeshObject::BuildTiled(const std::vector<std::string> &sources,
 
 bool KX_NavMeshObject::BuildTiledNavMesh()
 {
-  KX_NavMeshGeometry geom;
+  KX_NavMeshGeometry &geom = m_tileGeometry;
   if (!CollectTileGeometry(geom)) {
     CM_Error("navmesh " << m_name << ": no mesh geometry to build the tiles from");
     return false;
@@ -1703,12 +1726,16 @@ int KX_NavMeshObject::RebuildTiles(const MT_Vector3 &wmin, const MT_Vector3 &wma
 {
   if (!m_tiled || !m_navMesh)
     return 0;
-  KX_NavMeshGeometry geom;
-  CollectTileGeometry(geom);
-  if (geom.tris.empty()) {
-    /* nothing left: the tiles are cleared */
-    geom.ComputeBounds();
-  }
+  /* the geometry changed: collect it again */
+  CollectTileGeometry(m_tileGeometry);
+  return RebuildTilesCached(wmin, wmax);
+}
+
+int KX_NavMeshObject::RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector3 &wmax)
+{
+  if (!m_tiled || !m_navMesh)
+    return 0;
+  KX_NavMeshGeometry &geom = m_tileGeometry;
   /* height range of the original build, kept for the tile bounds */
   geom.bmin[1] = std::min(geom.bmin[1], m_tileOrigin[1]);
   /* detour space bounds of the world box */
@@ -1729,6 +1756,54 @@ int KX_NavMeshObject::RebuildTiles(const MT_Vector3 &wmin, const MT_Vector3 &wma
                     (std::min(y1, m_tilesY - 1) - std::max(y0, 0) + 1);
   BuildTiles(geom, x0, y0, x1, y1);
   return std::max(count, 0);
+}
+
+void KX_NavMeshObject::ObstacleBounds(const Obstacle &ob, MT_Vector3 &wmin, MT_Vector3 &wmax)
+{
+  const float r = ob.box ? ob.halfExtents.length() : ob.radius;
+  const float margin = r + m_tileSettings.agentRadius * GetWorldScale() + m_tileSettings.cellSize;
+  wmin = ob.position - MT_Vector3(margin, margin, 0.0f);
+  wmax = ob.position + MT_Vector3(margin, margin, ob.height);
+}
+
+int KX_NavMeshObject::AddObstacle(const Obstacle &ob)
+{
+  if (!m_tiled || !m_navMesh)
+    return -1;
+  const int id = m_nextObstacle++;
+  m_obstacles[id] = ob;
+  MT_Vector3 wmin, wmax;
+  ObstacleBounds(ob, wmin, wmax);
+  RebuildTilesCached(wmin, wmax);
+  return id;
+}
+
+bool KX_NavMeshObject::MoveObstacle(int id, const MT_Vector3 &position, float angle)
+{
+  auto it = m_obstacles.find(id);
+  if (it == m_obstacles.end())
+    return false;
+  /* the tiles it leaves and the tiles it enters */
+  MT_Vector3 amin, amax, bmin, bmax;
+  ObstacleBounds(it->second, amin, amax);
+  it->second.position = position;
+  it->second.angle = angle;
+  ObstacleBounds(it->second, bmin, bmax);
+  RebuildTilesCached(MT_Vector3(std::min(amin[0], bmin[0]), std::min(amin[1], bmin[1]), std::min(amin[2], bmin[2])),
+                     MT_Vector3(std::max(amax[0], bmax[0]), std::max(amax[1], bmax[1]), std::max(amax[2], bmax[2])));
+  return true;
+}
+
+bool KX_NavMeshObject::RemoveObstacle(int id)
+{
+  auto it = m_obstacles.find(id);
+  if (it == m_obstacles.end())
+    return false;
+  MT_Vector3 wmin, wmax;
+  ObstacleBounds(it->second, wmin, wmax);
+  m_obstacles.erase(it);
+  RebuildTilesCached(wmin, wmax);
+  return true;
 }
 
 int KX_NavMeshObject::GetTileCount() const
@@ -2530,6 +2605,7 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION("includeFlags", KX_NavMeshObject, pyattr_get_includeFlags, pyattr_set_includeFlags),
     EXP_PYATTRIBUTE_RW_FUNCTION("excludeFlags", KX_NavMeshObject, pyattr_get_excludeFlags, pyattr_set_excludeFlags),
     EXP_PYATTRIBUTE_RO_FUNCTION("tileCount", KX_NavMeshObject, pyattr_get_tileCount),
+    EXP_PYATTRIBUTE_RO_FUNCTION("obstacleCount", KX_NavMeshObject, pyattr_get_obstacleCount),
     EXP_PYATTRIBUTE_NULL  // Sentinel
 };
 
@@ -2600,6 +2676,10 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, buildTiled),
     EXP_PYMETHODTABLE(KX_NavMeshObject, rebuildTiles),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, addObstacle),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, addBoxObstacle),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, moveObstacle),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, removeObstacle),
     EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getOffMeshLinks),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setOffMeshLinkFlags),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findRandomPoint),
@@ -3089,6 +3169,117 @@ PyObject *KX_NavMeshObject::pyattr_get_tileCount(EXP_PyObjectPlus *self_v,
   KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
   (void)attrdef;
   return PyLong_FromLong(self->GetTileCount());
+}
+
+static bool navmesh_check_tiled(bool tiled, const char *func)
+{
+  if (!tiled) {
+    PyErr_Format(PyExc_RuntimeError, "%s(): obstacles need a tiled navigation mesh (buildTiled)", func);
+    return false;
+  }
+  return true;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    addObstacle,
+                    "addObstacle(position, radius, height=2.0): cut a cylinder (bottom center at\n"
+                    "position) out of a tiled navigation mesh. Returns the obstacle id\n")
+{
+  PyObject *ob_pos;
+  float radius, height = 2.0f;
+  static const char *kwlist[] = {"position", "radius", "height", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(
+          args, kwds, "Of|f:addObstacle", const_cast<char **>(kwlist), &ob_pos, &radius, &height))
+    return nullptr;
+  if (!navmesh_check_tiled(m_tiled, "addObstacle"))
+    return nullptr;
+  if (!(radius > 0.0f) || !(height > 0.0f)) {
+    PyErr_SetString(PyExc_ValueError, "addObstacle(): radius and height must be > 0");
+    return nullptr;
+  }
+  Obstacle ob;
+  if (!PyVecTo(ob_pos, ob.position))
+    return nullptr;
+  ob.box = false;
+  ob.radius = radius;
+  ob.height = height;
+  ob.halfExtents = MT_Vector3(0.0f, 0.0f, 0.0f);
+  ob.angle = 0.0f;
+  return PyLong_FromLong(AddObstacle(ob));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    addBoxObstacle,
+                    "addBoxObstacle(position, halfExtents, angle=0.0): cut a box (bottom center at\n"
+                    "position, halfExtents x, y, z, rotated by angle around z) out of a tiled navigation\n"
+                    "mesh. Returns the obstacle id\n")
+{
+  PyObject *ob_pos, *ob_ext;
+  float angle = 0.0f;
+  static const char *kwlist[] = {"position", "halfExtents", "angle", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(
+          args, kwds, "OO|f:addBoxObstacle", const_cast<char **>(kwlist), &ob_pos, &ob_ext, &angle))
+    return nullptr;
+  if (!navmesh_check_tiled(m_tiled, "addBoxObstacle"))
+    return nullptr;
+  Obstacle ob;
+  MT_Vector3 ext;
+  if (!PyVecTo(ob_pos, ob.position) || !PyVecTo(ob_ext, ext))
+    return nullptr;
+  if (!(ext[0] > 0.0f) || !(ext[1] > 0.0f) || !(ext[2] > 0.0f)) {
+    PyErr_SetString(PyExc_ValueError, "addBoxObstacle(): halfExtents must be > 0");
+    return nullptr;
+  }
+  ob.box = true;
+  ob.halfExtents = ext;
+  ob.height = ext[2] * 2.0f;
+  ob.radius = 0.0f;
+  ob.angle = angle;
+  return PyLong_FromLong(AddObstacle(ob));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    moveObstacle,
+                    "moveObstacle(id, position, angle=None): move an obstacle (box angle unchanged when\n"
+                    "None). Returns whether the obstacle exists\n")
+{
+  int id;
+  PyObject *ob_pos, *ob_angle = nullptr;
+  static const char *kwlist[] = {"id", "position", "angle", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(
+          args, kwds, "iO|O:moveObstacle", const_cast<char **>(kwlist), &id, &ob_pos, &ob_angle))
+    return nullptr;
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  auto it = m_obstacles.find(id);
+  if (it == m_obstacles.end())
+    Py_RETURN_FALSE;
+  float angle = it->second.angle;
+  if (ob_angle && ob_angle != Py_None) {
+    angle = (float)PyFloat_AsDouble(ob_angle);
+    if (angle == -1.0f && PyErr_Occurred())
+      return nullptr;
+  }
+  return PyBool_FromLong(MoveObstacle(id, pos, angle));
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    removeObstacle,
+                    "removeObstacle(id): remove an obstacle. Returns whether it existed\n")
+{
+  int id;
+  if (!PyArg_ParseTuple(args, "i:removeObstacle", &id))
+    return nullptr;
+  return PyBool_FromLong(RemoveObstacle(id));
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_obstacleCount(EXP_PyObjectPlus *self_v,
+                                                     const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  KX_NavMeshObject *self = static_cast<KX_NavMeshObject *>(self_v);
+  (void)attrdef;
+  return PyLong_FromLong((long)self->m_obstacles.size());
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
