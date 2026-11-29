@@ -193,6 +193,10 @@ class KX_NavMeshObject : public KX_GameObject {
   /* runtime tiled navmesh: built from the meshes of the named objects, the
    * tiles under moved geometry can be built again */
   KX_NavMeshBuildSettings GetDefaultBuildSettings();
+  /** radius of the agents the navmesh is for (world units) */
+  float GetAgentRadius();
+  /** navmeshes of one group serve different agent sizes */
+  std::string GetNavMeshGroup();
   int BuildTiled(const std::vector<std::string> &sources, const KX_NavMeshBuildSettings &settings);
   int RebuildTiles(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
   int GetTileCount() const;
@@ -317,6 +321,8 @@ class KX_NavMeshObject : public KX_GameObject {
   EXP_PYMETHOD_DOC(KX_NavMeshObject, moveObstacle);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, removeObstacle);
   static PyObject *pyattr_get_obstacleCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static PyObject *pyattr_get_agentRadius(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static PyObject *pyattr_get_navmeshGroup(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_tileCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getOffMeshLinks);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, setOffMeshLinkFlags);

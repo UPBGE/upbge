@@ -105,7 +105,29 @@ class OBJECT_OT_navmesh_volume_clear(Operator):
         return {'FINISHED'}
 
 
+class OBJECT_OT_navmesh_group_set(Operator):
+    """Put the selected navigation meshes in a group: steering actuators using one of them """ \
+        """pick the navmesh of the group baked for their agent radius"""
+    bl_idname = "object.navmesh_group_set"
+    bl_label = "Set Navmesh Group"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    name: bpy.props.StringProperty(name="Group", default="default")
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and ob.game.physics_type == 'NAVMESH'
+
+    def execute(self, context):
+        for ob in context.selected_objects or [context.object]:
+            if ob.game.physics_type == 'NAVMESH':
+                ob["recast_navmesh_group"] = self.name
+        return {'FINISHED'}
+
+
 classes = (
+    OBJECT_OT_navmesh_group_set,
     OBJECT_OT_navmesh_area_costs_add,
     OBJECT_OT_navmesh_area_costs_remove,
     OBJECT_OT_navmesh_volume_set,

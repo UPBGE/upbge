@@ -838,7 +838,17 @@ static wmOperatorStatus navmesh_create_exec(bContext *C, wmOperator *op)
     if ((ok = buildNavMesh(
              &scene->gm.recastData, nverts, verts, ntris, tris, &pmesh, &dmesh, volumes, op->reports)))
     {
-      createRepresentation(C, pmesh, dmesh, navmeshBase);
+      Object *nav = createRepresentation(C, pmesh, dmesh, navmeshBase);
+      /* the agent size the navmesh is for (game engine: one navmesh per agent size) */
+      IDProperty *props = IDP_EnsureProperties(&nav->id);
+      IDP_ReplaceInGroup(props,
+                         blender::bke::idprop::create("recast_agent_radius",
+                                                      double(scene->gm.recastData.agentradius))
+                             .release());
+      IDP_ReplaceInGroup(props,
+                         blender::bke::idprop::create("recast_agent_height",
+                                                      double(scene->gm.recastData.agentheight))
+                             .release());
     }
 
     MEM_delete(verts);

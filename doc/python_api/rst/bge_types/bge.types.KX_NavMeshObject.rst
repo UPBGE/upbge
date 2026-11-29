@@ -119,6 +119,24 @@ base class --- :class:`~bge.types.KX_GameObject`
          within maxRadius, or None when pos is not over the navigation mesh
       :rtype: tuple
 
+   .. attribute:: agentRadius
+
+      Radius of the agents the navigation mesh was made for (world units): baked into the
+      ``recast_agent_radius`` property by "Create Navigation Mesh", the build settings of
+      :meth:`buildTiled`, else the scene navigation mesh settings. (read-only)
+
+      :type: float
+
+   .. attribute:: navmeshGroup
+
+      Group of the navigation mesh (``recast_navmesh_group`` property, Physics properties > Set
+      Navmesh Group), empty when none. Bake one navigation mesh per agent size and put them in
+      a group: a steering actuator using any of them picks the one with the smallest agent
+      radius that fits its :attr:`~bge.types.SCA_SteeringActuator.agentRadius` (the largest
+      otherwise), when activated and when its agentRadius changes. (read-only)
+
+      :type: string
+
    .. attribute:: tileCount
 
       Number of tiles of the navigation mesh (1 for an authored navigation mesh). (read-only)

@@ -444,6 +444,15 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             layout.operator("mesh.navmesh_reset")
             layout.operator("mesh.navmesh_clear")
 
+            # agent size of the navmesh and its group (one navmesh per agent size)
+            box = layout.box()
+            if "recast_agent_radius" in ob:
+                box.label(text="Baked for agents of radius {:.2f}".format(ob["recast_agent_radius"]))
+            if "recast_navmesh_group" in ob:
+                box.prop(ob, '["recast_navmesh_group"]', text="Group")
+            else:
+                box.operator("object.navmesh_group_set")
+
             # default query filter of the navmesh (object custom properties)
             box = layout.box()
             box.label(text="Area Costs")

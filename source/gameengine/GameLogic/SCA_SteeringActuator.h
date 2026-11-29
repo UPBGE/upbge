@@ -75,6 +75,9 @@ class SCA_SteeringActuator : public SCA_IActuator {
   int m_linkWaypoint; /* waypoint the traversal heads to, -1 when none */
   MT_Vector3 m_linkFrom, m_linkTo;
   float m_linkT;
+  /* agent radius the navmesh was selected for (navmesh groups), < 0: not yet */
+  float m_selectedRadius;
+  void SelectNavmesh();
   /* formation slot in the leader (target) frame, zero = the target itself */
   MT_Vector3 m_formationOffset;
   /* stuck detection: no progress during m_stuckTime seconds */

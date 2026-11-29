@@ -1599,6 +1599,38 @@ KX_NavMeshBuildSettings KX_NavMeshObject::GetDefaultBuildSettings()
   return s;
 }
 
+float KX_NavMeshObject::GetAgentRadius()
+{
+  using namespace blender;
+  float radius = GetDefaultBuildSettings().agentRadius;
+  if (m_tiled) {
+    radius = m_tileSettings.agentRadius;
+  }
+  else if (Object *ob = GetBlenderObject()) {
+    /* stored by the bake */
+    IDProperty *prop = ob->id.properties ?
+                           IDP_GetPropertyFromGroup_null(ob->id.properties, "recast_agent_radius") :
+                           nullptr;
+    if (prop && prop->type == IDP_DOUBLE)
+      radius = (float)IDP_double_get(prop);
+    else if (prop && prop->type == IDP_FLOAT)
+      radius = IDP_float_get(prop);
+  }
+  return radius * GetWorldScale();
+}
+
+std::string KX_NavMeshObject::GetNavMeshGroup()
+{
+  using namespace blender;
+  Object *ob = GetBlenderObject();
+  IDProperty *prop = (ob && ob->id.properties) ?
+                         IDP_GetPropertyFromGroup_null(ob->id.properties, "recast_navmesh_group") :
+                         nullptr;
+  if (prop && prop->type == IDP_STRING && prop->subtype != IDP_STRING_SUB_BYTE)
+    return IDP_string_get(prop);
+  return "";
+}
+
 bool KX_NavMeshObject::CollectTileGeometry(KX_NavMeshGeometry &geom)
 {
   using namespace blender;
@@ -2840,6 +2872,8 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION("includeFlags", KX_NavMeshObject, pyattr_get_includeFlags, pyattr_set_includeFlags),
     EXP_PYATTRIBUTE_RW_FUNCTION("excludeFlags", KX_NavMeshObject, pyattr_get_excludeFlags, pyattr_set_excludeFlags),
     EXP_PYATTRIBUTE_RO_FUNCTION("tileCount", KX_NavMeshObject, pyattr_get_tileCount),
+    EXP_PYATTRIBUTE_RO_FUNCTION("agentRadius", KX_NavMeshObject, pyattr_get_agentRadius),
+    EXP_PYATTRIBUTE_RO_FUNCTION("navmeshGroup", KX_NavMeshObject, pyattr_get_navmeshGroup),
     EXP_PYATTRIBUTE_RO_FUNCTION("obstacleCount", KX_NavMeshObject, pyattr_get_obstacleCount),
     EXP_PYATTRIBUTE_NULL  // Sentinel
 };
@@ -3410,6 +3444,20 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   if (!PyVecTo(ob_min, wmin) || !PyVecTo(ob_max, wmax))
     return nullptr;
   return PyLong_FromLong(RebuildTiles(wmin, wmax));
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_agentRadius(EXP_PyObjectPlus *self_v,
+                                                   const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  (void)attrdef;
+  return PyFloat_FromDouble(static_cast<KX_NavMeshObject *>(self_v)->GetAgentRadius());
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_navmeshGroup(EXP_PyObjectPlus *self_v,
+                                                    const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  (void)attrdef;
+  return PyUnicode_FromString(static_cast<KX_NavMeshObject *>(self_v)->GetNavMeshGroup().c_str());
 }
 
 PyObject *KX_NavMeshObject::pyattr_get_tileCount(EXP_PyObjectPlus *self_v,

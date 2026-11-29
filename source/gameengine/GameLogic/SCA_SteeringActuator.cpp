@@ -32,6 +32,7 @@
 
 #include "BLI_math_rotation.hh"
 
+#include "EXP_ListValue.h"
 #include "EXP_ListWrapper.h"
 #include "KX_Globals.h"
 #include "KX_NavMeshObject.h"
@@ -42,6 +43,7 @@
 #include "Recast.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <memory>
 
 using namespace blender;
@@ -129,6 +131,7 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_eventLink(-1),
       m_linkWaypoint(-1),
       m_linkT(0.0f),
+      m_selectedRadius(-1.0f),
       m_formationOffset(0.0f, 0.0f, 0.0f),
       m_stuckTime(1.5f),
       m_stuck(false),
@@ -321,6 +324,9 @@ bool SCA_SteeringActuator::Update(double curtime)
     return false;  // do nothing on negative events
 
   KX_GameObject *obj = (KX_GameObject *)GetParent();
+  /* navmesh group: the navmesh for this agent size */
+  if (m_navmesh && m_agentRadius != m_selectedRadius)
+    SelectNavmesh();
   const MT_Vector3 &mypos = obj->NodeGetWorldPosition();
   /* formation: the target is a slot relative to the leader, kept on the
    * navmesh by sliding from the leader to it (narrow corridors squeeze it) */
@@ -936,6 +942,42 @@ apply:
 /* Stuck detection and recovery                                              */
 /* ------------------------------------------------------------------------- */
 
+void SCA_SteeringActuator::SelectNavmesh()
+{
+  m_selectedRadius = m_agentRadius;
+  const std::string group = m_navmesh->GetNavMeshGroup();
+  if (group.empty())
+    return;
+  /* the smallest agent radius of the group that fits this agent, else the largest */
+  KX_NavMeshObject *best = nullptr, *largest = nullptr;
+  float bestRadius = FLT_MAX, largestRadius = -1.0f;
+  EXP_ListValue<KX_GameObject> *objects = m_navmesh->GetScene()->GetObjectList();
+  for (KX_GameObject *gameobj : objects) {
+    KX_NavMeshObject *nav = dynamic_cast<KX_NavMeshObject *>(gameobj);
+    if (!nav || nav->GetNavMeshGroup() != group)
+      continue;
+    const float radius = nav->GetAgentRadius();
+    if (radius >= m_agentRadius - 1e-3f && radius < bestRadius) {
+      best = nav;
+      bestRadius = radius;
+    }
+    if (radius > largestRadius) {
+      largest = nav;
+      largestRadius = radius;
+    }
+  }
+  if (!best)
+    best = largest;
+  if (best && best != m_navmesh) {
+    RemoveCrowdAgent();
+    m_navmesh->UnregisterActuator(this);
+    m_navmesh = best;
+    m_navmesh->RegisterActuator(this);
+    m_pathUpdateTime = -1.0;
+    m_wayPointIdx = -1;
+  }
+}
+
 void SCA_SteeringActuator::CheckStuck(double curtime, const MT_Vector3 &mypos, const MT_Vector3 &targpos)
 {
   MT_Vector3 totarget = targpos - mypos;
@@ -1302,6 +1344,7 @@ int SCA_SteeringActuator::pyattr_set_navmesh(EXP_PyObjectPlus *self,
   }
 
   actuator->RemoveCrowdAgent();
+  actuator->m_selectedRadius = -1.0f;
   if (actuator->m_navmesh != nullptr)
     actuator->m_navmesh->UnregisterActuator(actuator);
 
