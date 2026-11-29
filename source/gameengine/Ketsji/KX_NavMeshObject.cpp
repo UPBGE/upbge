@@ -49,6 +49,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 #include <random>
 
 using namespace blender;
@@ -2004,6 +2005,114 @@ static bool navmesh_parse_flags(PyObject *value, const char *func, const char *n
   return true;
 }
 
+/* Query filter calling python functions (DT_VIRTUAL_QUERYFILTER):
+ *   passFunction(center, area, flags) -> bool, polygons it rejects are not used
+ *   costFunction(start, end, area, flags) -> float, multiplier of the segment cost
+ * Positions are world space. An exception (or a bad return value) stops the
+ * query: the filter then rejects everything and the caller raises it. */
+class KX_PythonQueryFilter : public dtQueryFilter {
+ public:
+  KX_PythonQueryFilter(const dtQueryFilter &base,
+                       KX_NavMeshObject *navmesh,
+                       PyObject *passFunction,
+                       PyObject *costFunction)
+      : dtQueryFilter(base),
+        m_navmesh(navmesh),
+        m_passFunction(passFunction),
+        m_costFunction(costFunction),
+        m_failed(false)
+  {
+  }
+
+  bool Failed() const
+  {
+    return m_failed;
+  }
+
+  bool passFilter(const dtPolyRef ref, const dtMeshTile *tile, const dtPoly *poly) const override
+  {
+    if (m_failed || !dtQueryFilter::passFilter(ref, tile, poly))
+      return false;
+    if (!m_passFunction)
+      return true;
+    float c[3] = {0.0f, 0.0f, 0.0f};
+    for (int j = 0; j < poly->vertCount; j++)
+      dtVadd(c, c, &tile->verts[poly->verts[j] * 3]);
+    dtVscale(c, c, 1.0f / std::max(1, (int)poly->vertCount));
+    PyObject *result = PyObject_CallFunction(m_passFunction,
+                                             "Nii",
+                                             PyObjectFrom(m_navmesh->DetourToWorld(c)),
+                                             (int)poly->getArea(),
+                                             (int)poly->flags);
+    if (!result) {
+      m_failed = true;
+      return false;
+    }
+    const int pass = PyObject_IsTrue(result);
+    Py_DECREF(result);
+    if (pass < 0) {
+      m_failed = true;
+      return false;
+    }
+    return pass != 0;
+  }
+
+  float getCost(const float *pa,
+                const float *pb,
+                const dtPolyRef prevRef,
+                const dtMeshTile *prevTile,
+                const dtPoly *prevPoly,
+                const dtPolyRef curRef,
+                const dtMeshTile *curTile,
+                const dtPoly *curPoly,
+                const dtPolyRef nextRef,
+                const dtMeshTile *nextTile,
+                const dtPoly *nextPoly) const override
+  {
+    const float cost = dtQueryFilter::getCost(
+        pa, pb, prevRef, prevTile, prevPoly, curRef, curTile, curPoly, nextRef, nextTile, nextPoly);
+    if (!m_costFunction || m_failed)
+      return cost;
+    PyObject *result = PyObject_CallFunction(m_costFunction,
+                                             "NNii",
+                                             PyObjectFrom(m_navmesh->DetourToWorld(pa)),
+                                             PyObjectFrom(m_navmesh->DetourToWorld(pb)),
+                                             (int)curPoly->getArea(),
+                                             (int)curPoly->flags);
+    if (!result) {
+      m_failed = true;
+      return FLT_MAX;
+    }
+    const double factor = PyFloat_AsDouble(result);
+    Py_DECREF(result);
+    if (factor == -1.0 && PyErr_Occurred()) {
+      m_failed = true;
+      return FLT_MAX;
+    }
+    if (!(factor >= 0.0) || !std::isfinite(factor)) {
+      PyErr_SetString(PyExc_ValueError, "costFunction must return a finite value >= 0");
+      m_failed = true;
+      return FLT_MAX;
+    }
+    return cost * (float)factor;
+  }
+
+ private:
+  KX_NavMeshObject *m_navmesh;
+  PyObject *m_passFunction;
+  PyObject *m_costFunction;
+  mutable bool m_failed;
+};
+
+static bool navmesh_check_callable(PyObject *func, const char *name)
+{
+  if (func && func != Py_None && !PyCallable_Check(func)) {
+    PyErr_Format(PyExc_TypeError, "%s must be callable or None", name);
+    return false;
+  }
+  return true;
+}
+
 /* Filter for one query: the navmesh filter with the given flags overridden,
  * or nullptr (use the navmesh filter) when none is given. */
 static const dtQueryFilter *navmesh_filter_override(const dtQueryFilter &base,
@@ -2021,6 +2130,25 @@ static const dtQueryFilter *navmesh_filter_override(const dtQueryFilter &base,
     r_filter.setExcludeFlags((unsigned short)excludeFlags);
   return &r_filter;
 }
+
+/* wrap the query filter in a python filter when callbacks are given */
+#define NAVMESH_PYTHON_FILTER(pass, cost) \
+  std::unique_ptr<KX_PythonQueryFilter> pyfilter; \
+  if ((pass && pass != Py_None) || (cost && cost != Py_None)) { \
+    pyfilter.reset(new KX_PythonQueryFilter(filter ? *filter : m_filter, \
+                                            this, \
+                                            pass != Py_None ? pass : nullptr, \
+                                            cost != Py_None ? cost : nullptr)); \
+    filter = pyfilter.get(); \
+  }
+
+/* a python callback raised: stop with its exception */
+#define NAVMESH_PYTHON_FILTER_CHECK() \
+  if (pyfilter && pyfilter->Failed()) { \
+    if (!PyErr_Occurred()) \
+      PyErr_SetString(PyExc_RuntimeError, "navmesh query callback failed"); \
+    return nullptr; \
+  }
 
 PyObject *KX_NavMeshObject::game_object_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
@@ -2170,6 +2298,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "options: 0, PATH_AREA_CROSSINGS or PATH_ALL_CROSSINGS\n")
 {
   PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
+  PyObject *passFunction = nullptr, *costFunction = nullptr;
   int options = 0, includeFlags = -1, excludeFlags = -1, info = 0;
   static const char *kwlist[] = {"start",
                                  "goal",
@@ -2177,17 +2306,24 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                                  "includeFlags",
                                  "excludeFlags",
                                  "info",
+                                 "passFunction",
+                                 "costFunction",
                                  nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "OO|iOOp:findPath",
+                                   "OO|iOOpOO:findPath",
                                    const_cast<char **>(kwlist),
                                    &ob_from,
                                    &ob_to,
                                    &options,
                                    &ob_include,
                                    &ob_exclude,
-                                   &info))
+                                   &info,
+                                   &passFunction,
+                                   &costFunction))
+    return nullptr;
+  if (!navmesh_check_callable(passFunction, "findPath(passFunction)") ||
+      !navmesh_check_callable(costFunction, "findPath(costFunction)"))
     return nullptr;
   if (options != 0 && options != PATH_AREA_CROSSINGS && options != PATH_ALL_CROSSINGS) {
     PyErr_Format(PyExc_ValueError, "findPath(options): invalid options value %d", options);
@@ -2207,7 +2343,9 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   bool partial = false;
   float path[MAX_PATH_LEN * 3];
   int links[MAX_PATH_LEN];
+  NAVMESH_PYTHON_FILTER(passFunction, costFunction)
   int pathLen = FindPath(from, to, path, MAX_PATH_LEN, filter, options, &partial, links);
+  NAVMESH_PYTHON_FILTER_CHECK()
 
   if (info && pathLen == 0)
     Py_RETURN_NONE;
@@ -2554,16 +2692,23 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "as a list of dicts {'center', 'flags', 'area', 'cost'}\n")
 {
   PyObject *ob_center, *ob_include = nullptr, *ob_exclude = nullptr;
+  PyObject *passFunction = nullptr, *costFunction = nullptr;
   float radius;
-  static const char *kwlist[] = {"center", "radius", "includeFlags", "excludeFlags", nullptr};
+  static const char *kwlist[] = {
+      "center", "radius", "includeFlags", "excludeFlags", "passFunction", "costFunction", nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "Of|OO:findPolysAroundCircle",
+                                   "Of|OOOO:findPolysAroundCircle",
                                    const_cast<char **>(kwlist),
                                    &ob_center,
                                    &radius,
                                    &ob_include,
-                                   &ob_exclude))
+                                   &ob_exclude,
+                                   &passFunction,
+                                   &costFunction))
+    return nullptr;
+  if (!navmesh_check_callable(passFunction, "findPolysAroundCircle(passFunction)") ||
+      !navmesh_check_callable(costFunction, "findPolysAroundCircle(costFunction)"))
     return nullptr;
   if (!(radius > 0.f) || !isfinite(radius)) {
     PyErr_SetString(PyExc_ValueError, "findPolysAroundCircle(radius): must be > 0");
@@ -2574,7 +2719,9 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   if (!PyVecTo(ob_center, center))
     return nullptr;
   std::vector<PolyInfo> polys;
+  NAVMESH_PYTHON_FILTER(passFunction, costFunction)
   FindPolysAroundCircle(center, radius, filter, polys);
+  NAVMESH_PYTHON_FILTER_CHECK()
   PyObject *list = PyList_New(polys.size());
   for (size_t i = 0; i < polys.size(); i++) {
     PyList_SET_ITEM(list,
@@ -2638,17 +2785,22 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     "or None if start is not over the navigation mesh\n")
 {
   PyObject *ob_from, *ob_to, *ob_include = nullptr, *ob_exclude = nullptr;
+  PyObject *passFunction = nullptr, *costFunction = nullptr;
   int includeFlags = -1, excludeFlags = -1, info = 0;
-  static const char *kwlist[] = {"start", "goal", "includeFlags", "excludeFlags", "info", nullptr};
+  static const char *kwlist[] = {
+      "start", "goal", "includeFlags", "excludeFlags", "info", "passFunction", nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "OO|OOp:raycast",
+                                   "OO|OOpO:raycast",
                                    const_cast<char **>(kwlist),
                                    &ob_from,
                                    &ob_to,
                                    &ob_include,
                                    &ob_exclude,
-                                   &info))
+                                   &info,
+                                   &passFunction))
+    return nullptr;
+  if (!navmesh_check_callable(passFunction, "raycast(passFunction)"))
     return nullptr;
   if (!navmesh_parse_flags(ob_include, "raycast", "includeFlags", &includeFlags) ||
       !navmesh_parse_flags(ob_exclude, "raycast", "excludeFlags", &excludeFlags))
@@ -2663,6 +2815,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
 
   bool clear = false, onMesh = false;
   float hitPos[3], hitNormal[3];
+  NAVMESH_PYTHON_FILTER(passFunction, costFunction)
   float hit = Raycast(from,
                       to,
                       filter,
@@ -2670,6 +2823,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                       info ? hitPos : nullptr,
                       info ? hitNormal : nullptr,
                       &onMesh);
+  NAVMESH_PYTHON_FILTER_CHECK()
   if (info) {
     if (!onMesh)
       Py_RETURN_NONE;

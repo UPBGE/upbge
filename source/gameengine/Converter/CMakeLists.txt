@@ -23,6 +23,13 @@
 #
 # ***** END GPL LICENSE BLOCK *****
 
+# Detour build options, the same for every library using its headers:
+# virtual query filters (python cost and pass functions), 64 bit poly refs
+add_definitions(-DDT_VIRTUAL_QUERYFILTER)
+if(WITH_GAMEENGINE_RECAST_POLYREF64)
+  add_definitions(-DDT_POLYREF64)
+endif()
+
 set(INC
   .
   ../BlenderRoutines

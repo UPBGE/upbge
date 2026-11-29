@@ -312,6 +312,8 @@ option(WITH_MANIFOLD "Enable features depending on Manifold (Fast Robust Boolean
 option(WITH_GAMEENGINE    "Enable Game Engine" ON)
 
 option(WITH_GAMEENGINE_SECURITY "Disable game engine python debugging tools" OFF)
+option(WITH_GAMEENGINE_RECAST_POLYREF64 "Use 64 bit Detour polygon references (navigation meshes with many tiles)" OFF)
+mark_as_advanced(WITH_GAMEENGINE_RECAST_POLYREF64)
 mark_as_advanced(WITH_GAMEENGINE_SECURITY)
 
 if(APPLE)

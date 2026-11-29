@@ -14,6 +14,17 @@ base class --- :class:`~bge.types.KX_GameObject`
    mesh filter for that call only: a polygon is usable when
    ``flags & includeFlags != 0`` and ``flags & excludeFlags == 0``.
 
+   :meth:`findPath`, :meth:`raycast` and :meth:`findPolysAroundCircle` also take python
+   callbacks refining the filter for that call:
+
+   * ``passFunction(center, area, flags)`` returns whether a polygon (center in world space)
+     can be used.
+   * ``costFunction(start, end, area, flags)`` returns the multiplier (>= 0) of the cost of
+     moving from start to end over a polygon of that area, on top of the area cost.
+
+   They are called many times per query (once per visited polygon or edge): keep them short.
+   An exception raised by a callback stops the query and is raised by the method.
+
    .. attribute:: includeFlags
 
       Polygon flags the default query filter accepts (0..65535, default all).
@@ -26,7 +37,7 @@ base class --- :class:`~bge.types.KX_GameObject`
 
       :type: int
 
-   .. method:: findPath(start, goal, options=0, includeFlags=None, excludeFlags=None, info=False)
+   .. method:: findPath(start, goal, options=0, includeFlags=None, excludeFlags=None, info=False, passFunction=None, costFunction=None)
 
       Finds the path from start to goal points.
 
@@ -43,7 +54,7 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: a path as a list of points
       :rtype: list of points
 
-   .. method:: raycast(start, goal, includeFlags=None, excludeFlags=None, info=False)
+   .. method:: raycast(start, goal, includeFlags=None, excludeFlags=None, info=False, passFunction=None)
 
       Raycast from start to goal points along the navigation mesh surface.
 
@@ -115,7 +126,7 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: a point or None
       :rtype: Vector
 
-   .. method:: findPolysAroundCircle(center, radius, includeFlags=None, excludeFlags=None)
+   .. method:: findPolysAroundCircle(center, radius, includeFlags=None, excludeFlags=None, passFunction=None, costFunction=None)
 
       Returns the polygons reached by a search along the navigation graph from center,
       limited by radius (walls and filtered polygons stop it).
