@@ -25,6 +25,12 @@ base class --- :class:`~bge.types.KX_GameObject`
    They are called many times per query (once per visited polygon or edge): keep them short.
    An exception raised by a callback stops the query and is raised by the method.
 
+   The default query filter can be authored on the navigation mesh object: the Physics
+   properties "Area Costs" box sets the ``recast_area_costs`` custom property (cost of each
+   area id) and the ``recast_include_flags`` / ``recast_exclude_flags`` integer custom
+   properties set the default flags. They are applied when the game starts; :meth:`rebuild`
+   keeps the values changed at runtime.
+
    .. attribute:: includeFlags
 
       Polygon flags the default query filter accepts (0..65535, default all).

@@ -26,6 +26,7 @@ _modules = [
     "image",
     "image_as_planes",
     "mesh",
+    "navmesh",
     "node",
     "object",
     "object_align",

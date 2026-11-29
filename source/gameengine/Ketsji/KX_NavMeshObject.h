@@ -40,6 +40,7 @@ class KX_NavMeshObject : public KX_GameObject {
       protected : dtNavMesh *m_navMesh;
   dtNavMeshQuery *m_navQuery;
   dtQueryFilter m_filter;
+  bool m_filterAuthored; /* m_filter got the authored costs and flags */
 
  public:
   /** off-mesh link (wire edge of the navmesh mesh), positions in mesh local space */
@@ -186,7 +187,7 @@ class KX_NavMeshObject : public KX_GameObject {
   MT_Vector3 DetourDirToWorld(const float *ddir);
   MT_Vector3 DetourVecToWorld(const float *dvec);
 
-  enum NavMeshRenderMode { RM_WALLS, RM_POLYS, RM_TRIS, RM_MAX };
+  enum NavMeshRenderMode { RM_WALLS, RM_POLYS, RM_TRIS, RM_AREAS, RM_FLAGS, RM_MAX };
 
   /* findPath() straight-path options (match DT_STRAIGHTPATH_* values) */
   enum NavMeshPathOption { PATH_AREA_CROSSINGS = 1, PATH_ALL_CROSSINGS = 2 };

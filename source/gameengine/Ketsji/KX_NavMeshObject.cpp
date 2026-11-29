@@ -28,6 +28,7 @@
 #include "KX_NavMeshObject.h"
 
 #include "BKE_context.hh"
+#include "BKE_idprop.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_legacy_convert.hh"
 #include "BLI_sort.hh"
@@ -678,6 +679,53 @@ static void readOffMeshLinks(blender::Mesh *me, std::vector<KX_NavMeshObject::Of
   }
 }
 
+/* Default query filter authored on the navmesh object (custom properties):
+ *   recast_area_costs     array, cost of each area id (index)
+ *   recast_include_flags  int, polygon flags the default filter accepts
+ *   recast_exclude_flags  int, polygon flags the default filter rejects */
+static void readAuthoredFilter(blender::Object *ob, dtQueryFilter &filter)
+{
+  using namespace blender;
+  if (!ob || !ob->id.properties)
+    return;
+  if (IDProperty *costs = IDP_GetPropertyFromGroup_null(ob->id.properties, "recast_area_costs")) {
+    if (costs->type == IDP_ARRAY) {
+      const int len = std::min(costs->len, DT_MAX_AREAS);
+      for (int i = 0; i < len; i++) {
+        double cost = 1.0;
+        switch (costs->subtype) {
+          case IDP_FLOAT:
+            cost = IDP_array_float_get(costs)[i];
+            break;
+          case IDP_DOUBLE:
+            cost = IDP_array_double_get(costs)[i];
+            break;
+          case IDP_INT:
+            cost = IDP_array_int_get(costs)[i];
+            break;
+          default:
+            break;
+        }
+        if (cost >= 0.0 && std::isfinite(cost))
+          filter.setAreaCost(i, (float)cost);
+      }
+    }
+  }
+  auto readFlags = [&](const char *name, int &r_flags) {
+    IDProperty *prop = IDP_GetPropertyFromGroup_null(ob->id.properties, name);
+    if (prop && prop->type == IDP_INT && IDP_int_get(prop) >= 0 && IDP_int_get(prop) <= 0xffff) {
+      r_flags = IDP_int_get(prop);
+      return true;
+    }
+    return false;
+  };
+  int flags;
+  if (readFlags("recast_include_flags", flags))
+    filter.setIncludeFlags((unsigned short)flags);
+  if (readFlags("recast_exclude_flags", flags))
+    filter.setExcludeFlags((unsigned short)flags);
+}
+
 blender::Mesh *KX_NavMeshObject::GetSourceMesh()
 {
   blender::bContext *C = KX_GetActiveEngine()->GetContext();
@@ -693,7 +741,8 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_crowd(nullptr),
       m_crowdMaxRadius(0.0f),
       m_crowdTime(-1.0),
-      m_crowdGeneration(0)
+      m_crowdGeneration(0),
+      m_filterAuthored(false)
 {
 }
 
@@ -1148,6 +1197,13 @@ bool KX_NavMeshObject::BuildNavMesh()
   params.walkableClimb = 1.0f;
   params.buildBvTree = true;
 
+  /* the default filter starts from the authored one (once: rebuild() keeps
+   * the costs and flags set at runtime) */
+  if (!m_filterAuthored) {
+    readAuthoredFilter(GetBlenderObject(), m_filter);
+    m_filterAuthored = true;
+  }
+
   /* off-mesh links, in detour space */
   readOffMeshLinks(GetSourceMesh(), m_links);
   const int nlinks = (int)m_links.size();
@@ -1509,6 +1565,25 @@ bool KX_NavMeshObject::SetOffMeshLinkFlags(int index, unsigned short flags)
   return dtStatusSucceed(m_navMesh->setPolyFlags(m_links[index].ref, flags));
 }
 
+/* debug colors of area ids and flags: a stable hue per value */
+static MT_Vector4 navmesh_value_color(unsigned int value)
+{
+  if (value == 0)
+    return MT_Vector4(0.1f, 0.8f, 1.0f, 1.0f);
+  const float h = fmodf(value * 0.61803398875f, 1.0f) * 6.0f;
+  const float x = 1.0f - fabsf(fmodf(h, 2.0f) - 1.0f);
+  float r = 0, g = 0, b = 0;
+  switch ((int)h) {
+    case 0: r = 1; g = x; break;
+    case 1: r = x; g = 1; break;
+    case 2: g = 1; b = x; break;
+    case 3: g = x; b = 1; break;
+    case 4: r = x; b = 1; break;
+    default: r = 1; b = x; break;
+  }
+  return MT_Vector4(r, g, b, 1.0f);
+}
+
 void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
 {
   if (!m_navMesh)
@@ -1537,6 +1612,37 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
           vi = TransformToWorldCoords(vi);
           vj = TransformToWorldCoords(vj);
           KX_RasterizerDrawDebugLine(vi, vj, color);
+        }
+      }
+      break;
+    case RM_AREAS:
+    case RM_FLAGS:
+      /* detail triangles tinted by area id or flags (flags 0, blocked: red) */
+      for (int i = 0; i < tile->header->polyCount; ++i) {
+        const dtPoly *p = &tile->polys[i];
+        if (p->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+          continue;
+        const MT_Vector4 polyColor = renderMode == RM_AREAS ?
+                                         navmesh_value_color(p->getArea()) :
+                                     p->flags == 0 ? MT_Vector4(1.0f, 0.1f, 0.1f, 1.0f) :
+                                                     navmesh_value_color(p->flags);
+        const dtPolyDetail *pd = &tile->detailMeshes[i];
+        for (int j = 0; j < pd->triCount; ++j) {
+          const unsigned char *t = &tile->detailTris[(pd->triBase + j) * 4];
+          MT_Vector3 tri[3];
+          for (int k = 0; k < 3; ++k) {
+            const float *v = t[k] < p->vertCount ?
+                                 &tile->verts[p->verts[t[k]] * 3] :
+                                 &tile->detailVerts[(pd->vertBase + (t[k] - p->vertCount)) * 3];
+            tri[k] = DetourToWorld(v);
+            tri[k].z() += 0.02f;
+          }
+          /* edges plus a line to the centroid fill the triangle a bit */
+          const MT_Vector3 c = (tri[0] + tri[1] + tri[2]) / 3.0f;
+          for (int k = 0; k < 3; k++) {
+            KX_RasterizerDrawDebugLine(tri[k], tri[(k + 1) % 3], polyColor);
+            KX_RasterizerDrawDebugLine(tri[k], c, polyColor * 0.6f);
+          }
         }
       }
       break;
@@ -2847,7 +2953,7 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
                     draw,
                     "draw(mode=RM_TRIS): navigation mesh debug drawing\n"
-                    "mode: RM_WALLS, RM_POLYS, RM_TRIS\n")
+                    "mode: RM_WALLS, RM_POLYS, RM_TRIS, RM_AREAS or RM_FLAGS\n")
 {
   int arg = RM_TRIS;
   /* a failed parse must not return a value with the exception still set */

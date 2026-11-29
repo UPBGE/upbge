@@ -1337,6 +1337,14 @@ Navigation Mesh Draw Modes
 .. data:: RM_TRIS
 
    Draw triangle mesh.
+
+.. data:: RM_AREAS
+
+   Draw the triangle mesh tinted by polygon area id.
+
+.. data:: RM_FLAGS
+
+   Draw the triangle mesh tinted by polygon flags (blocked polygons, flags 0, in red).
    
 ------
 Shader

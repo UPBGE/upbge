@@ -1654,6 +1654,8 @@ PyMODINIT_FUNC initGameLogicPythonBinding()
   KX_MACRO_addTypesToDict(d, RM_WALLS, KX_NavMeshObject::RM_WALLS);
   KX_MACRO_addTypesToDict(d, RM_POLYS, KX_NavMeshObject::RM_POLYS);
   KX_MACRO_addTypesToDict(d, RM_TRIS, KX_NavMeshObject::RM_TRIS);
+  KX_MACRO_addTypesToDict(d, RM_AREAS, KX_NavMeshObject::RM_AREAS);
+  KX_MACRO_addTypesToDict(d, RM_FLAGS, KX_NavMeshObject::RM_FLAGS);
 
   /* KX_NavMeshObject path options */
   KX_MACRO_addTypesToDict(d, PATH_AREA_CROSSINGS, KX_NavMeshObject::PATH_AREA_CROSSINGS);

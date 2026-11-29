@@ -444,6 +444,20 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             layout.operator("mesh.navmesh_reset")
             layout.operator("mesh.navmesh_clear")
 
+            # default query filter of the navmesh (object custom properties)
+            box = layout.box()
+            box.label(text="Area Costs")
+            if "recast_area_costs" in ob:
+                from bl_operators.navmesh import navmesh_used_areas
+                col = box.column(align=True)
+                for area in navmesh_used_areas(ob.data):
+                    row = col.row(align=True)
+                    row.label(text="Area {:d}".format(area))
+                    row.prop(ob, '["recast_area_costs"]', index=area, text="Cost")
+                box.operator("object.navmesh_area_costs_remove")
+            else:
+                box.operator("object.navmesh_area_costs_add")
+
         if physics_type in {"STATIC", "DYNAMIC", "RIGID_BODY"}:
             row = layout.row()
             row.label(text="Force Field:")
