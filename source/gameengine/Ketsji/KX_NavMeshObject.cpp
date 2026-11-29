@@ -65,6 +65,28 @@ using namespace blender;
 #define MAX_PATH_LEN 256
 static const float polyPickExt[3] = {2, 4, 2};
 
+/* findNearestPoly that respects the search box: with a BV tree Detour clamps
+ * the box to the tile bounds, so a point far above or below the navmesh still
+ * got a polygon (a goal 40 m up gave a path ending in mid-air). */
+static dtStatus nearestPoly(const dtNavMeshQuery *query,
+                            const float *pos,
+                            const float *ext,
+                            const dtQueryFilter *filter,
+                            dtPolyRef *ref,
+                            float *nearest)
+{
+  float pt[3];
+  const dtStatus status = query->findNearestPoly(pos, ext, filter, ref, pt);
+  if (*ref && (fabsf(pt[0] - pos[0]) > ext[0] + 1e-4f || fabsf(pt[1] - pos[1]) > ext[1] + 1e-4f ||
+               fabsf(pt[2] - pos[2]) > ext[2] + 1e-4f))
+  {
+    *ref = 0;
+  }
+  if (nearest)
+    dtVcopy(nearest, pt);
+  return status;
+}
+
 static void calcMeshBounds(const float *vert, int nverts, float *bmin, float *bmax)
 {
   bmin[0] = bmax[0] = vert[0];
@@ -1547,7 +1569,7 @@ void KX_NavMeshObject::UpdateCrowd(double time)
       /* teleported: restart its corridor where it is now */
       dtPolyRef ref = 0;
       float nearest[3];
-      m_crowd->getNavMeshQuery()->findNearestPoly(
+      nearestPoly(m_crowd->getNavMeshQuery(), 
           dpos, m_crowd->getQueryHalfExtents(), m_crowd->getFilter(ag->params.queryFilterType), &ref, nearest);
       if (!ref)
         continue;
@@ -1580,7 +1602,7 @@ bool KX_NavMeshObject::RequestCrowdTarget(int idx, unsigned int generation, cons
   dtPolyRef ref = 0;
   /* targets above the navmesh (centers of objects) are found too */
   const float ext[3] = {m_crowd->getQueryHalfExtents()[0], polyPickExt[1], m_crowd->getQueryHalfExtents()[2]};
-  m_crowd->getNavMeshQuery()->findNearestPoly(
+  nearestPoly(m_crowd->getNavMeshQuery(), 
       dpos, ext, m_crowd->getFilter(ag->params.queryFilterType), &ref, nearest);
   if (!ref)
     return false;
@@ -2068,7 +2090,7 @@ int KX_NavMeshObject::FindCover(const MT_Vector3 &threat,
   float dcenter[3], dnearest[3];
   WorldToDetour(center, dcenter);
   dtPolyRef startRef = 0;
-  m_navQuery->findNearestPoly(dcenter, polyPickExt, filter, &startRef, dnearest);
+  nearestPoly(m_navQuery, dcenter, polyPickExt, filter, &startRef, dnearest);
   if (!startRef)
     return 0;
   static const int MAX_POLYS = 256;
@@ -2539,8 +2561,8 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
   WorldToDetour(from, spos);
   WorldToDetour(to, epos);
   dtPolyRef sPolyRef = 0, ePolyRef = 0;
-  m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sPolyRef, nullptr);
-  m_navQuery->findNearestPoly(epos, polyPickExt, filter, &ePolyRef, nullptr);
+  nearestPoly(m_navQuery, spos, polyPickExt, filter, &sPolyRef, nullptr);
+  nearestPoly(m_navQuery, epos, polyPickExt, filter, &ePolyRef, nullptr);
   if (!sPolyRef || !ePolyRef)
     return 0;
 
@@ -2590,7 +2612,7 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
   WorldToDetour(from, spos);
   WorldToDetour(to, epos);
   dtPolyRef sPolyRef = 0;
-  m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sPolyRef, nullptr);
+  nearestPoly(m_navQuery, spos, polyPickExt, filter, &sPolyRef, nullptr);
   if (onMesh)
     *onMesh = sPolyRef != 0;
   float t = 0;
@@ -2644,7 +2666,7 @@ int KX_NavMeshObject::GetRayPolys(const MT_Vector3 &from,
   WorldToDetour(from, spos);
   WorldToDetour(to, epos);
   dtPolyRef sref = 0;
-  m_navQuery->findNearestPoly(spos, polyPickExt, filter, &sref, nullptr);
+  nearestPoly(m_navQuery, spos, polyPickExt, filter, &sref, nullptr);
   if (!sref)
     return 0;
   dtPolyRef polys[MAX_PATH_LEN];
@@ -2720,7 +2742,7 @@ bool KX_NavMeshObject::FindNearestPoint(const MT_Vector3 &pos,
   float dpos[3], dnearest[3];
   WorldToDetour(pos, dpos);
   dtPolyRef ref = 0;
-  m_navQuery->findNearestPoly(dpos, dext, filter, &ref, dnearest);
+  nearestPoly(m_navQuery, dpos, dext, filter, &ref, dnearest);
   if (!ref)
     return false;
   result = DetourToWorld(dnearest);
@@ -2744,7 +2766,7 @@ bool KX_NavMeshObject::FindDistanceToWall(const MT_Vector3 &pos,
   float dpos[3];
   WorldToDetour(pos, dpos);
   dtPolyRef ref = 0;
-  m_navQuery->findNearestPoly(dpos, polyPickExt, filter, &ref, nullptr);
+  nearestPoly(m_navQuery, dpos, polyPickExt, filter, &ref, nullptr);
   if (!ref)
     return false;
   float ddist = 0.f;
@@ -2816,7 +2838,7 @@ bool KX_NavMeshObject::FindRandomPointAroundCircle(const MT_Vector3 &center,
   float dcenter[3], dnearest[3];
   WorldToDetour(center, dcenter);
   dtPolyRef startRef = 0;
-  m_navQuery->findNearestPoly(dcenter, polyPickExt, filter, &startRef, dnearest);
+  nearestPoly(m_navQuery, dcenter, polyPickExt, filter, &startRef, dnearest);
   if (!startRef)
     return false;
   dtPolyRef ref = 0;
@@ -2842,7 +2864,7 @@ int KX_NavMeshObject::FindPolysAroundCircle(const MT_Vector3 &center,
   float dcenter[3], dnearest[3];
   WorldToDetour(center, dcenter);
   dtPolyRef startRef = 0;
-  m_navQuery->findNearestPoly(dcenter, polyPickExt, filter, &startRef, dnearest);
+  nearestPoly(m_navQuery, dcenter, polyPickExt, filter, &startRef, dnearest);
   if (!startRef)
     return 0;
   static const int MAX_RESULT = 512;
@@ -2888,7 +2910,7 @@ bool KX_NavMeshObject::MoveAlongSurface(const MT_Vector3 &start,
   WorldToDetour(start, dstart);
   WorldToDetour(end, dend);
   dtPolyRef startRef = 0;
-  m_navQuery->findNearestPoly(dstart, polyPickExt, filter, &startRef, dnearest);
+  nearestPoly(m_navQuery, dstart, polyPickExt, filter, &startRef, dnearest);
   if (!startRef)
     return false;
   static const int MAX_VISITED = 64;
@@ -3896,8 +3918,8 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   const int maxNodes = m_navQuery ? m_navQuery->getNodePool()->getMaxNodes() : 2048;
   if (request.query && dtStatusSucceed(request.query->init(m_navMesh, maxNodes))) {
     dtPolyRef sref = 0, eref = 0;
-    request.query->findNearestPoly(request.spos, polyPickExt, &request.filter, &sref, nullptr);
-    request.query->findNearestPoly(request.epos, polyPickExt, &request.filter, &eref, nullptr);
+    nearestPoly(request.query.get(), request.spos, polyPickExt, &request.filter, &sref, nullptr);
+    nearestPoly(request.query.get(), request.epos, polyPickExt, &request.filter, &eref, nullptr);
     if (sref && eref) {
       request.valid = !dtStatusFailed(request.query->initSlicedFindPath(
           sref, eref, request.spos, request.epos, &request.filter, anyAngle ? DT_FINDPATH_ANY_ANGLE : 0));
