@@ -43,6 +43,7 @@
 #include "BLI_math_vector_c.hh"
 #include "BLI_set.hh"
 
+#include "BKE_attribute.hh"
 #include "BKE_context.hh"
 #include "BKE_idprop.hh"
 #include "BKE_editmesh.hh"
@@ -893,6 +894,55 @@ static void navmesh_set_bytes_property(Object *ob, const char *name, const std::
   IDP_ReplaceInGroup(IDP_EnsureProperties(&ob->id), IDP_New(IDP_STRING, &val, name));
 }
 
+/* off-mesh links of the navmesh object (its wire edges, see navmesh_link_add), detour space */
+static void navmesh_tiled_links(const Mesh *me, std::vector<RecastTileLink> &links)
+{
+  using namespace blender::bke;
+  links.clear();
+  const Span<int2> edges = me->edges();
+  if (edges.is_empty()) {
+    return;
+  }
+  std::vector<int> faceUsers(edges.size(), 0);
+  for (const int e : me->corner_edges()) {
+    faceUsers[e]++;
+  }
+  const AttributeAccessor attributes = me->attributes();
+  const VArray<int> oneway = *attributes.lookup_or_default<int>(".recast_link_oneway", AttrDomain::Edge, 0);
+  const VArray<float> radius = *attributes.lookup_or_default<float>(".recast_link_radius", AttrDomain::Edge, 0.0f);
+  const VArray<int> flags = *attributes.lookup_or_default<int>(".recast_link_flags", AttrDomain::Edge, 0);
+  const VArray<int> area = *attributes.lookup_or_default<int>(".recast_link_area", AttrDomain::Edge, 0);
+  const VArray<float> arc = *attributes.lookup_or_default<float>(".recast_link_arc", AttrDomain::Edge, 0.0f);
+  const VArray<float> speed = *attributes.lookup_or_default<float>(".recast_link_speed", AttrDomain::Edge, 0.0f);
+  const Span<float3> positions = me->vert_positions();
+  for (const int e : edges.index_range()) {
+    if (faceUsers[e] != 0) {
+      continue;
+    }
+    int v0 = edges[e][0], v1 = edges[e][1];
+    if (oneway[e] == 2) {
+      std::swap(v0, v1);
+    }
+    RecastTileLink link;
+    memset(&link, 0, sizeof(link));
+    /* swap Y/Z */
+    link.start[0] = positions[v0].x;
+    link.start[1] = positions[v0].z;
+    link.start[2] = positions[v0].y;
+    link.end[0] = positions[v1].x;
+    link.end[1] = positions[v1].z;
+    link.end[2] = positions[v1].y;
+    link.radius = radius[e] > 0.0f ? radius[e] : 0.5f;
+    link.arc = std::max(arc[e], 0.0f);
+    link.speed = speed[e] > 0.0f ? speed[e] : 1.0f;
+    link.userId = (unsigned int)links.size();
+    link.flags = (unsigned short)(flags[e] > 0 ? std::min(flags[e], 0xffff) : 1);
+    link.area = (unsigned char)std::clamp(area[e], 0, 63);
+    link.bidirectional = oneway[e] == 0 ? 1 : 0;
+    links.push_back(link);
+  }
+}
+
 static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
 {
   Scene *scene = CTX_data_scene(C);
@@ -956,6 +1006,10 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
     }
   }
   geom.ComputeBounds();
+  /* the off-mesh links of the navmesh object, built in the tiles and stored with the data */
+  if (nav->data) {
+    navmesh_tiled_links((const Mesh *)nav->data, geom.links);
+  }
 
   const RecastData &rd = scene->gm.recastData;
   RecastTileSettings settings;
@@ -974,6 +1028,23 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
   settings.detailSampleMaxError = rd.detailsamplemaxerror;
   settings.tileSize = RNA_int_get(op->ptr, "tile_size");
 
+  /* detour connects an off-mesh link to its own tile and the 8 around it only */
+  const float tileWorld = settings.tileSize * settings.cellSize;
+  int longLinks = 0;
+  for (const RecastTileLink &link : geom.links) {
+    const int dx = abs(int(floorf((link.end[0] - geom.bmin[0]) / tileWorld)) -
+                       int(floorf((link.start[0] - geom.bmin[0]) / tileWorld)));
+    const int dz = abs(int(floorf((link.end[2] - geom.bmin[2]) / tileWorld)) -
+                       int(floorf((link.start[2] - geom.bmin[2]) / tileWorld)));
+    longLinks += (dx > 1 || dz > 1) ? 1 : 0;
+  }
+  if (longLinks) {
+    BKE_reportf(op->reports,
+                RPT_WARNING,
+                "%d off-mesh links span more than one tile and won't connect, use a larger tile size",
+                longLinks);
+  }
+
   std::vector<unsigned char> data;
   const int tiles = recast_tiles_bake(geom, settings, data);
   if (tiles == 0) {
@@ -986,7 +1057,13 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
   IDP_ReplaceInGroup(props, blender::bke::idprop::create("recast_agent_height", double(rd.agentheight)).release());
   DEG_id_tag_update(&nav->id, ID_RECALC_SYNC_TO_EVAL);
   WM_event_add_notifier(C, NC_OBJECT | ND_DRAW, nav);
-  BKE_reportf(op->reports, RPT_INFO, "Baked %d navmesh tiles (%d KB) into %s", tiles, int(data.size() / 1024), nav->id.name + 2);
+  BKE_reportf(op->reports,
+              RPT_INFO,
+              "Baked %d navmesh tiles, %d off-mesh links (%d KB) into %s",
+              tiles,
+              int(geom.links.size()),
+              int(data.size() / 1024),
+              nav->id.name + 2);
   return OPERATOR_FINISHED;
 }
 

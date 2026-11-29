@@ -150,6 +150,10 @@ base class --- :class:`~bge.types.KX_GameObject`
       replacing the authored one: large worlds, procedural levels. Positions keep using world
       space, the navigation mesh object transform still applies.
 
+      The off-mesh links are the wire edges of the navigation mesh object mesh (as for an
+      authored navigation mesh), built in the tiles: a link connects to its own tile and the 8
+      around it only, keep it shorter than a tile (``tileSize`` × ``cellSize``).
+
       The tiles are kept in a DetourTileCache: every grid cell is rasterized once into one
       heightfield layer per floor, the obstacles are cut from the layers. Its polygons have no
       detail mesh (heights within ``cellHeight``) and ``tileSize`` is 255 cells at most.
@@ -375,7 +379,7 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: a list of dicts ``{'start', 'end', 'radius', 'bidirectional', 'flags', 'area',
          'connected', 'arc', 'speed'}``, connected is False when an endpoint is farther than
          radius from the navigation mesh; arc is the jump arc height and speed the speed factor
-         agents use along the link (authored, lost by :meth:`setNavMeshData`)
+         agents use along the link (authored, kept in the navigation mesh data)
       :rtype: list of dict
 
    .. method:: setOffMeshLinkFlags(index, flags)

@@ -1130,8 +1130,13 @@ bool KX_NavMeshObject::BuildNavMesh()
   }
 
   if (m_tiled) {
-    /* runtime tiled navmesh (buildTiled), no authored off-mesh links */
-    m_links.clear();
+    /* runtime tiled navmesh (buildTiled): the off-mesh links are the wire edges of the
+     * navmesh object mesh, built in the tiles by the tile cache */
+    blender::Mesh *me = GetSourceMesh();
+    if (me)
+      readOffMeshLinks(me, m_links);
+    else
+      m_links.clear();
     if (!m_filterAuthored) {
       readAuthoredFilter(GetBlenderObject(), m_filter);
       m_filterAuthored = true;
@@ -1847,6 +1852,8 @@ void KX_NavMeshObject::ApplyTileJobs(bool wait, bool discard)
   }
   if (changed && m_streaming)
     SyncStreamedTiles();
+  if (changed)
+    RefreshLinkRefs();
   if (m_tileJobs.empty() && (ObstacleWork() == 0 || discard))
     PendingNavMeshes().erase(this);
 }
@@ -1909,6 +1916,54 @@ void KX_NavMeshObject::FlushTileCache(double budgetMs)
   }
   if (m_streaming)
     SyncStreamedTiles();
+  RefreshLinkRefs();
+}
+
+/* off-mesh links in detour space, for the tile cache and the navmesh data */
+std::vector<RecastTileLink> KX_NavMeshObject::DetourLinks() const
+{
+  std::vector<RecastTileLink> links;
+  for (size_t i = 0; i < m_links.size(); i++) {
+    const OffMeshLink &link = m_links[i];
+    RecastTileLink tl;
+    memset(&tl, 0, sizeof(tl));
+    tl.start[0] = link.start[0];
+    tl.start[1] = link.start[2];
+    tl.start[2] = link.start[1];
+    tl.end[0] = link.end[0];
+    tl.end[1] = link.end[2];
+    tl.end[2] = link.end[1];
+    tl.radius = link.radius;
+    tl.arc = link.arc;
+    tl.speed = link.speed;
+    tl.userId = (unsigned int)i;
+    tl.flags = link.flags;
+    tl.area = link.area;
+    tl.bidirectional = link.bidirectional ? 1 : 0;
+    links.push_back(tl);
+  }
+  return links;
+}
+
+/* the polygon of each link in the current tiles (tiles are built again, streamed...) */
+void KX_NavMeshObject::RefreshLinkRefs()
+{
+  for (OffMeshLink &link : m_links)
+    link.ref = 0;
+  if (!m_navMesh || m_links.empty())
+    return;
+  const dtNavMesh *navmesh = m_navMesh;
+  for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+    const dtMeshTile *tile = navmesh->getTile(i);
+    if (!tile || !tile->header)
+      continue;
+    const dtPolyRef base = navmesh->getPolyRefBase(tile);
+    for (int k = 0; k < tile->header->offMeshConCount; k++) {
+      const dtOffMeshConnection &con = tile->offMeshCons[k];
+      if (con.userId < m_links.size())
+        m_links[con.userId].ref = base | (dtPolyRef)con.poly;
+    }
+  }
 }
 
 bool KX_NavMeshObject::TileCacheAdd(Obstacle &ob)
@@ -2040,7 +2095,8 @@ bool KX_NavMeshObject::BuildTiledNavMesh()
   if (!m_navMesh) {
     return false;
   }
-  m_tileCache = recast_tilecache_create(m_tileSettings, m_tileOrigin, m_tilesX, m_tilesY);
+  geom.links = DetourLinks();
+  m_tileCache = recast_tilecache_create(m_tileSettings, m_tileOrigin, m_tilesX, m_tilesY, geom.links);
   if (!m_tileCache) {
     CM_Error("navmesh " << m_name << ": unable to create the tile cache");
     return false;
@@ -2049,6 +2105,25 @@ bool KX_NavMeshObject::BuildTiledNavMesh()
   for (auto &item : m_obstacles)
     item.second.ref = 0;
   const int built = BuildTiles(geom, 0, 0, m_tilesX - 1, m_tilesY - 1);
+  RefreshLinkRefs();
+  const float tileWorld = m_tileSettings.tileSize * m_tileSettings.cellSize;
+  for (int i = 0; i < (int)m_links.size(); i++) {
+    if (IsOffMeshLinkConnected(i))
+      continue;
+    /* detour connects a link to its own tile and the 8 around it only */
+    const RecastTileLink &tl = geom.links[i];
+    const int dx = abs(int(floorf((tl.end[0] - m_tileOrigin[0]) / tileWorld)) -
+                       int(floorf((tl.start[0] - m_tileOrigin[0]) / tileWorld)));
+    const int dz = abs(int(floorf((tl.end[2] - m_tileOrigin[2]) / tileWorld)) -
+                       int(floorf((tl.start[2] - m_tileOrigin[2]) / tileWorld)));
+    if (dx > 1 || dz > 1) {
+      CM_Warning("navmesh " << m_name << ": off-mesh link " << i
+                            << " spans more than one tile, use a larger tileSize");
+    }
+    else {
+      CM_Warning("navmesh " << m_name << ": off-mesh link " << i << " has an endpoint away from the navmesh");
+    }
+  }
   m_navQuery = new dtNavMeshQuery;
   if (dtStatusFailed(m_navQuery->init(m_navMesh, 4096))) {
     delete m_navQuery;
@@ -2146,14 +2221,16 @@ std::vector<unsigned char> KX_NavMeshObject::GetNavMeshData() const
 {
   std::vector<unsigned char> out;
   /* with the tile cache layers: the loaded navmesh can have obstacles */
-  recast_navmesh_serialize(m_navMesh, out, m_tileCache);
+  const std::vector<RecastTileLink> links = DetourLinks();
+  recast_navmesh_serialize(m_navMesh, out, m_tileCache, &links);
   return out;
 }
 
 bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, std::string &error)
 {
   dtTileCache *tileCache = nullptr;
-  dtNavMesh *navmesh = recast_navmesh_deserialize(data, size, error, &tileCache);
+  std::vector<RecastTileLink> links;
+  dtNavMesh *navmesh = recast_navmesh_deserialize(data, size, error, &tileCache, &links);
   if (!navmesh)
     return false;
 
@@ -2182,8 +2259,31 @@ bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, st
     return false;
   }
 
-  /* off-mesh links back from the tiles */
   m_links.clear();
+  if (!links.empty()) {
+    /* link table of the data (version 3): the authored arc and speed too */
+    for (const RecastTileLink &tl : links) {
+      if (tl.userId >= m_links.size())
+        m_links.resize(tl.userId + 1);
+      OffMeshLink &link = m_links[tl.userId];
+      link.start = MT_Vector3(tl.start[0], tl.start[2], tl.start[1]);
+      link.end = MT_Vector3(tl.end[0], tl.end[2], tl.end[1]);
+      link.radius = tl.radius;
+      link.bidirectional = tl.bidirectional != 0;
+      link.flags = tl.flags;
+      link.area = tl.area;
+      link.arc = tl.arc;
+      link.speed = tl.speed > 0.0f ? tl.speed : 1.0f;
+    }
+    RefreshLinkRefs();
+    /* flags changed at runtime are in the tiles */
+    for (OffMeshLink &link : m_links) {
+      if (link.ref)
+        m_navMesh->getPolyFlags(link.ref, &link.flags);
+    }
+    return true;
+  }
+  /* older data: the links back from the tiles */
   const dtNavMesh *cnav = m_navMesh;
   for (int i = 0; i < cnav->getMaxTiles(); i++) {
     const dtMeshTile *tile = cnav->getTile(i);
@@ -2408,6 +2508,7 @@ void KX_NavMeshObject::SetStreaming(bool enable)
     m_tileStore.clear();
   }
   m_streaming = enable;
+  RefreshLinkRefs();
 }
 
 void KX_NavMeshObject::UpdateStreaming(const MT_Vector3 &center, float radius, int *r_loaded, int *r_unloaded)
@@ -2446,7 +2547,8 @@ void KX_NavMeshObject::UpdateStreaming(const MT_Vector3 &center, float radius, i
       st.loaded = false;
       (*r_unloaded)++;
     }
-  }
+  }  if (*r_loaded || *r_unloaded)
+    RefreshLinkRefs();
 }
 
 int KX_NavMeshObject::AddCostZone(
@@ -2606,6 +2708,10 @@ bool KX_NavMeshObject::SetOffMeshLinkFlags(int index, unsigned short flags)
 {
   if (!m_navMesh || index < 0 || index >= (int)m_links.size() || !m_links[index].ref)
     return false;
+  /* kept for the tiles the tile cache builds again */
+  m_links[index].flags = flags;
+  if (m_tileCache)
+    recast_tilecache_set_link_flags(m_tileCache, (unsigned int)index, flags);
   return dtStatusSucceed(m_navMesh->setPolyFlags(m_links[index].ref, flags));
 }
 

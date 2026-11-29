@@ -183,6 +183,8 @@ class KX_NavMeshObject : public KX_GameObject {
   /* builds the requested tile cache tiles, budgetMs < 0: all of them */
   void FlushTileCache(double budgetMs);
   void SyncStreamedTiles();
+  std::vector<RecastTileLink> DetourLinks() const;
+  void RefreshLinkRefs();
   int RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
 
   bool BuildVertIndArrays(float *&vertices,

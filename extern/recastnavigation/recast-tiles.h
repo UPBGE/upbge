@@ -48,10 +48,25 @@ struct RecastTileSettings {
   int tileSize = 32; /* cells */
 };
 
-/** Triangle soup in detour space (navmesh local, y up). */
+/**
+ * Off-mesh link in detour space (game KX_NavMeshObject links), stored as it is with the
+ * navmesh data.
+ */
+struct RecastTileLink {
+  float start[3], end[3];
+  float radius;
+  float arc, speed;    /* game only: link animation */
+  unsigned int userId; /* link index */
+  unsigned short flags;
+  unsigned char area;
+  unsigned char bidirectional;
+};
+
+/** Triangle soup in detour space (navmesh local, y up), with the off-mesh links. */
 struct RecastTileGeometry {
   std::vector<float> verts;
   std::vector<int> tris;
+  std::vector<RecastTileLink> links;
   float bmin[3];
   float bmax[3];
 
@@ -99,7 +114,8 @@ int recast_tiles_build(dtNavMesh *navmesh,
  */
 void recast_navmesh_serialize(const dtNavMesh *navmesh,
                               std::vector<unsigned char> &out,
-                              const dtTileCache *tc = nullptr);
+                              const dtTileCache *tc = nullptr,
+                              const std::vector<RecastTileLink> *links = nullptr);
 
 /**
  * The navmesh of a serialized buffer, nullptr with an error message when invalid. r_tc gets the
@@ -108,7 +124,8 @@ void recast_navmesh_serialize(const dtNavMesh *navmesh,
 dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
                                       size_t size,
                                       std::string &error,
-                                      dtTileCache **r_tc = nullptr);
+                                      dtTileCache **r_tc = nullptr,
+                                      std::vector<RecastTileLink> *r_links = nullptr);
 
 /**
  * Bakes the whole tiled navmesh of the geometry with a tile cache (the tiles of a runtime
@@ -143,8 +160,12 @@ int recast_tiles_build_layers(const RecastTileGeometry &geom,
 dtTileCache *recast_tilecache_create(const RecastTileSettings &settings,
                                      const float origin[3],
                                      int tilesX,
-                                     int tilesY);
+                                     int tilesY,
+                                     const std::vector<RecastTileLink> &links = {});
 void recast_tilecache_free(dtTileCache *tc);
+
+/** Flags of off-mesh link userId in the tiles the tile cache builds from now on. */
+bool recast_tilecache_set_link_flags(dtTileCache *tc, unsigned int userId, unsigned short flags);
 
 /**
  * Replaces the layers of tile (tx, ty) and builds its navmesh tiles. Obstacles already in the

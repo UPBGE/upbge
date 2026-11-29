@@ -29,7 +29,9 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
 
 #include "DetourNavMesh.h"
 #include "DetourCommon.h"
@@ -364,8 +366,35 @@ struct RawTileCacheCompressor : public dtTileCacheCompressor {
   }
 };
 
-/* walkable polygons: area 0 (the default of the authored navmeshes), walk flag */
-struct WalkableMeshProcess : public dtTileCacheMeshProcess {
+/* walkable polygons: area 0 (the default of the authored navmeshes), walk flag; the off-mesh
+ * links of the tile cache (detour keeps those starting in the tile) */
+struct LinkMeshProcess : public dtTileCacheMeshProcess {
+  std::vector<RecastTileLink> links;
+  std::vector<float> verts, rad;
+  std::vector<unsigned short> flags;
+  std::vector<unsigned char> areas, dirs;
+  std::vector<unsigned int> ids;
+
+  void SetLinks(const std::vector<RecastTileLink> &l)
+  {
+    links = l;
+    verts.clear();
+    rad.clear();
+    flags.clear();
+    areas.clear();
+    dirs.clear();
+    ids.clear();
+    for (const RecastTileLink &link : links) {
+      verts.insert(verts.end(), link.start, link.start + 3);
+      verts.insert(verts.end(), link.end, link.end + 3);
+      rad.push_back(link.radius);
+      flags.push_back(link.flags);
+      areas.push_back(link.area);
+      dirs.push_back(link.bidirectional ? DT_OFFMESH_CON_BIDIR : 0);
+      ids.push_back(link.userId);
+    }
+  }
+
   void process(dtNavMeshCreateParams *params, unsigned char *polyAreas, unsigned short *polyFlags) override
   {
     for (int i = 0; i < params->polyCount; i++) {
@@ -374,7 +403,74 @@ struct WalkableMeshProcess : public dtTileCacheMeshProcess {
       }
       polyFlags[i] = 1;
     }
+    /* only the links starting on a polygon of this layer: detour adds a link to every layer
+     * whose height range holds its start, the copies away from the polygons stay unconnected */
+    tverts.clear();
+    trad.clear();
+    tflags.clear();
+    tareas.clear();
+    tdirs.clear();
+    tids.clear();
+    for (size_t i = 0; i < links.size(); i++) {
+      if (!StartsOnLayer(params, links[i])) {
+        continue;
+      }
+      tverts.insert(tverts.end(), verts.begin() + i * 6, verts.begin() + i * 6 + 6);
+      trad.push_back(rad[i]);
+      tflags.push_back(flags[i]);
+      tareas.push_back(areas[i]);
+      tdirs.push_back(dirs[i]);
+      tids.push_back(ids[i]);
+    }
+    if (!tids.empty()) {
+      params->offMeshConVerts = tverts.data();
+      params->offMeshConRad = trad.data();
+      params->offMeshConFlags = tflags.data();
+      params->offMeshConAreas = tareas.data();
+      params->offMeshConDir = tdirs.data();
+      params->offMeshConUserID = tids.data();
+      params->offMeshConCount = int(tids.size());
+    }
   }
+
+  static bool StartsOnLayer(const dtNavMeshCreateParams *params, const RecastTileLink &link)
+  {
+    const float *p = link.start;
+    const float climb = params->walkableClimb;
+    for (int i = 0; i < params->polyCount; i++) {
+      const unsigned short *poly = &params->polys[i * 2 * params->nvp];
+      float pv[DT_VERTS_PER_POLYGON * 3];
+      int n = 0;
+      float ymin = FLT_MAX, ymax = -FLT_MAX;
+      for (int k = 0; k < params->nvp && poly[k] != 0xffff; k++, n++) {
+        const unsigned short *v = &params->verts[poly[k] * 3];
+        pv[n * 3 + 0] = params->bmin[0] + v[0] * params->cs;
+        pv[n * 3 + 1] = params->bmin[1] + v[1] * params->ch;
+        pv[n * 3 + 2] = params->bmin[2] + v[2] * params->cs;
+        ymin = std::min(ymin, pv[n * 3 + 1]);
+        ymax = std::max(ymax, pv[n * 3 + 1]);
+      }
+      if (n < 3 || p[1] < ymin - climb || p[1] > ymax + climb) {
+        continue;
+      }
+      if (dtPointInPolygon(p, pv, n)) {
+        return true;
+      }
+      for (int a = 0, b = n - 1; a < n; b = a++) {
+        float t;
+        if (dtDistancePtSegSqr2D(p, &pv[b * 3], &pv[a * 3], t) <= link.radius * link.radius) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /* links of the tile being built */
+  std::vector<float> tverts, trad;
+  std::vector<unsigned short> tflags;
+  std::vector<unsigned char> tareas, tdirs;
+  std::vector<unsigned int> tids;
 };
 
 struct LayerSetDeleter {
@@ -387,8 +483,33 @@ struct LayerSetDeleter {
 /* stateless, shared by every tile cache (only used from the main thread, the layers are
  * built with the compressor alone) */
 RawTileCacheCompressor g_tileCompressor;
-WalkableMeshProcess g_tileMeshProcess;
 dtTileCacheAlloc g_tileAlloc;
+
+/* the mesh process (links) of each tile cache: dtTileCache doesn't give it back */
+std::mutex g_tileProcessMutex;
+std::map<const dtTileCache *, LinkMeshProcess *> g_tileProcesses;
+
+dtTileCache *tilecache_init(const dtTileCacheParams &params, const std::vector<RecastTileLink> &links)
+{
+  dtTileCache *tc = dtAllocTileCache();
+  LinkMeshProcess *process = new LinkMeshProcess;
+  process->SetLinks(links);
+  if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, &g_tileCompressor, process))) {
+    dtFreeTileCache(tc);
+    delete process;
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(g_tileProcessMutex);
+  g_tileProcesses[tc] = process;
+  return tc;
+}
+
+LinkMeshProcess *tilecache_process(const dtTileCache *tc)
+{
+  std::lock_guard<std::mutex> lock(g_tileProcessMutex);
+  auto it = g_tileProcesses.find(tc);
+  return it == g_tileProcesses.end() ? nullptr : it->second;
+}
 
 }  // namespace
 
@@ -446,7 +567,8 @@ int recast_tiles_build_layers(const RecastTileGeometry &geom,
 dtTileCache *recast_tilecache_create(const RecastTileSettings &s,
                                      const float origin[3],
                                      int tilesX,
-                                     int tilesY)
+                                     int tilesY,
+                                     const std::vector<RecastTileLink> &links)
 {
   /* the layer header stores the tile size in a byte */
   if (s.tileSize < 1 || s.tileSize > 255) {
@@ -465,12 +587,7 @@ dtTileCache *recast_tilecache_create(const RecastTileSettings &s,
   params.maxSimplificationError = s.edgeMaxError;
   params.maxTiles = tilesX * tilesY * RECAST_TILE_LAYERS;
   params.maxObstacles = RECAST_TILE_MAX_OBSTACLES;
-  dtTileCache *tc = dtAllocTileCache();
-  if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, &g_tileCompressor, &g_tileMeshProcess))) {
-    dtFreeTileCache(tc);
-    return nullptr;
-  }
-  return tc;
+  return tilecache_init(params, links);
 }
 
 int recast_tilecache_set_tile(dtTileCache *tc,
@@ -507,12 +624,43 @@ int recast_tilecache_set_tile(dtTileCache *tc,
 
 void recast_tilecache_free(dtTileCache *tc)
 {
+  if (!tc) {
+    return;
+  }
+  LinkMeshProcess *process = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_tileProcessMutex);
+    auto it = g_tileProcesses.find(tc);
+    if (it != g_tileProcesses.end()) {
+      process = it->second;
+      g_tileProcesses.erase(it);
+    }
+  }
   dtFreeTileCache(tc);
+  delete process;
+}
+
+bool recast_tilecache_set_link_flags(dtTileCache *tc, unsigned int userId, unsigned short flags)
+{
+  LinkMeshProcess *process = tilecache_process(tc);
+  if (!process) {
+    return false;
+  }
+  bool found = false;
+  for (size_t i = 0; i < process->links.size(); i++) {
+    if (process->links[i].userId == userId) {
+      process->links[i].flags = flags;
+      process->flags[i] = flags;
+      found = true;
+    }
+  }
+  return found;
 }
 
 static const char NAVMESH_DATA_MAGIC[4] = {'K', 'X', 'N', 'M'};
-/* version 2: the tile cache layers (if any) follow the navmesh tiles */
-static const int NAVMESH_DATA_VERSION = 2;
+/* version 2: the tile cache layers (if any) follow the navmesh tiles
+ * version 3: the off-mesh link table (arc, speed) before the tile cache */
+static const int NAVMESH_DATA_VERSION = 3;
 
 struct NavMeshDataHeader {
   char magic[4];
@@ -529,7 +677,8 @@ template<typename T> static void data_append(std::vector<unsigned char> &out, co
 
 void recast_navmesh_serialize(const dtNavMesh *navmesh,
                               std::vector<unsigned char> &out,
-                              const dtTileCache *tc)
+                              const dtTileCache *tc,
+                              const std::vector<RecastTileLink> *links)
 {
   out.clear();
   if (!navmesh) {
@@ -556,6 +705,13 @@ void recast_navmesh_serialize(const dtNavMesh *navmesh,
     const int size = tile->dataSize;
     data_append(out, size);
     out.insert(out.end(), tile->data, tile->data + size);
+  }
+
+  /* off-mesh links (the tile cache builds them again, the game animates them) */
+  const int linkCount = links ? int(links->size()) : 0;
+  data_append(out, linkCount);
+  for (int i = 0; i < linkCount; i++) {
+    data_append(out, (*links)[i]);
   }
 
   /* tile cache: its parameters and its layers */
@@ -599,10 +755,14 @@ static bool data_read(const unsigned char *data, size_t size, size_t &pos, T &r_
 dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
                                       size_t size,
                                       std::string &error,
-                                      dtTileCache **r_tc)
+                                      dtTileCache **r_tc,
+                                      std::vector<RecastTileLink> *r_links)
 {
   if (r_tc) {
     *r_tc = nullptr;
+  }
+  if (r_links) {
+    r_links->clear();
   }
   NavMeshDataHeader header;
   size_t pos = 0;
@@ -644,6 +804,25 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
     return navmesh.release();
   }
 
+  std::vector<RecastTileLink> links;
+  if (header.version >= 3) {
+    int linkCount = 0;
+    if (!data_read(data, size, pos, linkCount) || linkCount < 0) {
+      error = "truncated data";
+      return nullptr;
+    }
+    links.resize(linkCount);
+    for (int i = 0; i < linkCount; i++) {
+      if (!data_read(data, size, pos, links[i])) {
+        error = "truncated data";
+        return nullptr;
+      }
+    }
+  }
+  if (r_links) {
+    *r_links = links;
+  }
+
   int hasCache = 0;
   if (!data_read(data, size, pos, hasCache)) {
     error = "truncated data";
@@ -663,16 +842,15 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
     /* the caller doesn't use the layers */
     return navmesh.release();
   }
-  dtTileCache *tc = dtAllocTileCache();
-  if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, &g_tileCompressor, &g_tileMeshProcess))) {
-    dtFreeTileCache(tc);
+  dtTileCache *tc = tilecache_init(params, links);
+  if (!tc) {
     error = "invalid tile cache parameters";
     return nullptr;
   }
   for (int i = 0; i < layerCount; i++) {
     int layerSize = 0;
     if (!data_read(data, size, pos, layerSize) || layerSize <= 0 || pos + layerSize > size) {
-      dtFreeTileCache(tc);
+      recast_tilecache_free(tc);
       error = "truncated data";
       return nullptr;
     }
@@ -681,7 +859,7 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
     pos += layerSize;
     if (dtStatusFailed(tc->addTile(layer, layerSize, DT_COMPRESSEDTILE_FREE_DATA, nullptr))) {
       dtFree(layer);
-      dtFreeTileCache(tc);
+      recast_tilecache_free(tc);
       error = "invalid tile cache layer";
       return nullptr;
     }
@@ -702,7 +880,7 @@ int recast_tiles_bake(const RecastTileGeometry &geom,
   if (!navmesh) {
     return 0;
   }
-  dtTileCache *tc = recast_tilecache_create(s, origin, tilesX, tilesY);
+  dtTileCache *tc = recast_tilecache_create(s, origin, tilesX, tilesY, geom.links);
   if (!tc) {
     return 0;
   }
@@ -727,8 +905,8 @@ int recast_tiles_bake(const RecastTileGeometry &geom,
     }
   }
   if (built > 0) {
-    recast_navmesh_serialize(navmesh.get(), out, tc);
+    recast_navmesh_serialize(navmesh.get(), out, tc, &geom.links);
   }
-  dtFreeTileCache(tc);
+  recast_tilecache_free(tc);
   return built;
 }
