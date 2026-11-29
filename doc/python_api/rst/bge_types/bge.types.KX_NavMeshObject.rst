@@ -205,6 +205,32 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: whether the obstacle existed
       :rtype: bool
 
+   .. method:: addCostZone(position, radius, cost, duration=0.0, height=4.0)
+
+      Makes the polygons within radius of position (and within height of it vertically) cost
+      ``cost`` for every query and agent of the navigation mesh, crowd agents included:
+      danger areas, crowds, smoke, fire. The polygons get a reserved area id (48..63) with that
+      area cost; where zones overlap the most expensive one wins. Up to 16 zones at once.
+
+      :arg duration: seconds before the zone expires (checked when the navigation mesh is
+         queried), 0 keeps it until :meth:`removeCostZone`
+      :type duration: float
+      :return: the zone id
+      :rtype: int
+
+   .. method:: removeCostZone(id)
+
+      Removes a cost zone, its polygons get their area back.
+
+      :return: whether the zone existed
+      :rtype: bool
+
+   .. method:: getCostZones()
+
+      :return: the active zones as dicts ``{'id', 'position', 'radius', 'cost', 'remaining',
+         'polygons'}`` (remaining seconds, -1 when permanent)
+      :rtype: list of dict
+
    .. method:: formationSlots(shape, count, spacing=1.5)
 
       Formation slots for :attr:`~bge.types.SCA_SteeringActuator.formationOffset`, in the leader

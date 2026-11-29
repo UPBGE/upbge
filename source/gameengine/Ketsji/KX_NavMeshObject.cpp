@@ -755,6 +755,7 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_tiled(false),
       m_nextObstacle(0),
       m_nextPathRequest(0),
+      m_nextCostZone(0),
       m_tilesX(0),
       m_tilesY(0)
 {
@@ -1047,9 +1048,12 @@ bool KX_NavMeshObject::BuildVertIndArrays(float *&vertices,
 
 bool KX_NavMeshObject::BuildNavMesh()
 {
-  /* the crowd and the path requests use the navmesh */
+  /* the crowd, the path requests and the cost zones use the navmesh */
   FreeCrowd();
   m_pathRequests.clear();
+  for (auto &item : m_costZones)
+    m_filter.setAreaCost(item.second.area, 1.0f);
+  m_costZones.clear();
   if (m_navMesh) {
     delete m_navMesh;
     m_navMesh = nullptr;
@@ -1463,6 +1467,15 @@ int KX_NavMeshObject::GetCrowdFilter(int includeFlags, int excludeFlags)
   return (int)m_crowdFilters.size() - 1;
 }
 
+bool KX_NavMeshObject::HasAreaCosts() const
+{
+  for (int i = 0; i < DT_MAX_AREAS; i++) {
+    if (m_filter.getAreaCost(i) != 1.0f)
+      return true;
+  }
+  return false;
+}
+
 void KX_NavMeshObject::RefreshCrowdFilters()
 {
   /* the crowd filters follow the navmesh filter (area costs, flags) */
@@ -1512,6 +1525,7 @@ void KX_NavMeshObject::UpdateCrowd(double time)
   if (dt <= 0.0)
     return;
 
+  ExpireCostZones();
   RefreshCrowdFilters();
   /* objects moved by something else than the crowd (physics, scripts) */
   for (int i = 0; i < CROWD_MAX_AGENTS; i++) {
@@ -2007,6 +2021,143 @@ bool KX_NavMeshObject::LoadStoredNavMeshData()
   return true;
 }
 
+/* ------------------------------------------------------------------------
+ * Cost zones: the polygons overlapping a zone get a reserved area id whose
+ * cost is the zone cost, the crowd filters follow the navmesh area costs. */
+
+static const unsigned char COST_ZONE_FIRST_AREA = 48;
+
+static float navmesh_poly_distance2d(const float *pos, const dtMeshTile *tile, const dtPoly *poly)
+{
+  float verts[DT_VERTS_PER_POLYGON * 3];
+  for (int j = 0; j < poly->vertCount; j++)
+    dtVcopy(&verts[j * 3], &tile->verts[poly->verts[j] * 3]);
+  if (dtPointInPolygon(pos, verts, poly->vertCount))
+    return 0.0f;
+  float best = FLT_MAX;
+  for (int i = 0, j = poly->vertCount - 1; i < poly->vertCount; j = i++) {
+    float t;
+    best = std::min(best, dtDistancePtSegSqr2D(pos, &verts[j * 3], &verts[i * 3], t));
+  }
+  return sqrtf(best);
+}
+
+int KX_NavMeshObject::AddCostZone(
+    const MT_Vector3 &position, float radius, float height, float cost, float duration)
+{
+  if (!m_navMesh)
+    return -1;
+  ExpireCostZones();
+  /* a free reserved area id */
+  unsigned char area = 0;
+  for (unsigned char a = COST_ZONE_FIRST_AREA; a < DT_MAX_AREAS && !area; a++) {
+    bool used = false;
+    for (const auto &item : m_costZones)
+      used |= item.second.area == a;
+    if (!used)
+      area = a;
+  }
+  if (!area)
+    return -1;
+  CostZone zone;
+  zone.position = position;
+  zone.radius = radius;
+  zone.height = height;
+  zone.cost = cost;
+  zone.area = area;
+  zone.expiry = duration > 0.0f ? KX_GetActiveEngine()->GetFrameTime() + duration : -1.0;
+  m_filter.setAreaCost(area, cost);
+
+  const float scale = GetWorldScale();
+  float dpos[3];
+  WorldToDetour(position, dpos);
+  const dtNavMesh *navmesh = m_navMesh;
+  for (int ti = 0; ti < navmesh->getMaxTiles(); ti++) {
+    const dtMeshTile *tile = navmesh->getTile(ti);
+    if (!tile || !tile->header)
+      continue;
+    const dtPolyRef base = navmesh->getPolyRefBase(tile);
+    for (int i = 0; i < tile->header->polyCount; i++) {
+      const dtPoly *poly = &tile->polys[i];
+      if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+        continue;
+      float c[3] = {0, 0, 0};
+      for (int j = 0; j < poly->vertCount; j++)
+        dtVadd(c, c, &tile->verts[poly->verts[j] * 3]);
+      dtVscale(c, c, 1.0f / poly->vertCount);
+      if (fabsf(c[1] - dpos[1]) * scale > height || navmesh_poly_distance2d(dpos, tile, poly) * scale > radius)
+        continue;
+      /* another zone may own it: the most expensive one wins */
+      const dtPolyRef ref = base | (dtPolyRef)i;
+      unsigned char current = poly->getArea();
+      if (current >= COST_ZONE_FIRST_AREA) {
+        bool keep = false;
+        for (auto &item : m_costZones) {
+          CostZone &other = item.second;
+          if (other.area != current)
+            continue;
+          if (other.cost >= cost) {
+            keep = true;
+            break;
+          }
+          /* take it over, the original area comes along */
+          for (auto it = other.polys.begin(); it != other.polys.end(); ++it) {
+            if (it->first == ref) {
+              current = it->second;
+              other.polys.erase(it);
+              break;
+            }
+          }
+        }
+        if (keep)
+          continue;
+      }
+      zone.polys.push_back(std::make_pair(ref, current));
+      m_navMesh->setPolyArea(ref, area);
+    }
+  }
+  const int id = m_nextCostZone++;
+  m_costZones[id] = zone;
+  return id;
+}
+
+void KX_NavMeshObject::ReleaseCostZone(CostZone &zone)
+{
+  for (const auto &item : zone.polys) {
+    unsigned char area = 0;
+    if (m_navMesh && dtStatusSucceed(m_navMesh->getPolyArea(item.first, &area)) && area == zone.area)
+      m_navMesh->setPolyArea(item.first, item.second);
+  }
+  zone.polys.clear();
+  m_filter.setAreaCost(zone.area, 1.0f);
+}
+
+bool KX_NavMeshObject::RemoveCostZone(int id)
+{
+  auto it = m_costZones.find(id);
+  if (it == m_costZones.end())
+    return false;
+  ReleaseCostZone(it->second);
+  m_costZones.erase(it);
+  return true;
+}
+
+void KX_NavMeshObject::ExpireCostZones()
+{
+  if (m_costZones.empty())
+    return;
+  const double now = KX_GetActiveEngine()->GetFrameTime();
+  for (auto it = m_costZones.begin(); it != m_costZones.end();) {
+    if (it->second.expiry >= 0.0 && now >= it->second.expiry) {
+      ReleaseCostZone(it->second);
+      it = m_costZones.erase(it);
+    }
+    else {
+      ++it;
+    }
+  }
+}
+
 int KX_NavMeshObject::GetTileCount() const
 {
   if (!m_navMesh)
@@ -2257,6 +2408,7 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
 {
   if (!m_navQuery)
     return 0;
+  ExpireCostZones();
   if (!filter)
     filter = &m_filter;
   if (partial)
@@ -2944,6 +3096,9 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, formationSlots),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, addCostZone),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, removeCostZone),
+    EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getCostZones),
     EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getNavMeshData),
     EXP_PYMETHODTABLE(KX_NavMeshObject, setNavMeshData),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, requestPath),
@@ -3719,6 +3874,79 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     return nullptr;
   }
   Py_RETURN_NONE;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    addCostZone,
+                    "addCostZone(position, radius, cost, duration=0.0, height=4.0): make the navmesh\n"
+                    "polygons within radius of position cost 'cost' (area cost) for every query and\n"
+                    "agent, for duration seconds (0: until removeCostZone). Returns the zone id\n")
+{
+  PyObject *ob_pos;
+  float radius, cost, duration = 0.0f, height = 4.0f;
+  static const char *kwlist[] = {"position", "radius", "cost", "duration", "height", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwds,
+                                   "Off|ff:addCostZone",
+                                   const_cast<char **>(kwlist),
+                                   &ob_pos,
+                                   &radius,
+                                   &cost,
+                                   &duration,
+                                   &height))
+    return nullptr;
+  if (!(radius > 0.0f) || !(cost >= 0.0f) || !std::isfinite(cost) || duration < 0.0f || !(height > 0.0f)) {
+    PyErr_SetString(PyExc_ValueError, "addCostZone(): radius and height > 0, cost >= 0, duration >= 0");
+    return nullptr;
+  }
+  MT_Vector3 pos;
+  if (!PyVecTo(ob_pos, pos))
+    return nullptr;
+  const int id = AddCostZone(pos, radius, height, cost, duration);
+  if (id < 0) {
+    PyErr_SetString(PyExc_RuntimeError, "addCostZone(): 16 cost zones at most (area ids 48..63)");
+    return nullptr;
+  }
+  return PyLong_FromLong(id);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    removeCostZone,
+                    "removeCostZone(id): remove a cost zone. Returns whether it existed\n")
+{
+  int id;
+  if (!PyArg_ParseTuple(args, "i:removeCostZone", &id))
+    return nullptr;
+  return PyBool_FromLong(RemoveCostZone(id));
+}
+
+EXP_PYMETHODDEF_DOC_NOARGS(KX_NavMeshObject,
+                           getCostZones,
+                           "getCostZones(): the active cost zones as dicts {'id', 'position', 'radius',\n"
+                           "'cost', 'remaining', 'polygons'} (remaining: seconds, -1 when permanent)\n")
+{
+  ExpireCostZones();
+  const double now = KX_GetActiveEngine()->GetFrameTime();
+  PyObject *list = PyList_New(0);
+  for (const auto &item : m_costZones) {
+    const CostZone &z = item.second;
+    PyObject *d = Py_BuildValue("{s:i,s:N,s:f,s:f,s:f,s:i}",
+                                "id",
+                                item.first,
+                                "position",
+                                PyObjectFrom(z.position),
+                                "radius",
+                                z.radius,
+                                "cost",
+                                z.cost,
+                                "remaining",
+                                z.expiry < 0.0 ? -1.0f : float(std::max(0.0, z.expiry - now)),
+                                "polygons",
+                                (int)z.polys.size());
+    PyList_Append(list, d);
+    Py_DECREF(d);
+  }
+  return list;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

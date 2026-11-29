@@ -106,6 +106,21 @@ class KX_NavMeshObject : public KX_GameObject {
  protected:
   std::map<int, Obstacle> m_obstacles;
 
+  /* cost zones: their polygons get a reserved area id (48..63) with the zone cost */
+  struct CostZone {
+    MT_Vector3 position;
+    float radius;
+    float height;
+    float cost;
+    double expiry; /* < 0: permanent */
+    unsigned char area;
+    std::vector<std::pair<dtPolyRef, unsigned char>> polys; /* polygon, original area */
+  };
+  std::map<int, CostZone> m_costZones;
+  int m_nextCostZone;
+  void ExpireCostZones();
+  void ReleaseCostZone(CostZone &zone);
+
   /* path searches spread over frames (requestPath/pollPath) */
   struct PathRequest {
     std::shared_ptr<dtNavMeshQuery> query;
@@ -204,6 +219,9 @@ class KX_NavMeshObject : public KX_GameObject {
   std::vector<unsigned char> GetNavMeshData() const;
   bool SetNavMeshData(const unsigned char *data, size_t size, std::string &error);
   bool LoadStoredNavMeshData();
+  /* cost zones (danger, crowds, smoke...): temporary path costs over an area */
+  int AddCostZone(const MT_Vector3 &position, float radius, float height, float cost, float duration);
+  bool RemoveCostZone(int id);
   /* dynamic obstacles of a tiled navmesh: their tiles are built again at once */
   int AddObstacle(const Obstacle &ob);
   bool MoveObstacle(int id, const MT_Vector3 &position, float angle);
@@ -237,6 +255,8 @@ class KX_NavMeshObject : public KX_GameObject {
     return m_crowdGeneration;
   }
   int GetCrowdFilter(int includeFlags, int excludeFlags);
+  /** whether some area costs differ from 1 (crowd visibility shortcuts ignore them) */
+  bool HasAreaCosts() const;
   int AddCrowdAgent(KX_GameObject *obj, const dtCrowdAgentParams &params, float heightOffset);
   void RemoveCrowdAgent(int idx, unsigned int generation);
   bool RequestCrowdTarget(int idx, unsigned int generation, const MT_Vector3 &target);
@@ -309,6 +329,9 @@ class KX_NavMeshObject : public KX_GameObject {
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, formationSlots);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, addCostZone);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, removeCostZone);
+  EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getCostZones);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getNavMeshData);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, setNavMeshData);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, requestPath);

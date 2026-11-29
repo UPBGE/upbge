@@ -781,8 +781,11 @@ void SCA_SteeringActuator::GetCrowdParams(dtCrowdAgentParams &params)
   params.collisionQueryRange = radius * 12.0f;
   params.pathOptimizationRange = radius * 30.0f;
   params.separationWeight = m_separation;
-  params.updateFlags = DT_CROWD_ANTICIPATE_TURNS | DT_CROWD_OPTIMIZE_VIS | DT_CROWD_OPTIMIZE_TOPO |
+  params.updateFlags = DT_CROWD_ANTICIPATE_TURNS | DT_CROWD_OPTIMIZE_TOPO |
                        DT_CROWD_OBSTACLE_AVOIDANCE;
+  /* the visibility shortcut raycasts ignore area costs (cost zones, mud...) */
+  if (!m_navmesh->HasAreaCosts())
+    params.updateFlags |= DT_CROWD_OPTIMIZE_VIS;
   if (m_separation > 0.0f)
     params.updateFlags |= DT_CROWD_SEPARATION;
   params.obstacleAvoidanceType = 3;
@@ -833,6 +836,7 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
   if (params.radius > ag->params.radius + 1e-6f || params.radius < ag->params.radius - 1e-6f ||
       params.maxSpeed != ag->params.maxSpeed || params.maxAcceleration != ag->params.maxAcceleration ||
       params.separationWeight != ag->params.separationWeight ||
+      params.updateFlags != ag->params.updateFlags ||
       params.queryFilterType != ag->params.queryFilterType)
   {
     if (params.radius > crowd->getAgent(m_crowdAgent)->params.radius) {
