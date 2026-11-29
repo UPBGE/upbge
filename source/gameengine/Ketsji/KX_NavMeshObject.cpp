@@ -663,6 +663,8 @@ static void readOffMeshLinks(blender::Mesh *me, std::vector<KX_NavMeshObject::Of
   const VArray<float> radius = *attributes.lookup_or_default<float>(".recast_link_radius", AttrDomain::Edge, 0.0f);
   const VArray<int> flags = *attributes.lookup_or_default<int>(".recast_link_flags", AttrDomain::Edge, 0);
   const VArray<int> area = *attributes.lookup_or_default<int>(".recast_link_area", AttrDomain::Edge, 0);
+  const VArray<float> arc = *attributes.lookup_or_default<float>(".recast_link_arc", AttrDomain::Edge, 0.0f);
+  const VArray<float> speed = *attributes.lookup_or_default<float>(".recast_link_speed", AttrDomain::Edge, 0.0f);
   const Span<float3> positions = me->vert_positions();
   for (const int e : edges.index_range()) {
     if (faceUsers[e] != 0) {
@@ -679,6 +681,8 @@ static void readOffMeshLinks(blender::Mesh *me, std::vector<KX_NavMeshObject::Of
     link.radius = radius[e] > 0.0f ? radius[e] : 0.5f;
     link.flags = (unsigned short)(flags[e] > 0 ? std::min(flags[e], 0xffff) : KX_NavMeshObject::NAV_POLY_WALK);
     link.area = (unsigned char)std::clamp(area[e], 0, DT_MAX_AREAS - 1);
+    link.arc = std::max(arc[e], 0.0f);
+    link.speed = speed[e] > 0.0f ? speed[e] : 1.0f;
     link.ref = 0;
     links.push_back(link);
   }
@@ -1944,6 +1948,8 @@ bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, st
       const dtPoly &poly = tile->polys[con.poly];
       link.flags = poly.flags;
       link.area = poly.getArea();
+      link.arc = 0.0f; /* not in the detour data */
+      link.speed = 1.0f;
       link.ref = base | (dtPolyRef)con.poly;
     }
   }
@@ -3241,7 +3247,7 @@ EXP_PYMETHODDEF_DOC_NOARGS(KX_NavMeshObject,
     const OffMeshLink &link = m_links[i];
     PyList_SET_ITEM(list,
                     i,
-                    Py_BuildValue("{s:N,s:N,s:f,s:O,s:i,s:i,s:O}",
+                    Py_BuildValue("{s:N,s:N,s:f,s:O,s:i,s:i,s:O,s:f,s:f}",
                                   "start",
                                   PyObjectFrom(TransformToWorldCoords(link.start)),
                                   "end",
@@ -3255,7 +3261,11 @@ EXP_PYMETHODDEF_DOC_NOARGS(KX_NavMeshObject,
                                   "area",
                                   (int)link.area,
                                   "connected",
-                                  IsOffMeshLinkConnected((int)i) ? Py_True : Py_False));
+                                  IsOffMeshLinkConnected((int)i) ? Py_True : Py_False,
+                                  "arc",
+                                  link.arc * scale,
+                                  "speed",
+                                  link.speed));
   }
   return list;
 }

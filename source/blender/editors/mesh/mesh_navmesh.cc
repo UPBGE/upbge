@@ -428,10 +428,12 @@ static bool buildNavMesh(const RecastData *recastParams,
  *   .recast_link_oneway  0 both ways, 1 from v1 to v2, 2 from v2 to v1
  *   .recast_link_radius  endpoint snap radius, <= 0: 0.5
  *   .recast_link_flags   poly flags, 0: walk (1)
- *   .recast_link_area    area id */
+ *   .recast_link_area    area id
+ *   .recast_link_arc     jump arc height (0: straight)
+ *   .recast_link_speed   speed factor along the link (<= 0: 1) */
 
 struct NavmeshLinkLayers {
-  int oneway, radius, flags, area;
+  int oneway, radius, flags, area, arc, speed;
 };
 
 static NavmeshLinkLayers navmesh_link_layers_ensure(BMesh *bm)
@@ -446,11 +448,15 @@ static NavmeshLinkLayers navmesh_link_layers_ensure(BMesh *bm)
   ensure(CD_PROP_FLOAT, ".recast_link_radius");
   ensure(CD_PROP_INT32, ".recast_link_flags");
   ensure(CD_PROP_INT32, ".recast_link_area");
+  ensure(CD_PROP_FLOAT, ".recast_link_arc");
+  ensure(CD_PROP_FLOAT, ".recast_link_speed");
   NavmeshLinkLayers l;
   l.oneway = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_oneway");
   l.radius = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_radius");
   l.flags = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_flags");
   l.area = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_area");
+  l.arc = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_arc");
+  l.speed = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_speed");
   return l;
 }
 
@@ -460,6 +466,8 @@ struct NavmeshLink {
   float radius;
   int flags;
   int area;
+  float arc;
+  float speed;
 };
 
 /* keep the links of a navmesh that is baked again */
@@ -469,6 +477,8 @@ static void navmesh_links_save(BMesh *bm, std::vector<NavmeshLink> &links)
   const int radius = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_radius");
   const int flags = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_flags");
   const int area = CustomData_get_offset_named(&bm->edata, CD_PROP_INT32, ".recast_link_area");
+  const int arc = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_arc");
+  const int speed = CustomData_get_offset_named(&bm->edata, CD_PROP_FLOAT, ".recast_link_speed");
   BMIter iter;
   BMEdge *e;
   BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
@@ -482,6 +492,8 @@ static void navmesh_links_save(BMesh *bm, std::vector<NavmeshLink> &links)
     link.radius = radius != -1 ? BM_ELEM_CD_GET_FLOAT(e, radius) : 0.0f;
     link.flags = flags != -1 ? BM_ELEM_CD_GET_INT(e, flags) : 0;
     link.area = area != -1 ? BM_ELEM_CD_GET_INT(e, area) : 0;
+    link.arc = arc != -1 ? BM_ELEM_CD_GET_FLOAT(e, arc) : 0.0f;
+    link.speed = speed != -1 ? BM_ELEM_CD_GET_FLOAT(e, speed) : 0.0f;
     links.push_back(link);
   }
 }
@@ -500,6 +512,8 @@ static void navmesh_links_restore(BMesh *bm, const std::vector<NavmeshLink> &lin
     BM_ELEM_CD_SET_FLOAT(e, l.radius, link.radius);
     BM_ELEM_CD_SET_INT(e, l.flags, link.flags);
     BM_ELEM_CD_SET_INT(e, l.area, link.area);
+    BM_ELEM_CD_SET_FLOAT(e, l.arc, link.arc);
+    BM_ELEM_CD_SET_FLOAT(e, l.speed, link.speed);
   }
 }
 
@@ -556,6 +570,8 @@ static wmOperatorStatus navmesh_link_add_exec(bContext *C, wmOperator *op)
   BM_ELEM_CD_SET_FLOAT(e, l.radius, RNA_float_get(op->ptr, "radius"));
   BM_ELEM_CD_SET_INT(e, l.flags, RNA_int_get(op->ptr, "flags"));
   BM_ELEM_CD_SET_INT(e, l.area, RNA_int_get(op->ptr, "area"));
+  BM_ELEM_CD_SET_FLOAT(e, l.arc, RNA_float_get(op->ptr, "arc_height"));
+  BM_ELEM_CD_SET_FLOAT(e, l.speed, RNA_float_get(op->ptr, "speed"));
 
   EDBMUpdate_Params params{};
   params.calc_looptris = true;
@@ -594,6 +610,24 @@ void MESH_OT_navmesh_link_add(struct wmOperatorType *ot)
                 10.0f);
   RNA_def_int(ot->srna, "flags", 1, 1, 65535, "Flags", "Poly flags of the link", 1, 65535);
   RNA_def_int(ot->srna, "area", 0, 0, 63, "Area", "Area id of the link (path cost)", 0, 63);
+  RNA_def_float(ot->srna,
+                "arc_height",
+                0.0f,
+                0.0f,
+                100.0f,
+                "Arc Height",
+                "Height of the jump arc agents follow along the link (0: straight line)",
+                0.0f,
+                10.0f);
+  RNA_def_float(ot->srna,
+                "speed",
+                1.0f,
+                0.01f,
+                100.0f,
+                "Speed",
+                "Speed factor of the agents along the link (slow ladders, fast slides)",
+                0.05f,
+                5.0f);
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;

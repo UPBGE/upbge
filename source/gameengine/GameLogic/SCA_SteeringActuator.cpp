@@ -127,6 +127,8 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_offMeshLink(-1),
       m_navState(NAV_IDLE),
       m_eventLink(-1),
+      m_linkWaypoint(-1),
+      m_linkT(0.0f),
       m_formationOffset(0.0f, 0.0f, 0.0f),
       m_stuckTime(1.5f),
       m_stuck(false),
@@ -424,6 +426,39 @@ bool SCA_SteeringActuator::Update(double curtime)
           };
           MT_Vector3 waypoint;
           linkTarget(waypoint);
+          if (m_offMeshLink >= 0 && !obj->IsDynamic() &&
+              m_offMeshLink < m_navmesh->GetOffMeshLinkCount())
+          {
+            /* along the link: a jump arc at the link speed, position driven */
+            const KX_NavMeshObject::OffMeshLink &link = m_navmesh->GetOffMeshLink(m_offMeshLink);
+            if (m_linkWaypoint != m_wayPointIdx) {
+              m_linkWaypoint = m_wayPointIdx;
+              m_linkFrom = mypos;
+              m_linkTo = waypoint;
+              m_linkT = 0.0f;
+            }
+            const float len = (m_linkTo - m_linkFrom).length();
+            m_linkT = len > 1e-4f ? std::min(1.0f, m_linkT + float(m_velocity * link.speed * delta / len)) : 1.0f;
+            MT_Vector3 pos = m_linkFrom + (m_linkTo - m_linkFrom) * m_linkT;
+            pos.z() += 4.0f * link.arc * m_navmesh->GetWorldScale() * m_linkT * (1.0f - m_linkT);
+            m_steerVec = (m_linkTo - m_linkFrom).safe_normalized();
+            HandleActorFace(m_steerVec);
+            obj->ApplyMovement(pos - obj->NodeGetWorldPosition(), false);
+            if (m_linkT >= 1.0f) {
+              m_linkWaypoint = -1;
+              m_wayPointIdx++;
+              if (m_wayPointIdx >= m_pathLen) {
+                m_wayPointIdx = -1;
+                m_offMeshLink = -1;
+                terminate = true;
+              }
+              else {
+                m_offMeshLink = m_pathLinks[m_wayPointIdx - 1];
+              }
+            }
+            break;
+          }
+          m_linkWaypoint = -1;
           /* waypoints are reached in the xy plane (dynamic objects too: their
            * origin is above the navmesh), in 3D along off-mesh links */
           const bool flat = m_offMeshLink < 0;
@@ -845,6 +880,22 @@ apply:
                       -1;
   MT_Vector3 newpos = m_navmesh->DetourToWorld(ag->npos);
   newpos.z() += m_surfaceOffset;
+  if (m_offMeshLink >= 0 && m_offMeshLink < m_navmesh->GetOffMeshLinkCount()) {
+    /* the crowd moves along the link in a straight line: add its arc */
+    const KX_NavMeshObject::OffMeshLink &link = m_navmesh->GetOffMeshLink(m_offMeshLink);
+    const MT_Vector3 a = m_navmesh->TransformToWorldCoords(link.start);
+    const MT_Vector3 b = m_navmesh->TransformToWorldCoords(link.end);
+    MT_Vector3 ab = b - a;
+    ab.z() = 0.0f;
+    MT_Vector3 ap = newpos - a;
+    ap.z() = 0.0f;
+    const float len2 = ab.length2();
+    if (len2 > 1e-8f) {
+      float t = std::clamp(float(ap.dot(ab) / len2), 0.0f, 1.0f);
+      /* a link may be crossed from its end */
+      newpos.z() += 4.0f * link.arc * m_navmesh->GetWorldScale() * t * (1.0f - t);
+    }
+  }
   MT_Vector3 velocity = m_navmesh->DetourVecToWorld(ag->vel);
   m_steerVec = velocity.fuzzyZero() ? MT_Vector3(0.0f, 0.0f, 0.0f) : velocity.normalized();
 

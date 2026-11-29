@@ -71,6 +71,10 @@ class SCA_SteeringActuator : public SCA_IActuator {
   enum NavState { NAV_IDLE, NAV_MOVING, NAV_ARRIVED, NAV_UNREACHABLE, NAV_STUCK };
   NavState m_navState;
   int m_eventLink; /* link of the last nav_link_enter message, -1 when none */
+  /* off-mesh link traversal of a non dynamic path follower (arc, speed) */
+  int m_linkWaypoint; /* waypoint the traversal heads to, -1 when none */
+  MT_Vector3 m_linkFrom, m_linkTo;
+  float m_linkT;
   /* formation slot in the leader (target) frame, zero = the target itself */
   MT_Vector3 m_formationOffset;
   /* stuck detection: no progress during m_stuckTime seconds */

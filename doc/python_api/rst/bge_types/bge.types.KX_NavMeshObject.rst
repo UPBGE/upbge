@@ -232,8 +232,9 @@ base class --- :class:`~bge.types.KX_GameObject`
       (Physics properties > Add Off-Mesh Link in edit mode, with the two vertices selected).
 
       :return: a list of dicts ``{'start', 'end', 'radius', 'bidirectional', 'flags', 'area',
-         'connected'}``, connected is False when an endpoint is farther than radius from the
-         navigation mesh
+         'connected', 'arc', 'speed'}``, connected is False when an endpoint is farther than
+         radius from the navigation mesh; arc is the jump arc height and speed the speed factor
+         agents use along the link (authored, lost by :meth:`setNavMeshData`)
       :rtype: list of dict
 
    .. method:: setOffMeshLinkFlags(index, flags)

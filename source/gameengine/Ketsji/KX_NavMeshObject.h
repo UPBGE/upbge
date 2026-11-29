@@ -56,6 +56,8 @@ class KX_NavMeshObject : public KX_GameObject {
     bool bidirectional;
     unsigned short flags;
     unsigned char area;
+    float arc;   /* jump arc height, mesh units (0: straight) */
+    float speed; /* speed factor along the link */
     dtPolyRef ref; /* 0 when detour did not create it */
   };
 
