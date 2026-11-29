@@ -154,6 +154,10 @@ base class --- :class:`~bge.types.KX_GameObject`
       authored navigation mesh), built in the tiles: a link connects to its own tile and the 8
       around it only, keep it shorter than a tile (``tileSize`` × ``cellSize``).
 
+      The mesh objects of the scene with a ``recast_area_volume`` property (Physics properties,
+      Area Volume) are area volumes, not geometry: the walkable area in their convex hull gets
+      their area, or is cut (-1). :meth:`rebuildTiles` follows the volumes moved since.
+
       The tiles are kept in a DetourTileCache: every grid cell is rasterized once into one
       heightfield layer per floor, the obstacles are cut from the layers. Its polygons have no
       detail mesh (heights within ``cellHeight``) and ``tileSize`` is 255 cells at most.

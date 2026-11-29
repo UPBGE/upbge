@@ -176,91 +176,104 @@ static bool tile_compact_heightfield(rcContext &ctx,
     return false;
   }
   solid.reset();
-  return rcErodeWalkableArea(&ctx, cfg.walkableRadius, *r_chf);
+  if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *r_chf)) {
+    return false;
+  }
+  /* area volumes overlapping the tile (marked after the erosion, a cut is grown already) */
+  for (const RecastTileVolume &vol : geom.volumes) {
+    if (vol.bmax[0] < cfg.bmin[0] || vol.bmin[0] > cfg.bmax[0] || vol.bmax[2] < cfg.bmin[2] ||
+        vol.bmin[2] > cfg.bmax[2])
+    {
+      continue;
+    }
+    rcMarkConvexPolyArea(
+        &ctx, vol.verts.data(), int(vol.verts.size() / 3), vol.hmin, vol.hmax, vol.area, *r_chf);
+  }
+  return true;
 }
 
-unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
-                                       const RecastTileSettings &s,
-                                       int tx,
-                                       int ty,
-                                       const float *tileMin,
-                                       const float *tileMax,
-                                       int *r_dataSize)
+bool recast_tiles_make_volume(const std::vector<float> &points,
+                              int area,
+                              float agentRadius,
+                              RecastTileVolume &r_volume)
 {
-  *r_dataSize = 0;
-  rcContext ctx(false);
-  rcConfig cfg;
-  std::unique_ptr<rcCompactHeightfield, CompactDeleter> chf;
-  if (!tile_compact_heightfield(ctx, geom, s, tileMin, tileMax, cfg, chf)) {
-    return nullptr;
+  /* convex hull in xz (Andrew's monotone chain) */
+  struct P {
+    float x, z;
+  };
+  std::vector<P> pts;
+  float hmin = FLT_MAX, hmax = -FLT_MAX;
+  for (size_t i = 0; i + 2 < points.size(); i += 3) {
+    pts.push_back({points[i], points[i + 2]});
+    hmin = std::min(hmin, points[i + 1]);
+    hmax = std::max(hmax, points[i + 1]);
   }
-  if (!rcBuildDistanceField(&ctx, *chf) ||
-      !rcBuildRegions(&ctx, *chf, cfg.borderSize, cfg.minRegionArea, cfg.mergeRegionArea))
-  {
-    return nullptr;
+  std::sort(pts.begin(), pts.end(), [](const P &a, const P &b) {
+    return a.x < b.x || (a.x == b.x && a.z < b.z);
+  });
+  pts.erase(std::unique(pts.begin(), pts.end(), [](const P &a, const P &b) {
+              return a.x == b.x && a.z == b.z;
+            }),
+            pts.end());
+  if (pts.size() < 3) {
+    return false;
   }
-
-  std::unique_ptr<rcContourSet, ContourDeleter> cset(rcAllocContourSet());
-  if (!cset || !rcBuildContours(&ctx, *chf, cfg.maxSimplificationError, cfg.maxEdgeLen, *cset)) {
-    return nullptr;
-  }
-  if (cset->nconts == 0) {
-    return nullptr;
-  }
-  std::unique_ptr<rcPolyMesh, PolyMeshDeleter> pmesh(rcAllocPolyMesh());
-  if (!pmesh || !rcBuildPolyMesh(&ctx, *cset, cfg.maxVertsPerPoly, *pmesh)) {
-    return nullptr;
-  }
-  std::unique_ptr<rcPolyMeshDetail, DetailDeleter> dmesh(rcAllocPolyMeshDetail());
-  if (!dmesh || !rcBuildPolyMeshDetail(&ctx, *pmesh, *chf, cfg.detailSampleDist, cfg.detailSampleMaxError, *dmesh))
-  {
-    return nullptr;
-  }
-  chf.reset();
-  cset.reset();
-  if (pmesh->npolys == 0 || pmesh->nverts >= 0xffff) {
-    return nullptr;
-  }
-
-  /* walkable polygons: area 0 (the default of the authored navmeshes), walk flag */
-  for (int i = 0; i < pmesh->npolys; i++) {
-    if (pmesh->areas[i] == RC_WALKABLE_AREA) {
-      pmesh->areas[i] = 0;
+  auto cross = [](const P &o, const P &a, const P &b) {
+    return (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+  };
+  std::vector<P> hull(pts.size() * 2);
+  size_t k = 0;
+  for (size_t i = 0; i < pts.size(); i++) {
+    while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0.0f) {
+      k--;
     }
-    pmesh->flags[i] = 1;
+    hull[k++] = pts[i];
   }
-
-  dtNavMeshCreateParams params;
-  memset(&params, 0, sizeof(params));
-  params.verts = pmesh->verts;
-  params.vertCount = pmesh->nverts;
-  params.polys = pmesh->polys;
-  params.polyAreas = pmesh->areas;
-  params.polyFlags = pmesh->flags;
-  params.polyCount = pmesh->npolys;
-  params.nvp = pmesh->nvp;
-  params.detailMeshes = dmesh->meshes;
-  params.detailVerts = dmesh->verts;
-  params.detailVertsCount = dmesh->nverts;
-  params.detailTris = dmesh->tris;
-  params.detailTriCount = dmesh->ntris;
-  params.walkableHeight = s.agentHeight;
-  params.walkableRadius = s.agentRadius;
-  params.walkableClimb = s.agentClimb;
-  params.tileX = tx;
-  params.tileY = ty;
-  params.tileLayer = 0;
-  rcVcopy(params.bmin, pmesh->bmin);
-  rcVcopy(params.bmax, pmesh->bmax);
-  params.cs = cfg.cs;
-  params.ch = cfg.ch;
-  params.buildBvTree = true;
-
-  unsigned char *data = nullptr;
-  if (!dtCreateNavMeshData(&params, &data, r_dataSize)) {
-    return nullptr;
+  for (size_t i = pts.size() - 1, t = k + 1; i > 0; i--) {
+    while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i - 1]) <= 0.0f) {
+      k--;
+    }
+    hull[k++] = pts[i - 1];
   }
-  return data;
+  hull.resize(k - 1);
+  if (hull.size() < 3) {
+    return false;
+  }
+  r_volume.verts.clear();
+  for (const P &h : hull) {
+    r_volume.verts.push_back(h.x);
+    r_volume.verts.push_back(hmin);
+    r_volume.verts.push_back(h.z);
+  }
+  r_volume.hmin = hmin;
+  r_volume.hmax = hmax;
+  r_volume.area = area < 0  ? RC_NULL_AREA :
+                  area == 0 ? RC_WALKABLE_AREA :
+                              (unsigned char)std::min(area, 62);
+  if (r_volume.area == RC_NULL_AREA && agentRadius > 0.0f) {
+    /* a cut is marked after the erosion: grown by the agent radius like any obstacle */
+    std::vector<float> grown(r_volume.verts.size() * 4);
+    const int n = rcOffsetPoly(r_volume.verts.data(),
+                               int(r_volume.verts.size() / 3),
+                               agentRadius,
+                               grown.data(),
+                               int(grown.size() / 3));
+    if (n >= 3) {
+      grown.resize(n * 3);
+      r_volume.verts = grown;
+    }
+  }
+  r_volume.bmin[0] = r_volume.bmin[2] = FLT_MAX;
+  r_volume.bmax[0] = r_volume.bmax[2] = -FLT_MAX;
+  for (size_t i = 0; i + 2 < r_volume.verts.size(); i += 3) {
+    r_volume.bmin[0] = std::min(r_volume.bmin[0], r_volume.verts[i]);
+    r_volume.bmax[0] = std::max(r_volume.bmax[0], r_volume.verts[i]);
+    r_volume.bmin[2] = std::min(r_volume.bmin[2], r_volume.verts[i + 2]);
+    r_volume.bmax[2] = std::max(r_volume.bmax[2], r_volume.verts[i + 2]);
+  }
+  r_volume.bmin[1] = hmin;
+  r_volume.bmax[1] = hmax;
+  return true;
 }
 
 dtNavMesh *recast_tiles_create_navmesh(const RecastTileGeometry &geom,
@@ -290,40 +303,6 @@ dtNavMesh *recast_tiles_create_navmesh(const RecastTileGeometry &geom,
     return nullptr;
   }
   return navmesh;
-}
-
-int recast_tiles_build(dtNavMesh *navmesh,
-                       const RecastTileGeometry &geom,
-                       const RecastTileSettings &s,
-                       const float origin[3],
-                       int tilesX,
-                       int tilesY,
-                       int x0,
-                       int y0,
-                       int x1,
-                       int y1)
-{
-  const float tileWorld = s.tileSize * s.cellSize;
-  int built = 0;
-  for (int ty = std::max(y0, 0); ty <= std::min(y1, tilesY - 1); ty++) {
-    for (int tx = std::max(x0, 0); tx <= std::min(x1, tilesX - 1); tx++) {
-      navmesh->removeTile(navmesh->getTileRefAt(tx, ty, 0), nullptr, nullptr);
-      const float tmin[3] = {origin[0] + tx * tileWorld, origin[1], origin[2] + ty * tileWorld};
-      const float tmax[3] = {
-          origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
-      int size = 0;
-      unsigned char *data = recast_tiles_build_tile(geom, s, tx, ty, tmin, tmax, &size);
-      if (!data) {
-        continue;
-      }
-      if (dtStatusFailed(navmesh->addTile(data, size, DT_TILE_FREE_DATA, 0, nullptr))) {
-        dtFree(data);
-        continue;
-      }
-      built++;
-    }
-  }
-  return built;
 }
 
 /* ------------------------------------------------------------------------

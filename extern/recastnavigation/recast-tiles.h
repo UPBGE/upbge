@@ -62,28 +62,34 @@ struct RecastTileLink {
   unsigned char bidirectional;
 };
 
-/** Triangle soup in detour space (navmesh local, y up), with the off-mesh links. */
+/** Area volume in detour space: the walkable area in its convex hull gets an area id. */
+struct RecastTileVolume {
+  std::vector<float> verts; /* convex hull (grown for a cut), y = hmin */
+  float hmin, hmax;
+  float bmin[3], bmax[3];
+  unsigned char area; /* recast area: 0 cuts, 63 default walkable area, 1..62 */
+};
+
+/**
+ * A volume from points in detour space: area -1 cuts the navmesh (grown by agentRadius), 0
+ * resets to the default area, 1..62. False when the points have no xz extent.
+ */
+bool recast_tiles_make_volume(const std::vector<float> &points,
+                              int area,
+                              float agentRadius,
+                              RecastTileVolume &r_volume);
+
+/** Triangle soup in detour space (navmesh local, y up), with the off-mesh links and area volumes. */
 struct RecastTileGeometry {
   std::vector<float> verts;
   std::vector<int> tris;
   std::vector<RecastTileLink> links;
+  std::vector<RecastTileVolume> volumes;
   float bmin[3];
   float bmax[3];
 
   void ComputeBounds();
 };
-
-/**
- * Builds the detour tile data of tile (tx, ty) whose xz bounds are tileMin..tileMax.
- * Returns the data (owned by the caller, dtFree) or nullptr when the tile is empty.
- */
-unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
-                                       const RecastTileSettings &settings,
-                                       int tx,
-                                       int ty,
-                                       const float *tileMin,
-                                       const float *tileMax,
-                                       int *r_dataSize);
 
 /**
  * A tiled navmesh (empty) covering the geometry bounds: r_origin is the corner of tile (0, 0),
@@ -95,18 +101,6 @@ dtNavMesh *recast_tiles_create_navmesh(const RecastTileGeometry &geom,
                                        int *r_tilesX,
                                        int *r_tilesY,
                                        int layersPerTile = 1);
-
-/** Builds (again) the tiles x0..x1, y0..y1 of the grid. Returns the number of tiles added. */
-int recast_tiles_build(dtNavMesh *navmesh,
-                       const RecastTileGeometry &geom,
-                       const RecastTileSettings &settings,
-                       const float origin[3],
-                       int tilesX,
-                       int tilesY,
-                       int x0,
-                       int y0,
-                       int x1,
-                       int y1);
 
 /**
  * Every tile of a navmesh in one buffer (format of KX_NavMeshObject.getNavMeshData), with the

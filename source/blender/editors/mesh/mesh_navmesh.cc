@@ -951,6 +951,7 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
 
   Object *nav = nullptr;
   std::vector<Object *> geometry;
+  std::vector<std::pair<Object *, int>> volume_objects;
   CTX_DATA_BEGIN (C, Base *, base, selected_editable_bases) {
     Object *ob = base->object;
     if (ob->type != OB_MESH) {
@@ -962,7 +963,10 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
         nav = ob;
       }
     }
-    else if (!navmesh_volume_area(ob, &area)) {
+    else if (navmesh_volume_area(ob, &area)) {
+      volume_objects.emplace_back(ob, area);
+    }
+    else {
       geometry.push_back(ob);
     }
   }
@@ -1006,6 +1010,25 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
     }
   }
   geom.ComputeBounds();
+  /* the selected area volumes, in the navmesh object space */
+  for (const auto &[ob, area] : volume_objects) {
+    Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
+    const Mesh *me = (const Mesh *)ob_eval->data;
+    float mat[4][4];
+    mul_m4_m4m4(mat, imat, ob->object_to_world().ptr());
+    std::vector<float> points;
+    for (const float3 &co : me->vert_positions()) {
+      float lco[3];
+      mul_v3_m4v3(lco, mat, co);
+      points.push_back(lco[0]);
+      points.push_back(lco[2]);
+      points.push_back(lco[1]);
+    }
+    RecastTileVolume vol;
+    if (recast_tiles_make_volume(points, area, scene->gm.recastData.agentradius, vol)) {
+      geom.volumes.push_back(std::move(vol));
+    }
+  }
   /* the off-mesh links of the navmesh object, built in the tiles and stored with the data */
   if (nav->data) {
     navmesh_tiled_links((const Mesh *)nav->data, geom.links);
@@ -1059,9 +1082,10 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
   WM_event_add_notifier(C, NC_OBJECT | ND_DRAW, nav);
   BKE_reportf(op->reports,
               RPT_INFO,
-              "Baked %d navmesh tiles, %d off-mesh links (%d KB) into %s",
+              "Baked %d navmesh tiles, %d off-mesh links, %d area volumes (%d KB) into %s",
               tiles,
               int(geom.links.size()),
+              int(geom.volumes.size()),
               int(data.size() / 1024),
               nav->id.name + 2);
   return OPERATOR_FINISHED;

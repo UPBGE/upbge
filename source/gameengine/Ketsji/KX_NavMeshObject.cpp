@@ -1710,16 +1710,24 @@ bool KX_NavMeshObject::CollectTileGeometry(KX_NavMeshGeometry &geom)
   using namespace blender;
   geom.verts.clear();
   geom.tris.clear();
+  geom.volumes.clear();
   EXP_ListValue<KX_GameObject> *objects = GetScene()->GetObjectList();
   for (KX_GameObject *gameobj : objects) {
-    if (gameobj == this ||
-        std::find(m_tileSources.begin(), m_tileSources.end(), gameobj->GetName()) ==
-            m_tileSources.end())
-    {
+    if (gameobj == this) {
       continue;
     }
     Object *ob = gameobj->GetBlenderObject();
     if (!ob || ob->type != OB_MESH) {
+      continue;
+    }
+    /* area volumes of the scene (recast_area_volume property): not geometry */
+    IDProperty *volumeProp = ob->id.properties ?
+                                 IDP_GetPropertyFromGroup_null(ob->id.properties, "recast_area_volume") :
+                                 nullptr;
+    const bool isVolume = volumeProp && volumeProp->type == IDP_INT;
+    if (!isVolume && std::find(m_tileSources.begin(), m_tileSources.end(), gameobj->GetName()) ==
+                         m_tileSources.end())
+    {
       continue;
     }
     bContext *C = KX_GetActiveEngine()->GetContext();
@@ -1735,6 +1743,18 @@ bool KX_NavMeshObject::CollectTileGeometry(KX_NavMeshGeometry &geom)
     const MT_Vector3 &scaling = gameobj->NodeGetWorldScaling();
     orientation.scale(scaling[0], scaling[1], scaling[2]);
     const MT_Transform world(gameobj->NodeGetWorldPosition(), orientation);
+    if (isVolume) {
+      std::vector<float> points;
+      for (const float3 &co : positions) {
+        float dpos[3];
+        WorldToDetour(world(MT_Vector3(co.x, co.y, co.z)), dpos);
+        points.insert(points.end(), dpos, dpos + 3);
+      }
+      RecastTileVolume vol;
+      if (recast_tiles_make_volume(points, IDP_int_get(volumeProp), m_tileSettings.agentRadius, vol))
+        geom.volumes.push_back(std::move(vol));
+      continue;
+    }
     const int base = int(geom.verts.size() / 3);
     for (const float3 &co : positions) {
       float dpos[3];
