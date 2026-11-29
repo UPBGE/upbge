@@ -88,6 +88,7 @@ class KX_NavMeshObject : public KX_GameObject {
   blender::Mesh *GetSourceMesh();
 
   /* runtime tiled navmesh (buildTiled) */
+  int m_crowdMaxAgents; /* agents of the next crowd created */
   bool m_tiled;
   KX_NavMeshBuildSettings m_tileSettings;
   std::vector<std::string> m_tileSources; /* names of the objects baked */
@@ -334,6 +335,8 @@ class KX_NavMeshObject : public KX_GameObject {
   int AddCrowdAgent(KX_GameObject *obj, const dtCrowdAgentParams &params, float heightOffset);
   void RemoveCrowdAgent(int idx, unsigned int generation);
   bool RequestCrowdTarget(int idx, unsigned int generation, const MT_Vector3 &target);
+  /* move the crowd agent with a world velocity instead of a target */
+  bool RequestCrowdVelocity(int idx, unsigned int generation, const MT_Vector3 &velocity);
   void UpdateCrowd(double time);
   int FindNearestOffMeshLink(const float *dpos) const;
 

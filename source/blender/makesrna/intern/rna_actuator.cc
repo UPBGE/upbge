@@ -26,6 +26,8 @@
 
 #include <stdlib.h>
 
+#include <algorithm>
+
 #include "DNA_actuator_types.h"
 #include "DNA_constraint_types.h"
 #include "DNA_object_types.h"
@@ -617,6 +619,19 @@ static void rna_Actuator_editobject_mesh_set(PointerRNA *ptr,
 
     eoa->me = (Mesh *)value.data;
   }
+
+static int rna_SteeringActuator_avoidance_quality_get(PointerRNA *ptr)
+{
+  const bSteeringActuator *sa = (const bSteeringActuator *)((bActuator *)ptr->data)->data;
+  return 3 - ((sa->crowdflag & ACT_STEERING_CROWD_QUALITY_MASK) >> ACT_STEERING_CROWD_QUALITY_SHIFT);
+}
+
+static void rna_SteeringActuator_avoidance_quality_set(PointerRNA *ptr, int value)
+{
+  bSteeringActuator *sa = (bSteeringActuator *)((bActuator *)ptr->data)->data;
+  sa->crowdflag = char((sa->crowdflag & ~ACT_STEERING_CROWD_QUALITY_MASK) |
+                       ((3 - std::clamp(value, 0, 3)) << ACT_STEERING_CROWD_QUALITY_SHIFT));
+}
 
 }  // namespace blender
 
@@ -2332,6 +2347,39 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
   RNA_def_property_float_sdna(prop, nullptr, "agentradius");
   RNA_def_property_range(prop, 0.05, 100.0);
   RNA_def_property_ui_text(prop, "Agent Radius", "Radius of the crowd agent");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "avoidance_quality", PROP_INT, PROP_NONE);
+  RNA_def_property_int_funcs(prop,
+                             "rna_SteeringActuator_avoidance_quality_get",
+                             "rna_SteeringActuator_avoidance_quality_set",
+                             nullptr);
+  RNA_def_property_range(prop, 0, 3);
+  RNA_def_property_ui_text(prop,
+                           "Avoidance Quality",
+                           "Crowd obstacle avoidance quality (0 low, 3 high: more velocity samples)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "use_anticipate_turns", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "crowdflag", ACT_STEERING_CROWD_NO_ANTICIPATE);
+  RNA_def_property_ui_text(prop, "Anticipate Turns", "Crowd agent starts turning before the corners");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "use_optimize_topology", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "crowdflag", ACT_STEERING_CROWD_NO_TOPOLOGY);
+  RNA_def_property_ui_text(prop, "Optimize Topology", "Crowd agent shortens its path corridor now and then");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "use_optimize_visibility", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "crowdflag", ACT_STEERING_CROWD_NO_VISIBILITY);
+  RNA_def_property_ui_text(prop,
+                           "Optimize Visibility",
+                           "Crowd agent takes the visible shortcuts of its path (off with area costs)");
+  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+
+  prop = RNA_def_property(srna, "use_obstacle_avoidance", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "crowdflag", ACT_STEERING_CROWD_NO_AVOIDANCE);
+  RNA_def_property_ui_text(prop, "Obstacle Avoidance", "Crowd agent avoids the other agents");
   RNA_def_property_update(prop, NC_LOGIC, nullptr);
 
   prop = RNA_def_property(srna, "separation", PROP_FLOAT, PROP_NONE);

@@ -131,6 +131,59 @@ base class --- :class:`~bge.types.SCA_IActuator`
 
       :type: float
 
+   .. attribute:: avoidanceQuality
+
+      Crowd mode: obstacle avoidance quality, 0 (few velocity samples, cheap) to 3 (default).
+
+      :type: int
+
+   .. attribute:: anticipateTurns
+
+      Crowd mode: start turning before the path corners (default True).
+
+      :type: bool
+
+   .. attribute:: optimizeTopology
+
+      Crowd mode: shorten the path corridor now and then (default True).
+
+      :type: bool
+
+   .. attribute:: optimizeVisibility
+
+      Crowd mode: take the visible shortcuts of the path (default True, always off on a
+      navigation mesh with area costs: the shortcuts ignore them).
+
+      :type: bool
+
+   .. attribute:: obstacleAvoidance
+
+      Crowd mode: avoid the other agents (default True).
+
+      :type: bool
+
+   .. attribute:: targetVelocity
+
+      Crowd mode: a world velocity that drives the agent instead of its target (a player or
+      script controlled agent that the others avoid), None to follow the target again.
+
+      :type: :class:`mathutils.Vector` or None
+
+   .. attribute:: collisionQueryRange
+
+      Crowd mode: distance of the neighbours and walls the agent avoids, 0: 12 agent radii.
+
+      :type: float
+
+   .. attribute:: pathOptimizationRange
+
+      Crowd mode: distance of the visibility path shortcuts, 0: 30 agent radii.
+
+      :type: float
+
+   With :attr:`enableVisualization` a crowd agent draws its corridor corners (yellow), the walls
+   it avoids (red), its neighbours (blue), its velocity (green) and desired velocity (white).
+
    In crowd mode (:data:`~bge.logic.KX_STEERING_CROWD`) the object is an agent of the Detour
    crowd of its navigation mesh: agents of the same navigation mesh avoid each other, follow
    corridors and cross off-mesh links. The agent registers when the actuator is activated and

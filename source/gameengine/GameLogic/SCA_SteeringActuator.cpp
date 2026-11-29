@@ -43,6 +43,8 @@
 #include "Recast.h"
 
 #include <algorithm>
+
+#include "DNA_actuator_types.h"
 #include <cfloat>
 #include <memory>
 
@@ -106,7 +108,8 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
                                            unsigned short excludeFlags,
                                            float wallAvoidance,
                                            float agentRadius,
-                                           float separation)
+                                           float separation,
+                                           int crowdFlags)
     : SCA_IActuator(gameobj, KX_ACT_STEERING),
       m_target(target),
       m_mode(mode),
@@ -143,6 +146,11 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_wallAvoidance(wallAvoidance),
       m_agentRadius(agentRadius),
       m_separation(separation),
+      m_crowdFlags(crowdFlags),
+      m_useTargetVelocity(false),
+      m_targetVelocity(0.0f, 0.0f, 0.0f),
+      m_collisionQueryRange(0.0f),
+      m_pathOptimizationRange(0.0f),
       m_crowdAgent(-1),
       m_crowdGeneration(0),
       m_crowdHasTarget(false),
@@ -778,19 +786,59 @@ void SCA_SteeringActuator::GetCrowdParams(dtCrowdAgentParams &params)
   params.height = radius * 4.0f;
   params.maxAcceleration = m_acceleration / scale;
   params.maxSpeed = m_velocity / scale;
-  params.collisionQueryRange = radius * 12.0f;
-  params.pathOptimizationRange = radius * 30.0f;
+  params.collisionQueryRange = m_collisionQueryRange > 0.0f ? m_collisionQueryRange / scale :
+                                                               radius * 12.0f;
+  params.pathOptimizationRange = m_pathOptimizationRange > 0.0f ? m_pathOptimizationRange / scale :
+                                                                   radius * 30.0f;
   params.separationWeight = m_separation;
-  params.updateFlags = DT_CROWD_ANTICIPATE_TURNS | DT_CROWD_OPTIMIZE_TOPO |
-                       DT_CROWD_OBSTACLE_AVOIDANCE;
+  params.updateFlags = 0;
+  if (!(m_crowdFlags & ACT_STEERING_CROWD_NO_ANTICIPATE))
+    params.updateFlags |= DT_CROWD_ANTICIPATE_TURNS;
+  if (!(m_crowdFlags & ACT_STEERING_CROWD_NO_TOPOLOGY))
+    params.updateFlags |= DT_CROWD_OPTIMIZE_TOPO;
+  if (!(m_crowdFlags & ACT_STEERING_CROWD_NO_AVOIDANCE))
+    params.updateFlags |= DT_CROWD_OBSTACLE_AVOIDANCE;
   /* the visibility shortcut raycasts ignore area costs (cost zones, mud...) */
-  if (!m_navmesh->HasAreaCosts())
+  if (!(m_crowdFlags & ACT_STEERING_CROWD_NO_VISIBILITY) && !m_navmesh->HasAreaCosts())
     params.updateFlags |= DT_CROWD_OPTIMIZE_VIS;
   if (m_separation > 0.0f)
     params.updateFlags |= DT_CROWD_SEPARATION;
-  params.obstacleAvoidanceType = 3;
+  params.obstacleAvoidanceType = (unsigned char)(
+      3 - ((m_crowdFlags & ACT_STEERING_CROWD_QUALITY_MASK) >> ACT_STEERING_CROWD_QUALITY_SHIFT));
   params.queryFilterType = (unsigned char)m_navmesh->GetCrowdFilter(m_includeFlags, m_excludeFlags);
   params.userData = this;
+}
+
+/* the crowd agent state (the recast demo crowd tool): corridor corners (yellow), walls it
+ * avoids (red), neighbours (blue), velocity (green) and desired velocity (white) */
+void SCA_SteeringActuator::DrawCrowdDebug(const dtCrowdAgent *ag)
+{
+  const MT_Vector3 pos = m_navmesh->DetourToWorld(ag->npos);
+  const MT_Vector3 up(0.0f, 0.0f, 0.1f);
+  MT_Vector3 prev = pos;
+  for (int i = 0; i < ag->ncorners; i++) {
+    const MT_Vector3 corner = m_navmesh->DetourToWorld(&ag->cornerVerts[i * 3]);
+    KX_RasterizerDrawDebugLine(prev + up, corner + up, MT_Vector4(1.0f, 0.8f, 0.0f, 1.0f));
+    prev = corner;
+  }
+  for (int i = 0; i < ag->boundary.getSegmentCount(); i++) {
+    const float *s = ag->boundary.getSegment(i);
+    KX_RasterizerDrawDebugLine(m_navmesh->DetourToWorld(s) + up,
+                               m_navmesh->DetourToWorld(s + 3) + up,
+                               MT_Vector4(1.0f, 0.1f, 0.1f, 1.0f));
+  }
+  dtCrowd *crowd = m_navmesh->GetCrowd();
+  for (int i = 0; crowd && i < ag->nneis; i++) {
+    const dtCrowdAgent *nei = crowd->getAgent(ag->neis[i].idx);
+    if (nei && nei->active) {
+      KX_RasterizerDrawDebugLine(
+          pos + up, m_navmesh->DetourToWorld(nei->npos) + up, MT_Vector4(0.3f, 0.5f, 1.0f, 1.0f));
+    }
+  }
+  KX_RasterizerDrawDebugLine(
+      pos + up * 2.0f, pos + up * 2.0f + m_navmesh->DetourVecToWorld(ag->vel), MT_Vector4(0.1f, 1.0f, 0.1f, 1.0f));
+  KX_RasterizerDrawDebugLine(
+      pos + up * 3.0f, pos + up * 3.0f + m_navmesh->DetourVecToWorld(ag->dvel), MT_Vector4(1.0f, 1.0f, 1.0f, 1.0f));
 }
 
 void SCA_SteeringActuator::RemoveCrowdAgent()
@@ -837,7 +885,10 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
       params.maxSpeed != ag->params.maxSpeed || params.maxAcceleration != ag->params.maxAcceleration ||
       params.separationWeight != ag->params.separationWeight ||
       params.updateFlags != ag->params.updateFlags ||
-      params.queryFilterType != ag->params.queryFilterType)
+      params.queryFilterType != ag->params.queryFilterType ||
+      params.obstacleAvoidanceType != ag->params.obstacleAvoidanceType ||
+      params.collisionQueryRange != ag->params.collisionQueryRange ||
+      params.pathOptimizationRange != ag->params.pathOptimizationRange)
   {
     if (params.radius > crowd->getAgent(m_crowdAgent)->params.radius) {
       /* may need a crowd with a larger radius: register again */
@@ -852,7 +903,13 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
   tovect.z() = 0.0f;
   /* on the target floor: under (or over) the target on another floor is not there, the
    * crowd first heads there when its quick partial path ends below the target */
-  if (tovect.length2() <= m_distance * m_distance && tovectZ <= std::max(m_distance, 2.0f)) {
+  if (m_useTargetVelocity) {
+    /* driven by a velocity (player, script): no target, the crowd avoids the others */
+    m_crowdHasTarget = false;
+    m_navmesh->RequestCrowdVelocity(m_crowdAgent, m_crowdGeneration, m_targetVelocity);
+    terminate = false;
+  }
+  else if (tovect.length2() <= m_distance * m_distance && tovectZ <= std::max(m_distance, 2.0f)) {
     /* arrived: stop there */
     if (m_crowdHasTarget) {
       crowd->resetMoveTarget(m_crowdAgent);
@@ -878,6 +935,8 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
     return;
 
   m_pathPartial = ag->partial;
+  if (m_enableVisualization)
+    DrawCrowdDebug(ag);
   m_offMeshLink = ag->state == DT_CROWDAGENT_STATE_OFFMESH ?
                       m_navmesh->FindNearestOffMeshLink(ag->npos) :
                       -1;
@@ -1263,6 +1322,26 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
         "wallAvoidance", 0.0f, 1000.0f, SCA_SteeringActuator, m_wallAvoidance),
     EXP_PYATTRIBUTE_FLOAT_RW("agentRadius", 0.05f, 100.0f, SCA_SteeringActuator, m_agentRadius),
     EXP_PYATTRIBUTE_FLOAT_RW("separation", 0.0f, 20.0f, SCA_SteeringActuator, m_separation),
+    EXP_PYATTRIBUTE_RW_FUNCTION("avoidanceQuality",
+                                SCA_SteeringActuator,
+                                pyattr_get_avoidanceQuality,
+                                pyattr_set_avoidanceQuality),
+    EXP_PYATTRIBUTE_FLAG_NEGATIVE_RW(
+        "anticipateTurns", SCA_SteeringActuator, m_crowdFlags, ACT_STEERING_CROWD_NO_ANTICIPATE),
+    EXP_PYATTRIBUTE_FLAG_NEGATIVE_RW(
+        "optimizeTopology", SCA_SteeringActuator, m_crowdFlags, ACT_STEERING_CROWD_NO_TOPOLOGY),
+    EXP_PYATTRIBUTE_FLAG_NEGATIVE_RW(
+        "optimizeVisibility", SCA_SteeringActuator, m_crowdFlags, ACT_STEERING_CROWD_NO_VISIBILITY),
+    EXP_PYATTRIBUTE_FLAG_NEGATIVE_RW(
+        "obstacleAvoidance", SCA_SteeringActuator, m_crowdFlags, ACT_STEERING_CROWD_NO_AVOIDANCE),
+    EXP_PYATTRIBUTE_RW_FUNCTION("targetVelocity",
+                                SCA_SteeringActuator,
+                                pyattr_get_targetVelocity,
+                                pyattr_set_targetVelocity),
+    EXP_PYATTRIBUTE_FLOAT_RW(
+        "collisionQueryRange", 0.0f, 1000.0f, SCA_SteeringActuator, m_collisionQueryRange),
+    EXP_PYATTRIBUTE_FLOAT_RW(
+        "pathOptimizationRange", 0.0f, 10000.0f, SCA_SteeringActuator, m_pathOptimizationRange),
     EXP_PYATTRIBUTE_FLOAT_RW("distance", 0.0f, 1000.0f, SCA_SteeringActuator, m_distance),
     EXP_PYATTRIBUTE_FLOAT_RW("velocity", 0.0f, 1000.0f, SCA_SteeringActuator, m_velocity),
     EXP_PYATTRIBUTE_FLOAT_RW("acceleration", 0.0f, 1000.0f, SCA_SteeringActuator, m_acceleration),
@@ -1353,6 +1432,56 @@ int SCA_SteeringActuator::pyattr_set_navmesh(EXP_PyObjectPlus *self,
   if (actuator->m_navmesh)
     actuator->m_navmesh->RegisterActuator(actuator);
 
+  return PY_SET_ATTR_SUCCESS;
+}
+
+PyObject *SCA_SteeringActuator::pyattr_get_avoidanceQuality(EXP_PyObjectPlus *self,
+                                                            const struct EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  SCA_SteeringActuator *actuator = static_cast<SCA_SteeringActuator *>(self);
+  return PyLong_FromLong(
+      3 - ((actuator->m_crowdFlags & ACT_STEERING_CROWD_QUALITY_MASK) >> ACT_STEERING_CROWD_QUALITY_SHIFT));
+}
+
+int SCA_SteeringActuator::pyattr_set_avoidanceQuality(EXP_PyObjectPlus *self,
+                                                      const struct EXP_PYATTRIBUTE_DEF *attrdef,
+                                                      PyObject *value)
+{
+  SCA_SteeringActuator *actuator = static_cast<SCA_SteeringActuator *>(self);
+  const long quality = PyLong_AsLong(value);
+  if ((quality == -1 && PyErr_Occurred()) || quality < 0 || quality > 3) {
+    PyErr_SetString(PyExc_ValueError, "actuator.avoidanceQuality = int: 0 to 3");
+    return PY_SET_ATTR_FAIL;
+  }
+  actuator->m_crowdFlags = (actuator->m_crowdFlags & ~ACT_STEERING_CROWD_QUALITY_MASK) |
+                           (int(3 - quality) << ACT_STEERING_CROWD_QUALITY_SHIFT);
+  return PY_SET_ATTR_SUCCESS;
+}
+
+PyObject *SCA_SteeringActuator::pyattr_get_targetVelocity(EXP_PyObjectPlus *self,
+                                                          const struct EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  SCA_SteeringActuator *actuator = static_cast<SCA_SteeringActuator *>(self);
+  if (!actuator->m_useTargetVelocity)
+    Py_RETURN_NONE;
+  return PyObjectFrom(actuator->m_targetVelocity);
+}
+
+int SCA_SteeringActuator::pyattr_set_targetVelocity(EXP_PyObjectPlus *self,
+                                                    const struct EXP_PYATTRIBUTE_DEF *attrdef,
+                                                    PyObject *value)
+{
+  SCA_SteeringActuator *actuator = static_cast<SCA_SteeringActuator *>(self);
+  if (value == Py_None) {
+    actuator->m_useTargetVelocity = false;
+    actuator->m_crowdHasTarget = false;
+    return PY_SET_ATTR_SUCCESS;
+  }
+  MT_Vector3 velocity;
+  if (!PyVecTo(value, velocity))
+    return PY_SET_ATTR_FAIL;
+  actuator->m_targetVelocity = velocity;
+  actuator->m_useTargetVelocity = true;
   return PY_SET_ATTR_SUCCESS;
 }
 

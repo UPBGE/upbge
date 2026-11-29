@@ -780,6 +780,7 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_crowdTime(-1.0),
       m_crowdGeneration(0),
       m_filterAuthored(false),
+      m_crowdMaxAgents(256),
       m_tiled(false),
       m_tileCache(nullptr),
       m_obstacleOps(0),
@@ -1437,7 +1438,6 @@ MT_Vector3 KX_NavMeshObject::DetourDirToWorld(const float *ddir)
  * actuators in crowd mode register their object as an agent; the first one
  * updated in a logic frame steps the simulation for all of them. */
 
-static const int CROWD_MAX_AGENTS = 256;
 
 MT_Vector3 KX_NavMeshObject::DetourVecToWorld(const float *dvec)
 {
@@ -1489,12 +1489,12 @@ bool KX_NavMeshObject::EnsureCrowd(float radius)
   FreeCrowd();
   m_crowdMaxRadius = std::max(radius, 1.0f);
   m_crowd = dtAllocCrowd();
-  if (!m_crowd || !m_crowd->init(CROWD_MAX_AGENTS, m_crowdMaxRadius, m_navMesh)) {
+  if (!m_crowd || !m_crowd->init(m_crowdMaxAgents, m_crowdMaxRadius, m_navMesh)) {
     CM_Error("navmesh " << m_name << ": unable to create the detour crowd");
     FreeCrowd();
     return false;
   }
-  m_crowdAgents.assign(CROWD_MAX_AGENTS, CrowdAgent());
+  m_crowdAgents.assign(m_crowdMaxAgents, CrowdAgent());
   /* obstacle avoidance qualities, as in the recast demo (agents use the last) */
   dtObstacleAvoidanceParams params;
   memcpy(&params, m_crowd->getObstacleAvoidanceParams(0), sizeof(params));
@@ -1571,7 +1571,7 @@ int KX_NavMeshObject::AddCrowdAgent(KX_GameObject *obj,
 
 void KX_NavMeshObject::RemoveCrowdAgent(int idx, unsigned int generation)
 {
-  if (!m_crowd || generation != m_crowdGeneration || idx < 0 || idx >= CROWD_MAX_AGENTS)
+  if (!m_crowd || generation != m_crowdGeneration || idx < 0 || idx >= m_crowd->getAgentCount())
     return;
   m_crowd->removeAgent(idx);
   m_crowdAgents[idx] = CrowdAgent();
@@ -1589,7 +1589,7 @@ void KX_NavMeshObject::UpdateCrowd(double time)
   ExpireCostZones();
   RefreshCrowdFilters();
   /* objects moved by something else than the crowd (physics, scripts) */
-  for (int i = 0; i < CROWD_MAX_AGENTS; i++) {
+  for (int i = 0; i < m_crowd->getAgentCount(); i++) {
     const CrowdAgent &info = m_crowdAgents[i];
     if (!info.object)
       continue;
@@ -1644,6 +1644,18 @@ bool KX_NavMeshObject::RequestCrowdTarget(int idx, unsigned int generation, cons
   if (!ref)
     return false;
   return m_crowd->requestMoveTarget(idx, ref, nearest);
+}
+
+bool KX_NavMeshObject::RequestCrowdVelocity(int idx, unsigned int generation, const MT_Vector3 &velocity)
+{
+  if (!m_crowd || generation != m_crowdGeneration)
+    return false;
+  const dtCrowdAgent *ag = m_crowd->getAgent(idx);
+  if (!ag || !ag->active)
+    return false;
+  float dvel[3];
+  WorldVecToDetour(velocity, dvel);
+  return m_crowd->requestMoveVelocity(idx, dvel);
 }
 
 /* ------------------------------------------------------------------------
@@ -3970,6 +3982,7 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
     EXP_PYATTRIBUTE_RO_FUNCTION("streamedTileCount", KX_NavMeshObject, pyattr_get_streamedTileCount),
     EXP_PYATTRIBUTE_RO_FUNCTION("pendingTiles", KX_NavMeshObject, pyattr_get_pendingTiles),
     EXP_PYATTRIBUTE_BOOL_RW("asyncRebuild", KX_NavMeshObject, m_asyncRebuild),
+    EXP_PYATTRIBUTE_INT_RW("crowdMaxAgents", 1, 4096, true, KX_NavMeshObject, m_crowdMaxAgents),
     EXP_PYATTRIBUTE_RO_FUNCTION("agentRadius", KX_NavMeshObject, pyattr_get_agentRadius),
     EXP_PYATTRIBUTE_RO_FUNCTION("navmeshGroup", KX_NavMeshObject, pyattr_get_navmeshGroup),
     EXP_PYATTRIBUTE_RO_FUNCTION("obstacleCount", KX_NavMeshObject, pyattr_get_obstacleCount),

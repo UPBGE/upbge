@@ -95,6 +95,12 @@ class SCA_SteeringActuator : public SCA_IActuator {
   void UpdateLinkEvent(int link);
   float m_agentRadius;   /* crowd mode */
   float m_separation;
+  int m_crowdFlags;                /* ACT_STEERING_CROWD_* options */
+  bool m_useTargetVelocity;        /* crowd: driven by m_targetVelocity, no target */
+  MT_Vector3 m_targetVelocity;
+  float m_collisionQueryRange;     /* crowd, <= 0: 12 radius */
+  float m_pathOptimizationRange;   /* crowd, <= 0: 30 radius */
+  void DrawCrowdDebug(const struct dtCrowdAgent *ag);
   int m_crowdAgent; /* index in the navmesh crowd, -1 when not registered */
   unsigned int m_crowdGeneration;
   bool m_crowdHasTarget;
@@ -153,7 +159,8 @@ class SCA_SteeringActuator : public SCA_IActuator {
                        unsigned short excludeFlags,
                        float wallAvoidance,
                        float agentRadius,
-                       float separation);
+                       float separation,
+                       int crowdFlags = 0);
   virtual ~SCA_SteeringActuator();
   virtual bool Update(double curtime);
 
@@ -183,6 +190,16 @@ class SCA_SteeringActuator : public SCA_IActuator {
   static int pyattr_set_navmesh(EXP_PyObjectPlus *self,
                                 const struct EXP_PYATTRIBUTE_DEF *attrdef,
                                 PyObject *value);
+  static PyObject *pyattr_get_avoidanceQuality(EXP_PyObjectPlus *self,
+                                               const struct EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_avoidanceQuality(EXP_PyObjectPlus *self,
+                                         const struct EXP_PYATTRIBUTE_DEF *attrdef,
+                                         PyObject *value);
+  static PyObject *pyattr_get_targetVelocity(EXP_PyObjectPlus *self,
+                                             const struct EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_targetVelocity(EXP_PyObjectPlus *self,
+                                       const struct EXP_PYATTRIBUTE_DEF *attrdef,
+                                       PyObject *value);
   static PyObject *pyattr_get_formationOffset(EXP_PyObjectPlus *self,
                                              const struct EXP_PYATTRIBUTE_DEF *attrdef);
   static int pyattr_set_formationOffset(EXP_PyObjectPlus *self,

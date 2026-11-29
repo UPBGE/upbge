@@ -1024,7 +1024,8 @@ void BL_ConvertActuators(const char *maggiename,
                                                                   stAct->agentradius > 0.0f ?
                                                                       stAct->agentradius :
                                                                       0.5f,
-                                                                  stAct->separation);
+                                                                  stAct->separation,
+                                                                  (int)stAct->crowdflag);
         baseact = tmpstact;
         break;
       }

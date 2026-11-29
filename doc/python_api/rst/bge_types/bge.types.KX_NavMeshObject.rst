@@ -295,6 +295,13 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: ``(start, end)`` tuples of world points, the segments within radius
       :rtype: list of tuple
 
+   .. attribute:: crowdMaxAgents
+
+      Number of agents of the Detour crowd, used when the crowd is created (first crowd agent,
+      rebuild, larger agent radius). Default 256.
+
+      :type: int
+
    .. attribute:: asyncRebuild
 
       Bake the tiles of :meth:`rebuildTiles` in a background thread and spread the obstacle

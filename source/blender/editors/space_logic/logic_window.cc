@@ -2473,6 +2473,18 @@ static void draw_actuator_steering(blender::ui::Layout *layout, PointerRNA *ptr)
     col->prop(ptr, "separation", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     row = &layout->row(false);
     col = &row->column(false);
+    col->prop(ptr, "avoidance_quality", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col = &row->column(false);
+    col->prop(ptr, "use_obstacle_avoidance", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row = &layout->row(false);
+    col = &row->column(false);
+    col->prop(ptr, "use_anticipate_turns", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col = &row->column(false);
+    col->prop(ptr, "use_optimize_topology", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    col = &row->column(false);
+    col->prop(ptr, "use_optimize_visibility", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+    row = &layout->row(false);
+    col = &row->column(false);
     col->prop(ptr, "update_period", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     col = &row->column(false);
     col->prop(ptr, "show_visualization", UI_ITEM_NONE, std::nullopt, ICON_NONE);

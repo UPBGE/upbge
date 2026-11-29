@@ -260,7 +260,8 @@ typedef struct bArmatureActuator {
 typedef struct bSteeringActuator {
   unsigned short include_flags; /* poly flags to traverse, 0 = use navmesh filter */
   unsigned short exclude_flags; /* poly flags to avoid, 0 = use navmesh filter */
-  char _pad;
+  /** ACT_STEERING_CROWD_NO_*, avoidance quality (inverted, bits 4-5): 0 = defaults */
+  char crowdflag;
   char flag;
   short facingaxis;
   int type; /* 0=seek, 1=flee, 2=path following */
@@ -609,6 +610,15 @@ typedef struct bActuator {
 #define ACT_STEERING_FLEE 1
 #define ACT_STEERING_PATHFOLLOWING 2
 #define ACT_STEERING_CROWD 3
+
+/* steeringactuator->crowdflag: crowd options left out, 0 keeps the defaults */
+#define ACT_STEERING_CROWD_NO_ANTICIPATE (1 << 0)
+#define ACT_STEERING_CROWD_NO_TOPOLOGY (1 << 1)
+#define ACT_STEERING_CROWD_NO_AVOIDANCE (1 << 2)
+#define ACT_STEERING_CROWD_NO_VISIBILITY (1 << 3)
+/* obstacle avoidance quality 0..3, stored as 3 - quality */
+#define ACT_STEERING_CROWD_QUALITY_SHIFT 4
+#define ACT_STEERING_CROWD_QUALITY_MASK (3 << 4)
 /* steeringactuator->flag */
 #define ACT_STEERING_SELFTERMINATED 1
 #define ACT_STEERING_ENABLEVISUALIZATION 2
