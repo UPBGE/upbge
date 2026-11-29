@@ -147,6 +147,27 @@ int recast_tiles_rebake(const unsigned char *data,
                         std::vector<unsigned char> &out,
                         std::string &error);
 
+/** Counts of serialized navmesh data. */
+struct RecastNavMeshStats {
+  int tiles = 0, polygons = 0, vertices = 0, links = 0, layers = 0;
+};
+bool recast_navmesh_stats(const unsigned char *data, size_t size, RecastNavMeshStats &r_stats);
+
+/**
+ * The polygons of serialized navmesh data in detour space: positions (xyz), the size of each
+ * face, its corner vertex indices, flags and areas.
+ */
+bool recast_navmesh_polygons(const unsigned char *data,
+                             size_t size,
+                             std::vector<float> &r_positions,
+                             std::vector<int> &r_faceSizes,
+                             std::vector<int> &r_corners,
+                             std::vector<int> &r_flags,
+                             std::vector<int> &r_areas);
+
+/** The recast warnings and errors logged by the tile builds of this thread since the last call. */
+std::vector<std::string> recast_tiles_take_log();
+
 /* DetourTileCache tiled navmeshes (runtime obstacles) */
 
 /** Room for tile layers (floors) at each grid cell. */

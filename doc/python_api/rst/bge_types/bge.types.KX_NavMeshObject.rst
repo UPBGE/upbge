@@ -269,6 +269,13 @@ base class --- :class:`~bge.types.KX_GameObject`
          target is reached
       :rtype: dict or None
 
+   .. method:: getStats()
+
+      :return: ``{'tiles', 'polygons', 'vertices', 'offMeshLinks', 'layers', 'dataSize',
+         'obstacles'}``: tiles of the navigation mesh, its polygons (off-mesh links apart) and
+         vertices, tile cache layers, bytes of the tiles and layers, obstacles
+      :rtype: dict
+
    .. method:: getObstacleState(id)
 
       :return: ``'pending'`` while the tiles of an obstacle change are not built (asyncRebuild),

@@ -395,7 +395,17 @@ class KX_NavMeshObject : public KX_GameObject {
   MT_Vector3 DetourDirToWorld(const float *ddir);
   MT_Vector3 DetourVecToWorld(const float *dvec);
 
-  enum NavMeshRenderMode { RM_WALLS, RM_POLYS, RM_TRIS, RM_AREAS, RM_FLAGS, RM_MAX };
+  enum NavMeshRenderMode {
+    RM_WALLS,
+    RM_POLYS,
+    RM_TRIS,
+    RM_AREAS,
+    RM_FLAGS,
+    RM_PORTALS, /* polygon edges between tiles */
+    RM_TILES,   /* tile bounds */
+    RM_NODES,   /* nodes of the last path search */
+    RM_MAX
+  };
 
   /* findPath() straight-path options (match DT_STRAIGHTPATH_* values) */
   enum NavMeshPathOption { PATH_AREA_CROSSINGS = 1, PATH_ALL_CROSSINGS = 2 };
@@ -442,6 +452,7 @@ class KX_NavMeshObject : public KX_GameObject {
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findSmoothPath);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findNearestTarget);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, getObstacleState);
+  EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getStats);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, getWallSegments);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, pathDistance);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, reachable);

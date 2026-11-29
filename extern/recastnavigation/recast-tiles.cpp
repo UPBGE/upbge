@@ -40,6 +40,28 @@
 #include "DetourTileCacheBuilder.h"
 #include "Recast.h"
 
+/* recast warnings and errors of the tiles built by this thread (recast_tiles_take_log) */
+static thread_local std::vector<std::string> g_tileLog;
+
+namespace {
+struct LogContext : public rcContext {
+  LogContext() : rcContext(true) {}
+  void doLog(const rcLogCategory category, const char *msg, const int len) override
+  {
+    if (category >= RC_LOG_WARNING && g_tileLog.size() < 1000) {
+      g_tileLog.emplace_back(msg, len);
+    }
+  }
+};
+}  // namespace
+
+std::vector<std::string> recast_tiles_take_log()
+{
+  std::vector<std::string> log;
+  log.swap(g_tileLog);
+  return log;
+}
+
 void RecastTileGeometry::ComputeBounds()
 {
   bmin[0] = bmin[1] = bmin[2] = FLT_MAX;
@@ -507,7 +529,7 @@ int recast_tiles_build_layers(const RecastTileGeometry &geom,
                               std::vector<std::vector<unsigned char>> &r_layers)
 {
   r_layers.clear();
-  rcContext ctx(false);
+  LogContext ctx;
   rcConfig cfg;
   std::unique_ptr<rcCompactHeightfield, CompactDeleter> chf;
   if (!tile_compact_heightfield(ctx, geom, s, tileMin, tileMax, cfg, chf)) {
@@ -907,6 +929,71 @@ int recast_tiles_rebake(const unsigned char *data,
   recast_navmesh_serialize(navmesh.get(), out, tc, &geom.links);
   recast_tilecache_free(tc);
   return built;
+}
+
+bool recast_navmesh_stats(const unsigned char *data, size_t size, RecastNavMeshStats &r_stats)
+{
+  r_stats = RecastNavMeshStats();
+  std::string error;
+  dtTileCache *tc = nullptr;
+  std::unique_ptr<dtNavMesh> navmesh(recast_navmesh_deserialize(data, size, error, &tc));
+  if (!navmesh) {
+    return false;
+  }
+  const dtNavMesh *cnav = navmesh.get();
+  for (int i = 0; i < cnav->getMaxTiles(); i++) {
+    const dtMeshTile *tile = cnav->getTile(i);
+    if (tile && tile->header) {
+      r_stats.tiles++;
+      r_stats.polygons += tile->header->polyCount - tile->header->offMeshConCount;
+      r_stats.vertices += tile->header->vertCount;
+      r_stats.links += tile->header->offMeshConCount;
+    }
+  }
+  if (tc) {
+    for (int i = 0; i < tc->getTileCount(); i++) {
+      r_stats.layers += tc->getTile(i)->header ? 1 : 0;
+    }
+    recast_tilecache_free(tc);
+  }
+  return true;
+}
+
+bool recast_navmesh_polygons(const unsigned char *data,
+                             size_t size,
+                             std::vector<float> &r_positions,
+                             std::vector<int> &r_faceSizes,
+                             std::vector<int> &r_corners,
+                             std::vector<int> &r_flags,
+                             std::vector<int> &r_areas)
+{
+  std::string error;
+  std::unique_ptr<dtNavMesh> navmesh(recast_navmesh_deserialize(data, size, error, nullptr));
+  if (!navmesh) {
+    return false;
+  }
+  const dtNavMesh *cnav = navmesh.get();
+  for (int i = 0; i < cnav->getMaxTiles(); i++) {
+    const dtMeshTile *tile = cnav->getTile(i);
+    if (!tile || !tile->header) {
+      continue;
+    }
+    const int base = int(r_positions.size() / 3);
+    r_positions.insert(r_positions.end(), tile->verts, tile->verts + tile->header->vertCount * 3);
+    for (int p = 0; p < tile->header->polyCount; p++) {
+      const dtPoly &poly = tile->polys[p];
+      if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION || poly.vertCount < 3) {
+        continue;
+      }
+      for (int k = 0; k < poly.vertCount; k++) {
+        r_corners.push_back(base + poly.verts[k]);
+      }
+      r_faceSizes.push_back(poly.vertCount);
+      r_flags.push_back(poly.flags);
+      r_areas.push_back(poly.getArea());
+    }
+  }
+  return true;
 }
 
 int recast_tiles_bake(const RecastTileGeometry &geom,

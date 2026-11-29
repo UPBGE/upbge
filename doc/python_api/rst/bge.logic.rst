@@ -1345,6 +1345,18 @@ Navigation Mesh Draw Modes
 .. data:: RM_FLAGS
 
    Draw the triangle mesh tinted by polygon flags (blocked polygons, flags 0, in red).
+
+.. data:: RM_PORTALS
+
+   Draw the polygon edges linked to another tile (tiled navigation meshes).
+
+.. data:: RM_TILES
+
+   Draw the bounds of every tile (one box per tile layer).
+
+.. data:: RM_NODES
+
+   Draw the nodes the last path search visited, each linked to its parent (open nodes brighter).
    
 ------
 Shader

@@ -461,7 +461,10 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             if "recast_navmesh_data" in ob:
                 row = layout.row()
                 row.label(text="Stored navmesh data: {:d} KB".format(len(ob["recast_navmesh_data"]) // 1024))
+                row.operator("mesh.navmesh_data_to_mesh", text="", icon='MESH_DATA')
                 row.operator("object.navmesh_data_clear", text="", icon='X')
+                if "recast_bake_stats" in ob:
+                    layout.label(text=ob["recast_bake_stats"], icon='INFO')
 
             # agent size of the navmesh and its group (one navmesh per agent size)
             box = layout.box()

@@ -3133,9 +3133,61 @@ void KX_NavMeshObject::DrawNavMesh(NavMeshRenderMode renderMode)
           }
         }
         break;
+      case RM_PORTALS:
+        /* edges linked to another tile (portals), magenta */
+        for (int pi = 0; pi < tile->header->polyCount; pi++) {
+          const dtPoly *poly = &tile->polys[pi];
+          if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+            continue;
+          for (int i = 0, j = (int)poly->vertCount - 1; i < (int)poly->vertCount; j = i++) {
+            if (!(poly->neis[j] & DT_EXT_LINK))
+              continue;
+            MT_Vector3 a = DetourToWorld(&tile->verts[poly->verts[j] * 3]);
+            MT_Vector3 b = DetourToWorld(&tile->verts[poly->verts[i] * 3]);
+            a.z() += 0.05f;
+            b.z() += 0.05f;
+            KX_RasterizerDrawDebugLine(a, b, MT_Vector4(1.0f, 0.2f, 1.0f, 1.0f));
+          }
+        }
+        break;
+      case RM_TILES: {
+        /* tile bounds, a box per tile (layer) */
+        const float *mn = tile->header->bmin, *mx = tile->header->bmax;
+        MT_Vector3 c[8];
+        for (int k = 0; k < 8; k++) {
+          const float p[3] = {k & 1 ? mx[0] : mn[0], k & 2 ? mx[1] : mn[1], k & 4 ? mx[2] : mn[2]};
+          c[k] = DetourToWorld(p);
+        }
+        static const int edges[12][2] = {
+            {0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        const MT_Vector4 tileColor = navmesh_value_color(tile->header->x * 7 + tile->header->y * 13 +
+                                                         tile->header->layer * 3);
+        for (const auto &e : edges)
+          KX_RasterizerDrawDebugLine(c[e[0]], c[e[1]], tileColor);
+        break;
+      }
       default:
         /* pass */
         break;
+    }
+  }
+
+  if (renderMode == RM_NODES && m_navQuery) {
+    /* the nodes the last search visited: lines to their parent, open nodes brighter */
+    const dtNodePool *pool = m_navQuery->getNodePool();
+    for (int i = 0; pool && i < pool->getHashSize(); i++) {
+      for (dtNodeIndex j = pool->getFirst(i); j != DT_NULL_IDX; j = pool->getNext(j)) {
+        const dtNode *node = pool->getNodeAtIdx(j + 1);
+        if (!node)
+          continue;
+        const dtNode *parent = pool->getNodeAtIdx(node->pidx);
+        const MT_Vector3 a = DetourToWorld(node->pos) + MT_Vector3(0.0f, 0.0f, 0.1f);
+        const MT_Vector4 nodeColor = (node->flags & DT_NODE_OPEN) ? MT_Vector4(1.0f, 1.0f, 0.3f, 1.0f) :
+                                                                    MT_Vector4(1.0f, 0.6f, 0.1f, 1.0f);
+        if (parent)
+          KX_RasterizerDrawDebugLine(a, DetourToWorld(parent->pos) + MT_Vector3(0.0f, 0.0f, 0.1f), nodeColor);
+        KX_RasterizerDrawDebugLine(a, a + MT_Vector3(0.0f, 0.0f, 0.3f), nodeColor);
+      }
     }
   }
 
@@ -4063,6 +4115,7 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findSmoothPath),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findNearestTarget),
     EXP_PYMETHODTABLE(KX_NavMeshObject, getObstacleState),
+    EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getStats),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, getWallSegments),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pathDistance),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, reachable),
@@ -5079,6 +5132,51 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   for (size_t i = 0; i < points.size(); i++)
     PyList_SET_ITEM(list, i, PyObjectFrom(points[i]));
   return Py_BuildValue("{s:i,s:f,s:N}", "index", index, "distance", distance, "points", list);
+}
+
+EXP_PYMETHODDEF_DOC_NOARGS(KX_NavMeshObject,
+                           getStats,
+                           "getStats(): navigation mesh statistics as a dict {'tiles', 'polygons',\n"
+                           "'vertices', 'offMeshLinks', 'layers', 'dataSize', 'obstacles'}\n")
+{
+  int tiles = 0, polys = 0, verts = 0, links = 0, size = 0, layers = 0;
+  if (m_navMesh) {
+    const dtNavMesh *navmesh = m_navMesh;
+    for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+      const dtMeshTile *tile = navmesh->getTile(i);
+      if (!tile || !tile->header)
+        continue;
+      tiles++;
+      polys += tile->header->polyCount - tile->header->offMeshConCount;
+      verts += tile->header->vertCount;
+      links += tile->header->offMeshConCount;
+      size += tile->dataSize;
+    }
+  }
+  if (m_tileCache) {
+    for (int i = 0; i < m_tileCache->getTileCount(); i++) {
+      const dtCompressedTile *tile = m_tileCache->getTile(i);
+      if (tile->header && tile->data) {
+        layers++;
+        size += tile->dataSize;
+      }
+    }
+  }
+  return Py_BuildValue("{s:i,s:i,s:i,s:i,s:i,s:i,s:i}",
+                       "tiles",
+                       tiles,
+                       "polygons",
+                       polys,
+                       "vertices",
+                       verts,
+                       "offMeshLinks",
+                       links,
+                       "layers",
+                       layers,
+                       "dataSize",
+                       size,
+                       "obstacles",
+                       (int)m_obstacles.size());
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

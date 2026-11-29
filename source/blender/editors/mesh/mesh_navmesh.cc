@@ -52,7 +52,11 @@
 #include "BKE_idprop.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_layer.hh"
+#include "BKE_collection.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_object.hh"
+#include "BLI_string.h"
+#include "BLI_time.h"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_mesh.hh"
@@ -64,6 +68,7 @@
 #include "RNA_define.hh"
 #include "BKE_scene.hh"
 
+#include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_query.hh"
 
 #include "ED_mesh.hh"
@@ -1072,6 +1077,41 @@ static void navmesh_tiled_geometry(Depsgraph *depsgraph,
   }
 }
 
+/* the recast warnings of the tile builds, the first ones in the operator report */
+static void navmesh_report_log(wmOperator *op)
+{
+  const std::vector<std::string> log = recast_tiles_take_log();
+  std::set<std::string> seen;
+  for (const std::string &msg : log) {
+    if (seen.insert(msg).second && seen.size() <= 5) {
+      BKE_reportf(op->reports, RPT_WARNING, "Recast: %s", msg.c_str());
+    }
+  }
+  if (seen.size() > 5) {
+    BKE_reportf(op->reports, RPT_WARNING, "Recast: %d more warnings", int(seen.size() - 5));
+  }
+}
+
+/* statistics of the baked data (recast_bake_stats, shown in the navmesh panel) */
+static void navmesh_set_stats(Object *nav, const std::vector<unsigned char> &data, double ms)
+{
+  RecastNavMeshStats st;
+  if (!recast_navmesh_stats(data.data(), data.size(), st)) {
+    return;
+  }
+  char text[256];
+  SNPRINTF(text,
+           "%d tiles, %d polygons, %d vertices, %d links, %d KB, %.0f ms",
+           st.tiles,
+           st.polygons,
+           st.vertices,
+           st.links,
+           int(data.size() / 1024),
+           ms);
+  IDP_ReplaceInGroup(IDP_EnsureProperties(&nav->id),
+                     blender::bke::idprop::create("recast_bake_stats", StringRefNull(text)).release());
+}
+
 static RecastTileSettings navmesh_tile_settings(const RecastData &rd, int tile_size)
 {
   RecastTileSettings settings;
@@ -1158,13 +1198,18 @@ static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
   }
 
   std::vector<unsigned char> data;
+  recast_tiles_take_log();
+  const double t0 = BLI_time_now_seconds();
   const int tiles = recast_tiles_bake(geom, settings, data);
+  const double ms = (BLI_time_now_seconds() - t0) * 1000.0;
+  navmesh_report_log(op);
   if (tiles == 0) {
     BKE_report(op->reports, RPT_ERROR, "Nothing walkable to bake");
     return OPERATOR_CANCELLED;
   }
   navmesh_set_bytes_property(nav, "recast_navmesh_data", data);
   navmesh_tiled_set_records(nav, records);
+  navmesh_set_stats(nav, data, ms);
   IDProperty *props = IDP_EnsureProperties(&nav->id);
   IDP_ReplaceInGroup(props, blender::bke::idprop::create("recast_agent_radius", double(rd.agentradius)).release());
   IDP_ReplaceInGroup(props, blender::bke::idprop::create("recast_agent_height", double(rd.agentheight)).release());
@@ -1289,6 +1334,8 @@ static wmOperatorStatus navmesh_rebake_tiles_exec(bContext *C, wmOperator *op)
   IDProperty *prop = IDP_GetPropertyFromGroup_null(nav->id.properties, "recast_navmesh_data");
   std::vector<unsigned char> data;
   std::string error;
+  recast_tiles_take_log();
+  const double t0 = BLI_time_now_seconds();
   const int tiles = recast_tiles_rebake((const unsigned char *)IDP_string_get(prop),
                                         size_t(prop->len),
                                         geom,
@@ -1301,12 +1348,102 @@ static wmOperatorStatus navmesh_rebake_tiles_exec(bContext *C, wmOperator *op)
     BKE_reportf(op->reports, RPT_ERROR, "Unable to rebake the tiles: %s", error.c_str());
     return OPERATOR_CANCELLED;
   }
+  navmesh_report_log(op);
   navmesh_set_bytes_property(nav, "recast_navmesh_data", data);
   navmesh_tiled_set_records(nav, records);
+  navmesh_set_stats(nav, data, (BLI_time_now_seconds() - t0) * 1000.0);
   DEG_id_tag_update(&nav->id, ID_RECALC_SYNC_TO_EVAL);
   WM_event_add_notifier(C, NC_OBJECT | ND_DRAW, nav);
   BKE_reportf(op->reports, RPT_INFO, "Rebaked %d navmesh tiles of %s", tiles, nav->id.name + 2);
   return OPERATOR_FINISHED;
+}
+
+/* the polygons of the stored navmesh data as a mesh object: inspect, export (OBJ...), edit */
+static wmOperatorStatus navmesh_data_to_mesh_exec(bContext *C, wmOperator *op)
+{
+  Main *bmain = CTX_data_main(C);
+  Object *nav = CTX_data_active_object(C);
+  IDProperty *prop = (nav && nav->id.properties) ?
+                         IDP_GetPropertyFromGroup_null(nav->id.properties, "recast_navmesh_data") :
+                         nullptr;
+  if (!prop) {
+    BKE_report(op->reports, RPT_ERROR, "The active object has no stored navmesh data");
+    return OPERATOR_CANCELLED;
+  }
+  std::vector<float> dpos;
+  std::vector<int> face_sizes, dcorners, flags, areas;
+  if (!recast_navmesh_polygons((const unsigned char *)IDP_string_get(prop),
+                               size_t(prop->len),
+                               dpos,
+                               face_sizes,
+                               dcorners,
+                               flags,
+                               areas))
+  {
+    BKE_report(op->reports, RPT_ERROR, "Invalid navmesh data");
+    return OPERATOR_CANCELLED;
+  }
+  /* y and z swapped back, so the winding is reversed */
+  std::vector<float3> positions;
+  for (size_t i = 0; i + 2 < dpos.size(); i += 3) {
+    positions.push_back(float3(dpos[i], dpos[i + 2], dpos[i + 1]));
+  }
+  std::vector<int> corners;
+  for (size_t f = 0, c = 0; f < face_sizes.size(); c += face_sizes[f], f++) {
+    for (int k = face_sizes[f] - 1; k >= 0; k--) {
+      corners.push_back(dcorners[c + k]);
+    }
+  }
+  if (face_sizes.empty()) {
+    BKE_report(op->reports, RPT_ERROR, "The navmesh data has no polygons");
+    return OPERATOR_CANCELLED;
+  }
+  Mesh *mesh = BKE_mesh_new_nomain(int(positions.size()), 0, int(face_sizes.size()), int(corners.size()));
+  mesh->vert_positions_for_write().copy_from(positions);
+  MutableSpan<int> offsets = mesh->face_offsets_for_write();
+  int offset = 0;
+  for (size_t f = 0; f < face_sizes.size(); f++) {
+    offsets[f] = offset;
+    offset += face_sizes[f];
+  }
+  offsets.last() = offset;
+  mesh->corner_verts_for_write().copy_from(corners);
+  blender::bke::mesh_calc_edges(*mesh, false, false);
+  blender::bke::MutableAttributeAccessor attributes = mesh->attributes_for_write();
+  blender::bke::SpanAttributeWriter<int> fl = attributes.lookup_or_add_for_write_only_span<int>(
+      ".recast_flags", blender::bke::AttrDomain::Face);
+  blender::bke::SpanAttributeWriter<int> ar = attributes.lookup_or_add_for_write_only_span<int>(
+      ".recast_area", blender::bke::AttrDomain::Face);
+  fl.span.copy_from(flags);
+  ar.span.copy_from(areas);
+  fl.finish();
+  ar.finish();
+
+  char name[MAX_ID_NAME];
+  SNPRINTF(name, "%s Data", nav->id.name + 2);
+  Mesh *me_dst = BKE_mesh_add(bmain, name);
+  BKE_mesh_nomain_to_mesh(mesh, me_dst, nullptr);
+  Object *ob = BKE_object_add_only_object(bmain, OB_MESH, name);
+  ob->data = &me_dst->id;
+  copy_m4_m4(ob->runtime->object_to_world.ptr(), nav->object_to_world().ptr());
+  BKE_object_apply_mat4(ob, nav->object_to_world().ptr(), false, false);
+  BKE_collection_object_add(bmain, CTX_data_collection(C), ob);
+  DEG_relations_tag_update(bmain);
+  DEG_id_tag_update(&ob->id, ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY);
+  WM_event_add_notifier(C, NC_SCENE | ND_OB_ACTIVE, nullptr);
+  BKE_reportf(op->reports, RPT_INFO, "%s: %d polygons", name, int(face_sizes.size()));
+  return OPERATOR_FINISHED;
+}
+
+void MESH_OT_navmesh_data_to_mesh(wmOperatorType *ot)
+{
+  ot->name = "Navmesh Data to Mesh";
+  ot->description =
+      "Make a mesh object of the polygons of the stored navmesh data (flags and areas as face "
+      "attributes): inspect it, export it, edit it";
+  ot->idname = "MESH_OT_navmesh_data_to_mesh";
+  ot->exec = navmesh_data_to_mesh_exec;
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 }
 
 void MESH_OT_navmesh_rebake_tiles(wmOperatorType *ot)
