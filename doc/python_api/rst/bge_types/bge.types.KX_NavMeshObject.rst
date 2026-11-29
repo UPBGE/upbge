@@ -203,6 +203,11 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: the obstacle id, -1 when there are too many
       :rtype: int
 
+   The mesh objects with a Navmesh Obstacle shape (Physics properties, ``navmesh_obstacle``:
+   cylinder or box around their bounds) are obstacles of the navigation meshes with a tile cache
+   of their scene without any script: added at the start (and when added to the scene), moved
+   with the object (over half a cell or 2 degrees), removed with it.
+
    .. method:: addBoxObstacle(position, halfExtents, angle=0.0)
 
       Cuts a box (bottom center at position, half sizes x, y, z, rotated by angle radians around
@@ -268,6 +273,32 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: ``{'index', 'distance', 'points'}`` (the straight path to it) or None when no
          target is reached
       :rtype: dict or None
+
+   .. attribute:: flagNames
+
+      The names of the 16 polygon flags (Scene properties, Navigation Mesh: Flag Names; "Walk,
+      Swim, Door, Jump" by default), empty for the unnamed ones. (read-only)
+
+      :type: list of str
+
+   .. attribute:: areaNames
+
+      The names of the areas, index = area id (Scene properties: Area Names; "Ground, Water,
+      Road, Door, Grass, Jump" by default). (read-only)
+
+      :type: list of str
+
+   .. method:: flagsFromNames(names)
+
+      :return: the polygon flags mask of the flag names, for filters and setPolyFlags
+      :rtype: int
+      :raises ValueError: an unknown name
+
+   .. method:: areaFromName(name)
+
+      :return: the area id of an area name
+      :rtype: int
+      :raises ValueError: an unknown name
 
    .. method:: getStats()
 

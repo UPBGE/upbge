@@ -799,6 +799,7 @@ KX_NavMeshObject::KX_NavMeshObject()
 KX_NavMeshObject::~KX_NavMeshObject()
 {
   ApplyTileJobs(true, true);
+  TileCacheNavMeshes().erase(this);
   /* before the navmesh it uses */
   FreeCrowd();
   recast_tilecache_free(m_tileCache);
@@ -1895,6 +1896,104 @@ void KX_NavMeshObject::ApplyTileJobs(bool wait, bool discard)
     PendingNavMeshes().erase(this);
 }
 
+std::set<KX_NavMeshObject *> &KX_NavMeshObject::TileCacheNavMeshes()
+{
+  static std::set<KX_NavMeshObject *> navmeshes;
+  return navmeshes;
+}
+
+void KX_NavMeshObject::UpdateObjectObstacles(KX_Scene *scene)
+{
+  const std::set<KX_NavMeshObject *> navmeshes = TileCacheNavMeshes();
+  for (KX_NavMeshObject *nav : navmeshes) {
+    if (nav->GetScene() == scene && nav->m_tileCache)
+      nav->SyncObjectObstacles();
+  }
+}
+
+/* a property defined in python (bpy.props): in the ID system properties */
+static IDProperty *navmesh_python_prop(blender::ID *id, const char *name)
+{
+  IDProperty *prop = id->system_properties ? IDP_GetPropertyFromGroup_null(id->system_properties, name) :
+                                             nullptr;
+  if (!prop && id->properties)
+    prop = IDP_GetPropertyFromGroup_null(id->properties, name);
+  return prop;
+}
+
+static int navmesh_obstacle_shape(KX_GameObject *gameobj)
+{
+  blender::Object *ob = gameobj->GetBlenderObject();
+  if (!ob || ob->type != blender::OB_MESH)
+    return 0;
+  IDProperty *prop = navmesh_python_prop(&ob->id, "navmesh_obstacle");
+  return (prop && prop->type == IDP_INT) ? IDP_int_get(prop) : 0;
+}
+
+bool KX_NavMeshObject::ObjectObstacleShape(KX_GameObject *gameobj, int shape, Obstacle &ob)
+{
+  using namespace blender;
+  bContext *C = KX_GetActiveEngine()->GetContext();
+  Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
+  Object *ob_eval = DEG_get_evaluated(depsgraph, gameobj->GetBlenderObject());
+  const std::optional<Bounds<float3>> bounds = ((const Mesh *)ob_eval->data)->bounds_min_max();
+  if (!bounds)
+    return false;
+  const MT_Vector3 &scale = gameobj->NodeGetWorldScaling();
+  const MT_Matrix3x3 &rot = gameobj->NodeGetWorldOrientation();
+  const float3 c = (bounds->min + bounds->max) * 0.5f;
+  const float3 half = (bounds->max - bounds->min) * 0.5f;
+  const MT_Vector3 local(c.x * scale[0], c.y * scale[1], bounds->min.z * scale[2]);
+  ob.position = gameobj->NodeGetWorldPosition() + rot * local;
+  ob.height = std::max(float(2.0f * half.z * fabsf(scale[2])), 0.1f);
+  ob.angle = atan2f(rot[1][0], rot[0][0]);
+  ob.box = shape == 2;
+  ob.halfExtents = MT_Vector3(half.x * fabsf(scale[0]), half.y * fabsf(scale[1]), half.z * fabsf(scale[2]));
+  ob.radius = std::max(ob.halfExtents[0], ob.halfExtents[1]);
+  ob.ref = 0;
+  return ob.radius > 0.0f;
+}
+
+/* the obstacles follow their objects: added, moved (over half a cell or 2 degrees) or removed */
+void KX_NavMeshObject::SyncObjectObstacles()
+{
+  for (auto &item : m_objectObstacles)
+    item.second.seen = false;
+  const float moveTolerance = 0.5f * m_tileCache->getParams()->cs * GetWorldScale();
+  for (KX_GameObject *gameobj : GetScene()->GetObjectList()) {
+    const int shape = navmesh_obstacle_shape(gameobj);
+    if (shape != 1 && shape != 2)
+      continue;
+    auto it = m_objectObstacles.find(gameobj);
+    Obstacle ob;
+    if (!ObjectObstacleShape(gameobj, shape, ob))
+      continue;
+    if (it == m_objectObstacles.end()) {
+      const int id = AddObstacle(ob);
+      if (id >= 0)
+        m_objectObstacles[gameobj] = {id, ob.position, ob.angle, true};
+      continue;
+    }
+    ObjectObstacle &oo = it->second;
+    oo.seen = true;
+    const float turn = fabsf(std::remainder(ob.angle - oo.angle, float(M_PI)));
+    if ((ob.position - oo.position).length() > moveTolerance || (ob.box && turn > 0.035f)) {
+      MoveObstacle(oo.id, ob.position, ob.angle);
+      oo.position = ob.position;
+      oo.angle = ob.angle;
+    }
+  }
+  for (auto it = m_objectObstacles.begin(); it != m_objectObstacles.end();) {
+    if (!it->second.seen) {
+      RemoveObstacle(it->second.id);
+      it = m_objectObstacles.erase(it);
+    }
+    else {
+      ++it;
+    }
+  }
+}
+
 void KX_NavMeshObject::UpdateTileJobs()
 {
   const std::set<KX_NavMeshObject *> pending = PendingNavMeshes();
@@ -2134,6 +2233,8 @@ bool KX_NavMeshObject::BuildTiledNavMesh()
   }
   geom.links = DetourLinks();
   m_tileCache = recast_tilecache_create(m_tileSettings, m_tileOrigin, m_tilesX, m_tilesY, geom.links);
+  m_objectObstacles.clear(); /* added again to the new tile cache (with new ids) */
+  TileCacheNavMeshes().insert(this);
   if (!m_tileCache) {
     CM_Error("navmesh " << m_name << ": unable to create the tile cache");
     return false;
@@ -2286,6 +2387,9 @@ bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, st
   m_obstacleQueue.clear();
   recast_tilecache_free(m_tileCache);
   m_tileCache = tileCache; /* stored layers (tiled data): obstacles can be added */
+  m_objectObstacles.clear();
+  if (m_tileCache)
+    TileCacheNavMeshes().insert(this);
   m_obstacleOps = 0;
   m_obstacleRemovals.clear();
   m_navQuery = new dtNavMeshQuery;
@@ -4036,6 +4140,8 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
     EXP_PYATTRIBUTE_RO_FUNCTION("pendingTiles", KX_NavMeshObject, pyattr_get_pendingTiles),
     EXP_PYATTRIBUTE_BOOL_RW("asyncRebuild", KX_NavMeshObject, m_asyncRebuild),
     EXP_PYATTRIBUTE_INT_RW("crowdMaxAgents", 1, 4096, true, KX_NavMeshObject, m_crowdMaxAgents),
+    EXP_PYATTRIBUTE_RO_FUNCTION("flagNames", KX_NavMeshObject, pyattr_get_flagNames),
+    EXP_PYATTRIBUTE_RO_FUNCTION("areaNames", KX_NavMeshObject, pyattr_get_areaNames),
     EXP_PYATTRIBUTE_RO_FUNCTION("agentRadius", KX_NavMeshObject, pyattr_get_agentRadius),
     EXP_PYATTRIBUTE_RO_FUNCTION("navmeshGroup", KX_NavMeshObject, pyattr_get_navmeshGroup),
     EXP_PYATTRIBUTE_RO_FUNCTION("obstacleCount", KX_NavMeshObject, pyattr_get_obstacleCount),
@@ -4117,6 +4223,8 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findNearestTarget),
     EXP_PYMETHODTABLE(KX_NavMeshObject, getObstacleState),
     EXP_PYMETHODTABLE_NOARGS(KX_NavMeshObject, getStats),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, flagsFromNames),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, areaFromName),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, getWallSegments),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, pathDistance),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, reachable),
@@ -5178,6 +5286,99 @@ EXP_PYMETHODDEF_DOC_NOARGS(KX_NavMeshObject,
                        size,
                        "obstacles",
                        (int)m_obstacles.size());
+}
+
+std::vector<std::string> KX_NavMeshObject::SceneNames(const char *prop, const char *defaults)
+{
+  std::string text = defaults;
+  blender::Scene *scene = GetScene() ? GetScene()->GetBlenderScene() : nullptr;
+  if (scene) {
+    IDProperty *p = navmesh_python_prop(&scene->id, prop);
+    if (p && p->type == IDP_STRING)
+      text = IDP_string_get(p);
+  }
+  std::vector<std::string> names;
+  size_t start = 0;
+  while (start <= text.size()) {
+    size_t end = text.find(',', start);
+    if (end == std::string::npos)
+      end = text.size();
+    std::string name = text.substr(start, end - start);
+    const size_t a = name.find_first_not_of(" \t"), b = name.find_last_not_of(" \t");
+    names.push_back(a == std::string::npos ? std::string() : name.substr(a, b - a + 1));
+    start = end + 1;
+  }
+  return names;
+}
+
+static const char *NAVMESH_FLAG_NAMES = "Walk,Swim,Door,Jump";
+static const char *NAVMESH_AREA_NAMES = "Ground,Water,Road,Door,Grass,Jump";
+
+PyObject *KX_NavMeshObject::pyattr_get_flagNames(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  std::vector<std::string> names = static_cast<KX_NavMeshObject *>(self_v)->SceneNames(
+      "navmesh_flag_names", NAVMESH_FLAG_NAMES);
+  names.resize(16);
+  PyObject *list = PyList_New(16);
+  for (int i = 0; i < 16; i++)
+    PyList_SET_ITEM(list, i, PyUnicode_FromString(names[i].c_str()));
+  return list;
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_areaNames(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  const std::vector<std::string> names = static_cast<KX_NavMeshObject *>(self_v)->SceneNames(
+      "navmesh_area_names", NAVMESH_AREA_NAMES);
+  PyObject *list = PyList_New(names.size());
+  for (size_t i = 0; i < names.size(); i++)
+    PyList_SET_ITEM(list, i, PyUnicode_FromString(names[i].c_str()));
+  return list;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    flagsFromNames,
+                    "flagsFromNames(names): the poly flags mask of flag names of the scene\n")
+{
+  PyObject *ob_names;
+  if (!PyArg_ParseTuple(args, "O:flagsFromNames", &ob_names))
+    return nullptr;
+  PyObject *seq = PySequence_Fast(ob_names, "flagsFromNames(names): expected a sequence of names");
+  if (!seq)
+    return nullptr;
+  const std::vector<std::string> names = SceneNames("navmesh_flag_names", NAVMESH_FLAG_NAMES);
+  int mask = 0;
+  for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); i++) {
+    const char *name = PyUnicode_AsUTF8(PySequence_Fast_GET_ITEM(seq, i));
+    int bit = -1;
+    for (int k = 0; name && k < (int)names.size() && k < 16; k++) {
+      if (!names[k].empty() && names[k] == name)
+        bit = k;
+    }
+    if (bit < 0) {
+      PyErr_Format(PyExc_ValueError, "flagsFromNames(): unknown flag name '%s'", name ? name : "?");
+      Py_DECREF(seq);
+      return nullptr;
+    }
+    mask |= 1 << bit;
+  }
+  Py_DECREF(seq);
+  return PyLong_FromLong(mask);
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    areaFromName,
+                    "areaFromName(name): the area id of an area name of the scene\n")
+{
+  const char *name;
+  if (!PyArg_ParseTuple(args, "s:areaFromName", &name))
+    return nullptr;
+  const std::vector<std::string> names = SceneNames("navmesh_area_names", NAVMESH_AREA_NAMES);
+  for (int k = 0; k < (int)names.size() && k < 64; k++) {
+    if (!names[k].empty() && names[k] == name)
+      return PyLong_FromLong(k);
+  }
+  PyErr_Format(PyExc_ValueError, "areaFromName(): unknown area name '%s'", name);
+  return nullptr;
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

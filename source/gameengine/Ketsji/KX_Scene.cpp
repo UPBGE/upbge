@@ -2600,6 +2600,7 @@ void KX_Scene::LogicEndFrame()
     m_obstacleSimulation->UpdateObstacles();
 
   // navmesh tiles baked in the background
+  KX_NavMeshObject::UpdateObjectObstacles(this);
   KX_NavMeshObject::UpdateTileJobs();
 
   for (KX_FontObject *font : m_fontlist) {

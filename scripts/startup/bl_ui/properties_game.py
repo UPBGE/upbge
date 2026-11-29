@@ -502,6 +502,8 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             row.prop(game, "use_fh_normal")
 
         if ob.type == 'MESH' and physics_type != 'NAVMESH':
+            if hasattr(ob, "navmesh_obstacle"):
+                layout.prop(ob, "navmesh_obstacle")
             # area volume used when baking a navmesh with this object selected
             box = layout.box()
             if "recast_area_volume" in ob:
@@ -745,6 +747,11 @@ class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
         row = col.row()
         row.prop(rd, "cell_size")
         row.prop(rd, "cell_height")
+
+        if hasattr(context.scene, "navmesh_flag_names"):
+            col = layout.column()
+            col.prop(context.scene, "navmesh_flag_names")
+            col.prop(context.scene, "navmesh_area_names")
 
         col = layout.column()
         col.label(text="Filtering:")

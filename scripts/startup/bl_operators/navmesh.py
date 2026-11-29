@@ -527,8 +527,46 @@ def _overlay_invalidate(*_args):
     _overlay_cache.clear()
 
 
+NAVMESH_FLAG_NAMES = "Walk,Swim,Door,Jump"
+NAVMESH_AREA_NAMES = "Ground,Water,Road,Door,Grass,Jump"
+
+
+def navmesh_flag_names(scene):
+    """The 16 poly flag names of the scene (empty: unnamed)."""
+    names = [n.strip() for n in scene.navmesh_flag_names.split(",")][:16]
+    return names + [""] * (16 - len(names))
+
+
+def navmesh_area_names(scene):
+    """The area names of the scene, index = area id."""
+    return [n.strip() for n in scene.navmesh_area_names.split(",")][:64]
+
+
 def register():
     global _overlay_handle
+    bpy.types.Scene.navmesh_flag_names = bpy.props.StringProperty(
+        name="Flag Names",
+        description="Names of the navigation polygon flags, comma separated, bit 0 first "
+        "(used by the panels and KX_NavMeshObject.flagsFromNames)",
+        default=NAVMESH_FLAG_NAMES,
+    )
+    bpy.types.Scene.navmesh_area_names = bpy.props.StringProperty(
+        name="Area Names",
+        description="Names of the navigation areas, comma separated, area 0 first "
+        "(used by the panels and KX_NavMeshObject.areaFromName)",
+        default=NAVMESH_AREA_NAMES,
+    )
+    bpy.types.Object.navmesh_obstacle = bpy.props.EnumProperty(
+        name="Navmesh Obstacle",
+        description="The object cuts the tiled navigation meshes (tile cache) in the game, "
+        "following it when it moves",
+        items=(
+            ('NONE', "None", "Not a navmesh obstacle", 0),
+            ('CYLINDER', "Cylinder", "A cylinder around the object bounds", 1),
+            ('BOX', "Box", "The object bounds, rotated with the object around z", 2),
+        ),
+        default='NONE',
+    )
     bpy.types.Scene.navmesh_overlay = bpy.props.EnumProperty(
         name="Navmesh Overlay",
         description="Tint the navigation meshes in the 3D viewport",
@@ -547,6 +585,11 @@ def register():
 
 
 def unregister():
+    for prop in ("navmesh_flag_names", "navmesh_area_names"):
+        if hasattr(bpy.types.Scene, prop):
+            delattr(bpy.types.Scene, prop)
+    if hasattr(bpy.types.Object, "navmesh_obstacle"):
+        del bpy.types.Object.navmesh_obstacle
     global _overlay_handle
     if _overlay_handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_overlay_handle, 'WINDOW')

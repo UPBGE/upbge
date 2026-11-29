@@ -185,6 +185,18 @@ class KX_NavMeshObject : public KX_GameObject {
   void FlushTileCache(double budgetMs);
   void SyncStreamedTiles();
   std::vector<RecastTileLink> DetourLinks() const;
+  /* obstacles of the objects with the navmesh_obstacle property, by object */
+  struct ObjectObstacle {
+    int id;
+    MT_Vector3 position;
+    float angle;
+    bool seen;
+  };
+  std::map<KX_GameObject *, ObjectObstacle> m_objectObstacles;
+  void SyncObjectObstacles();
+  bool ObjectObstacleShape(KX_GameObject *gameobj, int shape, Obstacle &ob);
+  static std::set<KX_NavMeshObject *> &TileCacheNavMeshes();
+  std::vector<std::string> SceneNames(const char *prop, const char *defaults);
   void RefreshLinkRefs();
   int RebuildTilesCached(const MT_Vector3 &wmin, const MT_Vector3 &wmax);
 
@@ -290,6 +302,8 @@ class KX_NavMeshObject : public KX_GameObject {
                 std::vector<CoverPoint> &result);
   /** applies the finished background tiles of every navmesh (end of a logic frame) */
   static void UpdateTileJobs();
+  /* object obstacles (navmesh_obstacle property) of the tiled navmeshes of a scene */
+  static void UpdateObjectObstacles(KX_Scene *scene);
   /* tile streaming (large worlds): load only the tiles around a position */
   void SetStreaming(bool enable);
   void UpdateStreaming(const MT_Vector3 &center, float radius, int *r_loaded, int *r_unloaded);
@@ -453,6 +467,10 @@ class KX_NavMeshObject : public KX_GameObject {
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findNearestTarget);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, getObstacleState);
   EXP_PYMETHOD_DOC_NOARGS(KX_NavMeshObject, getStats);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, flagsFromNames);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, areaFromName);
+  static PyObject *pyattr_get_flagNames(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static PyObject *pyattr_get_areaNames(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, getWallSegments);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, pathDistance);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, reachable);
