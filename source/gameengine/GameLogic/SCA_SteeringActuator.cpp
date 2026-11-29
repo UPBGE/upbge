@@ -35,6 +35,8 @@
 #include "EXP_ListWrapper.h"
 #include "KX_Globals.h"
 #include "KX_NavMeshObject.h"
+#include "KX_NetworkMessageScene.h"
+#include "KX_Scene.h"
 #include "KX_ObstacleSimulation.h"
 #include "KX_PyMath.h"
 #include "Recast.h"
@@ -88,6 +90,8 @@ SCA_SteeringActuator::SCA_SteeringActuator(SCA_IObject *gameobj,
       m_pathPartial(false),
       m_surfaceOffset(0.0f),
       m_offMeshLink(-1),
+      m_navState(NAV_IDLE),
+      m_eventLink(-1),
       m_includeFlags(includeFlags),
       m_excludeFlags(excludeFlags),
       m_wallAvoidance(wallAvoidance),
@@ -257,6 +261,8 @@ bool SCA_SteeringActuator::Update(double curtime)
     m_isActive = false;
     /* an inactive actuator leaves the crowd */
     RemoveCrowdAgent();
+    SetNavState(NAV_IDLE);
+    UpdateLinkEvent(-1);
     m_pathBlendTime = 0.0f;  // Reset blending in negative event
   }
 
@@ -382,6 +388,10 @@ bool SCA_SteeringActuator::Update(double curtime)
             m_navmesh->DrawNavMesh(KX_NavMeshObject::NavMeshRenderMode::RM_WALLS);
           }
         }
+        else {
+          /* no path to follow: none found, or the end of a partial path */
+          terminate = true;
+        }
       }
       break;
     case KX_STEERING_CROWD:
@@ -393,6 +403,19 @@ bool SCA_SteeringActuator::Update(double curtime)
       break;
   }
   (void)crowdMode;
+
+  /* navigation state and its messages */
+  if (terminate) {
+    MT_Vector3 left = targpos - obj->NodeGetWorldPosition();
+    left.z() = 0.0f;
+    const bool arrived = m_mode == KX_STEERING_FLEE ||
+                         left.length() <= m_distance * 1.05f + 0.05f;
+    SetNavState(arrived ? NAV_ARRIVED : NAV_UNREACHABLE);
+  }
+  else {
+    SetNavState(NAV_MOVING);
+  }
+  UpdateLinkEvent(m_offMeshLink);
 
   if (apply_steerforce) {
     // Apply direction smoothing if active.
@@ -770,6 +793,42 @@ void SCA_SteeringActuator::UpdateCrowdAgent(double curtime,
   }
 }
 
+/* ------------------------------------------------------------------------- */
+/* Navigation state and events                                               */
+/* ------------------------------------------------------------------------- */
+
+static const char *nav_state_names[] = {"idle", "moving", "arrived", "unreachable", "stuck"};
+
+void SCA_SteeringActuator::SendNavMessage(const std::string &subject, const std::string &body)
+{
+  KX_GameObject *obj = static_cast<KX_GameObject *>(GetParent());
+  KX_Scene *scene = obj->GetScene();
+  if (scene && scene->GetNetworkMessageScene()) {
+    /* to the object itself: a Message sensor with this subject reacts */
+    scene->GetNetworkMessageScene()->SendMessage(obj->GetName(), obj, subject, body);
+  }
+}
+
+void SCA_SteeringActuator::SetNavState(NavState state)
+{
+  if (state == m_navState)
+    return;
+  m_navState = state;
+  if (state != NAV_IDLE)
+    SendNavMessage(std::string("nav_") + nav_state_names[state], "");
+}
+
+void SCA_SteeringActuator::UpdateLinkEvent(int link)
+{
+  if (link == m_eventLink)
+    return;
+  if (m_eventLink >= 0)
+    SendNavMessage("nav_link_exit", std::to_string(m_eventLink));
+  if (link >= 0)
+    SendNavMessage("nav_link_enter", std::to_string(link));
+  m_eventLink = link;
+}
+
 const dtQueryFilter *SCA_SteeringActuator::GetQueryFilter(dtQueryFilter &r_filter) const
 {
   const dtQueryFilter *base = m_navmesh->GetFilter();
@@ -934,6 +993,7 @@ PyAttributeDef SCA_SteeringActuator::Attributes[] = {
         "navmesh", SCA_SteeringActuator, pyattr_get_navmesh, pyattr_set_navmesh),
     EXP_PYATTRIBUTE_BOOL_RO("pathPartial", SCA_SteeringActuator, m_pathPartial),
     EXP_PYATTRIBUTE_INT_RO("offMeshLink", SCA_SteeringActuator, m_offMeshLink),
+    EXP_PYATTRIBUTE_RO_FUNCTION("navState", SCA_SteeringActuator, pyattr_get_navState),
     EXP_PYATTRIBUTE_INT_RW(
         "includeFlags", 0, 0xffff, false, SCA_SteeringActuator, m_includeFlags),
     EXP_PYATTRIBUTE_INT_RW(
@@ -1032,6 +1092,13 @@ int SCA_SteeringActuator::pyattr_set_navmesh(EXP_PyObjectPlus *self,
     actuator->m_navmesh->RegisterActuator(actuator);
 
   return PY_SET_ATTR_SUCCESS;
+}
+
+PyObject *SCA_SteeringActuator::pyattr_get_navState(EXP_PyObjectPlus *self,
+                                                    const struct EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  SCA_SteeringActuator *actuator = static_cast<SCA_SteeringActuator *>(self);
+  return PyUnicode_FromString(nav_state_names[actuator->m_navState]);
 }
 
 PyObject *SCA_SteeringActuator::pyattr_get_steeringVec(EXP_PyObjectPlus *self,

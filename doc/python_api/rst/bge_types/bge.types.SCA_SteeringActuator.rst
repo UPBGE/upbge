@@ -138,3 +138,15 @@ base class --- :class:`~bge.types.SCA_IActuator`
    limits, ``distance`` the arrival distance and ``pathUpdatePeriod`` the minimum delay before
    following a moving target again. Agents filtered by ``includeFlags``/``excludeFlags`` share
    up to 16 different filters per navigation mesh.
+
+   .. attribute:: navState
+
+      Navigation state: ``'idle'`` (inactive), ``'moving'``, ``'arrived'``, ``'unreachable'``
+      (no path, or the end of a partial path) or ``'stuck'``. (read-only)
+
+      When it changes the actuator sends a message to its own object with the subject
+      ``nav_<state>`` (``nav_moving``, ``nav_arrived``, ``nav_unreachable``, ``nav_stuck``), and
+      ``nav_link_enter`` / ``nav_link_exit`` with the off-mesh link index as body: a Message
+      sensor reacts to them without any script.
+
+      :type: string

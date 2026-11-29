@@ -26,6 +26,8 @@
 
 #pragma once
 
+#include <string>
+
 #include "MT_Matrix3x3.h"
 #include "SCA_IActuator.h"
 #include "SCA_LogicManager.h"
@@ -64,6 +66,13 @@ class SCA_SteeringActuator : public SCA_IActuator {
   bool m_pathPartial;
   float m_surfaceOffset; /* origin height above the navmesh for non dynamic objects */
   int m_offMeshLink;     /* off-mesh link being crossed, -1 when none */
+  /* navigation state, a "nav_<state>" message goes to the object when it changes */
+  enum NavState { NAV_IDLE, NAV_MOVING, NAV_ARRIVED, NAV_UNREACHABLE, NAV_STUCK };
+  NavState m_navState;
+  int m_eventLink; /* link of the last nav_link_enter message, -1 when none */
+  void SendNavMessage(const std::string &subject, const std::string &body);
+  void SetNavState(NavState state);
+  void UpdateLinkEvent(int link);
   float m_agentRadius;   /* crowd mode */
   float m_separation;
   int m_crowdAgent; /* index in the navmesh crowd, -1 when not registered */
@@ -154,6 +163,8 @@ class SCA_SteeringActuator : public SCA_IActuator {
   static int pyattr_set_navmesh(EXP_PyObjectPlus *self,
                                 const struct EXP_PYATTRIBUTE_DEF *attrdef,
                                 PyObject *value);
+  static PyObject *pyattr_get_navState(EXP_PyObjectPlus *self,
+                                      const struct EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_steeringVec(EXP_PyObjectPlus *self,
                                           const struct EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_path(EXP_PyObjectPlus *self,
