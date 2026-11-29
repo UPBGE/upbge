@@ -68,6 +68,7 @@
 #include "WM_types.hh"
 
 #include "recast-capi.h"
+#include "recast-tiles.h"
 
 #include "mesh_intern.hh" /* own include */
 
@@ -875,6 +876,136 @@ void MESH_OT_navmesh_make(wmOperatorType *ot)
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+}
+
+/* ------------------------------------------------------------------------
+ * Tiled navmesh data baked in the editor: the selected geometry is baked by
+ * tiles (recast-tiles, the same code as KX_NavMeshObject.buildTiled) and the
+ * Detour data is stored on the navmesh object (recast_navmesh_data), which the
+ * game engine loads without converting or baking anything. */
+
+static void navmesh_set_bytes_property(Object *ob, const char *name, const std::vector<unsigned char> &data)
+{
+  IDPropertyTemplate val = {};
+  val.string.str = (const char *)data.data();
+  val.string.len = int(data.size());
+  val.string.subtype = IDP_STRING_SUB_BYTE;
+  IDP_ReplaceInGroup(IDP_EnsureProperties(&ob->id), IDP_New(IDP_STRING, &val, name));
+}
+
+static wmOperatorStatus navmesh_bake_tiled_exec(bContext *C, wmOperator *op)
+{
+  Scene *scene = CTX_data_scene(C);
+  ViewLayer *view_layer = CTX_data_view_layer(C);
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+
+  Object *nav = nullptr;
+  std::vector<Object *> geometry;
+  CTX_DATA_BEGIN (C, Base *, base, selected_editable_bases) {
+    Object *ob = base->object;
+    if (ob->type != OB_MESH) {
+      continue;
+    }
+    int area;
+    if (ob->body_type == OB_BODY_TYPE_NAVMESH) {
+      if (!nav || base == view_layer->basact) {
+        nav = ob;
+      }
+    }
+    else if (!navmesh_volume_area(ob, &area)) {
+      geometry.push_back(ob);
+    }
+  }
+  CTX_DATA_END;
+  if (geometry.empty()) {
+    BKE_report(op->reports, RPT_ERROR, "Select the mesh objects to bake (and the navmesh object)");
+    return OPERATOR_CANCELLED;
+  }
+  if (!nav) {
+    float co[3] = {0.0f, 0.0f, 0.0f}, rot[3] = {0.0f, 0.0f, 0.0f};
+    nav = blender::ed::object::add_type(C, OB_MESH, "Navmesh", co, rot, false, 0);
+    nav->gameflag &= ~OB_COLLISION;
+    nav->gameflag |= OB_NAVMESH;
+    nav->body_type = OB_BODY_TYPE_NAVMESH;
+  }
+
+  /* the geometry in the navmesh object space, y up (detour space) */
+  float imat[4][4];
+  invert_m4_m4(imat, nav->object_to_world().ptr());
+  RecastTileGeometry geom;
+  for (Object *ob : geometry) {
+    Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
+    const Mesh *me = (const Mesh *)ob_eval->data;
+    const Span<float3> positions = me->vert_positions();
+    const Span<int3> corner_tris = me->corner_tris();
+    const Span<int> corner_verts = me->corner_verts();
+    float mat[4][4];
+    mul_m4_m4m4(mat, imat, ob->object_to_world().ptr());
+    const int base = int(geom.verts.size() / 3);
+    for (const float3 &co : positions) {
+      float lco[3];
+      mul_v3_m4v3(lco, mat, co);
+      geom.verts.push_back(lco[0]);
+      geom.verts.push_back(lco[2]);
+      geom.verts.push_back(lco[1]);
+    }
+    for (const int3 &tri : corner_tris) {
+      geom.tris.push_back(base + corner_verts[tri[0]]);
+      geom.tris.push_back(base + corner_verts[tri[2]]);
+      geom.tris.push_back(base + corner_verts[tri[1]]);
+    }
+  }
+  geom.ComputeBounds();
+
+  const RecastData &rd = scene->gm.recastData;
+  RecastTileSettings settings;
+  settings.cellSize = rd.cellsize;
+  settings.cellHeight = rd.cellheight;
+  settings.agentHeight = rd.agentheight;
+  settings.agentRadius = rd.agentradius;
+  settings.agentClimb = rd.agentmaxclimb;
+  settings.maxSlope = RAD2DEGF(rd.agentmaxslope);
+  settings.regionMinSize = rd.regionminsize;
+  settings.regionMergeSize = rd.regionmergesize;
+  settings.edgeMaxLen = rd.edgemaxlen;
+  settings.edgeMaxError = rd.edgemaxerror;
+  settings.vertsPerPoly = rd.vertsperpoly;
+  settings.detailSampleDist = rd.detailsampledist;
+  settings.detailSampleMaxError = rd.detailsamplemaxerror;
+  settings.tileSize = RNA_int_get(op->ptr, "tile_size");
+
+  std::vector<unsigned char> data;
+  const int tiles = recast_tiles_bake(geom, settings, data);
+  if (tiles == 0) {
+    BKE_report(op->reports, RPT_ERROR, "Nothing walkable to bake");
+    return OPERATOR_CANCELLED;
+  }
+  navmesh_set_bytes_property(nav, "recast_navmesh_data", data);
+  IDProperty *props = IDP_EnsureProperties(&nav->id);
+  IDP_ReplaceInGroup(props, blender::bke::idprop::create("recast_agent_radius", double(rd.agentradius)).release());
+  IDP_ReplaceInGroup(props, blender::bke::idprop::create("recast_agent_height", double(rd.agentheight)).release());
+  DEG_id_tag_update(&nav->id, ID_RECALC_SYNC_TO_EVAL);
+  WM_event_add_notifier(C, NC_OBJECT | ND_DRAW, nav);
+  BKE_reportf(op->reports, RPT_INFO, "Baked %d navmesh tiles (%d KB) into %s", tiles, int(data.size() / 1024), nav->id.name + 2);
+  return OPERATOR_FINISHED;
+}
+
+void MESH_OT_navmesh_bake_tiled(wmOperatorType *ot)
+{
+  /* identifiers */
+  ot->name = "Bake Tiled Navmesh Data";
+  ot->description =
+      "Bake the selected mesh objects into tiled navmesh data stored on the selected (or a new) "
+      "navmesh object, loaded by the game engine as it is";
+  ot->idname = "MESH_OT_navmesh_bake_tiled";
+
+  /* api callbacks */
+  ot->exec = navmesh_bake_tiled_exec;
+
+  /* flags */
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+
+  RNA_def_int(ot->srna, "tile_size", 32, 8, 1024, "Tile Size", "Tile side in cells", 16, 256);
 }
 
 /* Detour polygons take the flags and area of one of their faces, so keep

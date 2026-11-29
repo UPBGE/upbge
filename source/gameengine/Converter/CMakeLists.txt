@@ -59,6 +59,7 @@ set(INC_SYS
   ../../../intern/moto/include
   ../../../extern/recastnavigation/Detour/Include
   ../../../extern/recastnavigation/DetourCrowd/Include
+  ../../../extern/recastnavigation
   ${EIGEN3_INCLUDE_DIRS}
   ${PTHREADS_INCLUDE_DIRS}
 )

@@ -18,12 +18,12 @@
  * ***** END GPL LICENSE BLOCK *****
  */
 
-/** \file KX_NavMeshTileBuilder.cpp
- *  \ingroup ketsji
- *  Runtime Recast build of a navmesh tile, after Sample_TileMesh of the recast demo.
+/** \file recast-tiles.cpp
+ *  Recast baking of navmesh tiles (editor and game engine), after Sample_TileMesh of the
+ *  recast demo.
  */
 
-#include "KX_NavMeshTileBuilder.h"
+#include "recast-tiles.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -32,10 +32,11 @@
 #include <memory>
 
 #include "DetourNavMesh.h"
+#include "DetourCommon.h"
 #include "DetourNavMeshBuilder.h"
 #include "Recast.h"
 
-void KX_NavMeshGeometry::ComputeBounds()
+void RecastTileGeometry::ComputeBounds()
 {
   bmin[0] = bmin[1] = bmin[2] = FLT_MAX;
   bmax[0] = bmax[1] = bmax[2] = -FLT_MAX;
@@ -83,13 +84,13 @@ struct DetailDeleter {
 
 }  // namespace
 
-unsigned char *KX_BuildNavMeshTile(const KX_NavMeshGeometry &geom,
-                                   const KX_NavMeshBuildSettings &s,
+unsigned char *recast_tiles_build_tile(const RecastTileGeometry &geom,
+                                   const RecastTileSettings &s,
                                    int tx,
                                    int ty,
                                    const float *tileMin,
                                    const float *tileMax,
-                                   const std::vector<KX_NavMeshObstacle> &obstacles,
+                                   const std::vector<RecastTileObstacle> &obstacles,
                                    int *r_dataSize)
 {
   *r_dataSize = 0;
@@ -178,7 +179,7 @@ unsigned char *KX_BuildNavMeshTile(const KX_NavMeshGeometry &geom,
     return nullptr;
   }
   /* obstacles, grown by the agent radius (the erosion is done) */
-  for (const KX_NavMeshObstacle &ob : obstacles) {
+  for (const RecastTileObstacle &ob : obstacles) {
     if (ob.box) {
       float footprint[12], grown[12 * 4];
       memcpy(footprint, ob.corners, sizeof(footprint));
@@ -259,4 +260,178 @@ unsigned char *KX_BuildNavMeshTile(const KX_NavMeshGeometry &geom,
     return nullptr;
   }
   return data;
+}
+
+dtNavMesh *recast_tiles_create_navmesh(const RecastTileGeometry &geom,
+                                       const RecastTileSettings &s,
+                                       float r_origin[3],
+                                       int *r_tilesX,
+                                       int *r_tilesY)
+{
+  const float tileWorld = s.tileSize * s.cellSize;
+  dtVcopy(r_origin, geom.bmin);
+  *r_tilesX = std::max(1, (int)ceilf((geom.bmax[0] - geom.bmin[0]) / tileWorld));
+  *r_tilesY = std::max(1, (int)ceilf((geom.bmax[2] - geom.bmin[2]) / tileWorld));
+  /* tile and polygon bits of the 22 (or 48 with DT_POLYREF64) reference bits */
+  const unsigned int tiles = dtNextPow2((unsigned int)(*r_tilesX * *r_tilesY));
+  const int tileBits = std::min((int)dtIlog2(tiles), sizeof(dtPolyRef) == 8 ? 20 : 14);
+  const int polyBits = (sizeof(dtPolyRef) == 8 ? 48 : 22) - tileBits;
+  dtNavMeshParams params;
+  dtVcopy(params.orig, r_origin);
+  params.tileWidth = tileWorld;
+  params.tileHeight = tileWorld;
+  params.maxTiles = 1 << tileBits;
+  params.maxPolys = 1 << std::min(polyBits, 20);
+  dtNavMesh *navmesh = new dtNavMesh;
+  if (dtStatusFailed(navmesh->init(&params))) {
+    delete navmesh;
+    return nullptr;
+  }
+  return navmesh;
+}
+
+int recast_tiles_build(dtNavMesh *navmesh,
+                       const RecastTileGeometry &geom,
+                       const RecastTileSettings &s,
+                       const float origin[3],
+                       int tilesX,
+                       int tilesY,
+                       int x0,
+                       int y0,
+                       int x1,
+                       int y1,
+                       const std::vector<RecastTileObstacle> &obstacles)
+{
+  const float tileWorld = s.tileSize * s.cellSize;
+  int built = 0;
+  for (int ty = std::max(y0, 0); ty <= std::min(y1, tilesY - 1); ty++) {
+    for (int tx = std::max(x0, 0); tx <= std::min(x1, tilesX - 1); tx++) {
+      navmesh->removeTile(navmesh->getTileRefAt(tx, ty, 0), nullptr, nullptr);
+      const float tmin[3] = {origin[0] + tx * tileWorld, origin[1], origin[2] + ty * tileWorld};
+      const float tmax[3] = {
+          origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
+      int size = 0;
+      unsigned char *data = recast_tiles_build_tile(geom, s, tx, ty, tmin, tmax, obstacles, &size);
+      if (!data) {
+        continue;
+      }
+      if (dtStatusFailed(navmesh->addTile(data, size, DT_TILE_FREE_DATA, 0, nullptr))) {
+        dtFree(data);
+        continue;
+      }
+      built++;
+    }
+  }
+  return built;
+}
+
+static const char NAVMESH_DATA_MAGIC[4] = {'K', 'X', 'N', 'M'};
+static const int NAVMESH_DATA_VERSION = 1;
+
+struct NavMeshDataHeader {
+  char magic[4];
+  int version;
+  int refBits; /* sizeof(dtPolyRef) * 8 */
+  int tileCount;
+  dtNavMeshParams params;
+};
+
+void recast_navmesh_serialize(const dtNavMesh *navmesh, std::vector<unsigned char> &out)
+{
+  out.clear();
+  if (!navmesh) {
+    return;
+  }
+  NavMeshDataHeader header;
+  memcpy(header.magic, NAVMESH_DATA_MAGIC, 4);
+  header.version = NAVMESH_DATA_VERSION;
+  header.refBits = int(sizeof(dtPolyRef) * 8);
+  header.tileCount = 0;
+  header.params = *navmesh->getParams();
+  for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+    const dtMeshTile *tile = navmesh->getTile(i);
+    if (tile && tile->header && tile->dataSize) {
+      header.tileCount++;
+    }
+  }
+  out.insert(out.end(), (unsigned char *)&header, (unsigned char *)&header + sizeof(header));
+  for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+    const dtMeshTile *tile = navmesh->getTile(i);
+    if (!tile || !tile->header || !tile->dataSize) {
+      continue;
+    }
+    const int size = tile->dataSize;
+    out.insert(out.end(), (unsigned char *)&size, (unsigned char *)&size + sizeof(size));
+    out.insert(out.end(), tile->data, tile->data + size);
+  }
+}
+
+dtNavMesh *recast_navmesh_deserialize(const unsigned char *data, size_t size, std::string &error)
+{
+  NavMeshDataHeader header;
+  if (size < sizeof(header)) {
+    error = "data too short";
+    return nullptr;
+  }
+  memcpy(&header, data, sizeof(header));
+  if (memcmp(header.magic, NAVMESH_DATA_MAGIC, 4) != 0 || header.version != NAVMESH_DATA_VERSION) {
+    error = "not navigation mesh data (getNavMeshData)";
+    return nullptr;
+  }
+  if (header.refBits != int(sizeof(dtPolyRef) * 8)) {
+    error = "data saved with another polygon reference size (WITH_GAMEENGINE_RECAST_POLYREF64)";
+    return nullptr;
+  }
+  dtNavMesh *navmesh = new dtNavMesh;
+  if (dtStatusFailed(navmesh->init(&header.params))) {
+    delete navmesh;
+    error = "invalid navigation mesh parameters";
+    return nullptr;
+  }
+  size_t pos = sizeof(header);
+  for (int t = 0; t < header.tileCount; t++) {
+    int tileSize = 0;
+    if (pos + sizeof(tileSize) > size) {
+      delete navmesh;
+      error = "truncated data";
+      return nullptr;
+    }
+    memcpy(&tileSize, data + pos, sizeof(tileSize));
+    pos += sizeof(tileSize);
+    if (tileSize <= 0 || pos + tileSize > size) {
+      delete navmesh;
+      error = "truncated data";
+      return nullptr;
+    }
+    unsigned char *tileData = (unsigned char *)dtAlloc(tileSize, DT_ALLOC_PERM);
+    memcpy(tileData, data + pos, tileSize);
+    pos += tileSize;
+    if (dtStatusFailed(navmesh->addTile(tileData, tileSize, DT_TILE_FREE_DATA, 0, nullptr))) {
+      dtFree(tileData);
+      delete navmesh;
+      error = "invalid tile data";
+      return nullptr;
+    }
+  }
+  return navmesh;
+}
+
+int recast_tiles_bake(const RecastTileGeometry &geom,
+                      const RecastTileSettings &s,
+                      std::vector<unsigned char> &out)
+{
+  out.clear();
+  float origin[3];
+  int tilesX = 0, tilesY = 0;
+  dtNavMesh *navmesh = recast_tiles_create_navmesh(geom, s, origin, &tilesX, &tilesY);
+  if (!navmesh) {
+    return 0;
+  }
+  const int built = recast_tiles_build(
+      navmesh, geom, s, origin, tilesX, tilesY, 0, 0, tilesX - 1, tilesY - 1, {});
+  if (built > 0) {
+    recast_navmesh_serialize(navmesh, out);
+  }
+  delete navmesh;
+  return built;
 }

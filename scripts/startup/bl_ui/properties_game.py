@@ -444,6 +444,12 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
             layout.operator("mesh.navmesh_reset")
             layout.operator("mesh.navmesh_clear")
 
+            # tiled navmesh data baked into the object (loaded as it is by the game)
+            if "recast_navmesh_data" in ob:
+                row = layout.row()
+                row.label(text="Stored navmesh data: {:d} KB".format(len(ob["recast_navmesh_data"]) // 1024))
+                row.operator("object.navmesh_data_clear", text="", icon='X')
+
             # agent size of the navmesh and its group (one navmesh per agent size)
             box = layout.box()
             if "recast_agent_radius" in ob:
@@ -712,6 +718,7 @@ class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
         rd = context.scene.game_settings.recast_data
 
         layout.operator("mesh.navmesh_make", text="Build Navigation Mesh")
+        layout.operator("mesh.navmesh_bake_tiled", text="Bake Tiled Navmesh Data")
 
         col = layout.column()
         col.label(text="Rasterization:")

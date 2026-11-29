@@ -54,6 +54,7 @@ set(INC_SYS
         ../../../extern/recastnavigation/Recast/Include
         ../../../extern/recastnavigation/Detour/Include
         ../../../extern/recastnavigation/DetourCrowd/Include
+        ../../../extern/recastnavigation
 )
 
 set(SRC

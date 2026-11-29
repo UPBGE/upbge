@@ -44,6 +44,8 @@ set(INC_SYS
 set(SRC 
 	recast-capi.cpp
 	recast-capi.h
+	recast-tiles.cpp
+	recast-tiles.h
 
 
 	Detour/Source/DetourAlloc.cpp

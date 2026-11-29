@@ -126,7 +126,24 @@ class OBJECT_OT_navmesh_group_set(Operator):
         return {'FINISHED'}
 
 
+class OBJECT_OT_navmesh_data_clear(Operator):
+    """Remove the navmesh data stored on the navigation mesh object (the game converts its mesh again)"""
+    bl_idname = "object.navmesh_data_clear"
+    bl_label = "Clear Stored Navmesh Data"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob is not None and "recast_navmesh_data" in ob
+
+    def execute(self, context):
+        del context.object["recast_navmesh_data"]
+        return {'FINISHED'}
+
+
 classes = (
+    OBJECT_OT_navmesh_data_clear,
     OBJECT_OT_navmesh_group_set,
     OBJECT_OT_navmesh_area_costs_add,
     OBJECT_OT_navmesh_area_costs_remove,

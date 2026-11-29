@@ -94,7 +94,6 @@ set(SRC
   KX_MeshProxy.cpp
   KX_MotionState.cpp
   KX_NavMeshObject.cpp
-  KX_NavMeshTileBuilder.cpp
   KX_ObColorIpoSGController.cpp
   KX_ObstacleSimulation.cpp
   KX_PolyProxy.cpp

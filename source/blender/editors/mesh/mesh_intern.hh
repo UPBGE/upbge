@@ -361,6 +361,7 @@ void MESH_OT_reorder_vertices_spatial(wmOperatorType *ot);
 /* UPBGE */
 /* *** mesh_navmesh.c *** */
 void MESH_OT_navmesh_make(wmOperatorType *ot);
+void MESH_OT_navmesh_bake_tiled(wmOperatorType *ot);
 void MESH_OT_navmesh_face_copy(wmOperatorType *ot);
 void MESH_OT_navmesh_face_add(wmOperatorType *ot);
 void MESH_OT_navmesh_face_set(wmOperatorType *ot);
