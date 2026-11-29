@@ -4928,6 +4928,15 @@ static void blend_read_layer_data(BlendDataReader *reader, CustomDataLayer &laye
                         "bool type is expected to have the same size as uint8_t")
       (void)BLO_read_array(reader, reinterpret_cast<uint8_t **>(&layer.data), count);
       break;
+    case CD_PROP_FLOAT4:
+      /* UPBGE: before Blender 4.0 the slot 24 was the BGE navmesh data (CD_RECAST, an int per
+       * face): read it as such, BKE_mesh_legacy_recast_to_generic() makes it ".recast_data".
+       * Read as float4 the smaller array is rejected as a corrupt file. */
+      if (BLO_read_fileversion_get(reader) < 400) {
+        BLO_read_int32_array(reader, count, reinterpret_cast<int32_t **>(&layer.data));
+        break;
+      }
+      ATTR_FALLTHROUGH;
     default: {
       const char *structname;
       int structnum;
