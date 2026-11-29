@@ -39,6 +39,7 @@
 #include "DetourTileCache.h"
 #include "DetourTileCacheBuilder.h"
 #include "Recast.h"
+#include "RecastAlloc.h"
 
 #include <zstd.h>
 
@@ -467,6 +468,17 @@ struct ZstdTileCacheCompressor : public dtTileCacheCompressor {
  * links of the tile cache (detour keeps those starting in the tile) */
 struct LinkMeshProcess : public dtTileCacheMeshProcess {
   int compression = RECAST_LAYERS_ZSTD; /* of the tile cache layers */
+  /* detail meshes (heights inside the polygons) from the layer heights, world units, 0: none */
+  float detailSampleDist = 0.0f, detailSampleMaxError = 0.0f;
+  dtTileCache *tc = nullptr;
+  struct DetailDeleter {
+    void operator()(rcPolyMeshDetail *p) const
+    {
+      rcFreePolyMeshDetail(p);
+    }
+  };
+  std::unique_ptr<rcPolyMeshDetail, DetailDeleter> detail;
+  void BuildDetail(dtNavMeshCreateParams *params);
   std::vector<RecastTileLink> links;
   std::vector<float> verts, rad;
   std::vector<unsigned short> flags;
@@ -501,6 +513,7 @@ struct LinkMeshProcess : public dtTileCacheMeshProcess {
       }
       polyFlags[i] = 1;
     }
+    BuildDetail(params);
     /* only the links starting on a polygon of this layer: detour adds a link to every layer
      * whose height range holds its start, the copies away from the polygons stay unconnected */
     tverts.clear();
@@ -596,12 +609,17 @@ std::map<const dtTileCache *, LinkMeshProcess *> g_tileProcesses;
 
 dtTileCache *tilecache_init(const dtTileCacheParams &params,
                             const std::vector<RecastTileLink> &links,
-                            int compression = RECAST_LAYERS_ZSTD)
+                            int compression,
+                            float detailSampleDist,
+                            float detailSampleMaxError)
 {
   dtTileCache *tc = dtAllocTileCache();
   LinkMeshProcess *process = new LinkMeshProcess;
   process->SetLinks(links);
   process->compression = compression;
+  process->tc = tc;
+  process->detailSampleDist = detailSampleDist;
+  process->detailSampleMaxError = detailSampleMaxError;
   if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, tile_compressor(compression), process))) {
     dtFreeTileCache(tc);
     delete process;
@@ -610,6 +628,120 @@ dtTileCache *tilecache_init(const dtTileCacheParams &params,
   std::lock_guard<std::mutex> lock(g_tileProcessMutex);
   g_tileProcesses[tc] = process;
   return tc;
+}
+
+/* A detail mesh for the polygons of a tile cache tile: the layer heights as a one span per cell
+ * compact heightfield (one region, so the heights are read as they are) sampled by recast. The
+ * tile cache tiles have flat polygons only, wrong by up to a meter on uneven ground. */
+void LinkMeshProcess::BuildDetail(dtNavMeshCreateParams *params)
+{
+  detail.reset();
+  if (!tc || detailSampleDist <= 0.0f || params->polyCount == 0) {
+    return;
+  }
+  const dtCompressedTile *ct = tc->getTileAt(params->tileX, params->tileY, params->tileLayer);
+  if (!ct || !ct->data) {
+    return;
+  }
+  dtTileCacheLayer *layer = nullptr;
+  if (dtStatusFailed(dtDecompressTileCacheLayer(
+          &g_tileAlloc, tile_compressor(compression), ct->data, ct->dataSize, &layer)))
+  {
+    return;
+  }
+  const int w = layer->header->width, h = layer->header->height;
+  std::unique_ptr<rcCompactHeightfield, CompactDeleter> chf(rcAllocCompactHeightfield());
+  chf->width = w;
+  chf->height = h;
+  chf->borderSize = 0;
+  chf->walkableHeight = (int)ceilf(params->walkableHeight / params->ch);
+  chf->walkableClimb = (int)floorf(params->walkableClimb / params->ch);
+  chf->cs = params->cs;
+  chf->ch = params->ch;
+  rcVcopy(chf->bmin, layer->header->bmin);
+  rcVcopy(chf->bmax, layer->header->bmax);
+  int nspans = 0;
+  for (int i = 0; i < w * h; i++) {
+    nspans += layer->heights[i] != 0xff ? 1 : 0;
+  }
+  chf->spanCount = nspans;
+  chf->cells = (rcCompactCell *)rcAlloc(sizeof(rcCompactCell) * w * h, RC_ALLOC_PERM);
+  chf->spans = (rcCompactSpan *)rcAlloc(sizeof(rcCompactSpan) * std::max(nspans, 1), RC_ALLOC_PERM);
+  chf->areas = (unsigned char *)rcAlloc(std::max(nspans, 1), RC_ALLOC_PERM);
+  memset(chf->cells, 0, sizeof(rcCompactCell) * w * h);
+  int si = 0;
+  for (int i = 0; i < w * h; i++) {
+    if (layer->heights[i] == 0xff) {
+      continue;
+    }
+    chf->cells[i].index = si;
+    chf->cells[i].count = 1;
+    rcCompactSpan &s = chf->spans[si];
+    s.y = layer->heights[i];
+    s.reg = 1;
+    s.h = 0xff;
+    s.con = 0;
+    chf->areas[si] = layer->areas[i];
+    si++;
+  }
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      const int i = x + y * w;
+      if (!chf->cells[i].count) {
+        continue;
+      }
+      rcCompactSpan &s = chf->spans[chf->cells[i].index];
+      for (int dir = 0; dir < 4; dir++) {
+        const int nx = x + rcGetDirOffsetX(dir), ny = y + rcGetDirOffsetY(dir);
+        const bool linked = (layer->cons[i] & (1 << dir)) && nx >= 0 && ny >= 0 && nx < w && ny < h &&
+                            chf->cells[nx + ny * w].count;
+        rcSetCon(s, dir, linked ? 0 : RC_NOT_CONNECTED);
+      }
+    }
+  }
+  dtFreeTileCacheLayer(&g_tileAlloc, layer);
+
+  struct PolyMeshDeleter2 {
+    void operator()(rcPolyMesh *p) const
+    {
+      rcFreePolyMesh(p);
+    }
+  };
+  std::unique_ptr<rcPolyMesh, PolyMeshDeleter2> pm(rcAllocPolyMesh());
+  const int nvp = params->nvp;
+  pm->nverts = params->vertCount;
+  pm->npolys = params->polyCount;
+  pm->maxpolys = params->polyCount;
+  pm->nvp = nvp;
+  pm->verts = (unsigned short *)rcAlloc(sizeof(unsigned short) * 3 * pm->nverts, RC_ALLOC_PERM);
+  memcpy(pm->verts, params->verts, sizeof(unsigned short) * 3 * pm->nverts);
+  pm->polys = (unsigned short *)rcAlloc(sizeof(unsigned short) * 2 * nvp * pm->npolys, RC_ALLOC_PERM);
+  memcpy(pm->polys, params->polys, sizeof(unsigned short) * 2 * nvp * pm->npolys);
+  pm->regs = (unsigned short *)rcAlloc(sizeof(unsigned short) * pm->npolys, RC_ALLOC_PERM);
+  pm->flags = (unsigned short *)rcAlloc(sizeof(unsigned short) * pm->npolys, RC_ALLOC_PERM);
+  pm->areas = (unsigned char *)rcAlloc(pm->npolys, RC_ALLOC_PERM);
+  for (int i = 0; i < pm->npolys; i++) {
+    pm->regs[i] = 1;
+    pm->flags[i] = params->polyFlags[i];
+    pm->areas[i] = params->polyAreas[i];
+  }
+  rcVcopy(pm->bmin, params->bmin);
+  rcVcopy(pm->bmax, params->bmax);
+  pm->cs = params->cs;
+  pm->ch = params->ch;
+  pm->borderSize = 0;
+
+  rcContext ctx(false);
+  detail.reset(rcAllocPolyMeshDetail());
+  if (!detail || !rcBuildPolyMeshDetail(&ctx, *pm, *chf, detailSampleDist, detailSampleMaxError, *detail)) {
+    detail.reset();
+    return;
+  }
+  params->detailMeshes = detail->meshes;
+  params->detailVerts = detail->verts;
+  params->detailVertsCount = detail->nverts;
+  params->detailTris = detail->tris;
+  params->detailTriCount = detail->ntris;
 }
 
 LinkMeshProcess *tilecache_process(const dtTileCache *tc)
@@ -696,7 +828,11 @@ dtTileCache *recast_tilecache_create(const RecastTileSettings &s,
   params.maxSimplificationError = s.edgeMaxError;
   params.maxTiles = tilesX * tilesY * RECAST_TILE_LAYERS;
   params.maxObstacles = RECAST_TILE_MAX_OBSTACLES;
-  return tilecache_init(params, links);
+  return tilecache_init(params,
+                        links,
+                        RECAST_LAYERS_ZSTD,
+                        s.detailSampleDist < 0.9f ? 0.0f : s.cellSize * s.detailSampleDist,
+                        s.cellHeight * s.detailSampleMaxError);
 }
 
 int recast_tilecache_set_tile(dtTileCache *tc,
@@ -836,11 +972,17 @@ void recast_navmesh_serialize(const dtNavMesh *navmesh,
   /* 0: no layers, else their compression (RECAST_LAYERS_*) */
   const LinkMeshProcess *process = tc ? tilecache_process(tc) : nullptr;
   const int hasCache = tc ? (process ? process->compression : RECAST_LAYERS_RAW) : 0;
-  data_append(out, hasCache);
+  /* 3: zstd layers, the detail mesh settings after the tile cache parameters */
+  const int marker = hasCache == RECAST_LAYERS_ZSTD ? 3 : hasCache;
+  data_append(out, marker);
   if (!tc) {
     return;
   }
   data_append(out, *tc->getParams());
+  if (marker == 3) {
+    data_append(out, process->detailSampleDist);
+    data_append(out, process->detailSampleMaxError);
+  }
   data_append(out, layerCount);
   for (int i = 0; i < tc->getTileCount(); i++) {
     const dtCompressedTile *tile = tc->getTile(i);
@@ -944,7 +1086,21 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
   }
   dtTileCacheParams params;
   int layerCount = 0;
-  if (!data_read(data, size, pos, params) || !data_read(data, size, pos, layerCount) || layerCount < 0)
+  if (!data_read(data, size, pos, params)) {
+    error = "truncated data";
+    return nullptr;
+  }
+  /* data saved before the detail settings: the scene defaults (6 cells, 1 cell height) */
+  float detailSampleDist = params.cs * 6.0f, detailSampleMaxError = params.ch;
+  int compression = hasCache;
+  if (hasCache == 3) {
+    compression = RECAST_LAYERS_ZSTD;
+    if (!data_read(data, size, pos, detailSampleDist) || !data_read(data, size, pos, detailSampleMaxError)) {
+      error = "truncated data";
+      return nullptr;
+    }
+  }
+  if (!data_read(data, size, pos, layerCount) || layerCount < 0)
   {
     error = "truncated data";
     return nullptr;
@@ -953,7 +1109,7 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
     /* the caller doesn't use the layers */
     return navmesh.release();
   }
-  dtTileCache *tc = tilecache_init(params, links, hasCache);
+  dtTileCache *tc = tilecache_init(params, links, compression, detailSampleDist, detailSampleMaxError);
   if (!tc) {
     error = "invalid tile cache parameters";
     return nullptr;
