@@ -40,6 +40,8 @@
 #include "DetourTileCacheBuilder.h"
 #include "Recast.h"
 
+#include <zstd.h>
+
 /* recast warnings and errors of the tiles built by this thread (recast_tiles_take_log) */
 static thread_local std::vector<std::string> g_tileLog;
 
@@ -60,6 +62,40 @@ std::vector<std::string> recast_tiles_take_log()
   std::vector<std::string> log;
   log.swap(g_tileLog);
   return log;
+}
+
+void RecastTileGeometry::BuildIndex(float size)
+{
+  cells.clear();
+  cellSize = 0.0f;
+  if (tris.empty() || !(size > 0.0f)) {
+    return;
+  }
+  cellSize = size;
+  cellOrigin[0] = bmin[0];
+  cellOrigin[1] = bmin[2];
+  cellsX = std::max(1, int(ceilf((bmax[0] - bmin[0]) / size)) + 1);
+  cellsZ = std::max(1, int(ceilf((bmax[2] - bmin[2]) / size)) + 1);
+  cells.resize(size_t(cellsX) * cellsZ);
+  for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+    float tmin[2] = {FLT_MAX, FLT_MAX}, tmax[2] = {-FLT_MAX, -FLT_MAX};
+    for (int k = 0; k < 3; k++) {
+      const float *v = &verts[tris[t + k] * 3];
+      tmin[0] = std::min(tmin[0], v[0]);
+      tmax[0] = std::max(tmax[0], v[0]);
+      tmin[1] = std::min(tmin[1], v[2]);
+      tmax[1] = std::max(tmax[1], v[2]);
+    }
+    const int x0 = std::clamp(int(floorf((tmin[0] - cellOrigin[0]) / size)), 0, cellsX - 1);
+    const int x1 = std::clamp(int(floorf((tmax[0] - cellOrigin[0]) / size)), 0, cellsX - 1);
+    const int z0 = std::clamp(int(floorf((tmin[1] - cellOrigin[1]) / size)), 0, cellsZ - 1);
+    const int z1 = std::clamp(int(floorf((tmax[1] - cellOrigin[1]) / size)), 0, cellsZ - 1);
+    for (int z = z0; z <= z1; z++) {
+      for (int x = x0; x <= x1; x++) {
+        cells[size_t(z) * cellsX + x].push_back(int(t));
+      }
+    }
+  }
 }
 
 void RecastTileGeometry::ComputeBounds()
@@ -152,9 +188,29 @@ static bool tile_compact_heightfield(rcContext &ctx,
   cfg.bmax[0] += cfg.borderSize * cfg.cs;
   cfg.bmax[2] += cfg.borderSize * cfg.cs;
 
-  /* triangles overlapping the tile (xz) */
+  /* triangles overlapping the tile (xz): the candidates of the index cells, or all */
+  std::vector<int> candidates;
+  if (geom.cellSize > 0.0f && !geom.cells.empty()) {
+    const int x0 = std::clamp(int(floorf((cfg.bmin[0] - geom.cellOrigin[0]) / geom.cellSize)), 0, geom.cellsX - 1);
+    const int x1 = std::clamp(int(floorf((cfg.bmax[0] - geom.cellOrigin[0]) / geom.cellSize)), 0, geom.cellsX - 1);
+    const int z0 = std::clamp(int(floorf((cfg.bmin[2] - geom.cellOrigin[1]) / geom.cellSize)), 0, geom.cellsZ - 1);
+    const int z1 = std::clamp(int(floorf((cfg.bmax[2] - geom.cellOrigin[1]) / geom.cellSize)), 0, geom.cellsZ - 1);
+    for (int z = z0; z <= z1; z++) {
+      for (int x = x0; x <= x1; x++) {
+        const std::vector<int> &cell = geom.cells[size_t(z) * geom.cellsX + x];
+        candidates.insert(candidates.end(), cell.begin(), cell.end());
+      }
+    }
+    std::sort(candidates.begin(), candidates.end());
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+  }
+  else {
+    for (size_t t = 0; t + 2 < geom.tris.size(); t += 3) {
+      candidates.push_back(int(t));
+    }
+  }
   std::vector<int> tris;
-  for (size_t t = 0; t + 2 < geom.tris.size(); t += 3) {
+  for (const int t : candidates) {
     float tmin[2] = {FLT_MAX, FLT_MAX}, tmax[2] = {-FLT_MAX, -FLT_MAX};
     for (int k = 0; k < 3; k++) {
       const float *v = &geom.verts[geom.tris[t + k] * 3];
@@ -373,9 +429,44 @@ struct RawTileCacheCompressor : public dtTileCacheCompressor {
   }
 };
 
+/* layers compressed with zstd (several times smaller, the heights and areas repeat a lot) */
+struct ZstdTileCacheCompressor : public dtTileCacheCompressor {
+  int maxCompressedSize(const int bufferSize) override
+  {
+    return int(ZSTD_compressBound(size_t(bufferSize)));
+  }
+  dtStatus compress(const unsigned char *buffer,
+                    const int bufferSize,
+                    unsigned char *compressed,
+                    const int maxCompressedSize,
+                    int *compressedSize) override
+  {
+    const size_t n = ZSTD_compress(compressed, size_t(maxCompressedSize), buffer, size_t(bufferSize), 3);
+    if (ZSTD_isError(n)) {
+      return DT_FAILURE | DT_BUFFER_TOO_SMALL;
+    }
+    *compressedSize = int(n);
+    return DT_SUCCESS;
+  }
+  dtStatus decompress(const unsigned char *compressed,
+                      const int compressedSize,
+                      unsigned char *buffer,
+                      const int maxBufferSize,
+                      int *bufferSize) override
+  {
+    const size_t n = ZSTD_decompress(buffer, size_t(maxBufferSize), compressed, size_t(compressedSize));
+    if (ZSTD_isError(n)) {
+      return DT_FAILURE | DT_BUFFER_TOO_SMALL;
+    }
+    *bufferSize = int(n);
+    return DT_SUCCESS;
+  }
+};
+
 /* walkable polygons: area 0 (the default of the authored navmeshes), walk flag; the off-mesh
  * links of the tile cache (detour keeps those starting in the tile) */
 struct LinkMeshProcess : public dtTileCacheMeshProcess {
+  int compression = RECAST_LAYERS_ZSTD; /* of the tile cache layers */
   std::vector<RecastTileLink> links;
   std::vector<float> verts, rad;
   std::vector<unsigned short> flags;
@@ -490,18 +581,28 @@ struct LayerSetDeleter {
 /* stateless, shared by every tile cache (only used from the main thread, the layers are
  * built with the compressor alone) */
 RawTileCacheCompressor g_tileCompressor;
+ZstdTileCacheCompressor g_tileZstd;
 dtTileCacheAlloc g_tileAlloc;
+
+dtTileCacheCompressor *tile_compressor(int compression)
+{
+  return compression == RECAST_LAYERS_RAW ? (dtTileCacheCompressor *)&g_tileCompressor :
+                                            (dtTileCacheCompressor *)&g_tileZstd;
+}
 
 /* the mesh process (links) of each tile cache: dtTileCache doesn't give it back */
 std::mutex g_tileProcessMutex;
 std::map<const dtTileCache *, LinkMeshProcess *> g_tileProcesses;
 
-dtTileCache *tilecache_init(const dtTileCacheParams &params, const std::vector<RecastTileLink> &links)
+dtTileCache *tilecache_init(const dtTileCacheParams &params,
+                            const std::vector<RecastTileLink> &links,
+                            int compression = RECAST_LAYERS_ZSTD)
 {
   dtTileCache *tc = dtAllocTileCache();
   LinkMeshProcess *process = new LinkMeshProcess;
   process->SetLinks(links);
-  if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, &g_tileCompressor, process))) {
+  process->compression = compression;
+  if (!tc || dtStatusFailed(tc->init(&params, &g_tileAlloc, tile_compressor(compression), process))) {
     dtFreeTileCache(tc);
     delete process;
     return nullptr;
@@ -526,7 +627,8 @@ int recast_tiles_build_layers(const RecastTileGeometry &geom,
                               int ty,
                               const float *tileMin,
                               const float *tileMax,
-                              std::vector<std::vector<unsigned char>> &r_layers)
+                              std::vector<std::vector<unsigned char>> &r_layers,
+                              int compression)
 {
   r_layers.clear();
   LogContext ctx;
@@ -561,7 +663,7 @@ int recast_tiles_build_layers(const RecastTileGeometry &geom,
     unsigned char *data = nullptr;
     int size = 0;
     if (dtStatusFailed(dtBuildTileCacheLayer(
-            &g_tileCompressor, &header, layer.heights, layer.areas, layer.cons, &data, &size)))
+            tile_compressor(compression), &header, layer.heights, layer.areas, layer.cons, &data, &size)))
     {
       continue;
     }
@@ -731,7 +833,9 @@ void recast_navmesh_serialize(const dtNavMesh *navmesh,
       }
     }
   }
-  const int hasCache = tc ? 1 : 0;
+  /* 0: no layers, else their compression (RECAST_LAYERS_*) */
+  const LinkMeshProcess *process = tc ? tilecache_process(tc) : nullptr;
+  const int hasCache = tc ? (process ? process->compression : RECAST_LAYERS_RAW) : 0;
   data_append(out, hasCache);
   if (!tc) {
     return;
@@ -849,7 +953,7 @@ dtNavMesh *recast_navmesh_deserialize(const unsigned char *data,
     /* the caller doesn't use the layers */
     return navmesh.release();
   }
-  dtTileCache *tc = tilecache_init(params, links);
+  dtTileCache *tc = tilecache_init(params, links, hasCache);
   if (!tc) {
     error = "invalid tile cache parameters";
     return nullptr;
@@ -905,11 +1009,15 @@ int recast_tiles_rebake(const unsigned char *data,
     return -1;
   }
   s.tileSize = p->width;
-  /* the links of the tiles built from now on */
+  /* the links of the tiles built from now on, the layers as the stored ones */
+  int compression = RECAST_LAYERS_ZSTD;
   if (LinkMeshProcess *process = tilecache_process(tc)) {
     process->SetLinks(geom.links);
+    compression = process->compression;
   }
   const float tileWorld = p->width * p->cs;
+  RecastTileGeometry indexed = geom;
+  indexed.BuildIndex(tileWorld);
   const int x0 = (int)floorf((rmin[0] - p->orig[0]) / tileWorld);
   const int y0 = (int)floorf((rmin[2] - p->orig[2]) / tileWorld);
   const int x1 = (int)floorf((rmax[0] - p->orig[0]) / tileWorld);
@@ -921,7 +1029,7 @@ int recast_tiles_rebake(const unsigned char *data,
       const float tmin[3] = {p->orig[0] + tx * tileWorld, p->orig[1], p->orig[2] + ty * tileWorld};
       const float tmax[3] = {
           p->orig[0] + (tx + 1) * tileWorld, p->orig[1], p->orig[2] + (ty + 1) * tileWorld};
-      recast_tiles_build_layers(geom, s, tx, ty, tmin, tmax, layers);
+      recast_tiles_build_layers(indexed, s, tx, ty, tmin, tmax, layers, compression);
       recast_tilecache_set_tile(tc, navmesh.get(), tx, ty, layers);
       built++;
     }
@@ -1005,6 +1113,8 @@ int recast_tiles_bake(const RecastTileGeometry &geom,
   int tilesX = 0, tilesY = 0;
   std::unique_ptr<dtNavMesh> navmesh(
       recast_tiles_create_navmesh(geom, s, origin, &tilesX, &tilesY, RECAST_TILE_LAYERS));
+  RecastTileGeometry indexed = geom;
+  indexed.BuildIndex(s.tileSize * s.cellSize);
   if (!navmesh) {
     return 0;
   }
@@ -1020,7 +1130,7 @@ int recast_tiles_bake(const RecastTileGeometry &geom,
       const float tmin[3] = {origin[0] + tx * tileWorld, origin[1], origin[2] + ty * tileWorld};
       const float tmax[3] = {
           origin[0] + (tx + 1) * tileWorld, origin[1], origin[2] + (ty + 1) * tileWorld};
-      recast_tiles_build_layers(geom, s, tx, ty, tmin, tmax, layers);
+      recast_tiles_build_layers(indexed, s, tx, ty, tmin, tmax, layers);
       recast_tilecache_set_tile(tc, navmesh.get(), tx, ty, layers);
     }
   }

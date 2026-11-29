@@ -89,6 +89,13 @@ struct RecastTileGeometry {
   std::vector<int> tris;
   std::vector<RecastTileLink> links;
   std::vector<RecastTileVolume> volumes;
+  /* spatial index (BuildIndex): the triangles overlapping each xz grid cell, so a tile only
+   * looks at the triangles of the cells it overlaps (the recast demo partitioned mesh) */
+  std::vector<std::vector<int>> cells;
+  float cellOrigin[2] = {0.0f, 0.0f};
+  float cellSize = 0.0f;
+  int cellsX = 0, cellsZ = 0;
+  void BuildIndex(float size);
   float bmin[3];
   float bmax[3];
 
@@ -173,6 +180,9 @@ std::vector<std::string> recast_tiles_take_log();
 /** Room for tile layers (floors) at each grid cell. */
 #define RECAST_TILE_LAYERS 4
 #define RECAST_TILE_MAX_OBSTACLES 1024
+/* compression of the tile cache layers (navmesh data) */
+#define RECAST_LAYERS_RAW 1
+#define RECAST_LAYERS_ZSTD 2
 
 /**
  * The heightfield layers of tile (tx, ty) for a tile cache (one per floor), rasterized from the
@@ -184,7 +194,8 @@ int recast_tiles_build_layers(const RecastTileGeometry &geom,
                               int ty,
                               const float *tileMin,
                               const float *tileMax,
-                              std::vector<std::vector<unsigned char>> &r_layers);
+                              std::vector<std::vector<unsigned char>> &r_layers,
+                              int compression = RECAST_LAYERS_ZSTD);
 
 /**
  * A tile cache for a navmesh of recast_tiles_create_navmesh (same origin, RECAST_TILE_LAYERS):

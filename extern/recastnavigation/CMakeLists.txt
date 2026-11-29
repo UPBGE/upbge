@@ -38,7 +38,7 @@ set(INC
 )
 
 set(INC_SYS
-
+	${ZSTD_INCLUDE_DIRS}
 )
 
 set(SRC 
@@ -104,6 +104,7 @@ set(SRC
 )
 
 set(LIB
+	${ZSTD_LIBRARIES}
 )
 
 blender_add_lib(extern_recastnavigation "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")

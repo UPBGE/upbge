@@ -1785,6 +1785,7 @@ bool KX_NavMeshObject::CollectTileGeometry(KX_NavMeshGeometry &geom)
     }
   }
   geom.ComputeBounds();
+  geom.BuildIndex(m_tileSettings.tileSize * m_tileSettings.cellSize);
   return !geom.tris.empty();
 }
 
