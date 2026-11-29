@@ -3399,8 +3399,15 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
   WorldToDetour(from, spos);
   WorldToDetour(to, epos);
   dtPolyRef sPolyRef = 0, ePolyRef = 0;
-  nearestPoly(m_navQuery, spos, polyPickExt, filter, &sPolyRef, nullptr);
-  nearestPoly(m_navQuery, epos, polyPickExt, filter, &ePolyRef, nullptr);
+  float snear[3], enear[3];
+  nearestPoly(m_navQuery, spos, polyPickExt, filter, &sPolyRef, snear);
+  nearestPoly(m_navQuery, epos, polyPickExt, filter, &ePolyRef, enear);
+  /* the path runs on the navmesh surface: the points projected on their polygons, as UPBGE
+   * 0.36 did (a goal inside its polygon would keep its own height) */
+  if (sPolyRef)
+    dtVcopy(spos, snear);
+  if (ePolyRef)
+    dtVcopy(epos, enear);
   bool goalStreamedOut = false;
   if (sPolyRef && !ePolyRef && m_streaming) {
     /* the goal tile is not loaded: head for the loaded polygon closest to it,
@@ -3514,6 +3521,12 @@ float KX_NavMeshObject::Raycast(const MT_Vector3 &from,
         wn.getValue(hitNormal);
       }
     }
+  }
+  if (!sPolyRef) {
+    /* off the navmesh: blocked at the start (0, as in UPBGE 0.36) */
+    if (clear)
+      *clear = false;
+    return 0.f;
   }
   if (clear)
     *clear = !hitWall;
@@ -4923,9 +4936,13 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
   const int maxNodes = m_navQuery ? m_navQuery->getNodePool()->getMaxNodes() : 2048;
   if (request.query && dtStatusSucceed(request.query->init(m_navMesh, maxNodes))) {
     dtPolyRef sref = 0, eref = 0;
-    nearestPoly(request.query.get(), request.spos, polyPickExt, &request.filter, &sref, nullptr);
-    nearestPoly(request.query.get(), request.epos, polyPickExt, &request.filter, &eref, nullptr);
+    float snear[3], enear[3];
+    nearestPoly(request.query.get(), request.spos, polyPickExt, &request.filter, &sref, snear);
+    nearestPoly(request.query.get(), request.epos, polyPickExt, &request.filter, &eref, enear);
     if (sref && eref) {
+      /* on the navmesh surface, as findPath */
+      dtVcopy(request.spos, snear);
+      dtVcopy(request.epos, enear);
       request.valid = !dtStatusFailed(request.query->initSlicedFindPath(
           sref, eref, request.spos, request.epos, &request.filter, anyAngle ? DT_FINDPATH_ANY_ANGLE : 0));
     }
