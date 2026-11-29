@@ -780,6 +780,7 @@ KX_NavMeshObject::KX_NavMeshObject()
       m_nextObstacle(0),
       m_nextPathRequest(0),
       m_nextCostZone(0),
+      m_streaming(false),
       m_tilesX(0),
       m_tilesY(0)
 {
@@ -1078,6 +1079,8 @@ bool KX_NavMeshObject::BuildNavMesh()
   for (auto &item : m_costZones)
     m_filter.setAreaCost(item.second.area, 1.0f);
   m_costZones.clear();
+  m_tileStore.clear();
+  m_streaming = false;
   if (m_navMesh) {
     delete m_navMesh;
     m_navMesh = nullptr;
@@ -1876,7 +1879,9 @@ bool KX_NavMeshObject::SetNavMeshData(const unsigned char *data, size_t size, st
   if (!navmesh)
     return false;
 
-  /* replace the navmesh: crowd, requests and tiled sources do not apply */
+  /* replace the navmesh: crowd, requests, streaming and tiled sources do not apply */
+  m_tileStore.clear();
+  m_streaming = false;
   FreeCrowd();
   m_pathRequests.clear();
   delete m_navQuery;
@@ -2079,6 +2084,85 @@ int KX_NavMeshObject::FindCover(const MT_Vector3 &threat,
     return x.cost < y.cost;
   });
   return (int)result.size();
+}
+
+/* ------------------------------------------------------------------------
+ * Tile streaming: setStreaming(True) keeps a copy of every tile, then
+ * updateStreaming() only keeps the tiles near a center in the navmesh. An
+ * unloaded tile is copied first, runtime flags and areas included. */
+
+void KX_NavMeshObject::SetStreaming(bool enable)
+{
+  if (!m_navMesh || enable == m_streaming)
+    return;
+  const dtNavMesh *navmesh = m_navMesh;
+  if (enable) {
+    m_tileStore.clear();
+    for (int i = 0; i < navmesh->getMaxTiles(); i++) {
+      const dtMeshTile *tile = navmesh->getTile(i);
+      if (!tile || !tile->header || !tile->dataSize)
+        continue;
+      StreamedTile st;
+      st.data.assign(tile->data, tile->data + tile->dataSize);
+      dtVcopy(st.bmin, tile->header->bmin);
+      dtVcopy(st.bmax, tile->header->bmax);
+      st.loaded = true;
+      m_tileStore[{tile->header->x, tile->header->y, tile->header->layer}] = std::move(st);
+    }
+  }
+  else {
+    /* everything back in the navmesh */
+    for (auto &item : m_tileStore) {
+      StreamedTile &st = item.second;
+      if (st.loaded)
+        continue;
+      unsigned char *data = (unsigned char *)dtAlloc((int)st.data.size(), DT_ALLOC_PERM);
+      memcpy(data, st.data.data(), st.data.size());
+      if (dtStatusFailed(m_navMesh->addTile(data, (int)st.data.size(), DT_TILE_FREE_DATA, 0, nullptr)))
+        dtFree(data);
+    }
+    m_tileStore.clear();
+  }
+  m_streaming = enable;
+}
+
+void KX_NavMeshObject::UpdateStreaming(const MT_Vector3 &center, float radius, int *r_loaded, int *r_unloaded)
+{
+  *r_loaded = *r_unloaded = 0;
+  if (!m_navMesh || !m_streaming)
+    return;
+  float dcenter[3];
+  WorldToDetour(center, dcenter);
+  const float r = radius / GetWorldScale();
+  for (auto &item : m_tileStore) {
+    StreamedTile &st = item.second;
+    const float dx = std::max(st.bmin[0] - dcenter[0], std::max(0.0f, dcenter[0] - st.bmax[0]));
+    const float dz = std::max(st.bmin[2] - dcenter[2], std::max(0.0f, dcenter[2] - st.bmax[2]));
+    const bool wanted = dx * dx + dz * dz <= r * r;
+    if (wanted == st.loaded)
+      continue;
+    if (wanted) {
+      unsigned char *data = (unsigned char *)dtAlloc((int)st.data.size(), DT_ALLOC_PERM);
+      memcpy(data, st.data.data(), st.data.size());
+      if (dtStatusFailed(m_navMesh->addTile(data, (int)st.data.size(), DT_TILE_FREE_DATA, 0, nullptr))) {
+        dtFree(data);
+        continue;
+      }
+      st.loaded = true;
+      (*r_loaded)++;
+    }
+    else {
+      const dtTileRef ref = m_navMesh->getTileRefAt(item.first[0], item.first[1], item.first[2]);
+      const dtMeshTile *tile = ref ? m_navMesh->getTileByRef(ref) : nullptr;
+      if (tile && tile->data && tile->dataSize) {
+        /* keep its current state (runtime flags and areas) */
+        st.data.assign(tile->data, tile->data + tile->dataSize);
+      }
+      m_navMesh->removeTile(ref, nullptr, nullptr);
+      st.loaded = false;
+      (*r_unloaded)++;
+    }
+  }
 }
 
 int KX_NavMeshObject::AddCostZone(
@@ -2458,6 +2542,39 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
   dtPolyRef sPolyRef = 0, ePolyRef = 0;
   nearestPoly(m_navQuery, spos, polyPickExt, filter, &sPolyRef, nullptr);
   nearestPoly(m_navQuery, epos, polyPickExt, filter, &ePolyRef, nullptr);
+  bool goalStreamedOut = false;
+  if (sPolyRef && !ePolyRef && m_streaming) {
+    /* the goal tile is not loaded: head for the loaded polygon closest to it,
+     * the next tiles load on the way (partial path) */
+    const dtNavMesh *navmesh = m_navMesh;
+    float best = FLT_MAX;
+    for (int ti = 0; ti < navmesh->getMaxTiles(); ti++) {
+      const dtMeshTile *tile = navmesh->getTile(ti);
+      if (!tile || !tile->header)
+        continue;
+      const dtPolyRef base = navmesh->getPolyRefBase(tile);
+      for (int i = 0; i < tile->header->polyCount; i++) {
+        const dtPoly *poly = &tile->polys[i];
+        if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION || !filter->passFilter(base | (dtPolyRef)i, tile, poly))
+          continue;
+        float c[3] = {0, 0, 0};
+        for (int j = 0; j < poly->vertCount; j++)
+          dtVadd(c, c, &tile->verts[poly->verts[j] * 3]);
+        dtVscale(c, c, 1.0f / poly->vertCount);
+        const float d = dtVdist2DSqr(c, epos);
+        if (d < best) {
+          best = d;
+          ePolyRef = base | (dtPolyRef)i;
+        }
+      }
+    }
+    if (ePolyRef) {
+      float closest[3];
+      m_navQuery->closestPointOnPoly(ePolyRef, epos, closest, nullptr);
+      dtVcopy(epos, closest);
+      goalStreamedOut = true;
+    }
+  }
   if (!sPolyRef || !ePolyRef)
     return 0;
 
@@ -2481,7 +2598,7 @@ int KX_NavMeshObject::FindPath(const MT_Vector3 &from,
   if (!npolys)
     return 0;
   if (partial)
-    *partial = (status & DT_PARTIAL_RESULT) != 0;
+    *partial = (status & DT_PARTIAL_RESULT) != 0 || goalStreamedOut;
   return StraightPath(spos, epos, polys.data(), npolys, path, maxPathLen, options, pathLinks);
 }
 
@@ -3160,6 +3277,7 @@ PyAttributeDef KX_NavMeshObject::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION("includeFlags", KX_NavMeshObject, pyattr_get_includeFlags, pyattr_set_includeFlags),
     EXP_PYATTRIBUTE_RW_FUNCTION("excludeFlags", KX_NavMeshObject, pyattr_get_excludeFlags, pyattr_set_excludeFlags),
     EXP_PYATTRIBUTE_RO_FUNCTION("tileCount", KX_NavMeshObject, pyattr_get_tileCount),
+    EXP_PYATTRIBUTE_RO_FUNCTION("streamedTileCount", KX_NavMeshObject, pyattr_get_streamedTileCount),
     EXP_PYATTRIBUTE_RO_FUNCTION("agentRadius", KX_NavMeshObject, pyattr_get_agentRadius),
     EXP_PYATTRIBUTE_RO_FUNCTION("navmeshGroup", KX_NavMeshObject, pyattr_get_navmeshGroup),
     EXP_PYATTRIBUTE_RO_FUNCTION("obstacleCount", KX_NavMeshObject, pyattr_get_obstacleCount),
@@ -3232,6 +3350,8 @@ PyMethodDef KX_NavMeshObject::Methods[] = {
     EXP_PYMETHODTABLE(KX_NavMeshObject, setAreaCost),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findDistanceToWall),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, formationSlots),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, setStreaming),
+    EXP_PYMETHODTABLE(KX_NavMeshObject, updateStreaming),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findCover),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, findPolysAroundShape),
     EXP_PYMETHODTABLE_KEYWORDS(KX_NavMeshObject, getWallSegments),
@@ -4235,6 +4355,50 @@ EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
     PyList_SET_ITEM(list, i, Py_BuildValue("(NN)", PyObjectFrom(walls[i].first), PyObjectFrom(walls[i].second)));
   }
   return list;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    setStreaming,
+                    "setStreaming(enable): tile streaming: keep a copy of every tile so that\n"
+                    "updateStreaming() loads only the tiles near a position. False loads every tile back\n")
+{
+  int enable;
+  if (!PyArg_ParseTuple(args, "p:setStreaming", &enable))
+    return nullptr;
+  SetStreaming(enable != 0);
+  Py_RETURN_NONE;
+}
+
+EXP_PYMETHODDEF_DOC(KX_NavMeshObject,
+                    updateStreaming,
+                    "updateStreaming(center, radius): load the streamed tiles within radius of center\n"
+                    "and unload the others. Returns (loaded, unloaded) tile counts\n")
+{
+  PyObject *ob_center;
+  float radius;
+  if (!PyArg_ParseTuple(args, "Of:updateStreaming", &ob_center, &radius))
+    return nullptr;
+  if (!m_streaming) {
+    PyErr_SetString(PyExc_RuntimeError, "updateStreaming(): call setStreaming(True) first");
+    return nullptr;
+  }
+  if (!(radius >= 0.0f)) {
+    PyErr_SetString(PyExc_ValueError, "updateStreaming(radius): must be >= 0");
+    return nullptr;
+  }
+  MT_Vector3 center;
+  if (!PyVecTo(ob_center, center))
+    return nullptr;
+  int loaded, unloaded;
+  UpdateStreaming(center, radius, &loaded, &unloaded);
+  return Py_BuildValue("(ii)", loaded, unloaded);
+}
+
+PyObject *KX_NavMeshObject::pyattr_get_streamedTileCount(EXP_PyObjectPlus *self_v,
+                                                         const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  (void)attrdef;
+  return PyLong_FromLong((long)static_cast<KX_NavMeshObject *>(self_v)->m_tileStore.size());
 }
 
 EXP_PYMETHODDEF_DOC(KX_NavMeshObject,

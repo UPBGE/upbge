@@ -35,6 +35,7 @@
 #include "KX_GameObject.h"
 #include "KX_NavMeshTileBuilder.h"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -117,6 +118,16 @@ class KX_NavMeshObject : public KX_GameObject {
     std::vector<std::pair<dtPolyRef, unsigned char>> polys; /* polygon, original area */
   };
   std::map<int, CostZone> m_costZones;
+
+  /* tile streaming: a copy of every tile, only the ones near the streaming
+   * center are in the navmesh */
+  struct StreamedTile {
+    std::vector<unsigned char> data;
+    float bmin[3], bmax[3];
+    bool loaded;
+  };
+  bool m_streaming;
+  std::map<std::array<int, 3>, StreamedTile> m_tileStore;
   int m_nextCostZone;
   void ExpireCostZones();
   void ReleaseCostZone(CostZone &zone);
@@ -234,6 +245,9 @@ class KX_NavMeshObject : public KX_GameObject {
                 float spacing,
                 const dtQueryFilter *filter,
                 std::vector<CoverPoint> &result);
+  /* tile streaming (large worlds): load only the tiles around a position */
+  void SetStreaming(bool enable);
+  void UpdateStreaming(const MT_Vector3 &center, float radius, int *r_loaded, int *r_unloaded);
   /* cost zones (danger, crowds, smoke...): temporary path costs over an area */
   int AddCostZone(const MT_Vector3 &position, float radius, float height, float cost, float duration);
   bool RemoveCostZone(int id);
@@ -352,6 +366,9 @@ class KX_NavMeshObject : public KX_GameObject {
                                      PyObject *value);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findDistanceToWall);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, formationSlots);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, setStreaming);
+  EXP_PYMETHOD_DOC(KX_NavMeshObject, updateStreaming);
+  static PyObject *pyattr_get_streamedTileCount(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findCover);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, findPolysAroundShape);
   EXP_PYMETHOD_DOC(KX_NavMeshObject, getWallSegments);

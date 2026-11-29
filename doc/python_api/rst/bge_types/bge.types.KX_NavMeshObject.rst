@@ -239,6 +239,27 @@ base class --- :class:`~bge.types.KX_GameObject`
       :return: ``(start, end)`` tuples of world points, the segments within radius
       :rtype: list of tuple
 
+   .. method:: setStreaming(enable)
+
+      Tile streaming for large worlds: True keeps a copy of every tile of the navigation mesh
+      so that :meth:`updateStreaming` loads only the tiles near a position; False loads every
+      tile back. While streaming, a path whose goal is on an unloaded tile heads (partial path)
+      for the loaded polygon closest to it, the next tiles load on the way.
+
+   .. method:: updateStreaming(center, radius)
+
+      Loads the stored tiles within radius of center and unloads the others (an unloaded tile
+      keeps its runtime flags and areas). Call it every few frames with the player position.
+
+      :return: ``(loaded, unloaded)`` tile counts
+      :rtype: tuple
+
+   .. attribute:: streamedTileCount
+
+      Number of tiles in the streaming store, 0 when not streaming. (read-only)
+
+      :type: int
+
    .. method:: findCover(threat, center, radius, eyeHeight=1.5, minDistance=0.0, spacing=1.0, maxResults=8, includeFlags=None, excludeFlags=None)
 
       Cover search: points along the walls of the polygons reachable from center within
