@@ -53,6 +53,7 @@ class RENDER_PT_game_resolution(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     def draw(self, context):
@@ -97,6 +98,7 @@ class RENDER_PT_game_debug(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     def draw(self, context):
@@ -137,6 +139,7 @@ class RENDER_PT_color_management(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -176,6 +179,7 @@ class RENDER_PT_color_management_working_space(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -216,6 +220,7 @@ class RENDER_PT_color_management_advanced(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -238,6 +243,7 @@ class RENDER_PT_color_management_curves(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -276,6 +282,7 @@ class RENDER_PT_color_management_white_balance(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1013,6 +1020,7 @@ class RENDER_PT_gpencil(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1031,6 +1039,7 @@ class RENDER_PT_grease_pencil_viewport(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1053,6 +1062,7 @@ class RENDER_PT_grease_pencil_render(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1154,6 +1164,7 @@ class RENDER_PT_simplify(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1171,6 +1182,7 @@ class RENDER_PT_simplify_viewport(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1203,6 +1215,7 @@ class RENDER_PT_simplify_render(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1229,6 +1242,7 @@ class RENDER_PT_simplify_greasepencil(RenderButtonsPanel, Panel, GreasePencilSim
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
     bl_options = {'DEFAULT_CLOSED'}

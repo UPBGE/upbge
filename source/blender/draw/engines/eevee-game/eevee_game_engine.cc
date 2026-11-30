@@ -66,17 +66,19 @@ static void eevee_game_render_update_passes(RenderEngine *engine,
 
 /* ---- Engine Type ----
  *
- * Not registered with RE_engines_register() on purpose. The scene's render
- * engine stays EEVEE, so every panel, node poll and material setting keeps
- * working unchanged, and the Draw Manager selects this engine only inside
- * DRW_game_render_loop(). The type and the F12 path above are kept for the
- * day the engine is exposed in the render engine list. */
+ * Registered in DRW_engines_register(), next to EEVEE and Workbench: a scene
+ * picks it in the render engine list, and the viewport (Rendered shading), F12
+ * and the game engine then draw with it. Material Preview shading and the
+ * material previews stay on EEVEE: they draw EEVEE's look-dev, and the
+ * materials are EEVEE's (see ED_view3d_engine_type() and the preview job).
+ * Python panels list it as 'BLENDER_EEVEE_GAME' in their COMPAT_ENGINES. */
 RenderEngineType DRW_engine_viewport_eevee_game_type = {
     /* next */                nullptr,
     /* prev */                nullptr,
     /* idname */              "BLENDER_EEVEE_GAME",
     /* name */                N_("EEVEE Game"),
-    /* flag */                RE_INTERNAL | RE_USE_GPU_CONTEXT | RE_USE_STEREO_VIEWPORT,
+    /* flag */                RE_INTERNAL | RE_USE_PREVIEW | RE_USE_GPU_CONTEXT |
+                              RE_USE_STEREO_VIEWPORT,
     /* update */              nullptr,
     /* render */              &eevee_game_render,
     /* render_frame_finish */ nullptr,

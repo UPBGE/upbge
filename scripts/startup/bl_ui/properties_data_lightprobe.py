@@ -23,7 +23,8 @@ class DATA_PT_context_lightprobe(DataButtonsPanel, Panel):
     bl_options = {'HIDE_HEADER'}
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
-        'BLENDER_EEVEE'
+        'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME'
     }
 
     def draw(self, context):
@@ -386,7 +387,7 @@ class DATA_PT_lightprobe_display_eevee(DataButtonsPanel, Panel):
 
 
 class DATA_PT_lightprobe_animation(DataButtonsPanel, PropertiesAnimationMixin, Panel):
-    COMPAT_ENGINES = {'BLENDER_EEVEE'}
+    COMPAT_ENGINES = {'BLENDER_EEVEE', 'BLENDER_EEVEE_GAME'}
     _animated_id_context_property = "lightprobe"
 
 

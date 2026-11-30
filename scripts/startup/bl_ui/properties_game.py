@@ -212,6 +212,7 @@ class PHYSICS_PT_game_physics(PhysicsButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -460,6 +461,7 @@ class PHYSICS_PT_game_collision_bounds(PhysicsButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -503,6 +505,7 @@ class PHYSICS_PT_game_obstacles(PhysicsButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -549,6 +552,7 @@ class SCENE_PT_game_physics(SceneButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -617,6 +621,7 @@ class SCENE_PT_game_blender_physics(SceneButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -639,6 +644,7 @@ class SCENE_PT_game_physics_obstacles(SceneButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -663,6 +669,7 @@ class SCENE_PT_game_navmesh(SceneButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -727,6 +734,7 @@ class SCENE_PT_game_hysteresis(SceneButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -750,6 +758,7 @@ class SCENE_PT_game_console(SceneButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -789,6 +798,7 @@ class OBJECT_PT_activity_culling(ObjectButtonsPanel, Panel):
     bl_label = "Activity Culling"
     COMPAT_ENGINES = {
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -818,6 +828,7 @@ class OBJECT_PT_upbge_dupli_base(ObjectButtonsPanel, Panel):
     bl_label = "UPBGE Dupli Base"
     COMPAT_ENGINES = {
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod
@@ -846,6 +857,7 @@ class OBJECT_PT_levels_of_detail(ObjectButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     @classmethod

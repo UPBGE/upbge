@@ -2758,12 +2758,6 @@ enum FastGI_Method {
   FAST_GI_AO_ONLY = 1,
 };
 
-/** #SceneEEVEE.game_renderer: the renderer the game engine draws with. */
-enum eEEVEEGameRenderer {
-  SCE_EEVEE_GAME_RENDERER_EEVEE_GAME = 0,
-  SCE_EEVEE_GAME_RENDERER_EEVEE = 1,
-};
-
 /** #SceneEEVEE.game_aa_method */
 enum eEEVEEGameAAMethod {
   SCE_EEVEE_GAME_AA_NONE = 0,
@@ -2872,9 +2866,7 @@ struct SceneEEVEE {
   char game_aa_method = SCE_EEVEE_GAME_AA_FXAA;
   /** #eEEVEEGameUpscaleQuality. */
   char game_upscale_quality = SCE_EEVEE_GAME_UPSCALE_QUALITY;
-  /** #eEEVEEGameRenderer. */
-  char game_renderer = SCE_EEVEE_GAME_RENDERER_EEVEE_GAME;
-  char _pad3[1] = {};
+  char _pad3[2] = {};
   float game_upscale_sharpness = 0.0f;
   /** Static batching: world grid cell size, 0 for one batch per material set. */
   float game_batch_cell_size = 32.0f;
@@ -3103,6 +3095,8 @@ struct Scene {
 
 /** #RenderData::engine (scene.cc) */
 extern const char *RE_engine_id_BLENDER_EEVEE;
+/** UPBGE: EEVEE-Game, the renderer of the game engine, in the editor too. */
+extern const char *RE_engine_id_BLENDER_EEVEE_GAME;
 extern const char *RE_engine_id_BLENDER_WORKBENCH;
 extern const char *RE_engine_id_CYCLES;
 /** Only used for versioning. Was used during the transition period between 4.2 and 5.0. */
