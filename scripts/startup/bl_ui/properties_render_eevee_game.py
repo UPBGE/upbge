@@ -48,10 +48,13 @@ class RENDER_PT_eevee_game_antialiasing(EEVEEGameRenderPanel, Panel):
 
 
 class RENDER_PT_eevee_game_gi(EEVEEGameRenderPanel, Panel):
-    # Screen space GI and ambient occlusion, always on. Their quality comes from EEVEE's
-    # Fast GI settings.
+    # Screen space GI. Its quality comes from EEVEE's Fast GI settings, which the ambient
+    # occlusion shares.
     bl_label = "Global Illumination"
     bl_options = {'DEFAULT_CLOSED'}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.eevee, "use_game_gi", text="")
 
     def draw(self, context):
         layout = self.layout
@@ -70,9 +73,25 @@ class RENDER_PT_eevee_game_gi(EEVEEGameRenderPanel, Panel):
         col.prop(props, "fast_gi_thickness_far", text="Far")
         col.prop(props, "fast_gi_bias", text="Bias")
 
+
+class RENDER_PT_eevee_game_ao(EEVEEGameRenderPanel, Panel):
+    # Screen space ambient occlusion, with the precision, thickness and bias of the
+    # Global Illumination panel.
+    bl_label = "Ambient Occlusion"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.eevee, "use_game_ao", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+
+        layout.active = context.scene.eevee.use_game_ao
         view_layer = context.view_layer
         if view_layer is not None:
-            layout.prop(view_layer.eevee, "ambient_occlusion_distance", text="Occlusion Distance")
+            layout.prop(view_layer.eevee, "ambient_occlusion_distance", text="Distance")
 
 
 class RENDER_PT_eevee_game_reflections(EEVEEGameRenderPanel, Panel):
@@ -401,6 +420,7 @@ class MATERIAL_PT_eevee_game_settings(EEVEEGameButtonsPanel, Panel):
 classes = (
     RENDER_PT_eevee_game_antialiasing,
     RENDER_PT_eevee_game_gi,
+    RENDER_PT_eevee_game_ao,
     RENDER_PT_eevee_game_reflections,
     RENDER_PT_eevee_game_volumes,
     RENDER_PT_eevee_game_depth_of_field,

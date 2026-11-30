@@ -4,6 +4,8 @@
 #include "eevee_game_gtao.hh"
 #include "eevee_game_instance.hh"
 
+#include "DNA_scene_types.h"
+
 namespace blender::eevee_game {
 
 GTAOModule::GTAOModule(GameInstance &inst) : inst_(&inst) {}
@@ -16,6 +18,8 @@ void GTAOModule::init() {
 }
 
 void GTAOModule::sync() {
+    settings_.enabled = (inst_->scene->eevee.game_flag & SCE_EEVEE_GAME_AO_DISABLED) == 0;
+
     int2 display_res = inst_->film.render_extent_get();
     int2 half_res = math::divide_ceil(display_res, int2(2));
 

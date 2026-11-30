@@ -9505,6 +9505,22 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
                            "still be culled, 0 for one batch per material set");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
 
+  prop = RNA_def_property(srna, "use_game_gi", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_GI_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "Global Illumination",
+                           "Screen space global illumination of the EEVEE-Game renderer: a "
+                           "diffuse bounce of the light of the previous frame");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_game_ao", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_AO_DISABLED);
+  RNA_def_property_ui_text(
+      prop, "Ambient Occlusion", "Screen space ambient occlusion of the EEVEE-Game renderer");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
   prop = RNA_def_property(srna, "game_aa_method", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, eevee_game_aa_method_items);
   RNA_def_property_ui_text(

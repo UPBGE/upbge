@@ -21,6 +21,10 @@ void SSGIModule::sync() {
      * resolution pixel (its default of 2 gives 4) and its steps. More rays remove the sparkles
      * of small bright emitters, at a cost proportional to the ray count. */
     const SceneEEVEE &eevee = inst_->scene->eevee;
+    /* Turned on again: the radiance of the previous frame was not kept while it was off. */
+    const bool enabled = (eevee.game_flag & SCE_EEVEE_GAME_GI_DISABLED) == 0;
+    radiance_stale_ = enabled && !settings_.enabled;
+    settings_.enabled = enabled;
     settings_.ray_count = clamp_i(eevee.fast_gi_ray_count * 2, 2, 16);
     settings_.quality_steps = clamp_i(eevee.fast_gi_step_count, 4, 32);
 
@@ -42,7 +46,7 @@ void SSGIModule::render(View & /*view*/, gpu::Texture *scene_color_tx, gpu::Text
      * cache (scene_color_tx) contains uninitialised or stale data. Skip the
      * indirect bounce rather than accumulate ghost radiance. The next frame
      * history_valid will be true and SSGI resumes normally. */
-    if (!inst_->frame_state.history_valid) {
+    if (!inst_->frame_state.history_valid || radiance_stale_) {
         viewproj_prev_ = inst_->uniform_data.projectionmat * inst_->uniform_data.viewmat;
         /* Clear the output to black so the lighting pass reads zero indirect
          * radiance rather than stale data from the previous frame or uninitialised
