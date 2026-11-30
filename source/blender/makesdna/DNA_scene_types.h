@@ -2758,6 +2758,12 @@ enum FastGI_Method {
   FAST_GI_AO_ONLY = 1,
 };
 
+/** #SceneEEVEE.game_flag. The bits turn features off, so 0 (older files) keeps them on. */
+enum eEEVEEGameFlag {
+  SCE_EEVEE_GAME_GI_DISABLED = (1 << 0),
+  SCE_EEVEE_GAME_AO_DISABLED = (1 << 1),
+};
+
 /** #SceneEEVEE.game_aa_method */
 enum eEEVEEGameAAMethod {
   SCE_EEVEE_GAME_AA_NONE = 0,
@@ -2866,7 +2872,9 @@ struct SceneEEVEE {
   char game_aa_method = SCE_EEVEE_GAME_AA_FXAA;
   /** #eEEVEEGameUpscaleQuality. */
   char game_upscale_quality = SCE_EEVEE_GAME_UPSCALE_QUALITY;
-  char _pad3[2] = {};
+  /** #eEEVEEGameFlag. */
+  char game_flag = 0;
+  char _pad3[1] = {};
   float game_upscale_sharpness = 0.0f;
   /** Static batching: world grid cell size, 0 for one batch per material set. */
   float game_batch_cell_size = 32.0f;

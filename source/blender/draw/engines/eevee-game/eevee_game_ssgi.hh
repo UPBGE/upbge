@@ -39,6 +39,8 @@ public:
 private:
     GameInstance *inst_;
     SSGISettings settings_;
+    /* Just turned on: the radiance of the previous frame is out of date, skip one frame. */
+    bool radiance_stale_ = false;
     /* Camera of the frame whose radiance is traced. */
     float4x4 viewproj_prev_ = float4x4::identity();
     
