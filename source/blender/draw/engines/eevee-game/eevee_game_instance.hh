@@ -250,6 +250,8 @@ class GameInstance : public DrawEngine {
   bool modules_initialized_ = false;
   /* Render + display extents the FSR3 context was created for. */
   int4 upscale_key_ = int4(0);
+  /* game_aa_method and game_upscale_quality of the previous frame. */
+  int2 aa_key_ = int2(-1);
 
   ShadowData  shadow_data_;
   ShadingView main_view_;

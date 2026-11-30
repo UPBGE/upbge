@@ -324,7 +324,9 @@ void StoreInternalColorAndWeight(int2 iPxPos, float4 fColorAndWeight)
 #if defined(FSR3UPSCALER_BIND_UAV_UPSCALED_OUTPUT)
 void StoreUpscaledOutput(int2 iPxPos, float3 fColor)
 {
-  imageStore(rw_upscaled_output, iPxPos, float4(fColor, 1.0f));
+  /* Alpha is transmittance in the pipeline (Film present turns it into coverage): 0, opaque.
+   * 1 let the editor background show through the whole upscaled image. */
+  imageStore(rw_upscaled_output, iPxPos, float4(fColor, 0.0f));
 }
 #endif
 
