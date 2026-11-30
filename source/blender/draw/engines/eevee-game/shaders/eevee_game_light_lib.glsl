@@ -118,11 +118,19 @@ float3 world_diffuse(float3 N)
              float3(0.0f));
 }
 
+/* Radiance of layer `layer` of the probe radiance array seen in direction R, pre-filtered for
+ * the GGX lobe of the given perceptual roughness. */
+float3 probe_specular(int layer, float3 R, float roughness)
+{
+  return textureLod(probe_radiance_tx, float4(R, float(layer)), roughness * WORLD_CUBE_LOD_MAX)
+      .rgb;
+}
+
 /* World radiance seen in the mirror direction R, pre-filtered for the GGX
  * lobe of the given perceptual roughness. */
 float3 world_specular(float3 R, float roughness)
 {
-  return textureLod(world_radiance_tx, R, roughness * WORLD_CUBE_LOD_MAX).rgb;
+  return probe_specular(0, R, roughness);
 }
 
 /* First word of the light mask of the screen tile holding a fragment. The

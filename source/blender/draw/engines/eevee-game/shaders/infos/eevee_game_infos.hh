@@ -86,11 +86,34 @@ STORAGE_BUF(LIGHT_ZBIN_BUF_SLOT, read, uint, light_tile_mask_buf[])
 STORAGE_BUF(LIGHT_TILE_BUF_SLOT, read, GameShadowTileData, shadow_tile_buf[])
 SAMPLER(SHADOW_TILEMAPS_TEX_SLOT, sampler2DShadow, shadow_static_atlas)
 SAMPLER(SHADOW_ATLAS_TEX_SLOT, sampler2DShadow, shadow_dynamic_atlas)
-/* World lighting: GGX pre-filtered radiance per mip and the L1 spherical
- * harmonics of the diffuse radiance, one float4 per channel. The slots of
- * EEVEE's own probe inputs. */
-SAMPLER(SPHERE_PROBE_TEX_SLOT, samplerCube, world_radiance_tx)
+/* World and sphere probe lighting: GGX pre-filtered radiance per mip, one cube map per layer,
+ * the world's in layer 0; the L1 spherical harmonics of the world diffuse radiance, one float4
+ * per channel. The slots of EEVEE's own probe inputs. */
+SAMPLER(SPHERE_PROBE_TEX_SLOT, samplerCubeArray, probe_radiance_tx)
 STORAGE_BUF(IRRADIANCE_BRICK_BUF_SLOT, read, float4, world_sh_buf[])
+GPU_SHADER_CREATE_END()
+
+/* Irradiance grids of the light probes (VolumeProbeModule): EEVEE's atlas, read with EEVEE's
+ * `eevee_lightprobe_volume_eval_lib.glsl`. EEVEE's slots, except the brick list, which goes
+ * to 5 (GAME_VOLUME_PROBE_BRICK_BUF_SLOT): its own slot holds the world harmonics here. Without
+ * EEVEE's IRRADIANCE_GRID_SAMPLING, the random transition between grids, which needs a new
+ * random number per sample. */
+GPU_SHADER_CREATE_INFO(eevee_game_volume_probe_data)
+TYPEDEF_SOURCE("eevee_lightprobe_shared.hh")
+UNIFORM_BUF(IRRADIANCE_GRID_BUF_SLOT, VolumeProbeData, grids_infos_buf[IRRADIANCE_GRID_MAX])
+STORAGE_BUF(5, read, uint, bricks_infos_buf[])
+SAMPLER(VOLUME_PROBE_TEX_SLOT, sampler3D, irradiance_atlas_tx)
+GPU_SHADER_CREATE_END()
+
+/* Sphere probes (SphereProbeModule): their placement and the harmonics of their captures (4
+ * float4 per radiance layer, see `eevee_game_world_sh_comp.glsl`), for the normalization of the
+ * reflections. Their radiance is in the array of eevee_game_light_data. EEVEE's planar probe
+ * buffer slot and its light culling storage slot, unused here. */
+GPU_SHADER_CREATE_INFO(eevee_game_sphere_probe_data)
+DEFINE("GAME_SPHERE_PROBES")
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+UNIFORM_BUF(PLANAR_PROBE_BUF_SLOT, GameSphereProbeData, sphere_probe_buf[GAME_SPHERE_PROBE_MAX])
+STORAGE_BUF(LIGHT_CULL_BUF_SLOT, read, float4, sphere_probe_sh_buf[])
 GPU_SHADER_CREATE_END()
 
 /* One thread per (screen tile, word of 32 lights): tests the bounding
@@ -133,6 +156,8 @@ SAMPLER(VOLUME_TRANSMITTANCE_TEX_SLOT, sampler3D, volume_transmittance_tx)
  * ray tracing, never by the generated forward shaders. */
 SAMPLER(PLANAR_PROBE_RADIANCE_TEX_SLOT, sampler2D, scene_color_tx)
 ADDITIONAL_INFO(eevee_game_light_data)
+ADDITIONAL_INFO(eevee_game_volume_probe_data)
+ADDITIONAL_INFO(eevee_game_sphere_probe_data)
 ADDITIONAL_INFO(eevee_global_ubo)
 ADDITIONAL_INFO(eevee_utility_texture)
 ADDITIONAL_INFO(eevee_sampling_data)
@@ -164,6 +189,8 @@ PUSH_CONSTANT(int, use_ssr)
 FRAGMENT_OUT(0, float4, out_radiance)
 FRAGMENT_SOURCE("eevee_game_deferred_light_frag.glsl")
 ADDITIONAL_INFO(eevee_game_light_data)
+ADDITIONAL_INFO(eevee_game_volume_probe_data)
+ADDITIONAL_INFO(eevee_game_sphere_probe_data)
 ADDITIONAL_INFO(eevee_gbuffer_data)
 ADDITIONAL_INFO(draw_view)
 ADDITIONAL_INFO(gpu_fullscreen)
@@ -560,6 +587,8 @@ LOCAL_GROUP_SIZE(64)
 TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
 SAMPLER(0, samplerCube, radiance_tx)
 STORAGE_BUF(0, write, float4, out_sh_buf[])
+/* Index of the first of the three float4 written. */
+PUSH_CONSTANT(int, out_offset)
 PUSH_CONSTANT(float, sh_lod)
 COMPUTE_SOURCE("eevee_game_world_sh_comp.glsl")
 GPU_SHADER_CREATE_END()
@@ -583,9 +612,42 @@ TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
 SAMPLER(0, samplerCube, radiance_tx)
 IMAGE(0, SFLOAT_16_16_16_16, write, image2DArray, out_img)
 PUSH_CONSTANT(float, roughness)
+/* First layer (6 x cube map index) of the radiance array written. */
+PUSH_CONSTANT(int, layer_offset)
 /* Solid angle of one texel of the source mip 0. */
 PUSH_CONSTANT(float, texel_solid_angle)
 COMPUTE_SOURCE("eevee_game_world_prefilter_comp.glsl")
+GPU_SHADER_CREATE_END()
+
+/* Lighting of one face of a sphere probe capture, from the prepass depth and G-Buffer drawn in
+ * the corner of the frame's buffers. */
+GPU_SHADER_CREATE_INFO(eevee_game_sphere_capture_light)
+DO_STATIC_COMPILATION()
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+/* Reversed depth of the prepass. */
+SAMPLER(0, sampler2D, depth_tx)
+/* Emission written by the G-Buffer pass. */
+SAMPLER(1, sampler2D, emission_tx)
+/* Third row of the camera view matrix: selects the sun cascades. */
+PUSH_CONSTANT(float4, main_view_z)
+FRAGMENT_OUT(0, float4, out_radiance)
+FRAGMENT_SOURCE("eevee_game_sphere_capture_frag.glsl")
+ADDITIONAL_INFO(eevee_game_light_data)
+ADDITIONAL_INFO(eevee_game_volume_probe_data)
+ADDITIONAL_INFO(eevee_gbuffer_data)
+ADDITIONAL_INFO(draw_view)
+ADDITIONAL_INFO(gpu_fullscreen)
+GPU_SHADER_CREATE_END()
+
+/* The world harmonics written into the world brick of the irradiance atlas, in EEVEE's
+ * layout. One brick, one work group. */
+GPU_SHADER_CREATE_INFO(eevee_game_volume_probe_world)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(IRRADIANCE_GRID_BRICK_SIZE, IRRADIANCE_GRID_BRICK_SIZE, IRRADIANCE_GRID_BRICK_SIZE)
+STORAGE_BUF(0, read, float4, world_sh_buf[])
+IMAGE(0, VOLUME_PROBE_FORMAT, write, image3D, irradiance_atlas_img)
+PUSH_CONSTANT(int2, brick_atlas_coord)
+COMPUTE_SOURCE("eevee_game_volume_probe_world_comp.glsl")
 GPU_SHADER_CREATE_END()
 
 /** \} */

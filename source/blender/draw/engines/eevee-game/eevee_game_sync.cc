@@ -113,6 +113,11 @@ void SyncModule::object_sync(const ObjectRef &ob_ref)
       sync_light(ob, handle);
       break;
 
+    case OB_LIGHTPROBE:
+      inst_.volume_probes.sync_object(ob, handle);
+      inst_.sphere_probes.sync_object(ob, handle);
+      break;
+
     default:
       break;
   }

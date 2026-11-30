@@ -19,6 +19,7 @@ FRAGMENT_SHADER_CREATE_INFO(eevee_game_deferred_light)
 
 #include "draw_view_lib.glsl"
 #include "eevee_game_light_lib.glsl"
+#include "eevee_game_lightprobe_lib.glsl"
 #include "eevee_gbuffer_read_lib.glsl"
 #include "gpu_shader_math_base_lib.glsl"
 #include "gpu_shader_math_constants_lib.glsl"
@@ -164,22 +165,25 @@ void main()
     }
   }
 
-  /* Indirect light: the world, of which the screen-space bounce replaces the part its rays
-   * found occluded, on the diffuse lobes; attenuated by AO (also standing in for specular
-   * occlusion). */
+  /* Indirect light: the irradiance grids or the world, of which the screen-space bounce
+   * replaces the part its rays found occluded, on the diffuse lobes; attenuated by AO (also
+   * standing in for specular occlusion). */
+  const float3 Ng = gbuf.header.geometry_normal(gbuf.surface_N());
+  IndirectSample indirect = indirect_load(P, V, Ng);
   float3 radiance = float3(0.0f);
   for (int i = 0; i < GBUFFER_LAYER_MAX; i++) {
     switch (cl[i].type) {
       case CLOSURE_BSSRDF_BURLEY_ID:
       case CLOSURE_BSDF_DIFFUSE_ID:
-        light_sum[i] += (bounce.rgb + world_diffuse(cl[i].N) * (1.0f - bounce.a)) * ao;
+        light_sum[i] += (bounce.rgb + indirect_diffuse(indirect, cl[i].N) * (1.0f - bounce.a)) *
+                        ao;
         break;
       case CLOSURE_BSDF_TRANSLUCENT_ID:
-        light_sum[i] += world_diffuse(-cl[i].N) * ao;
+        light_sum[i] += indirect_diffuse(indirect, -cl[i].N) * ao;
         break;
       case CLOSURE_BSDF_MICROFACET_GGX_REFLECTION_ID: {
-        float3 specular = world_specular(reflect(-V, cl[i].N),
-                                         to_closure_reflection(cl[i]).roughness);
+        float3 specular = indirect_specular(
+            indirect, reflect(-V, cl[i].N), to_closure_reflection(cl[i]).roughness);
         if (!reflection_used) {
           specular = specular * (1.0f - reflection.a) + reflection.rgb;
           reflection_used = true;
@@ -209,7 +213,7 @@ void main()
                        refract(-V, cl[i].N, 1.0f / ior),
                        smoothness * (sqrt(smoothness) + m));
         D = (dot(D, D) > 1e-8f) ? normalize(D) : -cl[i].N;
-        light_sum[i] += world_specular(D, roughness);
+        light_sum[i] += indirect_specular(indirect, D, roughness);
         break;
       }
       default:

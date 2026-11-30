@@ -132,6 +132,24 @@ class PipelineModule {
       eevee_uniform_buf_.push_update();
     }
   }
+  /* Irradiance grids the surfaces sample, known once they are loaded, after the sync. */
+  void volume_probe_count_set(int count)
+  {
+    if (lighting_buf_.volume_probe_count != count) {
+      lighting_buf_.volume_probe_count = count;
+      lighting_buf_.push_update();
+    }
+  }
+  void sphere_probe_count_set(int count)
+  {
+    if (lighting_buf_.sphere_probe_count != count) {
+      lighting_buf_.sphere_probe_count = count;
+      lighting_buf_.push_update();
+    }
+  }
+  /* G-Buffer of `view` in the [0, extent) corner of the frame's buffers, over the depth of a
+   * capture prepass (sphere probes). */
+  void render_capture_gbuffer(View &view, int extent);
   /* `eevee_game_light_data`: lights, their tile masks, shadows and world
    * lighting, by slot. */
   template<typename PassT> void light_data_bind(PassT &pass);

@@ -84,6 +84,14 @@ enum eShaderType {
   SH_WORLD_PREFILTER,
   SH_WORLD_SUN,
 
+  /* --- Light probes --- */
+  /* World brick of the irradiance atlas. */
+  SH_VOLUME_PROBE_WORLD,
+  /* EEVEE's load of a baked grid into the atlas. */
+  SH_VOLUME_PROBE_LOAD,
+  /* Lighting of a sphere probe capture face. */
+  SH_SPHERE_PROBE_CAPTURE_LIGHT,
+
   /* FSR 3.1 upscaler (UpscaleModule), in dispatch order. */
   SH_FSR3_PREPARE_INPUTS,
   SH_FSR3_LUMA_PYRAMID,

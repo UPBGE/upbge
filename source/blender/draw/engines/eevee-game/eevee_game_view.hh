@@ -46,6 +46,9 @@ class ShadingView {
   /* Returns the texture that holds the completed frame after render().
    * Used by GameInstance::render_frame() for F12 pixel readback. */
   gpu::Texture *get_final_texture();
+  /* Opaque prepass and G-Buffer of `view` in the [0, extent) corner of the frame's buffers
+   * (sphere probe capture). */
+  void render_capture_geometry(View &view, int extent);
 
  private:
   void update_view();

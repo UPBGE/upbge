@@ -188,6 +188,30 @@ void ShadingView::sync()
                       GPU_ATTACHMENT_TEXTURE(rbufs.combined_tx));
 }
 
+void ShadingView::render_capture_geometry(View &view, int extent)
+{
+  GPU_debug_group_begin("Capture.Prepass");
+  /* Reversed depth, cleared to far. Velocity and object ids are written too, and cleared by
+   * the frame's own prepass. */
+  prepass_fb_.bind();
+  GPU_framebuffer_clear_depth(prepass_fb_, 0.0f);
+  prepass_static_fb_.bind();
+  GPU_framebuffer_viewport_set(prepass_static_fb_, 0, 0, extent, extent);
+  inst_.manager->submit(inst_.pipelines.prepass_opaque_get(), view);
+  prepass_fb_.bind();
+  GPU_framebuffer_viewport_set(prepass_fb_, 0, 0, extent, extent);
+  inst_.manager->submit(inst_.pipelines.prepass_opaque_velocity_get(), view);
+  /* The viewport stays with the framebuffer: back to the whole frame. */
+  GPU_framebuffer_viewport_reset(prepass_static_fb_);
+  GPU_framebuffer_viewport_reset(prepass_fb_);
+  GPU_debug_group_end();
+
+  /* The G-Buffer pass adds the emission to combined_tx. */
+  combined_fb_.bind();
+  GPU_framebuffer_clear_color(combined_fb_, double4(0.0));
+  inst_.pipelines.render_capture_gbuffer(view, extent);
+}
+
 gpu::Texture *ShadingView::get_final_texture()
 {
   return final_tx_;
@@ -206,6 +230,12 @@ void ShadingView::render()
 
   /* World lighting maps, only when the world changed. */
   inst_.world.render();
+  /* Irradiance grids, after the world lighting their world brick is made from. */
+  inst_.volume_probes.update();
+  inst_.pipelines.volume_probe_count_set(inst_.volume_probes.grid_count());
+  /* Sphere probe captures: they draw in this frame's buffers, before its prepass. */
+  inst_.sphere_probes.update();
+  inst_.pipelines.sphere_probe_count_set(inst_.sphere_probes.probe_count());
 
   /* ================================================================
    * Steps 1 + 2: Culling, Depth/Velocity Prepass, Hi-Z
