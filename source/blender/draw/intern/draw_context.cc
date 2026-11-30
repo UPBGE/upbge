@@ -2238,10 +2238,11 @@ DRWTextStore *DRW_text_cache_ensure()
 static void update_lods(Depsgraph *depsgraph, draw::ObjectRef &obref, float camera_pos[3])
 {
   if (obref.is_dupli()) {
-    // temp fix to prevent crash with DupliObject as LodLevel.
-    // Later, LodLevels could potentially be "converted" as DupliObject both in viewport and bge.
-    // Currently only viewport is crashing with DupliOject as LodLevel (bge doesn't crash
-    // - timing for runtime->data_eval replacement is not the same than in viewport).
+    /* Before bb05108fcd9ae30 and upbge dupli instances system (in 0.3 +),
+     * each KX_GameObject had its own Object.
+     * This is no longer the case, dupli objects share the same Object, and
+     * lod system is per Object, then duplis system is not compatible.
+     */
     return;
   }
   Object *ob_eval = obref.object;
