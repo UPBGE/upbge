@@ -109,7 +109,9 @@ void AAModule::apply_smaa(gpu::Texture *src, gpu::Texture *dst)
   smaa_blend_ps_.init();
   smaa_blend_ps_.state_set(DRW_STATE_WRITE_COLOR);
   smaa_blend_ps_.shader_set(inst_->shaders.static_shader_get(SH_SMAA_BLEND));
-  smaa_blend_ps_.bind_texture("color_tx", src);
+  /* Bilinear, the blending mixes the neighbours by fractional offsets (SMAA's LinearSampler). */
+  const GPUSamplerState linear = {GPU_SAMPLER_FILTERING_LINEAR};
+  smaa_blend_ps_.bind_texture("color_tx", src, linear);
   smaa_blend_ps_.bind_texture("blend_tx", smaa_weight_tx_);
   smaa_blend_ps_.push_constant("smaa_rt_metrics", rt_metrics);
   smaa_blend_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
