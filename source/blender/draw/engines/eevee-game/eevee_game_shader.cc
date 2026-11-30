@@ -173,6 +173,13 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_world_prefilter";
     case SH_WORLD_SUN:
       return "eevee_game_world_sun";
+    /* Only compiled for a scene with baked grids, on first use. */
+    case SH_VOLUME_PROBE_WORLD:
+      return "eevee_game_volume_probe_world";
+    case SH_VOLUME_PROBE_LOAD:
+      return "eevee_lightprobe_volume_load";
+    case SH_SPHERE_PROBE_CAPTURE_LIGHT:
+      return "eevee_game_sphere_capture_light";
     case SH_FILM_PRESENT:
       return "eevee_game_film_present";
     case SH_FILM_MIST:

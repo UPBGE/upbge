@@ -142,6 +142,7 @@ set(SRC
   engines/eevee-game/eevee_game_film.cc
   engines/eevee-game/eevee_game_gtao.cc
   engines/eevee-game/eevee_game_instance.cc
+  engines/eevee-game/eevee_game_lightprobe.cc
   engines/eevee-game/eevee_game_material.cc
   engines/eevee-game/eevee_game_pipeline.cc
   engines/eevee-game/eevee_game_raytrace.cc
@@ -272,6 +273,7 @@ set(SRC
   engines/eevee-game/eevee_game_fsr3_shared.hh
   engines/eevee-game/eevee_game_gtao.hh
   engines/eevee-game/eevee_game_instance.hh
+  engines/eevee-game/eevee_game_lightprobe.hh
   engines/eevee-game/eevee_game_material.hh
   engines/eevee-game/eevee_game_pipeline.hh
   engines/eevee-game/eevee_game_raytrace.hh
@@ -682,6 +684,9 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_gtao_upsample_comp.glsl
   engines/eevee-game/shaders/eevee_game_light_lib.glsl
   engines/eevee-game/shaders/eevee_game_light_cull_comp.glsl
+  engines/eevee-game/shaders/eevee_game_lightprobe_lib.glsl
+  engines/eevee-game/shaders/eevee_game_volume_probe_world_comp.glsl
+  engines/eevee-game/shaders/eevee_game_sphere_capture_frag.glsl
   engines/eevee-game/shaders/eevee_game_shadow_pcf_comp.glsl
   engines/eevee-game/shaders/eevee_game_smaa_frag.glsl
   engines/eevee-game/shaders/eevee_game_smaa_vert.glsl

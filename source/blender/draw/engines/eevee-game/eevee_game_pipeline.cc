@@ -246,6 +246,7 @@ template<typename PassT> void PipelineModule::light_data_bind(PassT &pass)
   pass.bind_ubo(SPHERE_PROBE_BUF_SLOT, &lighting_buf_);
   inst_->shadows.bind_resources_by_slot(pass);
   inst_->world.bind_resources(pass);
+  inst_->sphere_probes.bind_radiance(pass);
 }
 template void PipelineModule::light_data_bind(PassSimple &pass);
 
@@ -258,6 +259,9 @@ template<typename PassT> void PipelineModule::forward_resources_bind(PassT &pass
   pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
   pass.bind_texture(HIZ_TEX_SLOT, &inst_->hiz_buffer.front.ref_tx_);
   light_data_bind(pass);
+  /* Not in light_data_bind(): the volume scatter pass has a texture in the atlas slot. */
+  inst_->volume_probes.bind_resources(pass);
+  inst_->sphere_probes.bind_resources(pass);
   /* Shader To RGB materials declare the previous layer inputs of EEVEE's
    * layered transparency; this shader never reads them. Not combined_tx: it
    * is the color attachment being drawn to. */
@@ -495,6 +499,9 @@ void PipelineModule::sync()
   /* Punctual shadows are looked up per light in the lighting shader. */
   inst_->shadows.bind_resources(light_ps);
   inst_->world.bind_resources(light_ps);
+  inst_->volume_probes.bind_resources(light_ps);
+  inst_->sphere_probes.bind_radiance(light_ps);
+  inst_->sphere_probes.bind_resources(light_ps);
   light_ps.bind_ubo("game_lighting_buf", &lighting_buf_);
   light_ps.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
   light_ps.push_constant("use_ao", &use_ao_);
@@ -507,6 +514,16 @@ void PipelineModule::sync()
 
   /* Intermediate AA targets follow the render resolution. */
   aa.sync_framebuffers(extent);
+}
+
+void PipelineModule::render_capture_gbuffer(View &view, int extent)
+{
+  GPU_debug_group_begin("Capture.GBuffer");
+  inst_->render_buffers.gbuffer.bind(gbuffer_fb_);
+  GPU_framebuffer_viewport_set(gbuffer_fb_, 0, 0, extent, extent);
+  inst_->manager->submit(opaque_layer_.gbuffer_ps, view);
+  GPU_framebuffer_viewport_reset(gbuffer_fb_);
+  GPU_debug_group_end();
 }
 
 void PipelineModule::render_velocity_resolve(View &view)

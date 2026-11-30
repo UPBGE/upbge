@@ -73,7 +73,7 @@ void main()
   }
   /* A = c0 / (4 pi), B = c1 / (2 pi), with the integrals 4 pi * sum / w_sum. */
   float4 scale = float4(1.0f, 2.0f, 2.0f, 2.0f) / w_sum;
-  out_sh_buf[0] = r * scale;
-  out_sh_buf[1] = g * scale;
-  out_sh_buf[2] = b * scale;
+  out_sh_buf[out_offset + 0] = r * scale;
+  out_sh_buf[out_offset + 1] = g * scale;
+  out_sh_buf[out_offset + 2] = b * scale;
 }

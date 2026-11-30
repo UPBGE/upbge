@@ -104,8 +104,37 @@ struct [[host_shared]] GameLightingData {
   float ssr_thickness;
   /** Camera far clip distance, with volume_z_near the depth linearization of the trace. */
   float z_far;
+  /** Irradiance grids loaded (VolumeProbeModule). Zero: the world lighting is read directly. */
+  int volume_probe_count;
+  /** Captured sphere probes in sphere_probe_buf. */
+  int sphere_probe_count;
+};
+
+/* Sphere light probes, besides the world in layer 0 of the radiance array. */
+#define GAME_SPHERE_PROBE_MAX 15
+
+/* One captured sphere probe (SphereProbeModule), sorted smallest influence first. */
+struct [[host_shared]] GameSphereProbeData {
+  /** Rows of the affine world to influence space transform: the influence shape is the unit
+   * sphere or cube there. */
+  float4 world_to_probe_x;
+  float4 world_to_probe_y;
+  float4 world_to_probe_z;
+  /** Capture point. */
+  packed_float3 location;
+  /** Parallax volume size over the influence size. */
+  float parallax_distance;
+  /** Weight = saturate(influence_bias - distance * influence_scale). */
+  float influence_scale;
+  float influence_bias;
+  /** LightProbeShape: 0 ellipsoid, 1 box. */
+  int influence_shape;
+  int parallax_shape;
+  /** Layer of the radiance array. */
+  int layer;
   int _pad0;
   int _pad1;
+  int _pad2;
 };
 
 /* Participating medium that is constant inside a box, evaluated

@@ -25,6 +25,7 @@ FRAGMENT_SHADER_CREATE_INFO(eevee_game_surf_forward)
 #include "draw_view_lib.glsl"
 #include "eevee_closure_lib.glsl"
 #include "eevee_game_light_lib.glsl"
+#include "eevee_game_lightprobe_lib.glsl"
 #include "eevee_game_ssr_lib.glsl"
 #include "eevee_nodetree_frag_lib.glsl"
 #include "eevee_sampling_lib.glsl"
@@ -103,6 +104,7 @@ float3 game_forward_radiance()
   /* The screen-space reflection is traced for the first reflection closure only, as in the
    * deferred pass. */
   bool reflection_used = false;
+  IndirectSample indirect = indirect_load(P, V, g_data.Ng);
   for (int i = 0; i < LIGHT_CLOSURE_EVAL_COUNT; i++) {
     if (cl[i].weight <= CLOSURE_WEIGHT_CUTOFF) {
       continue;
@@ -111,14 +113,14 @@ float3 game_forward_radiance()
     switch (cl[i].type) {
       case CLOSURE_BSSRDF_BURLEY_ID:
       case CLOSURE_BSDF_DIFFUSE_ID:
-        light_sum[i] += world_diffuse(cl[i].N);
+        light_sum[i] += indirect_diffuse(indirect, cl[i].N);
         break;
       case CLOSURE_BSDF_TRANSLUCENT_ID:
-        light_sum[i] += world_diffuse(-cl[i].N);
+        light_sum[i] += indirect_diffuse(indirect, -cl[i].N);
         break;
       case CLOSURE_BSDF_MICROFACET_GGX_REFLECTION_ID: {
         float roughness = to_closure_reflection(cl[i]).roughness;
-        float3 specular = world_specular(reflect(-V, cl[i].N), roughness);
+        float3 specular = indirect_specular(indirect, reflect(-V, cl[i].N), roughness);
         if (game_lighting_buf.use_ssr && !reflection_used) {
           reflection_used = true;
           /* The opaque radiance was copied after the opaque lighting of this frame, with
@@ -151,7 +153,8 @@ float3 game_forward_radiance()
         /* As EEVEE without ray traced refraction: the world seen through the surface, along the
          * refracted direction (through the thickness sphere or slab when there is one). */
         LightProbeRay ray = bxdf_lightprobe_ray(cl[i], P, V, g_game_thickness);
-        light_sum[i] += world_specular(ray.dominant_direction, ray.perceptual_roughness);
+        light_sum[i] += indirect_specular(
+            indirect, ray.dominant_direction, ray.perceptual_roughness);
         if (g_game_thickness.value() != 0.0f) {
           /* Two transmission events: the surface color applies twice. */
           cl[i].color *= cl[i].color;

@@ -73,13 +73,8 @@ void WorldModule::sync()
                            source_mips);
   /* Mip 0 as 6 layers, clamped in place by the sun extraction. */
   radiance_tx_.ensure_mip_views(true);
-  prefilter_tx_.ensure_cube(gpu::TextureFormat::SFLOAT_16_16_16_16,
-                            capture_res_,
-                            GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE,
-                            nullptr,
-                            WORLD_CUBE_MIP_COUNT);
-  /* Written as 6 layer arrays, one view per mip. */
-  prefilter_tx_.ensure_mip_views(true);
+  /* Written into layer 0 of the probe radiance array, allocated by the sphere probes before. */
+  Texture &prefilter_tx = inst_.sphere_probes.radiance_tx();
 
   const GPUSamplerState filter = {GPU_SAMPLER_FILTERING_MIPMAP | GPU_SAMPLER_FILTERING_LINEAR};
 
@@ -112,6 +107,7 @@ void WorldModule::sync()
     pass.shader_set(inst_.shaders.static_shader_get(SH_WORLD_SH));
     pass.bind_texture("radiance_tx", &radiance_tx_, filter);
     pass.bind_ssbo("out_sh_buf", &sh_buf_);
+    pass.push_constant("out_offset", 0);
     pass.push_constant("sh_lod", log2f(float(capture_res_ / WORLD_SH_RES)));
     pass.dispatch(int3(1));
     pass.barrier(GPU_BARRIER_SHADER_STORAGE);
@@ -125,9 +121,10 @@ void WorldModule::sync()
     /* 4 pi over the texels of the six faces. */
     pass.push_constant("texel_solid_angle",
                        float(4.0 * M_PI) / float(6 * capture_res_ * capture_res_));
+    pass.push_constant("layer_offset", 0);
     for (int mip = 0; mip < WORLD_CUBE_MIP_COUNT; mip++) {
-      const int size = capture_res_ >> mip;
-      pass.bind_image("out_img", prefilter_tx_.mip_view(mip));
+      const int size = max_ii(GPU_texture_width(prefilter_tx) >> mip, 1);
+      pass.bind_image("out_img", prefilter_tx.mip_view(mip));
       pass.push_constant("roughness", float(mip) / WORLD_CUBE_LOD_MAX);
       pass.dispatch(int3((size + 7) / 8, (size + 7) / 8, 6));
     }
@@ -170,6 +167,7 @@ void WorldModule::render()
     return;
   }
   needs_update_ = false;
+  lighting_version_++;
 
   GPU_debug_group_begin("World.Lighting");
   if (gpumat_ != nullptr) {

@@ -28,6 +28,7 @@ void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
   int2 size = imageSize(out_img).xy;
+  /* The faces of this cube map are layers [layer_offset, layer_offset + 6) of the output. */
   if (any(greaterThanEqual(texel.xy, size))) {
     return;
   }
@@ -36,7 +37,9 @@ void main()
 
   if (roughness == 0.0f) {
     /* Mirror: the source itself. */
-    imageStore(out_img, texel, float4(textureLod(radiance_tx, N, 0.0f).rgb, 1.0f));
+    imageStore(out_img,
+               texel + int3(0, 0, layer_offset),
+               float4(textureLod(radiance_tx, N, 0.0f).rgb, 1.0f));
     return;
   }
 
@@ -74,5 +77,5 @@ void main()
     sum += textureLod(radiance_tx, L, lod).rgb * NL;
     weight += NL;
   }
-  imageStore(out_img, texel, float4(sum / max(weight, 1e-6f), 1.0f));
+  imageStore(out_img, texel + int3(0, 0, layer_offset), float4(sum / max(weight, 1e-6f), 1.0f));
 }

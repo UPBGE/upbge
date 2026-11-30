@@ -9,6 +9,7 @@
 #include "eevee_game_depth_of_field.hh"
 #include "eevee_game_film.hh"
 #include "eevee_game_gtao.hh"
+#include "eevee_game_lightprobe.hh"
 #include "eevee_game_pipeline.hh"
 #include "eevee_game_raytrace.hh"
 #include "eevee_game_renderbuffers.hh"
@@ -166,6 +167,9 @@ class GameInstance : public DrawEngine {
   /* Adds the sun extracted from the world to the lights. */
   void world_sun_sync();
   void draw(Manager &manager) final;
+  /* Opaque prepass and G-Buffer of `view` in the [0, extent) corner of the frame's buffers,
+   * for a sphere probe capture. Before the frame's own prepass. */
+  void capture_geometry(View &view, int extent);
 
   /* Shared by the viewport and the F12 path. */
   void init(const int2 &output_res, const rcti *output_rect);
@@ -190,6 +194,10 @@ class GameInstance : public DrawEngine {
   RayTraceModule raytrace;
   VolumeModule   volume;
   WorldModule    world;
+  /* Baked irradiance grids of the light probe objects. */
+  VolumeProbeModule volume_probes;
+  /* Reflection cube maps of the light probe objects, and the world one (layer 0). */
+  SphereProbeModule sphere_probes;
   PipelineModule pipelines;
   UpscaleModule  upscale;
   TemporalModule temporal;    /* HWTAA */

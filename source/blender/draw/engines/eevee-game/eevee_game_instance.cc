@@ -39,6 +39,8 @@ GameInstance::GameInstance()
       raytrace(this),
       volume(*this),
       world(*this),
+      volume_probes(*this),
+      sphere_probes(*this),
       pipelines(&shaders, this),
       upscale(*this),
       temporal(*this),
@@ -200,6 +202,8 @@ void GameInstance::begin_sync()
   shadows.begin_sync();
   velocity.begin_sync();
   volume.begin_sync();
+  volume_probes.begin_sync();
+  sphere_probes.begin_sync();
   sync.begin_sync();
   temporal.begin_sync();
 
@@ -324,6 +328,9 @@ void GameInstance::end_sync()
   ssgi.sync();
   raytrace.sync();
   volume.sync();
+  volume_probes.end_sync();
+  /* Before the world: its specular map is layer 0 of the radiance array allocated here. */
+  sphere_probes.end_sync();
   /* Before the pipelines: they bind the world lighting maps it allocates. */
   world.sync();
   pipelines.sync();
@@ -341,6 +348,11 @@ void GameInstance::render_sample()
 void GameInstance::draw(Manager & /*manager*/)
 {
   render_sample();
+}
+
+void GameInstance::capture_geometry(View &view, int extent)
+{
+  main_view_.render_capture_geometry(view, extent);
 }
 
 void GameInstance::render_sync()
@@ -370,6 +382,14 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
     render_sync();
   }
   render_sample();
+  /* One sphere probe is captured per frame, from the second one (it needs the shadows of the
+   * previous one): render until all of them are, then once more with them. */
+  for (int i = 0; i < GAME_SPHERE_PROBE_MAX + 1 && sphere_probes.capture_pending(); i++) {
+    render_sample();
+  }
+  if (sphere_probes.probe_count() > 0) {
+    render_sample();
+  }
 
   RenderPass *rp = RE_pass_find_by_name(layer, RE_PASSNAME_COMBINED, "");
   if (rp == nullptr) {
