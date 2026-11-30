@@ -63,6 +63,13 @@ class UpscaleModule {
     return is_initialized_;
   }
 
+  /** FSR turned off: is_initialized() is false again, so nothing keeps jittering, writing the
+   * reactive mask or reading the upscaled output. The next init() starts a new history. */
+  void release()
+  {
+    is_initialized_ = false;
+  }
+
   /** Discard the history on the next frame (camera cut, teleport, scene load). */
   void notify_camera_cut()
   {

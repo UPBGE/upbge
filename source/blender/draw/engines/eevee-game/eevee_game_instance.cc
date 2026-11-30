@@ -64,6 +64,14 @@ void GameInstance::init(const int2 &output_res, const rcti *output_rect)
 
   film.init(output_res);
 
+  /* Another anti-aliasing method or quality: the temporal histories (FSR, HWTAA, SSGI, SSR)
+   * hold the previous method's jitter and resolution. */
+  const int2 aa_key = int2(scene->eevee.game_aa_method, scene->eevee.game_upscale_quality);
+  if (aa_key != aa_key_) {
+    frame_state.camera_cut = true;
+    aa_key_ = aa_key;
+  }
+
   /* Resolution dependent targets. No-op while the resolution is unchanged.
    * A resize is a history discontinuity like a camera cut: SSGI, FSR and
    * occlusion culling must not read what the old buffers held. */
@@ -102,6 +110,10 @@ void GameInstance::init(const int2 &output_res, const rcti *output_rect)
   {
     upscale.init(film.render_extent_get(), film.display_extent_get());
     upscale_key_ = upscale_key;
+  }
+  else if (upscale_settings.mode == UpscaleMode::OFF && upscale.is_initialized()) {
+    /* Everything that tests is_initialized() would otherwise keep FSR's jitter and output. */
+    upscale.release();
   }
 
   temporal.init(film.render_extent_get(), film.display_extent_get());
