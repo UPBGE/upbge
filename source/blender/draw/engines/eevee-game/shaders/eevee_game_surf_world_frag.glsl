@@ -40,5 +40,9 @@ void main()
   nodetree_surface(0.0f);
 
   g_holdout = clamp(g_holdout, 0.0f, 1.0f);
-  out_background = float4(colorspace_safe_color(g_emission) * (1.0f - g_holdout), 1.0f);
+  out_background.rgb = colorspace_safe_color(g_emission) * (1.0f - g_holdout);
+  /* Alpha is transmittance, as in EEVEE's world shader: 0, opaque, unless a Holdout cuts the
+   * sky out. 1 everywhere gave the sky no coverage in Film present, and the editor background
+   * showed through it with the spatial anti-aliasing (the temporal ones write 0). */
+  out_background.a = saturate(average(g_transmittance)) * g_holdout;
 }
