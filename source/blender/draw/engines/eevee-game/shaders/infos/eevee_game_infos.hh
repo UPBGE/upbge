@@ -612,7 +612,6 @@ GPU_SHADER_CREATE_END()
 /** \name Film
  * \{ */
 
-/* Final draw into the viewport: exposure, optional AgX, optional sRGB encode. */
 /* Mist pass of the viewport compositor, display resolution. */
 GPU_SHADER_CREATE_INFO(eevee_game_film_mist)
 DO_STATIC_COMPILATION()
@@ -626,6 +625,7 @@ PUSH_CONSTANT(float2, z_planes)
 COMPUTE_SOURCE("eevee_game_film_mist_comp.glsl")
 GPU_SHADER_CREATE_END()
 
+/* Final draw into the viewport: exposure, optional sRGB encode. */
 GPU_SHADER_CREATE_INFO(eevee_game_film_present)
 DO_STATIC_COMPILATION()
 SAMPLER(0, sampler2D, color_tx)
@@ -633,7 +633,6 @@ SAMPLER(0, sampler2D, color_tx)
 SAMPLER(1, sampler2DDepth, depth_tx)
 DEPTH_WRITE(DepthWrite::ANY)
 PUSH_CONSTANT(float, exposure)
-PUSH_CONSTANT(int, do_tonemapping)
 PUSH_CONSTANT(int, do_gamma_encode)
 FRAGMENT_OUT(0, float4, out_color)
 FRAGMENT_SOURCE("eevee_game_film_present_frag.glsl")
