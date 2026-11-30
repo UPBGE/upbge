@@ -319,7 +319,10 @@ class RENDER_PT_color_management_white_balance(RenderButtonsPanel, Panel):
 class RENDER_PT_eevee_motion_blur(RenderButtonsPanel, Panel):
     bl_label = "Motion Blur"
     bl_options = {'DEFAULT_CLOSED'}
-    COMPAT_ENGINES = {'BLENDER_EEVEE'}
+    COMPAT_ENGINES = {
+        'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
+    }
 
     @classmethod
     def poll(cls, context):
@@ -343,8 +346,10 @@ class RENDER_PT_eevee_motion_blur(RenderButtonsPanel, Panel):
         col.prop(props, "motion_blur_shutter")
         col.separator()
         col.prop(eevee_props, "motion_blur_depth_scale")
-        col.prop(eevee_props, "motion_blur_max")
-        col.prop(eevee_props, "motion_blur_steps", text="Steps")
+        # EEVEE-Game blurs the motion of the last rendered frame: no accumulation steps.
+        if context.engine != 'BLENDER_EEVEE_GAME':
+            col.prop(eevee_props, "motion_blur_max")
+            col.prop(eevee_props, "motion_blur_steps", text="Steps")
 
 
 class RENDER_PT_eevee_motion_blur_curve(RenderButtonsPanel, Panel):

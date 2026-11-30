@@ -160,13 +160,24 @@ class PipelineModule {
   PassMain::Sub *shadow_caster_add(blender::Material *blender_mat, GPUMaterial *gpumat);
 
   /* True when the motion buffer must be cleared to VELOCITY_INVALID and the
-   * static pixels resolved after the prepass: FSR is on and the camera moved. */
+   * static pixels resolved after the prepass: FSR or the motion blur reads it
+   * and the camera moved. */
   bool use_velocity_resolve() const
   {
     return use_velocity_resolve_;
   }
   /* Camera motion of the pixels the velocity prepass did not write. */
   void render_velocity_resolve(View &view);
+
+  /* Camera of the previous and of the current frame (`eevee_velocity_camera`). */
+  UniformBuffer<eevee::CameraData> &camera_prev_buf_get()
+  {
+    return camera_prev_buf_;
+  }
+  UniformBuffer<eevee::CameraData> &camera_curr_buf_get()
+  {
+    return camera_curr_buf_;
+  }
 
   AAModule   aa;
   AASettings aa_settings;

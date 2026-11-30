@@ -109,6 +109,11 @@ enum eShaderType {
   SH_TEMPORAL_STORE,
   SH_TEMPORAL_RESOLVE,
 
+  /* Motion blur: EEVEE's own create infos (eevee_motion_blur_infos.hh). */
+  SH_MOTION_BLUR_FLATTEN,
+  SH_MOTION_BLUR_DILATE,
+  SH_MOTION_BLUR_GATHER,
+
   MAX_SHADER_TYPE,
 };
 

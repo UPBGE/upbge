@@ -305,9 +305,10 @@ void PipelineModule::eevee_resources_update(int normal_layer_count)
   camera_curr_buf_ = camera;
   camera_prev_buf_.push_update();
   camera_curr_buf_.push_update();
-  /* FSR is the only reader of the motion buffer. A still camera gives the
-   * static pixels exactly zero motion, which is what the clear writes. */
-  use_velocity_resolve_ = inst_->upscale.is_initialized() &&
+  /* FSR and the motion blur read the camera motion of the static pixels
+   * (HWTAA reprojects them itself). A still camera gives them exactly zero
+   * motion, which is what the clear writes. */
+  use_velocity_resolve_ = (inst_->upscale.is_initialized() || inst_->motion_blur.enabled()) &&
                           (camera_prev.persmat != camera.persmat);
 
   eevee::UniformData data = {};

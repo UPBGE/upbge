@@ -34,6 +34,7 @@ GameInstance::GameInstance()
       sync(*this),
       bloom(*this),
       dof(*this),
+      motion_blur(*this),
       gtao(*this),
       ssgi(*this),
       raytrace(this),
@@ -324,6 +325,8 @@ void GameInstance::end_sync()
 
   bloom.sync();
   dof.sync();
+  /* Before the pipelines: it decides whether the motion buffer gets the camera motion. */
+  motion_blur.sync();
   gtao.sync();
   ssgi.sync();
   raytrace.sync();

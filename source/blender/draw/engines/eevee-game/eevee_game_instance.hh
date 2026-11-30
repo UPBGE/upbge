@@ -14,6 +14,7 @@
 #include "eevee_game_raytrace.hh"
 #include "eevee_game_renderbuffers.hh"
 #include "eevee_game_material.hh"
+#include "eevee_game_motion_blur.hh"
 #include "eevee_game_shader.hh"
 #include "eevee_game_shadow.hh"
 #include "eevee_game_ssgi.hh"
@@ -189,6 +190,7 @@ class GameInstance : public DrawEngine {
   SyncModule     sync;        /* Scene traversal — populates lights, velocity, shadows */
   BloomModule    bloom;
   DepthOfField   dof;
+  MotionBlurModule motion_blur;
   GTAOModule     gtao;
   SSGIModule     ssgi;
   RayTraceModule raytrace;

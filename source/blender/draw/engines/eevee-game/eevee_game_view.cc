@@ -129,8 +129,8 @@ void ShadingView::sync()
                                             GPU_TEXTURE_USAGE_SHADER_WRITE |
                                             GPU_TEXTURE_USAGE_ATTACHMENT;
 
-  /* postfx_tx_: DoF writes here at render resolution.
-   * Input = combined_tx (after bloom composite); distinct to avoid compute aliasing. */
+  /* postfx_tx_: the other half of the motion blur / DoF ping-pong with
+   * combined_tx, render resolution. */
   postfx_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16, render_res, postfx_usage);
 
   /* aa_out_tx_: FXAA/SMAA writes here at render resolution.
@@ -261,23 +261,33 @@ void ShadingView::render()
   /* ================================================================
    * Step 4: Post-Processing chain
    *
-   * combined_tx -> Bloom (in place) -> DoF -> postfx_tx_ -> AA or FSR3
+   * combined_tx -> Motion Blur -> Bloom (in place) -> DoF -> AA or FSR3
    *
-   * Every stage that reads one texture and writes another uses distinct
-   * textures; a compute pass must never alias its input and output. */
+   * Motion blur and DoF ping-pong between combined_tx and postfx_tx_: a
+   * compute pass must never alias its input and output, and a disabled
+   * effect writes nothing, so the chain keeps reading its input instead of
+   * paying a full-screen copy. Motion blur comes first, as in Blender, where
+   * the glare of the compositor blooms the already blurred render. */
+  gpu::Texture *color_tx = rbufs.combined_tx;
+  auto other_tx = [&]() -> gpu::Texture * {
+    return (color_tx == rbufs.combined_tx) ? postfx_tx_ : rbufs.combined_tx;
+  };
+
+  if (inst_.motion_blur.enabled()) {
+    gpu::Texture *out_tx = other_tx();
+    inst_.motion_blur.render(render_view_, color_tx, out_tx);
+    color_tx = out_tx;
+  }
 
   /* Bloom: build the downsample/upsample pyramid, then additively composite
-   * pyramid[0] back onto combined_tx in a single READ_WRITE compute pass. */
-  inst_.bloom.render(rbufs.combined_tx);
-  inst_.bloom.composite(rbufs.combined_tx);
+   * pyramid[0] back onto the color in a single READ_WRITE compute pass. */
+  inst_.bloom.render(color_tx);
+  inst_.bloom.composite(color_tx);
 
-  /* DoF: reads combined_tx, writes postfx_tx_. When the camera has no depth
-   * of field nothing is written, and the chain keeps reading combined_tx
-   * instead of paying a full-screen copy. */
-  gpu::Texture *color_tx = rbufs.combined_tx;
   if (inst_.dof.enabled()) {
-    inst_.dof.render_fast(color_tx, postfx_tx_);
-    color_tx = postfx_tx_;
+    gpu::Texture *out_tx = other_tx();
+    inst_.dof.render_fast(color_tx, out_tx);
+    color_tx = out_tx;
   }
 
   /* ================================================================

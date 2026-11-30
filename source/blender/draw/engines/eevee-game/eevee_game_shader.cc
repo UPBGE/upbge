@@ -212,6 +212,14 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
     case SH_TEMPORAL_RESOLVE:
       return "eevee_game_temporal_resolve";
 
+    /* The motion buffer is RG: the flatten variant that reads it as such. */
+    case SH_MOTION_BLUR_FLATTEN:
+      return "eevee_motion_blur_tiles_flatten_rg";
+    case SH_MOTION_BLUR_DILATE:
+      return "eevee_motion_blur_tiles_dilate";
+    case SH_MOTION_BLUR_GATHER:
+      return "eevee_motion_blur_gather";
+
     default:
       BLI_assert_unreachable();
       return nullptr;
@@ -250,6 +258,9 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
       {SH_FILM_PRESENT, SG_POST_FX},
       {SH_FILM_MIST, SG_POST_FX},
       {SH_VELOCITY_RESOLVE, SG_POST_FX},
+      {SH_MOTION_BLUR_FLATTEN, SG_POST_FX},
+      {SH_MOTION_BLUR_DILATE, SG_POST_FX},
+      {SH_MOTION_BLUR_GATHER, SG_POST_FX},
       {SH_VOLUME_OCCUPANCY_CONVERT, SG_LIGHTING},
       {SH_WORLD_SH, SG_LIGHTING},
       {SH_WORLD_PREFILTER, SG_LIGHTING},
