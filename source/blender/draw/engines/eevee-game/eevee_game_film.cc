@@ -40,10 +40,8 @@ void Film::sync()
   pass.bind_texture("color_tx", &present_tx_);
   pass.bind_texture("depth_tx", &inst_.render_buffers.depth_tx);
   pass.push_constant("exposure", &inst_.uniform_data.exposure);
-  /* The viewport color buffer is scene linear: Blender applies the view
-   * transform when it composites the viewport, so doing it here as well
-   * would tone map twice. A standalone swapchain target would enable both. */
-  pass.push_constant("do_tonemapping", 0);
+  /* The viewport color buffer is scene linear: Blender applies the scene's view
+   * transform and look (Color Management) when it composites the viewport. */
   pass.push_constant("do_gamma_encode", 0);
   pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
 }
