@@ -13,6 +13,7 @@
 #include <cmath>
 
 #include "BKE_context.hh"
+#include "BKE_layer.hh"
 #include "BKE_light.h"
 #include "BKE_object.hh"
 #include "BLI_listbase.h"
@@ -22,6 +23,7 @@
 #include "DEG_depsgraph_query.hh"
 #include "DNA_action_types.h"
 #include "DNA_armature_types.h"
+#include "DNA_layer_types.h"
 #include "DNA_light_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
@@ -326,11 +328,50 @@ int KX_CullingGate::RegisterArmature(BL_ArmatureObject *arm)
   return slot;
 }
 
+/* Base bits that BKE_base_eval_flags() clears when the object is hidden in the viewport. */
+static constexpr int BASE_VIEWPORT_VISIBILITY_FLAGS =
+    BASE_ENABLED_VIEWPORT | BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT |
+    BASE_ENABLED_AND_VISIBLE_IN_DEFAULT_VIEWPORT | BASE_SELECTABLE;
+
+/* A depsgraph update that evaluates the base flags (view layer or collection change, such as
+ * adding or removing an overlay collection) while the gate hides an object reads the
+ * OB_HIDE_VIEWPORT of the evaluated copy: the base loses its viewport bits, in the evaluated
+ * object and, through the copy back of the active depsgraph, in the original base. The flag
+ * comes back but the bits do not, so the draw loop (BKE_object_is_visible_in_viewport) skips
+ * the object until the next base flags evaluation. Evaluate the bits again from the original
+ * object restriction. */
+static void restore_eval_base_flags(Depsgraph *depsgraph, Object *ob_orig, Object *ob_eval)
+{
+  const int visible = BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT |
+                      BASE_ENABLED_AND_VISIBLE_IN_DEFAULT_VIEWPORT;
+  if (!depsgraph || (ob_eval->base_flag & visible) == visible) {
+    return;
+  }
+  Main *bmain = DEG_get_bmain(depsgraph);
+  Scene *scene = DEG_get_input_scene(depsgraph);
+  ViewLayer *view_layer = DEG_get_input_view_layer(depsgraph);
+  if (!bmain || !scene || !view_layer) {
+    return;
+  }
+  BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
+  Base *base = BKE_view_layer_base_find(view_layer, ob_orig);
+  if (!base) {
+    return;
+  }
+  Base eval_base = *base;
+  eval_base.object = ob_orig;
+  BKE_base_eval_flags(&eval_base);
+  const int bits = eval_base.flag & BASE_VIEWPORT_VISIBILITY_FLAGS;
+  ob_eval->base_flag = (ob_eval->base_flag & ~BASE_VIEWPORT_VISIBILITY_FLAGS) | bits;
+  base->flag = (base->flag & ~BASE_VIEWPORT_VISIBILITY_FLAGS) | bits;
+}
+
 /* Writes the cached evaluated object back to the visibility of its original. */
-static void restore_eval_visibility(Object *ob_orig, Object *ob_eval)
+static void restore_eval_visibility(Depsgraph *depsgraph, Object *ob_orig, Object *ob_eval)
 {
   ob_eval->visibility_flag = (ob_eval->visibility_flag & ~OB_HIDE_VIEWPORT) |
                              (ob_orig->visibility_flag & OB_HIDE_VIEWPORT);
+  restore_eval_base_flags(depsgraph, ob_orig, ob_eval);
 }
 
 void KX_CullingGate::Unregister(KX_GameObject *gameobj)
@@ -344,8 +385,8 @@ void KX_CullingGate::Unregister(KX_GameObject *gameobj)
 
   /* The evaluated copy must be visible again if the original outlives the
    * game object (removal of a non replicated object). */
+  Depsgraph *depsgraph = CTX_data_depsgraph_on_load(KX_GetActiveEngine()->GetContext());
   if (m_evalPointersStale) {
-    Depsgraph *depsgraph = CTX_data_depsgraph_on_load(KX_GetActiveEngine()->GetContext());
     if (depsgraph) {
       if (table == TABLE_OBJECT) {
         Object *ev = DEG_get_evaluated(depsgraph, m_obOrig[slot]);
@@ -361,13 +402,13 @@ void KX_CullingGate::Unregister(KX_GameObject *gameobj)
   switch (table) {
     case TABLE_OBJECT:
       if ((m_obFlags[slot] & OB_FLAG_APPLIED_HIDDEN) && m_obEval[slot]) {
-        restore_eval_visibility(m_obOrig[slot], m_obEval[slot]);
+        restore_eval_visibility(depsgraph, m_obOrig[slot], m_obEval[slot]);
       }
       UnregisterObject(slot);
       break;
     case TABLE_LIGHT:
       if (m_lights[slot].applied_hidden && m_lights[slot].ob_eval) {
-        restore_eval_visibility(m_lights[slot].ob_orig, m_lights[slot].ob_eval);
+        restore_eval_visibility(depsgraph, m_lights[slot].ob_orig, m_lights[slot].ob_eval);
       }
       UnregisterLight(slot);
       break;
@@ -1139,7 +1180,7 @@ void KX_CullingGate::ApplyDrawState(Depsgraph *depsgraph)
       m_obFlags[i] |= OB_FLAG_APPLIED_HIDDEN;
     }
     else if (m_obFlags[i] & OB_FLAG_APPLIED_HIDDEN) {
-      restore_eval_visibility(m_obOrig[i], ev);
+      restore_eval_visibility(depsgraph, m_obOrig[i], ev);
       m_obFlags[i] &= ~OB_FLAG_APPLIED_HIDDEN;
     }
   }
@@ -1155,7 +1196,7 @@ void KX_CullingGate::ApplyDrawState(Depsgraph *depsgraph)
       rec.applied_hidden = 1;
     }
     else if (rec.applied_hidden) {
-      restore_eval_visibility(rec.ob_orig, rec.ob_eval);
+      restore_eval_visibility(depsgraph, rec.ob_orig, rec.ob_eval);
       rec.applied_hidden = 0;
     }
   }
@@ -1191,7 +1232,7 @@ void KX_CullingGate::ApplyAuxView(KX_Camera *cam, const Scene *scene, Depsgraph 
       /* Possibly skipped by the last main pass: its evaluated transform can
        * be stale. Rigid transforms are pushed directly, no depsgraph. */
       m_obOwner[i]->TagForTransformUpdateEvaluated(true);
-      restore_eval_visibility(m_obOrig[i], ev);
+      restore_eval_visibility(depsgraph, m_obOrig[i], ev);
       m_obFlags[i] &= ~OB_FLAG_APPLIED_HIDDEN;
     }
   }
@@ -1206,7 +1247,7 @@ void KX_CullingGate::ApplyAuxView(KX_Camera *cam, const Scene *scene, Depsgraph 
     }
     else if (rec.applied_hidden) {
       rec.owner->TagForTransformUpdateEvaluated(true);
-      restore_eval_visibility(rec.ob_orig, rec.ob_eval);
+      restore_eval_visibility(depsgraph, rec.ob_orig, rec.ob_eval);
       rec.applied_hidden = 0;
     }
   }
@@ -1224,7 +1265,7 @@ void KX_CullingGate::RestoreAll(Depsgraph *depsgraph)
       m_obOwner[i]->TagForTransformUpdate(false, true);
     }
     if ((m_obFlags[i] & OB_FLAG_APPLIED_HIDDEN) && m_obEval[i]) {
-      restore_eval_visibility(m_obOrig[i], m_obEval[i]);
+      restore_eval_visibility(depsgraph, m_obOrig[i], m_obEval[i]);
       m_obFlags[i] &= ~OB_FLAG_APPLIED_HIDDEN;
     }
     m_state[TABLE_OBJECT][i] = STATE_DRAW | STATE_EVAL;
@@ -1236,7 +1277,7 @@ void KX_CullingGate::RestoreAll(Depsgraph *depsgraph)
       rec.owner->TagForTransformUpdate(false, true);
     }
     if (rec.applied_hidden && rec.ob_eval) {
-      restore_eval_visibility(rec.ob_orig, rec.ob_eval);
+      restore_eval_visibility(depsgraph, rec.ob_orig, rec.ob_eval);
       rec.applied_hidden = 0;
     }
     m_state[TABLE_LIGHT][l] = STATE_DRAW | STATE_EVAL;
