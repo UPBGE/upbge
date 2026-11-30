@@ -3612,15 +3612,19 @@ EXP_PYMETHODDEF_DOC(KX_Scene,
     return nullptr;
   }
 
+  /* The prefix is formatted into the error message: never nullptr. */
   KX_Camera *kxCam = nullptr;
-  if (!(ConvertPythonToCamera(this, pyCamera, &kxCam, false, nullptr))) {
-    PyErr_SetString(PyExc_RuntimeError, "addOverlayCollection: Failed to convert KX_Camera");
+  if (!ConvertPythonToCamera(
+          this, pyCamera, &kxCam, false, "scene.addOverlayCollection(camera, collection)"))
+  {
     return nullptr;
   }
 
   blender::ID *id = nullptr;
-  if (!pyrna_id_FromPyObject(pyCollection, &id)) {
-    PyErr_SetString(PyExc_RuntimeError, "addOverlayCollection: Failed to convert collection.");
+  if (!pyrna_id_FromPyObject(pyCollection, &id) || GS(id->name) != blender::ID_GR) {
+    PyErr_SetString(PyExc_TypeError,
+                    "scene.addOverlayCollection(camera, collection): expected a "
+                    "bpy.types.Collection");
     return nullptr;
   }
 
@@ -3642,8 +3646,9 @@ EXP_PYMETHODDEF_DOC(KX_Scene,
   }
 
   blender::ID *id = nullptr;
-  if (!pyrna_id_FromPyObject(pyCollection, &id)) {
-    PyErr_SetString(PyExc_RuntimeError, "removeOverlayCollection: Failed to convert collection.");
+  if (!pyrna_id_FromPyObject(pyCollection, &id) || GS(id->name) != blender::ID_GR) {
+    PyErr_SetString(PyExc_TypeError,
+                    "scene.removeOverlayCollection(collection): expected a bpy.types.Collection");
     return nullptr;
   }
 
