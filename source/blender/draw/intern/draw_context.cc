@@ -1545,6 +1545,9 @@ void DRWContext::enable_engines(bool gpencil_engine_needed, RenderEngineType *re
         if (render_engine_type == &DRW_engine_viewport_eevee_type) {
           view_data.eevee.set_used(true);
         }
+        else if (render_engine_type == &eevee_game::DRW_engine_viewport_eevee_game_type) {
+          view_data.eevee_game.set_used(true); /* UPBGE */
+        }
         else if (render_engine_type == &DRW_engine_viewport_workbench_type) {
           view_data.workbench.set_used(true);
         }
@@ -2724,6 +2727,7 @@ bool DRWContext::is_viewport_compositor_enabled() const
 void DRW_engines_register()
 {
   RE_engines_register(&DRW_engine_viewport_eevee_type);
+  RE_engines_register(&eevee_game::DRW_engine_viewport_eevee_game_type); /* UPBGE */
   RE_engines_register(&DRW_engine_viewport_workbench_type);
 }
 
@@ -3072,12 +3076,13 @@ void DRW_game_render_loop(bContext *C,
 
   DRWViewData &view_data = *draw_ctx.view_data_active;
 
-  /* The game renderer, chosen in the scene: EEVEE-Game, or EEVEE to compare. */
-  if (scene->eevee.game_renderer != SCE_EEVEE_GAME_RENDERER_EEVEE) {
-    view_data.eevee_game.set_used(true);
+  /* The scene render engine chooses the game renderer: EEVEE draws the game with EEVEE (to
+   * compare them), any other engine with EEVEE-Game, which the game engine needs. */
+  if (BKE_scene_uses_blender_eevee(scene)) {
+    view_data.eevee.set_used(true);
   }
   else {
-    view_data.eevee.set_used(true);
+    view_data.eevee_game.set_used(true);
   }
 
   if (gpencil_engine_needed) {

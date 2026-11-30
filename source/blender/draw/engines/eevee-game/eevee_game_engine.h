@@ -19,7 +19,7 @@ struct Engine : public DrawEngine::Pointer {
   static void free_static();
 };
 
-/* Engine type descriptor. Currently not registered, see eevee_game_engine.cc. */
+/* Engine type descriptor, "BLENDER_EEVEE_GAME", see eevee_game_engine.cc. */
 extern RenderEngineType DRW_engine_viewport_eevee_game_type;
 
 } // namespace blender::eevee_game

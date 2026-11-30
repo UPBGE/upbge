@@ -2,10 +2,11 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# Settings of the EEVEE-Game renderer, which draws the game engine. The scene's render engine
-# stays EEVEE, so these panels show next to the EEVEE ones. They hold only the settings that
-# EEVEE-Game reads, grouped by what they change. Most are the EEVEE properties themselves, shown
-# here a second time: changing one here changes it in the EEVEE panels too.
+# Panels of the EEVEE Game render engine ('BLENDER_EEVEE_GAME'), which draws the viewport and the
+# game engine. They hold only the settings that EEVEE-Game reads, and they stand in for the EEVEE
+# panels of the same settings, which do not show with this engine. The panels shared by every
+# engine (output, physics, game, material nodes...) list 'BLENDER_EEVEE_GAME' in their own
+# COMPAT_ENGINES. Most settings are the EEVEE properties: EEVEE-Game reads the same scene data.
 
 from bpy.types import Panel
 
@@ -13,7 +14,7 @@ from bpy.types import Panel
 class EEVEEGameButtonsPanel:
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
-    COMPAT_ENGINES = {'BLENDER_EEVEE'}
+    COMPAT_ENGINES = {'BLENDER_EEVEE_GAME'}
 
     @classmethod
     def poll(cls, context):
@@ -22,28 +23,10 @@ class EEVEEGameButtonsPanel:
 
 class EEVEEGameRenderPanel(EEVEEGameButtonsPanel):
     bl_context = "render"
-    bl_parent_id = "RENDER_PT_eevee_game"
 
 
 # -----------------------------------------------------------------------------
-# Render properties: scene and world settings
-
-
-class RENDER_PT_eevee_game(EEVEEGameButtonsPanel, Panel):
-    bl_label = "EEVEE-Game"
-    bl_context = "render"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        props = context.scene.eevee
-
-        col = layout.column()
-        col.prop(props, "game_renderer", text="Renderer")
-        col.prop(props, "game_batch_cell_size")
-        col.prop(props, "light_threshold")
+# Render properties: scene settings
 
 
 class RENDER_PT_eevee_game_antialiasing(EEVEEGameRenderPanel, Panel):
@@ -126,7 +109,7 @@ class RENDER_PT_eevee_game_volumes(EEVEEGameRenderPanel, Panel):
 
 
 class RENDER_PT_eevee_game_depth_of_field(EEVEEGameRenderPanel, Panel):
-    # The camera turns it on and sets the focus (Camera properties, EEVEE-Game panel).
+    # The camera turns it on and sets the focus (Camera properties, Depth of Field panel).
     bl_label = "Depth of Field"
     bl_options = {'DEFAULT_CLOSED'}
 
@@ -160,28 +143,59 @@ class RENDER_PT_eevee_game_bloom(EEVEEGameRenderPanel, Panel):
         col.prop(props, "bloom_clamp")
 
 
-class RENDER_PT_eevee_game_world(EEVEEGameRenderPanel, Panel):
-    # The scene world: the sun taken out of it, and the mist of the mist pass.
-    bl_label = "World"
+class RENDER_PT_eevee_game_performance(EEVEEGameRenderPanel, Panel):
+    bl_label = "Performance"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        world = context.scene.world
-        if world is None:
-            layout.label(text="The scene has no world")
-            return
+        props = context.scene.eevee
 
-        layout.label(text="Sun")
+        col = layout.column()
+        col.prop(props, "game_batch_cell_size")
+        col.prop(props, "light_threshold")
+
+
+# -----------------------------------------------------------------------------
+# World properties: the sun taken out of the world, and the mist of the mist pass
+
+
+class EEVEEGameWorldPanel(EEVEEGameButtonsPanel):
+    bl_context = "world"
+
+    @classmethod
+    def poll(cls, context):
+        return context.world is not None and super().poll(context)
+
+
+class WORLD_PT_eevee_game_sun(EEVEEGameWorldPanel, Panel):
+    bl_label = "Sun"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        world = context.world
+
         col = layout.column()
         col.prop(world, "sun_threshold", text="Threshold")
         col.prop(world, "sun_angle", text="Angle")
         col.prop(world, "use_sun_shadow", text="Shadow")
 
-        layout.label(text="Mist Pass")
-        mist = world.mist_settings
+
+class WORLD_PT_eevee_game_mist(EEVEEGameWorldPanel, Panel):
+    bl_label = "Mist Pass"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        mist = context.world.mist_settings
+
         col = layout.column()
         col.prop(mist, "start")
         col.prop(mist, "depth")
@@ -189,30 +203,24 @@ class RENDER_PT_eevee_game_world(EEVEEGameRenderPanel, Panel):
 
 
 # -----------------------------------------------------------------------------
-# Object properties
+# Object properties. The camera and shadow visibility are in the Visibility panel.
 
 
-class OBJECT_PT_eevee_game(EEVEEGameButtonsPanel, Panel):
+class OBJECT_PT_eevee_game_batching(EEVEEGameButtonsPanel, Panel):
     bl_context = "object"
-    bl_label = "EEVEE-Game"
+    bl_label = "Batching"
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
     def poll(cls, context):
-        return context.object is not None and super().poll(context)
+        ob = context.object
+        return ob is not None and ob.type == 'MESH' and super().poll(context)
 
     def draw(self, context):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        ob = context.object
-
-        col = layout.column(heading="Visibility")
-        col.prop(ob, "visible_camera", text="Camera")
-        col.prop(ob, "visible_shadow", text="Shadow")
-
-        if ob.type == 'MESH':
-            layout.prop(ob.game, "use_static_batch")
+        layout.prop(context.object.game, "use_static_batch")
 
 
 # -----------------------------------------------------------------------------
@@ -221,8 +229,7 @@ class OBJECT_PT_eevee_game(EEVEEGameButtonsPanel, Panel):
 
 class DATA_PT_eevee_game_light(EEVEEGameButtonsPanel, Panel):
     bl_context = "data"
-    bl_label = "EEVEE-Game"
-    bl_options = {'DEFAULT_CLOSED'}
+    bl_label = "Light"
 
     @classmethod
     def poll(cls, context):
@@ -230,9 +237,11 @@ class DATA_PT_eevee_game_light(EEVEEGameButtonsPanel, Panel):
 
     def draw(self, context):
         layout = self.layout
+        light = context.light
+
+        layout.row().prop(light, "type", expand=True)
         layout.use_property_split = True
         layout.use_property_decorate = False
-        light = context.light
 
         col = layout.column()
         col.prop(light, "color")
@@ -260,6 +269,7 @@ class DATA_PT_eevee_game_light(EEVEEGameButtonsPanel, Panel):
             if light.type == 'SPOT':
                 col.prop(light, "spot_size", text="Spot Size")
                 col.prop(light, "spot_blend", text="Blend")
+                col.prop(light, "show_cone")
 
 
 class DATA_PT_eevee_game_light_influence(EEVEEGameButtonsPanel, Panel):
@@ -267,6 +277,10 @@ class DATA_PT_eevee_game_light_influence(EEVEEGameButtonsPanel, Panel):
     bl_parent_id = "DATA_PT_eevee_game_light"
     bl_label = "Influence"
     bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.light is not None and super().poll(context)
 
     def draw(self, context):
         layout = self.layout
@@ -293,6 +307,10 @@ class DATA_PT_eevee_game_light_shadow(EEVEEGameButtonsPanel, Panel):
     bl_label = "Shadow"
     bl_options = {'DEFAULT_CLOSED'}
 
+    @classmethod
+    def poll(cls, context):
+        return context.light is not None and super().poll(context)
+
     def draw_header(self, context):
         self.layout.prop(context.light, "use_shadow", text="")
 
@@ -316,9 +334,9 @@ class DATA_PT_eevee_game_light_shadow(EEVEEGameButtonsPanel, Panel):
 # Camera properties
 
 
-class DATA_PT_eevee_game_camera(EEVEEGameButtonsPanel, Panel):
+class DATA_PT_eevee_game_camera_dof(EEVEEGameButtonsPanel, Panel):
     bl_context = "data"
-    bl_label = "EEVEE-Game Depth of Field"
+    bl_label = "Depth of Field"
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
@@ -351,10 +369,9 @@ class DATA_PT_eevee_game_camera(EEVEEGameButtonsPanel, Panel):
 # Material properties
 
 
-class MATERIAL_PT_eevee_game(EEVEEGameButtonsPanel, Panel):
+class MATERIAL_PT_eevee_game_settings(EEVEEGameButtonsPanel, Panel):
     bl_context = "material"
-    bl_label = "EEVEE-Game"
-    bl_options = {'DEFAULT_CLOSED'}
+    bl_label = "Settings"
 
     @classmethod
     def poll(cls, context):
@@ -382,20 +399,21 @@ class MATERIAL_PT_eevee_game(EEVEEGameButtonsPanel, Panel):
 
 
 classes = (
-    RENDER_PT_eevee_game,
     RENDER_PT_eevee_game_antialiasing,
     RENDER_PT_eevee_game_gi,
     RENDER_PT_eevee_game_reflections,
     RENDER_PT_eevee_game_volumes,
     RENDER_PT_eevee_game_depth_of_field,
     RENDER_PT_eevee_game_bloom,
-    RENDER_PT_eevee_game_world,
-    OBJECT_PT_eevee_game,
+    RENDER_PT_eevee_game_performance,
+    WORLD_PT_eevee_game_sun,
+    WORLD_PT_eevee_game_mist,
+    OBJECT_PT_eevee_game_batching,
     DATA_PT_eevee_game_light,
     DATA_PT_eevee_game_light_influence,
     DATA_PT_eevee_game_light_shadow,
-    DATA_PT_eevee_game_camera,
-    MATERIAL_PT_eevee_game,
+    DATA_PT_eevee_game_camera_dof,
+    MATERIAL_PT_eevee_game_settings,
 )
 
 

@@ -48,6 +48,7 @@ class VIEWLAYER_PT_context_layer(ViewLayerButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -74,6 +75,7 @@ class VIEWLAYER_PT_layer(ViewLayerButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -288,7 +290,7 @@ class VIEWLAYER_PT_layer_passes_lightgroups(ViewLayerLightgroupsPanelHelper, Pan
 class VIEWLAYER_PT_filter(ViewLayerButtonsPanel, Panel):
     bl_label = "Filter"
     bl_options = {'DEFAULT_CLOSED'}
-    COMPAT_ENGINES = {'BLENDER_EEVEE'}
+    COMPAT_ENGINES = {'BLENDER_EEVEE', 'BLENDER_EEVEE_GAME'}
 
     def draw(self, context):
         layout = self.layout
@@ -316,6 +318,7 @@ class VIEWLAYER_PT_override(ViewLayerButtonsPanel, Panel):
     bl_options = {'DEFAULT_CLOSED'}
     COMPAT_ENGINES = {
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'CYCLES',
     }
 

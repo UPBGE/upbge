@@ -6,6 +6,7 @@
 #include "BKE_object.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DRW_render.hh"
+#include "GPU_pass.hh"
 #include "RE_engine.h"
 #include "RE_pipeline.h"
 
@@ -349,6 +350,13 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
   render_engine_ = engine;
 
   render_sync();
+  /* The materials compile asynchronously and draw with the default material meanwhile: one
+   * sample is the whole image here, so wait for them and sync again, as EEVEE's render does.
+   * More than once, the real materials can need more passes than the default one. */
+  while (materials.queued_shaders_count > 0 || materials.queued_textures_count > 0) {
+    GPU_pass_cache_wait_for_all();
+    render_sync();
+  }
   render_sample();
 
   RenderPass *rp = RE_pass_find_by_name(layer, RE_PASSNAME_COMBINED, "");
@@ -365,6 +373,12 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
    * The returned buffer is handed to the pass as is, no copy. */
   float *pixels = static_cast<float *>(
       GPU_texture_read(main_view_.get_final_texture(), GPU_DATA_FLOAT, 0));
+  /* The alpha of the final texture is not coverage (the game screen ignores it, it is 0 on the
+   * geometry): the image is opaque, EEVEE-Game has no transparent film. */
+  const int64_t pixel_count = int64_t(rp->rectx) * rp->recty;
+  for (int64_t i = 0; i < pixel_count; i++) {
+    pixels[i * 4 + 3] = 1.0f;
+  }
   RE_pass_set_buffer_data(rp, pixels);
 }
 
