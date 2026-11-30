@@ -10,8 +10,8 @@
  *
  * Key differences from the original Workbench/EEVEE FXAA shaders:
  *   - Input is RGBA16F (HDR linear) not LDR sRGB.
- *   - Luma is computed from scene-linear RGB using Rec.709 coefficients
- *     without the sRGB sqrt approximation (which is wrong in HDR space).
+ *   - Luma is perceptual: Rec.709 luminance of the scene-linear RGB, compressed
+ *     and square rooted, see rgb_to_luma().
  *   - Alpha channel is preserved (needed for later overlay compositing).
  *   - No subpixel fix needed: FSR/SMAA is preferred for high quality;
  *     FXAA is the cheap option for low-end hardware.
@@ -37,12 +37,14 @@ FRAGMENT_SHADER_CREATE_INFO(eevee_game_fxaa)
 /* ------------------------------------------------------------------ */
 /* Luma helper
  *
- * In HDR linear space, luma must use the correct Rec.709 coefficients.
- * The sqrt approximation used in SDR FXAA (luma = sqrt(dot(c, luma_coef)))
- * is wrong here because it assumes gamma-2.0 encoding. */
+ * The FXAA thresholds are contrasts of perceptual luma, as on a display. Linear
+ * luminance made them far too high for every dark pixel: the edges of a dark scene
+ * were nearly all skipped. Rec.709 luminance, HDR compressed to [0, 1) (Reinhard),
+ * then square rooted, the gamma 2 approximation of the original FXAA. */
 float rgb_to_luma(float3 c)
 {
-  return dot(c, float3(0.2126, 0.7152, 0.0722));
+  float l = max(dot(c, float3(0.2126, 0.7152, 0.0722)), 0.0);
+  return sqrt(l / (1.0 + l));
 }
 
 /* Luminance-safe sample: returns luma directly from the texture fetch.
@@ -50,6 +52,12 @@ float rgb_to_luma(float3 c)
 float luma_at(sampler2D tex, float2 uv)
 {
   return rgb_to_luma(texture(tex, uv).rgb);
+}
+
+/* Average luma of the two pixels around  uv, which sits between them, half_step apart. */
+float luma_across_at(sampler2D tex, float2 uv, float2 half_step)
+{
+  return 0.5 * (luma_at(tex, uv - half_step) + luma_at(tex, uv + half_step));
 }
 
 /* ================================================================== */
@@ -125,9 +133,14 @@ void main()
   float luma_local_avg = 0.5 * (luma_m + (step_positive ? luma_pos : luma_neg));
   float gradient_scaled = 0.25 * max(gradient_pos, gradient_neg);
 
-  /* ---- Iterative end-of-edge search (quality preset 25: 12 iterations) ---- */
-  float2  uv_p        = uv + step_uv * 0.5;
-  float2  uv_n        = uv - step_uv * 0.5;
+  /* ---- Iterative end-of-edge search (quality preset 25: 12 iterations) ----
+   * The search walks along the edge, between the pixel and its neighbour across it. The
+   * reference reads their average with one bilinear tap; here both pixels are read at their
+   * centres and averaged, so the result does not depend on the sampler: with nearest
+   * sampling the search stopped at once and only the sub-pixel blend was left. */
+  float2  half_step   = step_uv * 0.5;
+  float2  uv_p        = uv + half_step;
+  float2  uv_n        = uv + half_step;
   float2  edge_step   = is_horizontal ? float2(inv_res.x, 0.0) : float2(0.0, inv_res.y);
 
   bool done_p = false, done_n = false;
@@ -139,12 +152,12 @@ void main()
   for (int i = 0; i < 10; i++) {
     float s = STEPS[i];
     if (!done_p) {
-      luma_end_p = luma_at(color_tx, uv_p + edge_step * s);
+      luma_end_p = luma_across_at(color_tx, uv_p + edge_step * s, half_step);
       done_p     = abs(luma_end_p - luma_local_avg) >= gradient_scaled;
       uv_p      += edge_step * s;
     }
     if (!done_n) {
-      luma_end_n = luma_at(color_tx, uv_n - edge_step * s);
+      luma_end_n = luma_across_at(color_tx, uv_n - edge_step * s, half_step);
       done_n     = abs(luma_end_n - luma_local_avg) >= gradient_scaled;
       uv_n      -= edge_step * s;
     }
@@ -169,16 +182,12 @@ void main()
 
   float final_offset = max(correct_variation ? pixel_offset : 0.0, sub_pixel_offset);
 
-  /* ---- Apply blend ---- */
-  float2 final_uv = uv;
-  if (is_horizontal) {
-    final_uv.y += final_offset * step_sign * step_len;
-  }
-  else {
-    final_uv.x += final_offset * step_sign * step_len;
-  }
-
-  out_color = texture(color_tx, final_uv);
+  /* ---- Apply blend ----
+   * The color final_offset of a pixel toward the neighbour across the edge: the reference
+   * is one bilinear tap there, here an explicit mix, for the same reason as the search. */
+  float4 center = texture(color_tx, uv);
+  float4 across = texture(color_tx, uv + step_uv);
+  out_color.rgb = mix(center.rgb, across.rgb, final_offset);
   /* Preserve the original alpha — FXAA blending should never modify alpha. */
-  out_color.a = texture(color_tx, uv).a;
+  out_color.a = center.a;
 }

@@ -48,11 +48,53 @@
 /* Adjust according to SMAA_STAGE for C++ compilation. */
 FRAGMENT_SHADER_CREATE_INFO(eevee_game_smaa_weight)
 
-/* SMAA_GLSL_3, SMAA_PRESET_HIGH, SMAA_RT_METRICS and SMAA_LUMA_WEIGHT come
- * from the create info. The luma weights are Rec.709: the input is scene
- * linear HDR, and edges are found on luma, the cheapest mode and enough for
- * geometric aliasing. */
+/* SMAA_GLSL_3, SMAA_PRESET_HIGH and SMAA_RT_METRICS come from the create info.
+ * Edges are found on luma, the cheapest mode and enough for geometric aliasing,
+ * perceptual luma of the scene linear HDR input (smaa_luma_edge_detection()). */
 #include "gpu_shader_smaa_lib.glsl"
+
+#if SMAA_STAGE == 0
+/* SMAA_THRESHOLD is a contrast of perceptual luma, as on a display: on linear luminance it
+ * was too high for every dark pixel and SMAA found almost no edge in a dark scene. Rec.709
+ * luminance, HDR compressed to [0, 1) (Reinhard), square rooted (gamma 2). */
+float smaa_perceptual_luma(float4 color)
+{
+  float l = max(dot(color.rgb, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
+  return sqrt(l / (1.0f + l));
+}
+
+/* SMAALumaEdgeDetectionPS() of the SMAA library, on perceptual luma. */
+float2 smaa_luma_edge_detection(float2 texcoord, float4 offset[3], sampler2D color_tex)
+{
+  float2 threshold = float2(SMAA_THRESHOLD, SMAA_THRESHOLD);
+
+  float L = smaa_perceptual_luma(SMAASamplePoint(color_tex, texcoord));
+  float Lleft = smaa_perceptual_luma(SMAASamplePoint(color_tex, offset[0].xy));
+  float Ltop = smaa_perceptual_luma(SMAASamplePoint(color_tex, offset[0].zw));
+
+  float4 delta;
+  delta.xy = abs(L - float2(Lleft, Ltop));
+  float2 edges = step(threshold, delta.xy);
+  if (dot(edges, float2(1.0f, 1.0f)) == 0.0f) {
+    return float2(0.0f);
+  }
+
+  float Lright = smaa_perceptual_luma(SMAASamplePoint(color_tex, offset[1].xy));
+  float Lbottom = smaa_perceptual_luma(SMAASamplePoint(color_tex, offset[1].zw));
+  delta.zw = abs(L - float2(Lright, Lbottom));
+  float2 max_delta = max(delta.xy, delta.zw);
+
+  float Lleftleft = smaa_perceptual_luma(SMAASamplePoint(color_tex, offset[2].xy));
+  float Ltoptop = smaa_perceptual_luma(SMAASamplePoint(color_tex, offset[2].zw));
+  delta.zw = abs(float2(Lleft, Ltop) - float2(Lleftleft, Ltoptop));
+  max_delta = max(max_delta.xy, delta.zw);
+  float final_delta = max(max_delta.x, max_delta.y);
+
+  /* Local contrast adaptation. */
+  edges.xy *= step(final_delta, SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta.xy);
+  return edges;
+}
+#endif
 
 void main()
 {
@@ -64,7 +106,7 @@ void main()
 
 #if SMAA_STAGE == 0
   /* ---- Edge Detection ---- */
-  out_edges = SMAALumaEdgeDetectionPS(uvs, offset, color_tx);
+  out_edges = smaa_luma_edge_detection(uvs, offset, color_tx);
 
   /* Discard pixels with no edges to save the weight-pass bandwidth.
    * gpu_discard_fragment() is used rather than `discard` for compatibility
