@@ -365,7 +365,7 @@ Closure closure_eval(KernelGlobals &kg, ShadingData &sd, ClosureReflection refle
       }
       else {
         /* Clearcoat should always have at least 2 bins. */
-        assert(0);
+        assert(false);
       }
       sd.closure_reflection_bin = !sd.closure_reflection_bin;
     }
@@ -574,7 +574,7 @@ float ambient_occlusion_eval(const KernelGlobals &kg,
                                                  max_distance,
                                                  uni.uniform_buf.ao.angle_bias,
                                                  2,
-                                                 int(sample_count / 2.0f),
+                                                 int(sample_count),
                                                  inverted != 0.0f,
                                                  true);
 

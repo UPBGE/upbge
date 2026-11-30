@@ -356,8 +356,8 @@ void handle_lines_vert([[resource_table]] const Handles &srt,
 }  // namespace handle_line
 
 /* clang-format off */
-PipelineGraphic handle(        handle_line::handle_lines_vert, wire_frag_smooth, ClippingConstant{.use_clipping = false});
-PipelineGraphic handle_clipped(handle_line::handle_lines_vert, wire_frag_smooth, ClippingConstant{.use_clipping = true});
+PipelineGraphic handle(        handle_line::handle_lines_vert, wire_frag_smooth_no_aa, ClippingConstant{.use_clipping = false});
+PipelineGraphic handle_clipped(handle_line::handle_lines_vert, wire_frag_smooth_no_aa, ClippingConstant{.use_clipping = true});
 /* clang-format on */
 
 namespace shape_wire {
@@ -529,8 +529,8 @@ void normal_vert([[resource_table]] const Normals &srt,
 }  // namespace normal
 
 /* clang-format off */
-PipelineGraphic normals(        normal::normal_vert, wire_frag_smooth, ClippingConstant{.use_clipping = false});
-PipelineGraphic normals_clipped(normal::normal_vert, wire_frag_smooth, ClippingConstant{.use_clipping = true});
+PipelineGraphic normals(        normal::normal_vert, wire_frag, ClippingConstant{.use_clipping = false});
+PipelineGraphic normals_clipped(normal::normal_vert, wire_frag, ClippingConstant{.use_clipping = true});
 /* clang-format on */
 
 }  // namespace overlay::edit_curve

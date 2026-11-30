@@ -597,6 +597,8 @@ void SymbolTable::register_builtins(LocalScope node)
       {"FLT_10_MAX", "float", false, ConstexprValue(0)},
       {"FLT_11_11_10_MAX", "float3", false, ConstexprValue(0)},
 
+      {"GPU_THREAD", "uint3", false, ConstexprValue(0)},
+
       {"M_PI", "float", true, ConstexprValue(3.14159265358979323846f)},
       {"M_TAU", "float", true, ConstexprValue(6.28318530717958647692f)},
       {"M_PI_2", "float", true, ConstexprValue(1.57079632679489661923f)},
@@ -1082,6 +1084,7 @@ vector<SymbolTable::BuiltinFunc> SymbolTable::generate_all_builtin_functions()
   functions.push_back({void_cls, "gpu_discard_fragment", {}});
   functions.push_back({void_cls, "barrier", {}});
   functions.push_back({void_cls, "assert", {bool_cls}});
+  functions.push_back({void_cls, "memoryBarrier", {}});
 
   const vector<pair<SymbolClass *, string>> image_types = {
       {uint4_cls, "u"},

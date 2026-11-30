@@ -275,6 +275,20 @@ void wire_frag_no_aa([[resource_table, condition(selectable)]] draw::Select &sel
 }
 
 [[fragment]]
+void wire_frag_smooth_no_aa([[resource_table, condition(selectable)]] draw::Select &sel,
+                            [[frag_coord]] const float4 frag_co,
+                            [[in]] const VertOutSmooth &v_out,
+                            [[in, condition(selectable)]] const draw::SelectOut &sel_out,
+                            [[out]] FragOut &frag_out)
+{
+  frag_out.line_output = float4(0.0f);
+  frag_out.color = v_out.final_color;
+  if (sel.consts.selectable) [[static_branch]] {
+    sel.select_id_output(sel_out.select_id, frag_co);
+  }
+}
+
+[[fragment]]
 void wire_frag_stipple([[resource_table, condition(selectable)]] draw::Select &sel,
                        [[frag_coord]] const float4 frag_co,
                        [[in]] const VertOut &v_out,
@@ -360,8 +374,7 @@ void point_with_outline_frag([[resource_table, condition(selectable)]] draw::Sel
 
   frag_out.color = mix(
       v_out.inner_color, v_out.outline_color, smoothstep(v_out.radii[3], v_out.radii[2], dist));
-  frag_out.color.a = mix(
-      v_out.outline_color.a, 0.0f, smoothstep(v_out.radii[1], v_out.radii[0], dist));
+  frag_out.color.a *= smoothstep(v_out.radii[0], v_out.radii[1], dist);
 
   frag_out.line_output = float4(0.0f);
 

@@ -554,6 +554,7 @@ struct CodegenContext : NodeErrorHandler {
       bool preceded_by_dot = id.front().prev() == '.' ||
                              id.parent().prev().type() == NodeType::OpDeref;
       if (!var.is_static && !preceded_by_dot && var.parent->as_class() != nullptr) {
+        ctx.implicit_this_uses++;
         return {ctx.this_identifier + "." + var.identifier + whitespace,
                 var.type,
                 var.array_dimensions,
@@ -604,6 +605,7 @@ struct CodegenContext : NodeErrorHandler {
       FuncParamList list = call.parameters();
       std::string params_str;
       if (sym.fn_type == SymbolFunction::MEMBER && !preceded_by_dot) {
+        ctx.implicit_this_uses++;
         const SymbolFunction *method = sym.as_function();
         const SymbolFunction *scope_fn = scope.parent_function();
         if (scope_fn && scope_fn->fn_type == SymbolFunction::MEMBER) {
@@ -2262,6 +2264,9 @@ struct CodegenContext : NodeErrorHandler {
   /* Expression for the object of the member function being emitted. Differs from `this_` when
    * inlining the method of a base class. */
   string this_identifier = "this_";
+  /* Number of member accesses and method calls on the implicit object.
+   * Never reset to 0. Save and compare with previous state to check for implicit usage. */
+  int implicit_this_uses = 0;
 
   string inline_function(SymbolFunction *fn, FuncCall call, const SymbolScope &scope)
   {
@@ -3308,6 +3313,35 @@ struct CodegenContext : NodeErrorHandler {
     return {"", cls};
   }
 
+  /* Initializer lists are mapped onto the members in declaration order. This doesn't match the
+   * lowered layout of unions, derived classes and bitfields, and array members aren't supported.
+   * Reports an error and returns false for these. */
+  bool initializer_list_layout_supported(InitializerList list, const SymbolClass &cls)
+  {
+    if (cls.is_union) {
+      error(list, Diag::InitializerListUnion, cls.original);
+      return false;
+    }
+    for (const auto &[_, base] : cls.base_classes) {
+      /* Empty base classes are not stored. */
+      if (base->size > 0) {
+        error(list, Diag::InitializerListBaseClass, cls.original, base->original);
+        return false;
+      }
+    }
+    for (SymbolVariable *var : cls.non_static_variables_in_declaration_order()) {
+      if (var->array_dimensions > 0) {
+        error(list, Diag::InitializerListArray, cls.original, var->original);
+        return false;
+      }
+      if (var->is_bitfield) {
+        error(list, Diag::InitializerListBitfield, cls.original, var->original);
+        return false;
+      }
+    }
+    return true;
+  }
+
   CodegenResult initializer_list(InitializerList list,
                                  const SymbolScope &scope,
                                  const SymbolClass &cls,
@@ -3357,6 +3391,9 @@ struct CodegenContext : NodeErrorHandler {
       if (array_dim > 0) {
         error(designated, Diag::ExpectedArrayMemberInitializer);
       }
+      if (!initializer_list_layout_supported(list, cls)) {
+        return {"", cls};
+      }
       /* Iterate over the list of members, zero initializing the omitted members, until we find
        * the given initializer. If member is out of order or not existing, raise an error. */
       for (SymbolVariable *var : cls.non_static_variables_in_declaration_order()) {
@@ -3370,8 +3407,9 @@ struct CodegenContext : NodeErrorHandler {
         }
         else {
           /* Omitted members. */
+          const int this_uses = implicit_this_uses;
           string val = default_value(*var, cls);
-          if (val.find(this_identifier) != string::npos) {
+          if (this_uses != implicit_this_uses) {
             NOTE(list, Diag::NoteInDesignatedInitializerList, "");
             error(var->default_value, Diag::InitializerListNoSelfReference);
           }
@@ -3394,34 +3432,17 @@ struct CodegenContext : NodeErrorHandler {
       }
     }
     else if (array_dim == 0 && !is_empty && !cls.is_builtin()) {
-      /* Positional initializer lists are mapped onto the members in declaration order. This
-       * doesn't match the lowered layout of unions, derived classes, bitfields and anonymous
-       * structs, and array members aren't supported. */
-      if (cls.is_union) {
-        error(list, Diag::InitializerListUnion, cls.original);
+      /* Positional initializer lists additionally don't match the lowered layout of anonymous
+       * structs. */
+      if (!initializer_list_layout_supported(list, cls)) {
         return {"", cls};
-      }
-      for (const auto &[_, base] : cls.base_classes) {
-        /* Empty base classes are not stored. */
-        if (base->size > 0) {
-          error(list, Diag::InitializerListEmptyBaseClass, cls.original);
-          return {"", cls};
-        }
       }
 
       Node child(list.child_first());
       /* Iterate over the list of members, default initializing the omitted members. */
       for (SymbolVariable *var : cls.non_static_variables_in_declaration_order()) {
-        if (var->array_dimensions > 0) {
-          error(list, Diag::InitializerListArray, cls.original, var->original);
-          return {"", cls};
-        }
         if (var->type.is_anonymous) {
           error(list, Diag::InitializerListAnonymous, cls.original);
-          return {"", cls};
-        }
-        if (var->is_bitfield) {
-          error(list, Diag::InitializerListBitfield, cls.original, var->original);
           return {"", cls};
         }
 
@@ -3433,9 +3454,10 @@ struct CodegenContext : NodeErrorHandler {
         }
         else {
           /* Omitted members. */
+          const int this_uses = implicit_this_uses;
           string val = default_value(*var, cls);
           content += val + ",";
-          if (val.find(this_identifier) != string::npos) {
+          if (this_uses != implicit_this_uses) {
             NOTE(list, Diag::NoteInInitializerList, "");
             error(var->default_value, Diag::InitializerListNoSelfReference);
           }
