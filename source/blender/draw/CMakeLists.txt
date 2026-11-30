@@ -138,6 +138,7 @@ set(SRC
   engines/eevee-game/eevee_game_bloom.cc
   engines/eevee-game/eevee_game_culling.cc
   engines/eevee-game/eevee_game_depth_of_field.cc
+  engines/eevee-game/eevee_game_motion_blur.cc
   engines/eevee-game/eevee_game_engine.cc
   engines/eevee-game/eevee_game_film.cc
   engines/eevee-game/eevee_game_gtao.cc
@@ -267,6 +268,7 @@ set(SRC
   engines/eevee-game/eevee_game_culling.hh
   engines/eevee-game/eevee_game_defines.hh
   engines/eevee-game/eevee_game_depth_of_field.hh
+  engines/eevee-game/eevee_game_motion_blur.hh
   engines/eevee-game/eevee_game_engine.h
   engines/eevee-game/eevee_game_film.hh
   engines/eevee-game/eevee_game_fsr3_defines.hh
