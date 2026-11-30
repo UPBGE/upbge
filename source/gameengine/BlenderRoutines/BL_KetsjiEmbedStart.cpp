@@ -219,7 +219,7 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
   if (startscene->gm.flag & GAME_USE_UNDO) {
     ED_undo_push_old(C, "bge_start");
     // Needs an extra step to decode "bge_start" at exit.
-    ED_undo_push(C, "pre");
+    ED_undo_push_old(C, "pre");
   }
 
   blender::wmWindowManager *wm_backup = CTX_wm_manager(C);
