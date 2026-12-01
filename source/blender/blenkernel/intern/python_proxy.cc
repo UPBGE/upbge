@@ -249,7 +249,9 @@ static PythonProxyProperty *copy_property(PythonProxyProperty *pprop)
 
   BLI_duplicatelist(&ppropn->enumval, &pprop->enumval);
   for (LinkData *link = ppropn->enumval.first(); link; link = link->next) {
-    link->data = MEM_dupalloc_void(link->data);
+    char *data = MEM_new_array_uninitialized<char>(MAX_PROPSTRING, __func__);
+    memcpy(data, link->data, MAX_PROPSTRING);
+    link->data = data;
   }
 
   return ppropn;

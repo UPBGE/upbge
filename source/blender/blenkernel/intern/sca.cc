@@ -53,6 +53,119 @@
 
 namespace blender {
 
+template<typename T> static void *copy_sca_data(const void *data)
+{
+  return MEM_dupalloc(static_cast<const T *>(data));
+}
+
+static void *copy_sensor_data(const bSensor *sens)
+{
+  switch (sens->type) {
+    case SENS_TOUCH:
+      return copy_sca_data<bTouchSensor>(sens->data);
+    case SENS_NEAR:
+      return copy_sca_data<bNearSensor>(sens->data);
+    case SENS_KEYBOARD:
+      return copy_sca_data<bKeyboardSensor>(sens->data);
+    case SENS_PROPERTY:
+      return copy_sca_data<bPropertySensor>(sens->data);
+    case SENS_MOUSE:
+      return copy_sca_data<bMouseSensor>(sens->data);
+    case SENS_COLLISION:
+      return copy_sca_data<bCollisionSensor>(sens->data);
+    case SENS_RADAR:
+      return copy_sca_data<bRadarSensor>(sens->data);
+    case SENS_RANDOM:
+      return copy_sca_data<bRandomSensor>(sens->data);
+    case SENS_RAY:
+      return copy_sca_data<bRaySensor>(sens->data);
+    case SENS_MESSAGE:
+      return copy_sca_data<bMessageSensor>(sens->data);
+    case SENS_JOYSTICK:
+      return copy_sca_data<bJoystickSensor>(sens->data);
+    case SENS_ACTUATOR:
+      return copy_sca_data<bActuatorSensor>(sens->data);
+    case SENS_DELAY:
+      return copy_sca_data<bDelaySensor>(sens->data);
+    case SENS_ARMATURE:
+      return copy_sca_data<bArmatureSensor>(sens->data);
+    case SENS_MOVEMENT:
+      return copy_sca_data<bMovementSensor>(sens->data);
+    default:
+      BLI_assert_unreachable();
+      return nullptr;
+  }
+}
+
+static void *copy_controller_data(const bController *cont)
+{
+  switch (cont->type) {
+    case CONT_EXPRESSION:
+      return copy_sca_data<bExpressionCont>(cont->data);
+    case CONT_PYTHON:
+      return copy_sca_data<bPythonCont>(cont->data);
+    default:
+      BLI_assert_unreachable();
+      return nullptr;
+  }
+}
+
+static void *copy_actuator_data(const bActuator *act)
+{
+  switch (act->type) {
+    case ACT_OBJECT:
+      return copy_sca_data<bObjectActuator>(act->data);
+    case ACT_IPO:
+      return copy_sca_data<bIpoActuator>(act->data);
+    case ACT_CAMERA:
+      return copy_sca_data<bCameraActuator>(act->data);
+    case ACT_SOUND:
+      return copy_sca_data<bSoundActuator>(act->data);
+    case ACT_PROPERTY:
+      return copy_sca_data<bPropertyActuator>(act->data);
+    case ACT_ADD_OBJECT:
+      return copy_sca_data<bAddObjectActuator>(act->data);
+    case ACT_CONSTRAINT:
+      return copy_sca_data<bConstraintActuator>(act->data);
+    case ACT_EDIT_OBJECT:
+      return copy_sca_data<bEditObjectActuator>(act->data);
+    case ACT_SCENE:
+      return copy_sca_data<bSceneActuator>(act->data);
+    case ACT_GROUP:
+      return copy_sca_data<bGroupActuator>(act->data);
+    case ACT_RANDOM:
+      return copy_sca_data<bRandomActuator>(act->data);
+    case ACT_MESSAGE:
+      return copy_sca_data<bMessageActuator>(act->data);
+    case ACT_ACTION:
+    case ACT_SHAPEACTION:
+      return copy_sca_data<bActionActuator>(act->data);
+    case ACT_GAME:
+      return copy_sca_data<bGameActuator>(act->data);
+    case ACT_VISIBILITY:
+      return copy_sca_data<bVisibilityActuator>(act->data);
+    case ACT_2DFILTER:
+      return copy_sca_data<bTwoDFilterActuator>(act->data);
+    case ACT_PARENT:
+      return copy_sca_data<bParentActuator>(act->data);
+    case ACT_STATE:
+      return copy_sca_data<bStateActuator>(act->data);
+    case ACT_ARMATURE:
+      return copy_sca_data<bArmatureActuator>(act->data);
+    case ACT_STEERING:
+      return copy_sca_data<bSteeringActuator>(act->data);
+    case ACT_MOUSE:
+      return copy_sca_data<bMouseActuator>(act->data);
+    case ACT_VIBRATION:
+      return copy_sca_data<bVibrationActuator>(act->data);
+    case ACT_COLLECTION:
+      return copy_sca_data<bCollectionActuator>(act->data);
+    default:
+      BLI_assert_unreachable();
+      return nullptr;
+  }
+}
+
 /* ******************* SENSORS ************************ */
 
 void BKE_sca_free_sensor(bSensor *sens)
@@ -80,7 +193,7 @@ bSensor *BKE_sca_copy_sensor(bSensor *sens, const int /*flag*/)
   sensn = (bSensor *)MEM_dupalloc(sens);
   sensn->flag |= SENS_NEW;
   if (sens->data) {
-    sensn->data = (void *)MEM_dupalloc_void(sens->data);
+    sensn->data = copy_sensor_data(sens);
   }
 
   if (sens->links)
@@ -256,7 +369,7 @@ bController *BKE_sca_copy_controller(bController *cont, const int /*flag*/)
   cont->mynew = contn = (bController *)MEM_dupalloc(cont);
   contn->flag |= CONT_NEW;
   if (cont->data) {
-    contn->data = MEM_dupalloc_void(cont->data);
+    contn->data = copy_controller_data(cont);
   }
 
   if (cont->links)
@@ -381,7 +494,7 @@ bActuator *BKE_sca_copy_actuator(bActuator *act)
   act->mynew = actn = (bActuator *)MEM_dupalloc(act);
   actn->flag |= ACT_NEW;
   if (act->data) {
-    actn->data = MEM_dupalloc_void(act->data);
+    actn->data = copy_actuator_data(act);
   }
 
   switch (act->type) {

@@ -73,7 +73,8 @@ bProperty *BKE_bproperty_copy(const bProperty *prop)
 
   propn = (bProperty *)MEM_dupalloc(prop);
   if (prop->poin && prop->poin != &prop->data) {
-    propn->poin = MEM_dupalloc_void(prop->poin);
+    propn->poin = MEM_new_array_uninitialized<char>(MAX_PROPSTRING, "property string");
+    memcpy(propn->poin, prop->poin, MAX_PROPSTRING);
   }
   else {
     propn->poin = &propn->data;
