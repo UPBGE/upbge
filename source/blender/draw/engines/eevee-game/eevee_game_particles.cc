@@ -4,6 +4,7 @@
 
 #include "eevee_game_particles.hh"
 
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -104,6 +105,12 @@ void ParticleModule::ensure_quad_batch()
   vbo->upload();
 
   quad_batch_ = GPU_batch_create_ex(GPU_PRIM_TRIS, vbo, nullptr, GPU_BATCH_OWNS_VBO);
+
+  /* Dummy 1-element alive buffer bound for CPU/static emitters so Vulkan always
+   * sees a valid descriptor at slot 12. */
+  dummy_alive_buf_.resize(1);
+  dummy_alive_buf_[0] = 0u;
+  dummy_alive_buf_.push_update();
 }
 
 void ParticleModule::ensure_textures_loaded(GPUMaterial *gpumat)
@@ -125,13 +132,75 @@ void ParticleModule::ensure_textures_loaded(GPUMaterial *gpumat)
   }
 }
 
+void ParticleModule::init_gpu_emitter(EmitterEntry &entry, const GameParticleEmitterDraw &req)
+{
+  const int cap = std::max(1, int(req.capacity));
+  entry.gpu_capacity = cap;
+  entry.ping_pong = 0;
+
+  entry.particle_buf.resize(cap);
+  entry.particle_buf.push_update();
+
+  entry.inv_life_buf.resize(cap);
+  entry.inv_life_buf.push_update();
+
+  entry.dead_list_buf.resize(cap);
+  for (int i = 0; i < cap; i++) {
+    entry.dead_list_buf[i] = i;
+  }
+  entry.dead_list_buf.push_update();
+
+  entry.alive_buf[0].resize(cap);
+  entry.alive_buf[0].push_update();
+  entry.alive_buf[1].resize(cap);
+  entry.alive_buf[1].push_update();
+
+  entry.counters_buf.resize(4);
+  entry.counters_buf[0] = cap;
+  entry.counters_buf[1] = 0;
+  entry.counters_buf[2] = 0;
+  entry.counters_buf[3] = 0;
+  entry.counters_buf.push_update();
+
+  DrawCommand &cmd = entry.indirect_buf;
+  DrawCommandArray &arr = cmd.array();
+  arr.vertex_len = 6u;
+  arr.instance_len = 0u;
+  arr.vertex_first = 0u;
+  arr.instance_first = 0u;
+  arr._pad0 = 0u;
+  arr._pad1 = 0u;
+  arr._pad2 = 0u;
+  arr._pad3 = 0u;
+  entry.indirect_buf.push_update();
+
+  if (req.emit_table != nullptr && req.emit_table_count > 0) {
+    const int n_vec4 = int(req.emit_table_count) * 3;
+    entry.emit_table_buf.resize(n_vec4);
+    std::memcpy(entry.emit_table_buf.data(), req.emit_table, size_t(n_vec4) * sizeof(float4));
+    entry.emit_table_buf.push_update();
+    entry.emit_table_count = req.emit_table_count;
+  }
+  else {
+    entry.emit_table_buf.resize(3);
+    entry.emit_table_buf[0] = float4(0.0f);
+    entry.emit_table_buf[1] = float4(0.0f, 0.0f, 1.0f, 0.0f);
+    entry.emit_table_buf[2] = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    entry.emit_table_buf.push_update();
+    entry.emit_table_count = 1;
+  }
+
+  entry.gpu_initialized = true;
+}
+
 void ParticleModule::draw_emitter(Object *ob,
                                   const ParticleSettings *part,
                                   EmitterEntry &entry,
                                   uint32_t seed,
                                   float lifetime_frames,
                                   int billboard_align,
-                                  int resource_id)
+                                  int resource_id,
+                                  int alive_buf_idx)
 {
   blender::Material *bmat = BKE_object_material_get_eval(ob, part->omat);
   if (bmat == nullptr) {
@@ -171,10 +240,17 @@ void ParticleModule::draw_emitter(Object *ob,
     return;
   }
   sub->bind_ssbo("game_particle_buf", &entry.particle_buf);
+  if (alive_buf_idx >= 0) {
+    sub->bind_ssbo("game_particle_alive_buf", &entry.alive_buf[alive_buf_idx]);
+  }
+  else {
+    sub->bind_ssbo("game_particle_alive_buf", &dummy_alive_buf_);
+  }
   sub->push_constant("particle_seed", int(seed));
   sub->push_constant("particle_lifetime_frames", lifetime_frames);
   sub->push_constant("particle_resource_id", resource_id);
   sub->push_constant("particle_billboard_align", billboard_align);
+  sub->push_constant("particle_use_alive_list", alive_buf_idx >= 0 ? 1 : 0);
   /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
    * billboards always face the camera in view space, and per-object ResourceID is
    * passed explicitly via particle_resource_id to avoid out-of-bounds reads in
@@ -185,6 +261,7 @@ void ParticleModule::draw_emitter(Object *ob,
 void ParticleModule::begin_sync()
 {
   frame_index_++;
+  pending_gpu_steps_.clear();
 }
 
 void ParticleModule::sync_object(Object *ob,
@@ -275,7 +352,8 @@ void ParticleModule::sync_object(Object *ob,
                  uint32_t(part->game.seed),
                  part->lifetime,
                  int(part->game.billboard_align),
-                 int(ResourceIDRange(res_handle).first.index()));
+                 int(ResourceIDRange(res_handle).first.index()),
+                 -1);
   }
 }
 
@@ -292,11 +370,12 @@ void ParticleModule::end_sync()
       if (ob_eval == nullptr) {
         ob_eval = const_cast<Object *>(draw_req.ob_orig);
       }
+      EmitterKey key{uint64_t(draw_req.ob_orig), uint64_t(draw_req.part)};
+
       if (draw_req.mode == PART_GAME_MODE_CPU) {
         if (draw_req.count == 0 || draw_req.cpu_particles == nullptr) {
           continue;
         }
-        EmitterKey key{uint64_t(draw_req.ob_orig), uint64_t(draw_req.part)};
         std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
             key, []() { return std::make_unique<EmitterEntry>(); });
         EmitterEntry &entry = *entry_ptr;
@@ -331,7 +410,63 @@ void ParticleModule::end_sync()
                      draw_req.seed,
                      draw_req.lifetime_frames,
                      int(draw_req.billboard_align),
-                     0);
+                     0,
+                     -1);
+      }
+      else if (draw_req.mode == PART_GAME_MODE_GPU) {
+        if (draw_req.capacity == 0) {
+          continue;
+        }
+        std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
+            key, []() { return std::make_unique<EmitterEntry>(); });
+        EmitterEntry &entry = *entry_ptr;
+        entry.last_seen_frame = frame_index_;
+
+        if (!entry.gpu_initialized || entry.gpu_capacity != int(draw_req.capacity) ||
+            draw_req.clear_requested)
+        {
+          init_gpu_emitter(entry, draw_req);
+        }
+
+        const int cur_idx = entry.ping_pong;
+        const int next_idx = 1 - cur_idx;
+        const uint32_t table_mask = (entry.emit_table_count > 0) ? (entry.emit_table_count - 1u) :
+                                                                   0u;
+        const int frame_seed = int(draw_req.seed ^ uint32_t(frame_index_ * 2654435761u));
+
+        GameParticleEmitParams &ep = entry.emit_params_buf;
+        ep.emitter_to_world = draw_req.emitter_to_world;
+        ep.emitter_vel_normal = float4(draw_req.emitter_velocity, draw_req.normal_factor);
+        ep.vel_factors = float4(draw_req.object_factor,
+                                draw_req.factor_random,
+                                draw_req.tangent_factor,
+                                draw_req.particle_size);
+        ep.life_size_params = float4(
+            draw_req.size_random, draw_req.lifetime_sec, draw_req.lifetime_random, 0.0f);
+        ep.counts_seed = int4(int(draw_req.gpu_spawn_count), int(table_mask), cur_idx, frame_seed);
+        ep.misc = int4(6, 0, entry.gpu_capacity, 0);
+        entry.emit_params_buf.push_update();
+
+        const float drag_decay = std::exp(-std::max(0.0f, draw_req.drag) *
+                                          std::max(0.0f, draw_req.gpu_dt));
+        GameParticleSimParams &sp = entry.sim_params_buf;
+        sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
+        sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
+        sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
+        entry.sim_params_buf.push_update();
+
+        pending_gpu_steps_.append(
+            PendingGPUStep{&entry, int(draw_req.gpu_spawn_count), entry.gpu_capacity, cur_idx, next_idx});
+        entry.ping_pong = next_idx;
+
+        draw_emitter(ob_eval,
+                     draw_req.part,
+                     entry,
+                     draw_req.seed,
+                     draw_req.lifetime_frames,
+                     int(draw_req.billboard_align),
+                     0,
+                     next_idx);
       }
     }
   }
@@ -340,6 +475,63 @@ void ParticleModule::end_sync()
   emitters_.remove_if([&](const auto &item) {
     return (frame_index_ - item.value->last_seen_frame) > PARTICLE_EMITTER_TTL_FRAMES;
   });
+}
+
+void ParticleModule::compute_step()
+{
+  if (pending_gpu_steps_.is_empty()) {
+    return;
+  }
+
+  gpu::Shader *emit_sh = inst_.shaders.static_shader_get(SH_PARTICLE_EMIT);
+  gpu::Shader *sim_sh = inst_.shaders.static_shader_get(SH_PARTICLE_SIM);
+  if (emit_sh == nullptr || sim_sh == nullptr) {
+    pending_gpu_steps_.clear();
+    return;
+  }
+
+  compute_ps_.init();
+  for (const PendingGPUStep &step : pending_gpu_steps_) {
+    EmitterEntry &entry = *step.entry;
+
+    /* 1. Emit pass (always dispatches at least 1 workgroup so thread 0 resets
+     *    alive_count[next] and indirect.instance_len on GPU). */
+    PassSimple::Sub &emit_sub = compute_ps_.sub("ParticleEmit");
+    emit_sub.shader_set(emit_sh);
+    emit_sub.bind_ubo("emit_params", &entry.emit_params_buf);
+    emit_sub.bind_ssbo("particles_buf", &entry.particle_buf);
+    emit_sub.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
+    emit_sub.bind_ssbo("dead_list_buf", &entry.dead_list_buf);
+    emit_sub.bind_ssbo("alive_cur_buf", &entry.alive_buf[step.cur_idx]);
+    emit_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+    emit_sub.bind_ssbo("indirect_buf", &entry.indirect_buf);
+    emit_sub.bind_ssbo("emit_table_buf", &entry.emit_table_buf);
+    const int emit_groups = std::max(1, (step.spawn_count + 63) / 64);
+    emit_sub.dispatch(int3(emit_groups, 1, 1));
+    emit_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    /* 2. Simulate pass: integrates alive[cur], recycles dead slots, compacts to alive[next]. */
+    PassSimple::Sub &sim_sub = compute_ps_.sub("ParticleSim");
+    sim_sub.shader_set(sim_sh);
+    sim_sub.bind_ubo("sim_params", &entry.sim_params_buf);
+    sim_sub.bind_ssbo("particles_buf", &entry.particle_buf);
+    sim_sub.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
+    sim_sub.bind_ssbo("dead_list_buf", &entry.dead_list_buf);
+    sim_sub.bind_ssbo("alive_cur_buf", &entry.alive_buf[step.cur_idx]);
+    sim_sub.bind_ssbo("alive_next_buf", &entry.alive_buf[step.next_idx]);
+    sim_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+    sim_sub.bind_ssbo("indirect_buf", &entry.indirect_buf);
+    const int sim_groups = std::max(1, (step.capacity + 63) / 64);
+    sim_sub.dispatch(int3(sim_groups, 1, 1));
+    sim_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
+  }
+
+  inst_.manager->submit(compute_ps_);
+
+  for (const PendingGPUStep &step : pending_gpu_steps_) {
+    GPU_storagebuf_sync_as_indirect_buffer(step.entry->indirect_buf);
+  }
+  pending_gpu_steps_.clear();
 }
 
 }  // namespace blender::eevee_game

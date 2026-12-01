@@ -483,12 +483,14 @@ void KX_ParticleEmitter::Step(float dt, const float3 &scene_gravity, bool culled
   else if (m_mode == PART_GAME_MODE_GPU) {
     m_gpuPendingSpawns += uint32_t(to_spawn);
     m_gpuAccumDt += dt;
+    m_lastGravity = scene_gravity * m_gravityWeight;
   }
   else if (m_mode == PART_GAME_MODE_MIXED) {
     if (to_spawn > 0) {
       Burst(to_spawn);
     }
     m_gpuAccumDt += dt;
+    m_lastGravity = scene_gravity * m_gravityWeight;
   }
 }
 
@@ -528,6 +530,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 & /*cam_pos*/,
     req.mixed_spawns = m_mixedSpawnRing.empty() ? nullptr : m_mixedSpawnRing.data();
     req.mixed_spawn_count = uint32_t(m_mixedSpawnRing.size());
     req.drag = m_dragFactor;
+    req.gravity = m_lastGravity;
     req.brownian = m_brownianFactor;
     req.damping = m_damping;
     req.normal_factor = m_normalFactor;

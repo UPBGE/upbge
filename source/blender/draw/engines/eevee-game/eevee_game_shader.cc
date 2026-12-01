@@ -241,6 +241,11 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
     case SH_MOTION_BLUR_GATHER:
       return "eevee_motion_blur_gather";
 
+    case SH_PARTICLE_EMIT:
+      return "eevee_game_particle_emit";
+    case SH_PARTICLE_SIM:
+      return "eevee_game_particle_sim";
+
     default:
       BLI_assert_unreachable();
       return nullptr;

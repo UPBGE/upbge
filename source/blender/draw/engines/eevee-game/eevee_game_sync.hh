@@ -56,6 +56,11 @@ class SyncModule {
   /** Called after all objects have been synced. */
   void end_sync();
 
+  ParticleModule &particles()
+  {
+    return particles_;
+  }
+
  private:
   /** Register a mesh object into culling + velocity + shadows. */
   void sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob_ref);

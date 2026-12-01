@@ -237,6 +237,9 @@ void ShadingView::render()
   inst_.sphere_probes.update();
   inst_.pipelines.sphere_probe_count_set(inst_.sphere_probes.probe_count());
 
+  /* Run GPU/Mixed particle emit + simulate compute passes before geometry draws. */
+  inst_.sync.particles().compute_step();
+
   /* ================================================================
    * Steps 1 + 2: Culling, Depth/Velocity Prepass, Hi-Z
    *

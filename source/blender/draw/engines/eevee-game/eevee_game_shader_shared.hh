@@ -161,6 +161,23 @@ struct [[host_shared]] VolumeBoxData {
 /* Face size of the mip the diffuse spherical harmonics are projected from. */
 #define WORLD_SH_RES 16
 
+/* Uniform block for `eevee_game_particle_emit_comp.glsl`. */
+struct [[host_shared]] GameParticleEmitParams {
+  float4x4 emitter_to_world;
+  float4 emitter_vel_normal; /* xyz emitter world velocity, w normal_factor */
+  float4 vel_factors;        /* x object_factor, y factor_random, z tangent_factor, w particle_size */
+  float4 life_size_params;   /* x size_random, y lifetime_sec, z lifetime_random, w unused */
+  int4 counts_seed;          /* x spawn_count, y emit_table_mask, z ping_pong, w frame_seed */
+  int4 misc;                 /* x vertex_len, y use_mixed_spawns, z capacity, w pad */
+};
+
+/* Uniform block for `eevee_game_particle_sim_comp.glsl`. */
+struct [[host_shared]] GameParticleSimParams {
+  float4 gravity_dt;    /* xyz gravity, w dt */
+  float4 drag_brown;    /* x exp(-drag * dt), y brownian, z damping, w unused */
+  int4 counts_ping_seed; /* x capacity, y ping_pong, z frame_seed, w pad */
+};
+
 #ifndef GPU_SHADER
 }  // namespace blender::eevee_game
 #endif

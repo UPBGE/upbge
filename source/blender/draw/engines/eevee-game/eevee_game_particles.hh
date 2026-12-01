@@ -14,6 +14,8 @@
 #include "DRW_render.hh"
 #include "GPU_batch.hh"
 #include "draw_handle.hh"
+#include "draw_pass.hh"
+#include "eevee_game_shader_shared.hh"
 
 namespace blender {
 struct Object;
@@ -100,6 +102,7 @@ class ParticleModule {
   void begin_sync();
   void sync_object(Object *ob, const ObjectHandle &handle, ResourceHandleRange res_handle);
   void end_sync();
+  void compute_step();
 
  private:
   struct EmitterKey {
@@ -120,22 +123,47 @@ class ParticleModule {
   struct EmitterEntry {
     StorageArrayBuffer<GameParticle> particle_buf = {"GameParticleBuf"};
     StorageBuffer<DrawCommand, true> indirect_buf = {"GameParticleIndirectBuf"};
+    /* GPU/Mixed simulation buffers (allocated lazily on first GPU/Mixed use). */
+    StorageArrayBuffer<float> inv_life_buf = {"GameParticleInvLifeBuf"};
+    StorageArrayBuffer<int32_t> dead_list_buf = {"GameParticleDeadListBuf"};
+    StorageArrayBuffer<uint32_t> alive_buf[2] = {{"GameParticleAlive0"}, {"GameParticleAlive1"}};
+    StorageArrayBuffer<int32_t> counters_buf = {"GameParticleCountersBuf"};
+    StorageArrayBuffer<float4> emit_table_buf = {"GameParticleEmitTableBuf"};
+    UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
+    UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
     int count = 0;
+    int gpu_capacity = 0;
+    int ping_pong = 0;
+    uint32_t emit_table_count = 0;
+    bool gpu_initialized = false;
     uint64_t last_seen_frame = 0;
+  };
+
+  struct PendingGPUStep {
+    EmitterEntry *entry = nullptr;
+    int spawn_count = 0;
+    int capacity = 0;
+    int cur_idx = 0;
+    int next_idx = 1;
   };
 
   void ensure_quad_batch();
   void ensure_textures_loaded(GPUMaterial *gpumat);
+  void init_gpu_emitter(EmitterEntry &entry, const GameParticleEmitterDraw &req);
   void draw_emitter(Object *ob,
                     const ParticleSettings *part,
                     EmitterEntry &entry,
                     uint32_t seed,
                     float lifetime_frames,
                     int billboard_align,
-                    int resource_id);
+                    int resource_id,
+                    int alive_buf_idx);
 
   GameInstance &inst_;
   gpu::Batch *quad_batch_ = nullptr;
+  StorageArrayBuffer<uint32_t> dummy_alive_buf_ = {"GameParticleDummyAlive"};
+  PassSimple compute_ps_ = {"GameParticles.Compute"};
+  Vector<PendingGPUStep> pending_gpu_steps_;
   Map<EmitterKey, std::unique_ptr<EmitterEntry>> emitters_;
   uint64_t frame_index_ = 0;
 };

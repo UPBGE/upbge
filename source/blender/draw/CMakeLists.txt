@@ -685,6 +685,8 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_fsr3_shading_change_pyramid_comp.glsl
   engines/eevee-game/shaders/eevee_game_fxaa_frag.glsl
   engines/eevee-game/shaders/eevee_game_geom_particle_vert.glsl
+  engines/eevee-game/shaders/eevee_game_particle_emit_comp.glsl
+  engines/eevee-game/shaders/eevee_game_particle_sim_comp.glsl
   engines/eevee-game/shaders/eevee_game_gtao_main_comp.glsl
   engines/eevee-game/shaders/eevee_game_gtao_upsample_comp.glsl
   engines/eevee-game/shaders/eevee_game_light_lib.glsl

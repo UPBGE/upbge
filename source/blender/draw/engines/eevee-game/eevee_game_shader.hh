@@ -114,6 +114,10 @@ enum eShaderType {
   SH_MOTION_BLUR_DILATE,
   SH_MOTION_BLUR_GATHER,
 
+  /* Game Particles (GPU compute simulation). */
+  SH_PARTICLE_EMIT,
+  SH_PARTICLE_SIM,
+
   MAX_SHADER_TYPE,
 };
 
