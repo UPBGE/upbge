@@ -19,6 +19,7 @@
 #include "BLI_sys_types.hh"
 
 #include "BKE_brush.hh"
+#include "BKE_idtype.hh"
 #include "BKE_main.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
@@ -213,6 +214,12 @@ void blo_do_versions_504(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 11)) {
     for (WorkSpace &workspace : bmain->workspaces) {
       workspace.flags |= WORKSPACE_USE_STRIP_SCENE_RANGE_FOR_PLAYBACK;
+    }
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 12)) {
+    for (Brush &brush : bmain->brushes) {
+      bke::brush::curves_ensure(brush);
     }
   }
 

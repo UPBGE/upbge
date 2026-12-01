@@ -638,6 +638,21 @@ void blo_readfile_invalidate(FileData *fd, Main *bmain, const char *message)
                    message);
 }
 
+/**
+ * Invalidate the Main currently being read into. Main cannot be always assumed split, not the
+ * case e.g. when only reading preferences.
+ */
+static void blo_readfile_invalidate_current(FileData *fd, const char *message)
+{
+  if (fd->bmain == nullptr) {
+    return;
+  }
+  Main *bmain = fd->bmain->split_mains ?
+                    (*fd->bmain->split_mains)[fd->bmain->split_mains->size() - 1] :
+                    fd->bmain;
+  blo_readfile_invalidate(fd, bmain, message);
+}
+
 /** \} */
 
 /* -------------------------------------------------------------------- */
@@ -2526,7 +2541,14 @@ static void direct_link_id_common(BlendDataReader *reader,
         direct_link_id_override_property(reader, &op);
       }
       id->override_library->runtime = nullptr;
+      id->flag |= ID_FLAG_LIB_OVERRIDE_REAL;
     }
+  }
+  if (!id->override_library) {
+    /* This may happen from corrupted blendfiles, but also for linked placeholders of liboverrides
+     * from other libraries, saved in Blender versions between 5.0 and 5.3 included (see
+     * `BKE_libblock_link_placeholder_clear_data` for details). */
+    id->flag &= ~ID_FLAG_LIB_OVERRIDE_REAL;
   }
 
   /* Handle 'private IDs'. */
@@ -2930,6 +2952,9 @@ static ID *create_placeholder(Main *mainvar,
      *
      * This will be used by the liboverride resync process, see #lib_override_library_resync. */
     ph_id->tag |= ID_TAG_LIBOVERRIDE_NEED_RESYNC;
+    /* Preserve the information that this missing linked ID was a liboverride, so that it gets
+     * written again in its placeholder when saving the blendfile. */
+    ph_id->flag |= ID_FLAG_LIB_OVERRIDE_REAL;
   }
 
   BLI_addtail(lb, ph_id);
@@ -3733,6 +3758,12 @@ static BHead *read_libblock(FileData *fd,
       *r_id = nullptr;
     }
     return blo_bhead_next(fd, bhead);
+  }
+
+  /* Before Blender 2.77, this bitflag value was used for a runtime flag (`LIB_NEW`), which may
+   * still be set in placeholders from old files. */
+  if (fd->fileversion < 277) {
+    id->flag &= ~ID_FLAG_LIB_OVERRIDE_REAL;
   }
 
   if ((bhead->code == ID_LINK_PLACEHOLDER) && !(fd->flags & FD_FLAGS_IS_MEMFILE)) {
@@ -6160,11 +6191,15 @@ static void read_library_linked_id(
 
     /* Generate a placeholder for this ID (simplified version of read_libblock actually...). */
     if (r_id) {
+      /* Note: Here only `ID_FLAG_LIB_OVERRIDE_REAL` flag is checked, even though it was only added
+       * in 5.4. For older files, setting this flag according to read data is handled in early ID
+       * reading code (see `direct_link_id_common`, `create_placeholder` and
+       * `BKE_libblock_link_placeholder_clear_data`. */
       *r_id = is_valid ? create_placeholder(mainvar,
                                             id->id_type(),
                                             id->name + 2,
                                             id->tag,
-                                            id->override_library != nullptr) :
+                                            (id->flag & ID_FLAG_LIB_OVERRIDE_REAL) != 0) :
                          nullptr;
     }
   }
@@ -6523,11 +6558,7 @@ static void *blo_verify_data_address(FileData *fd,
      *
      * Note we cast to size_t so integer overflow will fail the check. */
     if (size_t(alloc_len) < expected_size) {
-      if (fd->bmain) {
-        blo_readfile_invalidate(fd,
-                                (*fd->bmain->split_mains)[fd->bmain->split_mains->size() - 1],
-                                "Corrupt .blend file, unexpected data size.");
-      }
+      blo_readfile_invalidate_current(fd, "Corrupt .blend file, unexpected data size.");
       /* Return null to trigger a hard-crash rather than allowing readfile code to further access
        * this invalid block of memory.
        *
@@ -6575,9 +6606,7 @@ static void *blo_check_data_address_nonnull(FileData *fd,
                                             void *new_address)
 {
   if (old_address != nullptr && new_address == nullptr) {
-    blo_readfile_invalidate(fd,
-                            (*fd->bmain->split_mains)[fd->bmain->split_mains->size() - 1],
-                            "Corrupt .blend file, missing required data block.");
+    blo_readfile_invalidate_current(fd, "Corrupt .blend file, missing required data block.");
   }
   return new_address;
 }
@@ -6612,10 +6641,8 @@ bool blo_read_array_impl(BlendDataReader *reader,
     total_elems = -1;
   }
   if (total_elems < 0) {
-    blo_readfile_invalidate(
-        reader->fd,
-        (*reader->fd->bmain->split_mains)[reader->fd->bmain->split_mains->size() - 1],
-        "Corrupt .blend file, array size integer overflow or invalid.");
+    blo_readfile_invalidate_current(
+        reader->fd, "Corrupt .blend file, array size integer overflow or invalid.");
     *ptr_p = nullptr;
     return false;
   }
@@ -6628,10 +6655,8 @@ bool blo_read_array_impl(BlendDataReader *reader,
   if (elem_size > 0) {
     const int64_t max_array_size = entry->alloc_len / int64_t(elem_size);
     if (total_elems > max_array_size) {
-      blo_readfile_invalidate(
-          reader->fd,
-          (*reader->fd->bmain->split_mains)[reader->fd->bmain->split_mains->size() - 1],
-          "Corrupt .blend file, array size exceeds allocated size.");
+      blo_readfile_invalidate_current(reader->fd,
+                                      "Corrupt .blend file, array size exceeds allocated size.");
       *ptr_p = nullptr;
       return false;
     }
@@ -6836,10 +6861,8 @@ bool blo_read_pointer_array_impl(BlendDataReader *reader, const int64_t array_si
   FileData *fd = reader->fd;
 
   if (array_size < 0) {
-    blo_readfile_invalidate(
-        fd,
-        (*fd->bmain->split_mains)[fd->bmain->split_mains->size() - 1],
-        "Corrupt .blend file, pointer array size integer overflow or invalid.");
+    blo_readfile_invalidate_current(
+        fd, "Corrupt .blend file, pointer array size integer overflow or invalid.");
     *ptr_p = nullptr;
     return false;
   }
@@ -6856,9 +6879,8 @@ bool blo_read_pointer_array_impl(BlendDataReader *reader, const int64_t array_si
 
   const int64_t max_array_size = entry->alloc_len / file_pointer_size;
   if (array_size > max_array_size) {
-    blo_readfile_invalidate(fd,
-                            (*fd->bmain->split_mains)[fd->bmain->split_mains->size() - 1],
-                            "Corrupt .blend file, pointer array size exceeds allocated size.");
+    blo_readfile_invalidate_current(
+        fd, "Corrupt .blend file, pointer array size exceeds allocated size.");
     *ptr_p = nullptr;
     return false;
   }
@@ -6962,15 +6984,7 @@ BlendFileReadReport *BLO_read_data_reports(BlendDataReader *reader)
 
 void BLO_read_data_invalidate(BlendDataReader *reader, const char *message)
 {
-  FileData *fd = reader->fd;
-  if (fd->bmain == nullptr) {
-    return;
-  }
-  /* Main cannot be always assumed split, not the case e.g. when only reading preferences. */
-  Main *bmain = fd->bmain->split_mains ?
-                    (*fd->bmain->split_mains)[fd->bmain->split_mains->size() - 1] :
-                    fd->bmain;
-  blo_readfile_invalidate(fd, bmain, message);
+  blo_readfile_invalidate_current(reader->fd, message);
 }
 
 bool BLO_read_lib_is_undo(BlendLibReader *reader)
