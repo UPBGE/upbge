@@ -95,6 +95,7 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_gpuAccumDt;
   blender::float3 m_lastGravity = blender::float3(0.0f, 0.0f, -9.81f);
   std::vector<blender::eevee_game::GameParticle> m_mixedSpawnRing;
+  std::vector<blender::eevee_game::GameParticle> m_mixedSubmitCopy;
 
   /* Bullet collision round-robin cursor (used in Phase 7). */
   int m_rayCursor;

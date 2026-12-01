@@ -52,48 +52,61 @@ void main()
   float3 vel_ws;
   float radius;
   float age_norm = 0.0f;
+  float life_sec;
 
-  uint rng = pcg_hash(uint(emit_params.counts_seed.w) ^ (tid * 1664525u + 1013904223u));
-
-  /* Sample baked object-space emission table (48 B / 3 x float4 per entry). */
-  uint table_mask = uint(emit_params.counts_seed.y);
-  rng = pcg_hash(rng);
-  uint ep_idx = (rng & table_mask) * 3u;
-  float3 local_pos = emit_table_buf[ep_idx + 0u].xyz;
-  float3 local_nor = emit_table_buf[ep_idx + 1u].xyz;
-  float3 local_tan = emit_table_buf[ep_idx + 2u].xyz;
-
-  pos_ws = (emit_params.emitter_to_world * float4(local_pos, 1.0f)).xyz;
-
-  float3x3 rot3 = float3x3(emit_params.emitter_to_world);
-  float3 nor_ws = rot3 * local_nor;
-  float nor_len = length(nor_ws);
-  nor_ws = (nor_len > 1e-6f) ? (nor_ws / nor_len) : float3(0.0f, 0.0f, 1.0f);
-
-  float3 tan_ws = rot3 * local_tan;
-  float tan_len = length(tan_ws);
-  tan_ws = (tan_len > 1e-6f) ? (tan_ws / tan_len) : float3(1.0f, 0.0f, 0.0f);
-
-  vel_ws = nor_ws * emit_params.emitter_vel_normal.w +
-           tan_ws * emit_params.vel_factors.z +
-           emit_params.emitter_vel_normal.xyz * emit_params.vel_factors.x;
-
-  float factor_random = emit_params.vel_factors.y;
-  if (factor_random > 0.0f) {
-    float3 jitter = float3(
-        pcg_float01(rng) * 2.0f - 1.0f,
-        pcg_float01(rng) * 2.0f - 1.0f,
-        pcg_float01(rng) * 2.0f - 1.0f);
-    vel_ws += jitter * factor_random;
+  if (emit_params.misc.y != 0) {
+    /* Mixed mode: CPU-authored spawn records packed as 2 x float4 in emit_table_buf[].
+     * vel_life.w carries lifetime_sec; initial normalized age is 0. */
+    float4 p_sz = emit_table_buf[tid * 2u + 0u];
+    float4 v_lf = emit_table_buf[tid * 2u + 1u];
+    pos_ws = p_sz.xyz;
+    radius = max(1e-4f, p_sz.w);
+    vel_ws = v_lf.xyz;
+    life_sec = max(1e-3f, v_lf.w);
   }
+  else {
+    uint rng = pcg_hash(uint(emit_params.counts_seed.w) ^ (tid * 1664525u + 1013904223u));
 
-  float base_size = emit_params.vel_factors.w;
-  float size_rand = emit_params.life_size_params.x;
-  radius = max(1e-4f, base_size * (1.0f - size_rand * pcg_float01(rng)));
+    /* Sample baked object-space emission table (48 B / 3 x float4 per entry). */
+    uint table_mask = uint(emit_params.counts_seed.y);
+    rng = pcg_hash(rng);
+    uint ep_idx = (rng & table_mask) * 3u;
+    float3 local_pos = emit_table_buf[ep_idx + 0u].xyz;
+    float3 local_nor = emit_table_buf[ep_idx + 1u].xyz;
+    float3 local_tan = emit_table_buf[ep_idx + 2u].xyz;
 
-  float base_life = emit_params.life_size_params.y;
-  float life_rand = emit_params.life_size_params.z;
-  float life_sec = max(1e-3f, base_life * (1.0f - life_rand * pcg_float01(rng)));
+    pos_ws = (emit_params.emitter_to_world * float4(local_pos, 1.0f)).xyz;
+
+    float3x3 rot3 = float3x3(emit_params.emitter_to_world);
+    float3 nor_ws = rot3 * local_nor;
+    float nor_len = length(nor_ws);
+    nor_ws = (nor_len > 1e-6f) ? (nor_ws / nor_len) : float3(0.0f, 0.0f, 1.0f);
+
+    float3 tan_ws = rot3 * local_tan;
+    float tan_len = length(tan_ws);
+    tan_ws = (tan_len > 1e-6f) ? (tan_ws / tan_len) : float3(1.0f, 0.0f, 0.0f);
+
+    vel_ws = nor_ws * emit_params.emitter_vel_normal.w +
+             tan_ws * emit_params.vel_factors.z +
+             emit_params.emitter_vel_normal.xyz * emit_params.vel_factors.x;
+
+    float factor_random = emit_params.vel_factors.y;
+    if (factor_random > 0.0f) {
+      float3 jitter = float3(
+          pcg_float01(rng) * 2.0f - 1.0f,
+          pcg_float01(rng) * 2.0f - 1.0f,
+          pcg_float01(rng) * 2.0f - 1.0f);
+      vel_ws += jitter * factor_random;
+    }
+
+    float base_size = emit_params.vel_factors.w;
+    float size_rand = emit_params.life_size_params.x;
+    radius = max(1e-4f, base_size * (1.0f - size_rand * pcg_float01(rng)));
+
+    float base_life = emit_params.life_size_params.y;
+    float life_rand = emit_params.life_size_params.z;
+    life_sec = max(1e-3f, base_life * (1.0f - life_rand * pcg_float01(rng)));
+  }
 
   particles_buf[slot * 2u + 0u] = float4(pos_ws, radius);
   particles_buf[slot * 2u + 1u] = float4(vel_ws, age_norm);

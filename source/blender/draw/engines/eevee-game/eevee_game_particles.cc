@@ -413,7 +413,7 @@ void ParticleModule::end_sync()
                      0,
                      -1);
       }
-      else if (draw_req.mode == PART_GAME_MODE_GPU) {
+      else if (draw_req.mode == PART_GAME_MODE_GPU || draw_req.mode == PART_GAME_MODE_MIXED) {
         if (draw_req.capacity == 0) {
           continue;
         }
@@ -426,6 +426,22 @@ void ParticleModule::end_sync()
             draw_req.clear_requested)
         {
           init_gpu_emitter(entry, draw_req);
+        }
+
+        const bool is_mixed = (draw_req.mode == PART_GAME_MODE_MIXED);
+        int spawn_count = int(draw_req.gpu_spawn_count);
+        if (is_mixed) {
+          spawn_count = int(draw_req.mixed_spawn_count);
+          const int needed_vec4 = std::max(2, spawn_count * 2);
+          if (entry.mixed_spawns_buf.size() < needed_vec4) {
+            entry.mixed_spawns_buf.resize(needed_vec4);
+          }
+          if (spawn_count > 0 && draw_req.mixed_spawns != nullptr) {
+            std::memcpy(entry.mixed_spawns_buf.data(),
+                        draw_req.mixed_spawns,
+                        size_t(spawn_count) * sizeof(GameParticle));
+          }
+          entry.mixed_spawns_buf.push_update();
         }
 
         const int cur_idx = entry.ping_pong;
@@ -443,8 +459,8 @@ void ParticleModule::end_sync()
                                 draw_req.particle_size);
         ep.life_size_params = float4(
             draw_req.size_random, draw_req.lifetime_sec, draw_req.lifetime_random, 0.0f);
-        ep.counts_seed = int4(int(draw_req.gpu_spawn_count), int(table_mask), cur_idx, frame_seed);
-        ep.misc = int4(6, 0, entry.gpu_capacity, 0);
+        ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
+        ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
         entry.emit_params_buf.push_update();
 
         const float drag_decay = std::exp(-std::max(0.0f, draw_req.drag) *
@@ -455,8 +471,8 @@ void ParticleModule::end_sync()
         sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
         entry.sim_params_buf.push_update();
 
-        pending_gpu_steps_.append(
-            PendingGPUStep{&entry, int(draw_req.gpu_spawn_count), entry.gpu_capacity, cur_idx, next_idx});
+        pending_gpu_steps_.append(PendingGPUStep{
+            &entry, spawn_count, entry.gpu_capacity, cur_idx, next_idx, is_mixed});
         entry.ping_pong = next_idx;
 
         draw_emitter(ob_eval,
@@ -505,7 +521,12 @@ void ParticleModule::compute_step()
     emit_sub.bind_ssbo("alive_cur_buf", &entry.alive_buf[step.cur_idx]);
     emit_sub.bind_ssbo("counters_buf", &entry.counters_buf);
     emit_sub.bind_ssbo("indirect_buf", &entry.indirect_buf);
-    emit_sub.bind_ssbo("emit_table_buf", &entry.emit_table_buf);
+    if (step.use_mixed_spawns) {
+      emit_sub.bind_ssbo("emit_table_buf", &entry.mixed_spawns_buf);
+    }
+    else {
+      emit_sub.bind_ssbo("emit_table_buf", &entry.emit_table_buf);
+    }
     const int emit_groups = std::max(1, (step.spawn_count + 63) / 64);
     emit_sub.dispatch(int3(emit_groups, 1, 1));
     emit_sub.barrier(GPU_BARRIER_SHADER_STORAGE);

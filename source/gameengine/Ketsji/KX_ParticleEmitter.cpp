@@ -375,9 +375,10 @@ void KX_ParticleEmitter::SpawnCPUExplicit(int count, const float3 &pos, const fl
         v += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
       }
       const float sz = std::max(1e-4f, m_size * (1.0f - m_sizeRandom * NextRand01()));
+      const float life = std::max(1e-3f, m_lifetimeSec * (1.0f - m_lifetimeRandom * NextRand01()));
       eevee_game::GameParticle rec;
       rec.pos_size = float4(pos, sz);
-      rec.vel_age = float4(v, 0.0f);
+      rec.vel_age = float4(v, life);
       m_mixedSpawnRing.push_back(rec);
     }
   }
@@ -412,9 +413,10 @@ void KX_ParticleEmitter::Burst(int count)
         vel += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
       }
       const float sz = std::max(1e-4f, m_size * (1.0f - m_sizeRandom * NextRand01()));
+      const float life = std::max(1e-3f, m_lifetimeSec * (1.0f - m_lifetimeRandom * NextRand01()));
       eevee_game::GameParticle rec;
       rec.pos_size = float4(wp, sz);
-      rec.vel_age = float4(vel, 0.0f);
+      rec.vel_age = float4(vel, life);
       m_mixedSpawnRing.push_back(rec);
     }
   }
@@ -527,8 +529,18 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 & /*cam_pos*/,
     req.emitter_velocity = m_ownerVelocity;
     req.emit_table = reinterpret_cast<const float4 *>(m_emitTable.data());
     req.emit_table_count = uint32_t(m_emitTable.size());
-    req.mixed_spawns = m_mixedSpawnRing.empty() ? nullptr : m_mixedSpawnRing.data();
-    req.mixed_spawn_count = uint32_t(m_mixedSpawnRing.size());
+    if (m_mode == PART_GAME_MODE_MIXED) {
+      /* Swap into m_mixedSubmitCopy so the pointer stays valid until eevee-game end_sync()
+       * consumes it during Render(), while m_mixedSpawnRing is immediately empty for next step. */
+      m_mixedSubmitCopy.swap(m_mixedSpawnRing);
+      m_mixedSpawnRing.clear();
+      req.mixed_spawns = m_mixedSubmitCopy.empty() ? nullptr : m_mixedSubmitCopy.data();
+      req.mixed_spawn_count = uint32_t(m_mixedSubmitCopy.size());
+    }
+    else {
+      req.mixed_spawns = nullptr;
+      req.mixed_spawn_count = 0;
+    }
     req.drag = m_dragFactor;
     req.gravity = m_lastGravity;
     req.brownian = m_brownianFactor;
@@ -546,10 +558,6 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 & /*cam_pos*/,
   }
 
   eevee_game::game_particles_submit(req);
-
-  if (m_mode == PART_GAME_MODE_MIXED) {
-    m_mixedSpawnRing.clear();
-  }
 }
 
 #ifdef WITH_PYTHON
