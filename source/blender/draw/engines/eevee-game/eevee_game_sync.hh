@@ -9,6 +9,8 @@
 #include "DNA_object_types.h"
 #include "draw_handle.hh"
 
+#include "eevee_game_particles.hh"
+
 namespace blender::eevee_game {
 
 using namespace draw;
@@ -34,7 +36,7 @@ struct ObjectHandle {
 
 class SyncModule {
  public:
-  SyncModule(GameInstance &inst) : inst_(inst) {}
+  SyncModule(GameInstance &inst) : inst_(inst), particles_(inst) {}
 
   /**
    * Called once per object by the Depsgraph iterator.
@@ -51,8 +53,8 @@ class SyncModule {
   /** Clear per-frame handle data without discarding the persistent map. */
   void begin_sync();
 
-  /** Called after all objects have been synced. Nothing to do here yet. */
-  void end_sync() {}
+  /** Called after all objects have been synced. */
+  void end_sync();
 
  private:
   /** Register a mesh object into culling + velocity + shadows. */
@@ -70,6 +72,9 @@ class SyncModule {
   void sync_light(Object *ob, ObjectHandle &handle);
 
   GameInstance &inst_;
+
+  /** SPIKE: phase 1 game particle emitters. */
+  ParticleModule particles_;
 
   /** Persistent map: stable object identity → per-frame handle. */
   Map<ObjectKey, ObjectHandle> ob_handles_;

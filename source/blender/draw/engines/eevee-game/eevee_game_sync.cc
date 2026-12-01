@@ -65,6 +65,12 @@ void SyncModule::begin_sync()
   for (ObjectHandle &h : ob_handles_.values()) {
     h.recalc = 0;
   }
+  particles_.begin_sync();
+}
+
+void SyncModule::end_sync()
+{
+  particles_.end_sync();
 }
 
 /** \} */
@@ -84,6 +90,11 @@ void SyncModule::object_sync(const ObjectRef &ob_ref)
 
   const int visibility = DRW_object_visibility_in_active_context(ob);
   if (!(visibility & OB_VISIBLE_SELF)) {
+    if ((visibility & OB_VISIBLE_INSTANCES) && ob->type == OB_MESH) {
+      ObjectHandle &handle = sync_object(ob_ref);
+      ResourceHandleRange res_handle = inst_.manager->unique_handle(ob_ref);
+      particles_.sync_object(ob, handle, res_handle);
+    }
     return;
   }
 
@@ -257,6 +268,7 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
   inst_.manager->extract_object_attributes(res_handle, ob_ref, mat_array.gpu_materials);
 
   sync_hair_particles(ob, ob_ref, res_handle);
+  particles_.sync_object(ob, handle, res_handle);
 }
 
 /** \} */

@@ -168,6 +168,12 @@ class ShaderModule {
   /* World radiance shader of the lighting capture (`eevee_game_surf_world`). */
   GPUMaterial *world_shader_get(blender::World *world, bNodeTree *ntree, bool deferred);
 
+  /* Forward particle material shader (`eevee_game_geom_particle` + `eevee_game_surf_forward`). */
+  GPUMaterial *particle_shader_get(blender::Material *material,
+                                   bNodeTree *ntree,
+                                   bool deferred,
+                                   blender::Material *default_mat);
+
   /* Maps enum to the ShaderCreateInfo name (shaders/infos/eevee_game_infos.hh),
    * or null when the shader is not implemented yet. */
   static const char *static_shader_name_get(eShaderType type);

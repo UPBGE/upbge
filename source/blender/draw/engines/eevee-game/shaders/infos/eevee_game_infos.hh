@@ -24,6 +24,7 @@
 
 #  include "draw_view_infos.hh"
 #  include "eevee_common_infos.hh" /* eevee_gbuffer_data */
+#  include "eevee_geom_infos.hh"   /* eevee_surf_iface */
 #  include "eevee_sampling_infos.hh"
 #  include "eevee_uniform_infos.hh"
 #  include "eevee_velocity_infos.hh" /* eevee_velocity_camera */
@@ -699,6 +700,46 @@ PUSH_CONSTANT(int, do_gamma_encode)
 FRAGMENT_OUT(0, float4, out_color)
 FRAGMENT_SOURCE("eevee_game_film_present_frag.glsl")
 ADDITIONAL_INFO(gpu_fullscreen)
+GPU_SHADER_CREATE_END()
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Game Particles
+ * \{ */
+
+GPU_SHADER_NAMED_INTERFACE_INFO(eevee_game_particle_info_iface, game_particle_info)
+FLAT(float, index)
+FLAT(float, random)
+FLAT(float, age)
+FLAT(float, life_time)
+FLAT(float, size)
+FLAT(float3, location)
+FLAT(float3, velocity)
+GPU_SHADER_NAMED_INTERFACE_END(game_particle_info)
+
+/* Replaces `eevee_geom_mesh` in forward materials drawn for game particle
+ * emitters: expands a unit quad per instance from `game_particle_buf` and
+ * populates `game_particle_info` for the Particle Info material node.
+ * Slot 7 is unused by `eevee_game_surf_forward` (EEVEE uses it for deferred
+ * cryptomatte only). */
+GPU_SHADER_CREATE_INFO(eevee_game_geom_particle)
+TYPEDEF_SOURCE("eevee_defines.hh")
+DEFINE("MAT_GEOM_MESH")
+DEFINE("UPBGE_GAME_PARTICLE")
+VERTEX_IN(0, float3, pos)
+VERTEX_IN(1, float3, nor)
+STORAGE_BUF(CRYPTOMATTE_BUF_SLOT, read, float4, game_particle_buf[])
+PUSH_CONSTANT(int, particle_seed)
+PUSH_CONSTANT(float, particle_lifetime_frames)
+PUSH_CONSTANT(int, particle_resource_id)
+VERTEX_SOURCE("eevee_game_geom_particle_vert.glsl")
+VERTEX_OUT(eevee_surf_iface)
+VERTEX_OUT(eevee_game_particle_info_iface)
+ADDITIONAL_INFO(draw_modelmat)
+ADDITIONAL_INFO(draw_object_infos)
+ADDITIONAL_INFO(draw_resource_id_varying)
+ADDITIONAL_INFO(draw_view)
 GPU_SHADER_CREATE_END()
 
 /** \} */

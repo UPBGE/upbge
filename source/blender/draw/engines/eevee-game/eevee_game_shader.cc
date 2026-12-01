@@ -26,6 +26,8 @@ namespace blender::eevee_game {
 static constexpr uint64_t GAME_FORWARD_UUID_BIT = uint64_t(1) << 16;
 /* Same for the world of the lighting capture. */
 static constexpr uint64_t GAME_WORLD_UUID_BIT = uint64_t(1) << 17;
+/* Same for instanced game particle materials (billboard/mesh vertex path). */
+static constexpr uint64_t GAME_PARTICLE_UUID_BIT = uint64_t(1) << 18;
 
 /* Runs EEVEE's codegen, then swaps EEVEE's forward surface interface for the
  * game one: same node tree code, same closure setup, lit by the game lights
@@ -58,6 +60,25 @@ static void game_world_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *
     }
   }
   info.name_ += "_game";
+}
+
+/* Swaps both the forward surface and the mesh geometry interface for the game
+ * particle billboard/instance shader while keeping the material node tree. */
+static void game_particle_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+{
+  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
+
+  gpu::shader::ShaderCreateInfo &info = *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(
+      codegen->create_info);
+  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
+    if (additional.name == "eevee_surf_forward") {
+      additional.name = "eevee_game_surf_forward";
+    }
+    else if (additional.name == "eevee_geom_mesh") {
+      additional.name = "eevee_game_geom_particle";
+    }
+  }
+  info.name_ += "_game_particle";
 }
 
 ShaderModule::ShaderModule()
@@ -356,6 +377,33 @@ GPUMaterial *ShaderModule::world_shader_get(blender::World *world, bNodeTree *nt
                                                                     shader_uuid,
                                                                     deferred,
                                                                     game_world_codegen,
+                                                                    eevee_shaders,
+                                                                    nullptr);
+  return result.material;
+}
+
+GPUMaterial *ShaderModule::particle_shader_get(blender::Material *material,
+                                               bNodeTree *ntree,
+                                               bool deferred,
+                                               blender::Material * /*default_mat*/)
+{
+  eevee::ShaderModule *eevee_shaders = eevee::ShaderModule::module_get();
+  const uint64_t shader_uuid =
+      eevee::shader_uuid_from_material_type(
+          eevee::MAT_PIPE_FORWARD,
+          eevee::MAT_GEOM_MESH,
+          eevee::to_displacement_type(material->displacement_method),
+          eevee::to_thickness_type(material->thickness_mode),
+          material->blend_flag) |
+      GAME_FORWARD_UUID_BIT | GAME_PARTICLE_UUID_BIT;
+  GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(material,
+                                                                    ntree,
+                                                                    &material->gpumaterial,
+                                                                    material->id.name,
+                                                                    GPU_MAT_EEVEE,
+                                                                    shader_uuid,
+                                                                    deferred,
+                                                                    game_particle_codegen,
                                                                     eevee_shaders,
                                                                     nullptr);
   return result.material;
