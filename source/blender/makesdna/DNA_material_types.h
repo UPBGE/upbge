@@ -245,6 +245,7 @@ enum {
 //#define GEMAT_TEXT 64     /* RAS_RENDER_3DPOLYGON_TEXT */
 #define GEMAT_NOPHYSICS 128
 #define GEMAT_INVISIBLE 256
+#define GEMAT_PARTICLE_SORT 512 /* UPBGE: back-to-front sort of particle billboards. */
 
 /* Game Engine Options (old Texface mode, transp and flag) */
 typedef struct GameSettings {

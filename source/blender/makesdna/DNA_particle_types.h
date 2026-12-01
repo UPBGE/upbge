@@ -527,6 +527,65 @@ struct SPHFluidSettings {
   char _pad[6] = {};
 };
 
+/** #ParticleGameSettings::mode — UPBGE */
+enum eParticleGameMode {
+  PART_GAME_MODE_CPU = 0,
+  PART_GAME_MODE_GPU = 1,
+  PART_GAME_MODE_MIXED = 2,
+};
+
+/** #ParticleGameSettings::emission — UPBGE */
+enum eParticleGameEmission {
+  PART_GAME_EMIT_CONTINUOUS = 0,
+  PART_GAME_EMIT_BURST_ON_START = 1,
+  PART_GAME_EMIT_MANUAL = 2, /* Python burst() only. */
+};
+
+/** #ParticleGameSettings::billboard_align — UPBGE */
+enum eParticleGameAlign {
+  PART_GAME_ALIGN_VIEW = 0,
+  PART_GAME_ALIGN_VELOCITY = 1, /* Stretched along velocity. */
+  PART_GAME_ALIGN_AXIS_Z = 2,
+};
+
+/** #ParticleGameSettings::collision — UPBGE */
+enum eParticleGameCollision {
+  PART_GAME_COLLISION_NONE = 0,
+  PART_GAME_COLLISION_BULLET = 1, /* CPU mode only. */
+};
+
+/** #ParticleGameSettings::collision_response — UPBGE */
+enum eParticleGameResponse {
+  PART_GAME_RESPONSE_BOUNCE = 0,
+  PART_GAME_RESPONSE_KILL = 1,
+  PART_GAME_RESPONSE_STICK = 2,
+};
+
+/** #ParticleGameSettings::flag — UPBGE */
+enum eParticleGameFlag {
+  PART_GAME_SIMULATE_CULLED = (1 << 0),
+};
+
+/* UPBGE: game engine particle settings. Embedded, 40 bytes. */
+struct ParticleGameSettings {
+  short mode = PART_GAME_MODE_CPU;
+  short emission = PART_GAME_EMIT_CONTINUOUS;
+  short billboard_align = PART_GAME_ALIGN_VIEW;
+  short collision = PART_GAME_COLLISION_NONE;
+  short collision_response = PART_GAME_RESPONSE_BOUNCE;
+  short flag = 0;
+  /** Max live particles, fixes every buffer size. 0 = use #ParticleSettings::totpart. */
+  int capacity = 0;
+  int seed = 0;
+  /** Max Bullet rays per emitter per logic frame. */
+  int ray_budget = 256;
+  int collision_mask = 0xffff;
+  /** Beyond this camera distance the emitter is not simulated. 0 = disabled. */
+  float cull_distance = 0.0f;
+  float restitution = 0.3f;
+  float friction = 0.1f;
+};
+
 struct ParticleSettings {
 #ifdef __cplusplus
   /** See #ID_Type comment for why this is here. */
@@ -658,6 +717,9 @@ struct ParticleSettings {
   float rad_root = 1.0f, rad_tip = 0.0f, rad_scale = 0.01f;
 
   struct CurveMapping *twistcurve = nullptr;
+
+  /* UPBGE */
+  struct ParticleGameSettings game;
 };
 
 struct ParticleSystem {

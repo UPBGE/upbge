@@ -38,6 +38,7 @@ _modules = [
     "properties_data_speaker",
     "properties_data_volume",
     "properties_game",
+    "properties_game_particles",
     "properties_mask_common",
     "properties_material",
     "properties_material_gpencil",

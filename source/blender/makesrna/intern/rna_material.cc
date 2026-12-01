@@ -1117,6 +1117,15 @@ void RNA_def_material(BlenderRNA *brna)
                            "Displacements over this threshold may cause visibility issues.");
   RNA_def_property_update(prop, 0, "rna_Material_draw_update");
 
+  /* UPBGE */
+  prop = RNA_def_property(srna, "game_particle_sort", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "game.flag", GEMAT_PARTICLE_SORT);
+  RNA_def_property_ui_text(
+      prop,
+      "Particle Sort",
+      "Sort particle billboards back-to-front per emitter when using this material");
+  RNA_def_property_update(prop, 0, "rna_Material_draw_update");
+
   /* For Preview Render */
   prop = RNA_def_property(srna, "preview_render_type", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "pr_type");

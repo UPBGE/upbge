@@ -45,6 +45,7 @@
 #include "DNA_mesh_types.h"
 #include "DNA_object_force_types.h"
 #include "DNA_object_types.h"
+#include "DNA_particle_types.h"
 #include "DNA_screen_types.h"
 #include "DNA_sdna_types.h"
 #include "DNA_sensor_types.h"
@@ -480,6 +481,18 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_aa_method = default_eevee.game_aa_method;
       scene.eevee.game_upscale_quality = default_eevee.game_upscale_quality;
       scene.eevee.game_upscale_sharpness = default_eevee.game_upscale_sharpness;
+    }
+  }
+  if (!MAIN_VERSION_UPBGE_ATLEAST(bmain, 52, 2)) {
+    if (!DNA_struct_member_exists(
+            fd->filesdna, "ParticleSettings", "ParticleGameSettings", "game"))
+    {
+      for (ParticleSettings &part : bmain->particles) {
+        part.game.ray_budget = 256;
+        part.game.collision_mask = 0xffff;
+        part.game.restitution = 0.3f;
+        part.game.friction = 0.1f;
+      }
     }
   }
 }

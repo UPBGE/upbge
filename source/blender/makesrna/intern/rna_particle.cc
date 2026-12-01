@@ -1464,6 +1464,12 @@ static void rna_ParticleVGroup_name_set_12(PointerRNA *ptr, const char *value)
   psys_vg_name_set__internal(ptr, value, 12);
 }
 
+static PointerRNA rna_ParticleSettings_game_get(PointerRNA *ptr)
+{
+  ParticleSettings *part = static_cast<ParticleSettings *>(ptr->data);
+  return RNA_pointer_create_with_parent(*ptr, RNA_ParticleGameSettings, &part->game);
+}
+
 }  // namespace blender
 
 #else
@@ -3374,6 +3380,173 @@ static void rna_def_particle_settings(BlenderRNA *brna)
   RNA_def_property_ui_text(prop, "Diameter Scale", "Multiplier of diameter properties");
   RNA_def_property_update(
       prop, 0, "rna_Particle_redo"); /* TODO: Only need to tell the render engine to update. */
+
+  /* UPBGE game engine settings */
+  prop = RNA_def_property(srna, "game", PROP_POINTER, PROP_NONE);
+  RNA_def_property_flag(prop, PROP_NEVER_NULL);
+  RNA_def_property_struct_type(prop, "ParticleGameSettings");
+  RNA_def_property_pointer_funcs(prop, "rna_ParticleSettings_game_get", nullptr, nullptr, nullptr);
+  RNA_def_property_ui_text(prop, "Game Settings", "Game engine settings for particle emitters");
+}
+
+static void rna_def_particle_game_settings(BlenderRNA *brna)
+{
+  StructRNA *srna;
+  PropertyRNA *prop;
+
+  static const EnumPropertyItem mode_items[] = {
+      {PART_GAME_MODE_CPU,
+       "CPU",
+       0,
+       "CPU",
+       "Simulate particles on the CPU (supports Bullet collisions and Python queries)"},
+      {PART_GAME_MODE_GPU,
+       "GPU",
+       0,
+       "GPU",
+       "Simulate particles on the GPU via compute shaders (high counts, no readback)"},
+      {PART_GAME_MODE_MIXED,
+       "MIXED",
+       0,
+       "Mixed",
+       "Spawn on CPU from logic/Python and integrate on GPU"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem emission_items[] = {
+      {PART_GAME_EMIT_CONTINUOUS,
+       "CONTINUOUS",
+       0,
+       "Continuous",
+       "Emit continuously over the frame range"},
+      {PART_GAME_EMIT_BURST_ON_START,
+       "BURST_ON_START",
+       0,
+       "Burst on Start",
+       "Emit all particles in a single burst when the emitter starts"},
+      {PART_GAME_EMIT_MANUAL,
+       "MANUAL",
+       0,
+       "Manual",
+       "Emit only when triggered from Python burst()"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem billboard_align_items[] = {
+      {PART_GAME_ALIGN_VIEW, "VIEW", 0, "View", "Face the active camera"},
+      {PART_GAME_ALIGN_VELOCITY,
+       "VELOCITY",
+       0,
+       "Velocity",
+       "Align and stretch billboards along the particle velocity vector"},
+      {PART_GAME_ALIGN_AXIS_Z, "AXIS_Z", 0, "Axis Z", "Align billboard normal to world +Z"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem collision_items[] = {
+      {PART_GAME_COLLISION_NONE, "NONE", 0, "None", "Disable particle collisions"},
+      {PART_GAME_COLLISION_BULLET,
+       "BULLET",
+       0,
+       "Bullet",
+       "Collide against physics world using Bullet raycasts (CPU mode only)"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem collision_response_items[] = {
+      {PART_GAME_RESPONSE_BOUNCE, "BOUNCE", 0, "Bounce", "Reflect velocity on impact"},
+      {PART_GAME_RESPONSE_KILL, "KILL", 0, "Kill", "Kill particle on impact"},
+      {PART_GAME_RESPONSE_STICK, "STICK", 0, "Stick", "Stop particle on impact"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  srna = RNA_def_struct(brna, "ParticleGameSettings", nullptr);
+  RNA_def_struct_sdna(srna, "ParticleGameSettings");
+  RNA_def_struct_nested(brna, srna, "ParticleSettings");
+  RNA_def_struct_ui_text(
+      srna, "Particle Game Settings", "Game engine settings for particle emitters");
+
+  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, mode_items);
+  RNA_def_property_ui_text(prop, "Simulation Mode", "Backend used to simulate this emitter");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "emission", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, emission_items);
+  RNA_def_property_ui_text(prop, "Emission Mode", "How particles are emitted at runtime");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "billboard_align", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, billboard_align_items);
+  RNA_def_property_ui_text(prop, "Billboard Alignment", "Orientation mode for billboard quads");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "collision", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, collision_items);
+  RNA_def_property_ui_text(
+      prop, "Collision", "Collision method for game particles (CPU mode only)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "collision_response", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, collision_response_items);
+  RNA_def_property_ui_text(prop, "Collision Response", "Behaviour when a particle hits a surface");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "simulate_culled", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_SIMULATE_CULLED);
+  RNA_def_property_ui_text(
+      prop,
+      "Simulate When Culled",
+      "Keep simulating the emitter even when outside the camera frustum or cull distance");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "capacity", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 0, 10000000);
+  RNA_def_property_ui_range(prop, 0, 1000000, 10, 0);
+  RNA_def_property_ui_text(
+      prop,
+      "Capacity",
+      "Maximum live particles (fixes all buffer sizes; 0 uses particle Count)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "seed", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 0, INT_MAX);
+  RNA_def_property_ui_text(
+      prop, "Seed", "Random seed for emission sampling and per-particle variation");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "ray_budget", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 0, 1000000);
+  RNA_def_property_ui_range(prop, 0, 4096, 1, 0);
+  RNA_def_property_ui_text(
+      prop, "Ray Budget", "Maximum Bullet raycasts per emitter per logic sub-step");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "collision_mask", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 0, 0xffff);
+  RNA_def_property_ui_text(
+      prop, "Collision Mask", "Bitmask of Bullet collision groups tested by particle rays");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "cull_distance", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, FLT_MAX);
+  RNA_def_property_ui_range(prop, 0.0f, 1000.0f, 1.0f, 2);
+  RNA_def_property_ui_text(
+      prop,
+      "Cull Distance",
+      "Distance from the active camera beyond which simulation stops (0 disables)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "restitution", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(prop, "Restitution", "Bounciness applied on collision");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "friction", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(
+      prop, "Friction", "Tangential damping applied on collision");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)
@@ -3855,6 +4028,7 @@ void RNA_def_particle(BlenderRNA *brna)
   rna_def_particle_system(brna);
   rna_def_particle_settings_mtex(brna);
   rna_def_particle_settings(brna);
+  rna_def_particle_game_settings(brna);
 }
 
 }  // namespace blender
