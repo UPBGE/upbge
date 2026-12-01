@@ -116,6 +116,30 @@ UNIFORM_BUF(PLANAR_PROBE_BUF_SLOT, GameSphereProbeData, sphere_probe_buf[GAME_SP
 STORAGE_BUF(LIGHT_CULL_BUF_SLOT, read, float4, sphere_probe_sh_buf[])
 GPU_SHADER_CREATE_END()
 
+/* Dynamic global illumination (DDGIModule): the placement of the probes. A uniform buffer slot
+ * neither the draw manager nor EEVEE's surface interface uses. */
+GPU_SHADER_CREATE_INFO(eevee_game_ddgi_uniform)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+UNIFORM_BUF(8, GameDDGIData, ddgi_buf)
+GPU_SHADER_CREATE_END()
+
+/* The probe maps, for the sampling of `eevee_game_ddgi_lib.glsl`: EEVEE's planar probe depth
+ * slot, which no game shader uses. The material textures of the forward surfaces are moved off
+ * it (see ShaderModule). */
+GPU_SHADER_CREATE_INFO(eevee_game_ddgi_data)
+DEFINE("GAME_DDGI")
+SAMPLER(PLANAR_PROBE_DEPTH_TEX_SLOT, sampler2D, ddgi_atlas_tx)
+ADDITIONAL_INFO(eevee_game_ddgi_uniform)
+GPU_SHADER_CREATE_END()
+
+/* The voxelized scene, for `eevee_game_voxel_trace_lib.glsl`. */
+GPU_SHADER_CREATE_INFO(eevee_game_voxel_data)
+SAMPLER(0, usampler3D, voxel_faces_tx)
+SAMPLER(1, usampler3D, voxel_radiance_tx)
+SAMPLER(2, usampler3D, voxel_block_tx)
+ADDITIONAL_INFO(eevee_game_ddgi_uniform)
+GPU_SHADER_CREATE_END()
+
 /* One thread per (screen tile, word of 32 lights): tests the bounding
  * sphere of each light against the tile frustum, clipped to the farthest
  * opaque depth of the tile. */
@@ -158,6 +182,7 @@ SAMPLER(PLANAR_PROBE_RADIANCE_TEX_SLOT, sampler2D, scene_color_tx)
 ADDITIONAL_INFO(eevee_game_light_data)
 ADDITIONAL_INFO(eevee_game_volume_probe_data)
 ADDITIONAL_INFO(eevee_game_sphere_probe_data)
+ADDITIONAL_INFO(eevee_game_ddgi_data)
 ADDITIONAL_INFO(eevee_global_ubo)
 ADDITIONAL_INFO(eevee_utility_texture)
 ADDITIONAL_INFO(eevee_sampling_data)
@@ -191,6 +216,7 @@ FRAGMENT_SOURCE("eevee_game_deferred_light_frag.glsl")
 ADDITIONAL_INFO(eevee_game_light_data)
 ADDITIONAL_INFO(eevee_game_volume_probe_data)
 ADDITIONAL_INFO(eevee_game_sphere_probe_data)
+ADDITIONAL_INFO(eevee_game_ddgi_data)
 ADDITIONAL_INFO(eevee_gbuffer_data)
 ADDITIONAL_INFO(draw_view)
 ADDITIONAL_INFO(gpu_fullscreen)
@@ -634,6 +660,7 @@ FRAGMENT_OUT(0, float4, out_radiance)
 FRAGMENT_SOURCE("eevee_game_sphere_capture_frag.glsl")
 ADDITIONAL_INFO(eevee_game_light_data)
 ADDITIONAL_INFO(eevee_game_volume_probe_data)
+ADDITIONAL_INFO(eevee_game_ddgi_data)
 ADDITIONAL_INFO(eevee_gbuffer_data)
 ADDITIONAL_INFO(draw_view)
 ADDITIONAL_INFO(gpu_fullscreen)
@@ -699,6 +726,83 @@ PUSH_CONSTANT(int, do_gamma_encode)
 FRAGMENT_OUT(0, float4, out_color)
 FRAGMENT_SOURCE("eevee_game_film_present_frag.glsl")
 ADDITIONAL_INFO(gpu_fullscreen)
+GPU_SHADER_CREATE_END()
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Dynamic global illumination
+ * \{ */
+
+/* Replaces `eevee_surf_capture` in the capture variant of the materials (see
+ * ShaderModule::material_shader_get()): writes the voxels of the surfaces. No fragment output,
+ * the images are the result. */
+GPU_SHADER_CREATE_INFO(eevee_game_surf_voxelize)
+DEFINE("MAT_CAPTURE")
+IMAGE(0, UNORM_8_8_8_8, write, image3D, voxel_albedo_img)
+IMAGE(1, UINT_32, write, uimage3D, voxel_emission_img)
+IMAGE(2, UINT_32, read_write, uimage3DAtomic, voxel_faces_img)
+FRAGMENT_SOURCE("eevee_game_surf_voxelize_frag.glsl")
+ADDITIONAL_INFO(eevee_game_ddgi_uniform)
+ADDITIONAL_INFO(eevee_global_ubo)
+ADDITIONAL_INFO(eevee_utility_texture)
+GPU_SHADER_CREATE_END()
+
+/* Radiance of the voxel faces, one thread per voxel. Samplers below the light data slots. */
+GPU_SHADER_CREATE_INFO(eevee_game_ddgi_inject)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(4, 4, 4)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+SAMPLER(0, sampler3D, voxel_albedo_tx)
+SAMPLER(1, usampler3D, voxel_emission_tx)
+SAMPLER(2, usampler3D, voxel_faces_tx)
+IMAGE(0, UINT_32, write, uimage3D, voxel_radiance_img)
+IMAGE(1, UINT_32, write, uimage3D, voxel_block_img)
+COMPUTE_SOURCE("eevee_game_ddgi_inject_comp.glsl")
+ADDITIONAL_INFO(eevee_game_light_data)
+ADDITIONAL_INFO(eevee_game_ddgi_data)
+GPU_SHADER_CREATE_END()
+
+/* Rays of the probes of the update list, one work group per probe. */
+GPU_SHADER_CREATE_INFO(eevee_game_ddgi_trace)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(64)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+STORAGE_BUF(0, read, uint, ddgi_update_buf[])
+STORAGE_BUF(1, write, float4, ddgi_ray_buf[])
+/* The world radiance, for the rays leaving the voxels. */
+SAMPLER(SPHERE_PROBE_TEX_SLOT, samplerCubeArray, probe_radiance_tx)
+COMPUTE_SOURCE("eevee_game_ddgi_trace_comp.glsl")
+ADDITIONAL_INFO(eevee_game_voxel_data)
+/* The probe offsets. */
+ADDITIONAL_INFO(eevee_game_ddgi_data)
+GPU_SHADER_CREATE_END()
+
+/* Blend of the rays into the probe maps, one work group per probe, one thread per texel. */
+GPU_SHADER_CREATE_INFO(eevee_game_ddgi_blend_irradiance)
+DO_STATIC_COMPILATION()
+/* DDGI_IRRADIANCE_RES + 2: one thread per texel of a tile, border included. */
+LOCAL_GROUP_SIZE(8, 8)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+STORAGE_BUF(0, read, uint, ddgi_update_buf[])
+STORAGE_BUF(1, read, float4, ddgi_ray_buf[])
+IMAGE(0, SFLOAT_16_16_16_16, read_write, image2D, atlas_img)
+COMPUTE_SOURCE("eevee_game_ddgi_blend_comp.glsl")
+/* The relocation of the probes. */
+ADDITIONAL_INFO(eevee_game_voxel_data)
+GPU_SHADER_CREATE_END()
+
+GPU_SHADER_CREATE_INFO(eevee_game_ddgi_blend_visibility)
+DO_STATIC_COMPILATION()
+/* DDGI_VISIBILITY_RES + 2. */
+LOCAL_GROUP_SIZE(16, 16)
+DEFINE("DDGI_BLEND_VISIBILITY")
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+STORAGE_BUF(0, read, uint, ddgi_update_buf[])
+STORAGE_BUF(1, read, float4, ddgi_ray_buf[])
+IMAGE(0, SFLOAT_16_16_16_16, read_write, image2D, atlas_img)
+COMPUTE_SOURCE("eevee_game_ddgi_blend_comp.glsl")
+ADDITIONAL_INFO(eevee_game_ddgi_uniform)
 GPU_SHADER_CREATE_END()
 
 /** \} */

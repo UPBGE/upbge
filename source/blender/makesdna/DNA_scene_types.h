@@ -2782,6 +2782,21 @@ enum eEEVEEGameUpscaleQuality {
   SCE_EEVEE_GAME_UPSCALE_PERFORMANCE = 4,
 };
 
+/** #SceneEEVEE.game_gi_method: diffuse light of the surfaces beyond the screen. */
+enum eEEVEEGameGIMethod {
+  /** Baked irradiance volumes of the light probes, the world lighting elsewhere. */
+  SCE_EEVEE_GAME_GI_PROBES = 0,
+  /** Dynamic diffuse probes around the camera, traced in a voxelization of the scene. */
+  SCE_EEVEE_GAME_GI_DDGI = 1,
+};
+
+/** #SceneEEVEE.game_gi_resolution: voxels along the width of the traced volume. */
+enum eEEVEEGameGIResolution {
+  SCE_EEVEE_GAME_GI_RES_LOW = 0,
+  SCE_EEVEE_GAME_GI_RES_MEDIUM = 1,
+  SCE_EEVEE_GAME_GI_RES_HIGH = 2,
+};
+
 struct SceneEEVEE {
   DNA_DEFINE_CXX_METHODS(SceneEEVEE)
 
@@ -2874,11 +2889,18 @@ struct SceneEEVEE {
   char game_upscale_quality = SCE_EEVEE_GAME_UPSCALE_QUALITY;
   /** #eEEVEEGameFlag. */
   char game_flag = 0;
-  char _pad3[1] = {};
+  /** #eEEVEEGameGIMethod. */
+  char game_gi_method = SCE_EEVEE_GAME_GI_PROBES;
   float game_upscale_sharpness = 0.0f;
   /** Static batching: world grid cell size, 0 for one batch per material set. */
   float game_batch_cell_size = 32.0f;
-  char _pad4[4] = {};
+  /** Dynamic GI: half width of the volume around the camera it covers. */
+  float game_gi_distance = 32.0f;
+  /** Dynamic GI: rays traced per probe update. */
+  int game_gi_ray_count = 128;
+  /** #eEEVEEGameGIResolution. */
+  char game_gi_resolution = SCE_EEVEE_GAME_GI_RES_MEDIUM;
+  char _pad4[3] = {};
 };
 
 struct SceneGpencil {

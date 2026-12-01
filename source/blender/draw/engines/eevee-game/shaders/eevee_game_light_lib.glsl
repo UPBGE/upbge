@@ -258,6 +258,25 @@ float game_light_shadow(GameLightData light, float3 P, float3 N, float view_dept
   return shadow;
 }
 
+/* Lit fraction of a point anywhere in the world, not only in the camera's view (the voxels of
+ * the dynamic global illumination): the sun picks the first cascade whose box contains P
+ * instead of the one of its view depth, the cascades are fitted to the view frustum and the
+ * point may be behind the camera. Past every cascade, lit. */
+float game_light_shadow_world(GameLightData light, float3 P, float3 N)
+{
+  if (light.type != LIGHT_TYPE_SUN) {
+    return game_light_shadow(light, P, N, 0.0f);
+  }
+  for (int c = 0; c < 4; c++) {
+    int tile_index = light.shadow_index + c;
+    float4 clip = shadow_tile_buf[tile_index].view_proj * float4(P, 1.0f);
+    if (all(lessThan(abs(clip.xyz), float3(0.98f)))) {
+      return shadow_tile_sample(tile_index, P, N, 0.0f);
+    }
+  }
+  return 1.0f;
+}
+
 /* Same for a point in a medium: one bilinear compare and no normal offset.
  * There is no surface to get acne on, and a froxel is far larger than the
  * 3x3 kernel anyway; this is the cost of every light in every froxel. */

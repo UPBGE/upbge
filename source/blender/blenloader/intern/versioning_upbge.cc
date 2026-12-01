@@ -482,6 +482,14 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_upscale_sharpness = default_eevee.game_upscale_sharpness;
     }
   }
+  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_gi_distance")) {
+    const SceneEEVEE default_eevee;
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_gi_distance = default_eevee.game_gi_distance;
+      scene.eevee.game_gi_ray_count = default_eevee.game_gi_ray_count;
+      scene.eevee.game_gi_resolution = default_eevee.game_gi_resolution;
+    }
+  }
 }
 
 }  // namespace blender

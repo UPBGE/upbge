@@ -424,6 +424,13 @@ Material &MaterialModule::material_sync(Object *ob,
                                    geometry_type,
                                    true);
     }
+    /* Voxels of the dynamic global illumination: the opaque surfaces the light probes see (the
+     * blended ones would block the light like walls). */
+    if (inst_.ddgi.enabled() && m.has_surface && !m.is_alpha_blend_transparent &&
+        !(ob->visibility_flag & OB_HIDE_PROBE_VOLUME))
+    {
+      m.voxelize = material_pass_get(ob, blender_mat, MAT_PIPE_CAPTURE, geometry_type);
+    }
     /* Depth-only shader of the overlap mask (nearest layer only). */
     if (m.is_alpha_blend_transparent && (blender_mat->blend_flag & MA_BL_HIDE_BACKFACE)) {
       m.overlap_masking = material_pass_get(

@@ -67,6 +67,8 @@ struct Material {
   /* Volume occupancy and material (objects with volume shader) */
   MaterialPass volume_occupancy;
   MaterialPass volume_material;
+  /* Voxelization of the dynamic global illumination (capture variant). */
+  MaterialPass voxelize;
 };
 
 struct MaterialArray {

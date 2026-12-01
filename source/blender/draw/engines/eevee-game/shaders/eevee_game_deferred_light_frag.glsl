@@ -225,4 +225,22 @@ void main()
   /* Alpha is transmittance and the blend is additive: adding zero keeps what
    * the G-Buffer pass wrote. */
   out_radiance = float4(radiance, 0.0f);
+
+  if (ddgi_buf.enabled && ddgi_buf.debug_mode != 0) {
+    /* Over black: the G-Buffer pass already added the emission. */
+    float weight;
+    float3 irradiance = ddgi_irradiance(P, gbuf.surface_N(), V, weight);
+    if (ddgi_buf.debug_mode == 1) {
+      out_radiance.rgb = float3(weight, 1.0f - weight, 0.0f);
+    }
+    else if (ddgi_buf.debug_mode == 2) {
+      out_radiance.rgb = irradiance;
+    }
+    else {
+      float3 grid_P = P / ddgi_buf.probe_spacing - float3(ddgi_buf.grid_offset);
+      int3 world_index = int3(round(grid_P)) + ddgi_buf.grid_offset;
+      float3 offset = ddgi_probe_offset(ddgi_probe_storage_from_world(world_index));
+      out_radiance.rgb = abs(offset) / (0.45f * ddgi_buf.probe_spacing);
+    }
+  }
 }

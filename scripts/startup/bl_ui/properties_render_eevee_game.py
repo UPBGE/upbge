@@ -74,6 +74,27 @@ class RENDER_PT_eevee_game_gi(EEVEEGameRenderPanel, Panel):
         col.prop(props, "fast_gi_bias", text="Bias")
 
 
+class RENDER_PT_eevee_game_gi_world(EEVEEGameRenderPanel, Panel):
+    # Diffuse light beyond the screen: the baked light probes, or dynamic probes traced in a
+    # voxelization of the scene around the camera.
+    bl_label = "World Lighting"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        props = context.scene.eevee
+
+        layout.prop(props, "game_gi_method")
+        if props.game_gi_method == 'PROBES':
+            return
+        col = layout.column(align=True)
+        col.prop(props, "game_gi_distance")
+        col.prop(props, "game_gi_resolution")
+        col.prop(props, "game_gi_ray_count")
+
+
 class RENDER_PT_eevee_game_ao(EEVEEGameRenderPanel, Panel):
     # Screen space ambient occlusion, with the precision, thickness and bias of the
     # Global Illumination panel.
@@ -420,6 +441,7 @@ class MATERIAL_PT_eevee_game_settings(EEVEEGameButtonsPanel, Panel):
 classes = (
     RENDER_PT_eevee_game_antialiasing,
     RENDER_PT_eevee_game_gi,
+    RENDER_PT_eevee_game_gi_world,
     RENDER_PT_eevee_game_ao,
     RENDER_PT_eevee_game_reflections,
     RENDER_PT_eevee_game_volumes,
