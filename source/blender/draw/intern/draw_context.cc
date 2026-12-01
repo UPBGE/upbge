@@ -2238,10 +2238,8 @@ DRWTextStore *DRW_text_cache_ensure()
 static void update_lods(Depsgraph *depsgraph, draw::ObjectRef &obref, float camera_pos[3])
 {
   if (obref.is_dupli()) {
-    /* Before bb05108fcd9ae30 and upbge dupli instances system (in 0.3 +),
-     * each KX_GameObject had its own Object.
-     * This is no longer the case, dupli objects share the same Object, and
-     * lod system is per Object, then duplis system is not compatible.
+    /* It would eventually be possible in DEG_iterator_temp_object_from_dupli
+     * to change DupliObject.ob_data on the fly... To be investigated.
      */
     return;
   }
