@@ -51,7 +51,9 @@
 #include "KX_Camera.h"
 #include "KX_Globals.h"
 #include "KX_NetworkMessageScene.h"
+#include "KX_ParticleManager.h"
 #include "KX_PythonInit.h"  // for updatePythonJoysticks
+#include "engines/eevee-game/eevee_game_particles.hh"
 #include "PHY_IPhysicsEnvironment.h"
 #include "RAS_FrameBuffer.h"
 #include "RAS_ICanvas.h"
@@ -106,6 +108,7 @@ KX_KetsjiEngine::FrameRenderData::FrameRenderData(RAS_Rasterizer::FrameBufferTyp
 
 const std::string KX_KetsjiEngine::m_profileLabels[tc_numCategories] = {
     "Physics:",     // tc_physics
+    "Particles:",   // tc_particles
     "Logic:",       // tc_logic
     "Animations:",  // tc_animations
     "Depsgraph:",   // tc_depsgraph
@@ -560,6 +563,11 @@ bool KX_KetsjiEngine::NextFrame()
       m_logger.StartLog(tc_scenegraph);
       scene->UpdateParents(m_frameTime);
 
+      if (scene->GetParticleManager()->HasEmitters()) {
+        m_logger.StartLog(tc_particles);
+        scene->GetParticleManager()->Step(float(times.framestep));
+      }
+
       m_logger.StartLog(tc_services);
     }
 
@@ -808,6 +816,12 @@ void KX_KetsjiEngine::Render()
 
       // Draw the scene once for each camera with an enabled viewport or an active camera.
       for (const CameraRenderData &cameraFrameData : sceneFrameData.m_cameraDataList) {
+        if (scene->GetParticleManager()->HasEmitters()) {
+          m_logger.StartLog(tc_particles);
+          blender::eevee_game::game_particles_begin_frame();
+          scene->GetParticleManager()->Submit(cameraFrameData.m_renderCamera);
+          m_logger.StartLog(tc_rasterizer);
+        }
         // do the rendering
         RenderCamera(scene, background_fb, cameraFrameData, pass++);
       }
@@ -1138,6 +1152,7 @@ RAS_FrameBuffer *KX_KetsjiEngine::PostRenderScene(KX_Scene *scene,
 
 void KX_KetsjiEngine::StopEngine()
 {
+  blender::eevee_game::game_particles_clear_frame();
   if (m_bInitialized) {
     m_converter->FinalizeAsyncLoads();
 

@@ -89,6 +89,7 @@ class KX_2DFilterManager;
 class BL_SceneConverter;
 struct KX_ClientObjectInfo;
 class KX_ObstacleSimulation;
+class KX_ParticleManager;
 // struct TaskPool; removed to avoid ambiguity
 
 typedef struct BackupObj {
@@ -130,6 +131,13 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   bool m_isPythonMainLoop;
   std::vector<KX_GameObject *> m_kxobWithLod;
   std::map<blender::Object *, short> m_obVisibilityFlag;
+  struct ModifierModeBackup {
+    blender::Object *ob;
+    blender::ModifierData *md;
+    int mode;
+  };
+  std::vector<ModifierModeBackup> m_modifierModeBackups;
+  KX_ParticleManager *m_particleManager;
   bool m_collectionRemap;
   std::vector<BackupObj *> m_backupObList;
   int m_backupOverlayFlag;
@@ -359,6 +367,9 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   void RemoveObjFromLodObjList(KX_GameObject *gameobj);
   void BackupVisibilityFlag(blender::Object *ob, short visibilityFlag);
   void RestoreVisibilityFlag();
+  void BackupModifierMode(blender::Object *ob, blender::ModifierData *md, int mode);
+  void RestoreModifierModes();
+  KX_ParticleManager *GetParticleManager() const;
   void TagForCollectionRemap();
   KX_GameObject *GetGameObjectFromObject(blender::Object *ob);
   void BackupObjectsMatToWorld(BackupObj *back);

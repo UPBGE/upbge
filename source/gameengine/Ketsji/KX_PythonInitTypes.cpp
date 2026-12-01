@@ -57,6 +57,7 @@
 #  include "KX_LodManager.h"
 #  include "KX_MeshProxy.h"
 #  include "KX_NavMeshObject.h"
+#  include "KX_ParticleEmitter.h"
 #  include "KX_PolyProxy.h"
 #  include "KX_PythonComponent.h"
 #  include "KX_VehicleWrapper.h"
@@ -249,6 +250,7 @@ PyMODINIT_FUNC initGameTypesPythonBinding(void)
     PyType_Ready_Attr(dict, SCA_ObjectActuator, init_getset);
     PyType_Ready_Attr(dict, SCA_ParentActuator, init_getset);
     PyType_Ready_Attr(dict, KX_PolyProxy, init_getset);
+    PyType_Ready_Attr(dict, KX_ParticleEmitter, init_getset);
     PyType_Ready_Attr(dict, KX_PythonComponent, init_getset);
     PyType_Ready_Attr(dict, SCA_RadarSensor, init_getset);
     PyType_Ready_Attr(dict, SCA_RaySensor, init_getset);

@@ -4,11 +4,15 @@
 
 #include "eevee_game_particles.hh"
 
+#include <cstring>
+#include <vector>
+
 #include "BKE_image.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.hh"
 #include "BLI_listbase.h"
 #include "BLI_math_matrix.hh"
+#include "BLI_vector.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
@@ -27,8 +31,31 @@
 
 namespace blender::eevee_game {
 
-/* SPIKE: phase 1 — frames before an unsubmitted emitter releases its GPU buffers. */
 static constexpr uint64_t PARTICLE_EMITTER_TTL_FRAMES = 60;
+
+/* Per-frame registry populated by KX_ParticleManager::Submit() when BGE is active.
+ * Use std::vector rather than blender::Vector so static teardown does not race with
+ * MEM_guardedalloc shutdown leak checks. */
+static std::vector<GameParticleEmitterDraw> g_submitted_emitters;
+static bool g_runtime_frame_active = false;
+
+void game_particles_begin_frame()
+{
+  g_submitted_emitters.clear();
+  g_runtime_frame_active = true;
+}
+
+void game_particles_submit(const GameParticleEmitterDraw &emitter)
+{
+  g_submitted_emitters.push_back(emitter);
+}
+
+void game_particles_clear_frame()
+{
+  g_submitted_emitters.clear();
+  g_submitted_emitters.shrink_to_fit();
+  g_runtime_frame_active = false;
+}
 
 ParticleModule::ParticleModule(GameInstance &inst) : inst_(inst) {}
 
@@ -98,6 +125,63 @@ void ParticleModule::ensure_textures_loaded(GPUMaterial *gpumat)
   }
 }
 
+void ParticleModule::draw_emitter(Object *ob,
+                                  const ParticleSettings *part,
+                                  EmitterEntry &entry,
+                                  uint32_t seed,
+                                  float lifetime_frames,
+                                  int billboard_align,
+                                  int resource_id)
+{
+  blender::Material *bmat = BKE_object_material_get_eval(ob, part->omat);
+  if (bmat == nullptr) {
+    bmat = inst_.materials.default_surface;
+  }
+  bNodeTree *ntree = bmat->nodetree ? bmat->nodetree : inst_.materials.default_surface->nodetree;
+
+  GPUMaterial *gpumat = inst_.shaders.particle_shader_get(
+      bmat, ntree, true, inst_.materials.default_surface);
+  switch (GPU_material_status(gpumat)) {
+    case GPU_MAT_SUCCESS:
+      break;
+    case GPU_MAT_QUEUED:
+      inst_.materials.queued_shaders_count++;
+      gpumat = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
+                                                 inst_.materials.default_surface->nodetree,
+                                                 false,
+                                                 nullptr);
+      break;
+    case GPU_MAT_FAILED:
+    default:
+      gpumat = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
+                                                 inst_.materials.default_surface->nodetree,
+                                                 false,
+                                                 nullptr);
+      break;
+  }
+  if (GPU_material_status(gpumat) != GPU_MAT_SUCCESS) {
+    return;
+  }
+
+  inst_.manager->register_layer_attributes(gpumat);
+  ensure_textures_loaded(gpumat);
+
+  PassMain::Sub *sub = inst_.pipelines.material_transparent_add(ob, bmat, gpumat);
+  if (sub == nullptr) {
+    return;
+  }
+  sub->bind_ssbo("game_particle_buf", &entry.particle_buf);
+  sub->push_constant("particle_seed", int(seed));
+  sub->push_constant("particle_lifetime_frames", lifetime_frames);
+  sub->push_constant("particle_resource_id", resource_id);
+  sub->push_constant("particle_billboard_align", billboard_align);
+  /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
+   * billboards always face the camera in view space, and per-object ResourceID is
+   * passed explicitly via particle_resource_id to avoid out-of-bounds reads in
+   * resource_id_buf[gl_InstanceID]. */
+  sub->draw_indirect(quad_batch_, entry.indirect_buf, ResourceID{0});
+}
+
 void ParticleModule::begin_sync()
 {
   frame_index_++;
@@ -107,7 +191,13 @@ void ParticleModule::sync_object(Object *ob,
                                  const ObjectHandle &handle,
                                  ResourceHandleRange res_handle)
 {
-  /* SPIKE: phase 1 */
+  /* When BGE runtime is driving particles via game_particles_submit(), consume
+   * the submitted records in end_sync() instead of the static viewport preview. */
+  if (g_runtime_frame_active) {
+    return;
+  }
+
+  /* Static viewport/F12 preview path for GPU-mode emitter particle systems. */
   if (ob->visibility_flag & OB_HIDE_CAMERA) {
     return;
   }
@@ -133,8 +223,6 @@ void ParticleModule::sync_object(Object *ob,
 
     ensure_quad_batch();
 
-    /* SPIKE: phase 1 — static buffer filled once with totpart particles positioned
-     * on the emitter's evaluated mesh vertices, with vel_age.w = index / totpart. */
     const ID *part_orig = DEG_get_original(&part->id);
     EmitterKey key{handle.object_key.hash(), uint64_t(part_orig)};
     std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
@@ -181,57 +269,73 @@ void ParticleModule::sync_object(Object *ob,
       GPU_storagebuf_sync_as_indirect_buffer(entry.indirect_buf);
     }
 
-    blender::Material *bmat = BKE_object_material_get_eval(ob, part->omat);
-    if (bmat == nullptr) {
-      bmat = inst_.materials.default_surface;
-    }
-    bNodeTree *ntree = bmat->nodetree ? bmat->nodetree : inst_.materials.default_surface->nodetree;
-
-    GPUMaterial *gpumat = inst_.shaders.particle_shader_get(
-        bmat, ntree, true, inst_.materials.default_surface);
-    switch (GPU_material_status(gpumat)) {
-      case GPU_MAT_SUCCESS:
-        break;
-      case GPU_MAT_QUEUED:
-        inst_.materials.queued_shaders_count++;
-        gpumat = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
-                                                   inst_.materials.default_surface->nodetree,
-                                                   false,
-                                                   nullptr);
-        break;
-      case GPU_MAT_FAILED:
-      default:
-        gpumat = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
-                                                   inst_.materials.default_surface->nodetree,
-                                                   false,
-                                                   nullptr);
-        break;
-    }
-    if (GPU_material_status(gpumat) != GPU_MAT_SUCCESS) {
-      continue;
-    }
-
-    inst_.manager->register_layer_attributes(gpumat);
-    ensure_textures_loaded(gpumat);
-
-    PassMain::Sub *sub = inst_.pipelines.material_transparent_add(ob, bmat, gpumat);
-    if (sub == nullptr) {
-      continue;
-    }
-    sub->bind_ssbo("game_particle_buf", &entry.particle_buf);
-    sub->push_constant("particle_seed", int(part->game.seed));
-    sub->push_constant("particle_lifetime_frames", part->lifetime);
-    sub->push_constant("particle_resource_id", int(ResourceIDRange(res_handle).first.index()));
-    /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
-     * billboards always face the camera in view space, and per-object ResourceID is
-     * passed explicitly via particle_resource_id to avoid out-of-bounds reads in
-     * resource_id_buf[gl_InstanceID]. */
-    sub->draw_indirect(quad_batch_, entry.indirect_buf, ResourceID{0});
+    draw_emitter(ob,
+                 part,
+                 entry,
+                 uint32_t(part->game.seed),
+                 part->lifetime,
+                 int(part->game.billboard_align),
+                 int(ResourceIDRange(res_handle).first.index()));
   }
 }
 
 void ParticleModule::end_sync()
 {
+  if (g_runtime_frame_active && !g_submitted_emitters.empty()) {
+    ensure_quad_batch();
+
+    for (const GameParticleEmitterDraw &draw_req : g_submitted_emitters) {
+      if (draw_req.ob_orig == nullptr || draw_req.part == nullptr) {
+        continue;
+      }
+      Object *ob_eval = DEG_get_evaluated(inst_.depsgraph, const_cast<Object *>(draw_req.ob_orig));
+      if (ob_eval == nullptr) {
+        ob_eval = const_cast<Object *>(draw_req.ob_orig);
+      }
+      if (draw_req.mode == PART_GAME_MODE_CPU) {
+        if (draw_req.count == 0 || draw_req.cpu_particles == nullptr) {
+          continue;
+        }
+        EmitterKey key{uint64_t(draw_req.ob_orig), uint64_t(draw_req.part)};
+        std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
+            key, []() { return std::make_unique<EmitterEntry>(); });
+        EmitterEntry &entry = *entry_ptr;
+        entry.last_seen_frame = frame_index_;
+
+        const int cap = int(draw_req.capacity > 0 ? draw_req.capacity : draw_req.count);
+        if (entry.particle_buf.size() < cap) {
+          entry.particle_buf.resize(cap);
+        }
+        std::memcpy(entry.particle_buf.data(),
+                    draw_req.cpu_particles,
+                    size_t(draw_req.count) * sizeof(GameParticle));
+        entry.particle_buf.push_update();
+        entry.count = int(draw_req.count);
+
+        DrawCommand &cmd = entry.indirect_buf;
+        DrawCommandArray &arr = cmd.array();
+        arr.vertex_len = 6u;
+        arr.instance_len = draw_req.count;
+        arr.vertex_first = 0u;
+        arr.instance_first = 0u;
+        arr._pad0 = 0u;
+        arr._pad1 = 0u;
+        arr._pad2 = 0u;
+        arr._pad3 = 0u;
+        entry.indirect_buf.push_update();
+        GPU_storagebuf_sync_as_indirect_buffer(entry.indirect_buf);
+
+        draw_emitter(ob_eval,
+                     draw_req.part,
+                     entry,
+                     draw_req.seed,
+                     draw_req.lifetime_frames,
+                     int(draw_req.billboard_align),
+                     0);
+      }
+    }
+  }
+
   /* Release buffers for emitters that are no longer submitted. */
   emitters_.remove_if([&](const auto &item) {
     return (frame_index_ - item.value->last_seen_frame) > PARTICLE_EMITTER_TTL_FRAMES;

@@ -1,0 +1,709 @@
+/* SPDX-FileCopyrightText: 2026 UPBGE Authors
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "KX_ParticleEmitter.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "BKE_mesh.hh"
+#include "BLI_math_matrix.hh"
+#include "BLI_math_vector.hh"
+#include "DNA_mesh_types.h"
+#include "DNA_object_force_types.h"
+#include "DNA_object_types.h"
+#include "DNA_particle_types.h"
+
+#include "KX_GameObject.h"
+#include "KX_PyMath.h"
+
+using namespace blender;
+
+static int next_pow2_clamped(int v, int max_n)
+{
+  int n = 1;
+  while (n < v && n < max_n) {
+    n <<= 1;
+  }
+  return std::min(n, max_n);
+}
+
+static float3 orthogonal_tangent(const float3 &n)
+{
+  const float3 ref = (fabsf(n.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+  const float3 t = math::cross(ref, n);
+  const float len = math::length(t);
+  return (len > 1e-6f) ? (t / len) : float3(1.0f, 0.0f, 0.0f);
+}
+
+KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
+                                       const Object *ob_orig,
+                                       const ParticleSettings *part,
+                                       const Mesh *eval_mesh,
+                                       float scene_fps)
+    : m_owner(owner),
+      m_obOrig(ob_orig),
+      m_part(part),
+      m_mode(part->game.mode),
+      m_emission(part->game.emission),
+      m_billboardAlign(part->game.billboard_align),
+      m_collision(part->game.collision),
+      m_collisionResponse(part->game.collision_response),
+      m_gameFlag(part->game.flag),
+      m_capacity(part->game.capacity > 0 ? part->game.capacity : std::max(1, part->totpart)),
+      m_seed(uint32_t(part->game.seed)),
+      m_rayBudget(std::max(0, part->game.ray_budget)),
+      m_collisionMask(part->game.collision_mask),
+      m_cullDistance(std::max(0.0f, part->game.cull_distance)),
+      m_restitution(part->game.restitution),
+      m_friction(part->game.friction),
+      m_rate(0.0f),
+      m_lifetimeSec(1.0f),
+      m_lifetimeRandom(std::clamp(part->randlife, 0.0f, 1.0f)),
+      m_lifetimeFrames(std::max(1.0f, part->lifetime)),
+      m_normalFactor(part->normfac),
+      m_objectFactor(part->obfac),
+      m_factorRandom(part->randfac),
+      m_tangentFactor(part->tanfac),
+      m_size(std::max(1e-4f, part->size)),
+      m_sizeRandom(std::clamp(part->randsize, 0.0f, 1.0f)),
+      m_dragFactor(std::max(0.0f, part->dragfac)),
+      m_brownianFactor(std::max(0.0f, part->brownfac)),
+      m_damping(std::clamp(part->dampfac, 0.0f, 1.0f)),
+      m_gravityWeight(part->effector_weights ? part->effector_weights->global_gravity : 1.0f),
+      m_burstCount(std::max(1, part->totpart)),
+      m_boundRadius(10.0f),
+      m_active(true),
+      m_burstDone(false),
+      m_clearRequested(false),
+      m_spawnAccum(0.0f),
+      m_rngState(uint32_t(part->game.seed) ^ 0x9e3779b9u),
+      m_worldMatrix(float4x4::identity()),
+      m_prevOwnerPos(0.0f),
+      m_ownerVelocity(0.0f),
+      m_hasPrevPos(false),
+      m_gpuPendingSpawns(0),
+      m_gpuAccumDt(0.0f),
+      m_rayCursor(0)
+{
+  const float fps = (scene_fps > 1.0f) ? scene_fps : 60.0f;
+  m_lifetimeSec = std::max(1.0f / fps, part->lifetime / fps);
+  const float emit_frames = std::max(1.0f, part->end - part->sta);
+  m_rate = float(std::max(1, part->totpart)) / (emit_frames / fps);
+
+  if (m_rngState == 0u) {
+    m_rngState = 0x12345678u;
+  }
+
+  /* Conservative emitter bounding sphere (§5.1). */
+  const float max_speed = fabsf(m_normalFactor) + fabsf(m_factorRandom) + fabsf(m_tangentFactor);
+  const float max_life = m_lifetimeSec;
+  const float max_g = 9.81f * fabsf(m_gravityWeight);
+  m_boundRadius = max_speed * max_life + 0.5f * max_g * max_life * max_life + m_size + 2.0f;
+
+  BakeEmissionTable(eval_mesh);
+
+  if (m_mode == PART_GAME_MODE_CPU) {
+    m_soa.Allocate(m_capacity);
+    m_staging.resize(size_t(m_soa.capacity));
+  }
+  else if (m_mode == PART_GAME_MODE_MIXED) {
+    m_mixedSpawnRing.reserve(size_t(std::min(m_capacity, 4096)));
+  }
+
+  UpdateOwnerTransform(0.0f);
+}
+
+KX_ParticleEmitter::~KX_ParticleEmitter() = default;
+
+std::string KX_ParticleEmitter::GetName()
+{
+  return m_part ? std::string(m_part->id.name + 2) : "KX_ParticleEmitter";
+}
+
+uint32_t KX_ParticleEmitter::NextRng()
+{
+  /* PCG32-style xorshift + multiply step: fast, small state, good bit diffusion. */
+  uint32_t x = m_rngState;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  m_rngState = x;
+  return x * 0x27d4eb2du;
+}
+
+float KX_ParticleEmitter::NextRand01()
+{
+  return float(NextRng() >> 8) * (1.0f / 16777216.0f);
+}
+
+float KX_ParticleEmitter::NextRandM11()
+{
+  return NextRand01() * 2.0f - 1.0f;
+}
+
+void KX_ParticleEmitter::BakeEmissionTable(const Mesh *eval_mesh)
+{
+  const int table_n = next_pow2_clamped(m_capacity, 4096);
+  m_emitTable.resize(size_t(table_n));
+
+  if (eval_mesh == nullptr || eval_mesh->verts_num == 0) {
+    for (int i = 0; i < table_n; i++) {
+      m_emitTable[i].pos = float4(0.0f, 0.0f, 0.0f, 0.0f);
+      m_emitTable[i].normal = float4(0.0f, 0.0f, 1.0f, 0.0f);
+      m_emitTable[i].tangent = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return;
+  }
+
+  const Span<float3> verts = eval_mesh->vert_positions();
+  const Span<float3> vnormals = eval_mesh->vert_normals();
+  const short emit_from = m_part->from;
+
+  if (emit_from == PART_FROM_VERT || eval_mesh->faces_num == 0) {
+    for (int i = 0; i < table_n; i++) {
+      const int vi = int(NextRng() % uint32_t(verts.size()));
+      const float3 p = verts[vi];
+      const float3 n = (!vnormals.is_empty()) ? math::normalize(vnormals[vi]) :
+                                                float3(0.0f, 0.0f, 1.0f);
+      const float3 t = orthogonal_tangent(n);
+      m_emitTable[i].pos = float4(p, 0.0f);
+      m_emitTable[i].normal = float4(n, 0.0f);
+      m_emitTable[i].tangent = float4(t, 0.0f);
+    }
+    return;
+  }
+
+  /* Area-weighted triangle sampling for FACE (and VOLUME fallback). */
+  const Span<int> corner_verts = eval_mesh->corner_verts();
+  const Span<int3> corner_tris = eval_mesh->corner_tris();
+  if (corner_tris.is_empty()) {
+    for (int i = 0; i < table_n; i++) {
+      const int vi = int(NextRng() % uint32_t(verts.size()));
+      m_emitTable[i].pos = float4(verts[vi], 0.0f);
+      m_emitTable[i].normal = float4(0.0f, 0.0f, 1.0f, 0.0f);
+      m_emitTable[i].tangent = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return;
+  }
+
+  std::vector<float> cdf(corner_tris.size());
+  float total_area = 0.0f;
+  for (int i = 0; i < corner_tris.size(); i++) {
+    const int3 tri = corner_tris[i];
+    const float3 &v0 = verts[corner_verts[tri[0]]];
+    const float3 &v1 = verts[corner_verts[tri[1]]];
+    const float3 &v2 = verts[corner_verts[tri[2]]];
+    const float area = 0.5f * math::length(math::cross(v1 - v0, v2 - v0));
+    total_area += area;
+    cdf[i] = total_area;
+  }
+
+  if (emit_from == PART_FROM_VOLUME) {
+    const std::optional<Bounds<float3>> bounds = eval_mesh->bounds_min_max();
+    if (bounds) {
+      const float3 bmin = bounds->min;
+      const float3 bsize = bounds->max - bounds->min;
+      for (int i = 0; i < table_n; i++) {
+        const float3 p = bmin + float3(NextRand01() * bsize.x,
+                                       NextRand01() * bsize.y,
+                                       NextRand01() * bsize.z);
+        const float3 n = float3(0.0f, 0.0f, 1.0f);
+        m_emitTable[i].pos = float4(p, 0.0f);
+        m_emitTable[i].normal = float4(n, 0.0f);
+        m_emitTable[i].tangent = float4(1.0f, 0.0f, 0.0f, 0.0f);
+      }
+      return;
+    }
+  }
+
+  for (int i = 0; i < table_n; i++) {
+    int ti = 0;
+    if (total_area > 1e-12f) {
+      const float r = NextRand01() * total_area;
+      auto it = std::lower_bound(cdf.begin(), cdf.end(), r);
+      ti = int(std::min<ptrdiff_t>(it - cdf.begin(), ptrdiff_t(corner_tris.size()) - 1));
+    }
+    else {
+      ti = int(NextRng() % uint32_t(corner_tris.size()));
+    }
+    const int3 tri = corner_tris[ti];
+    const float3 &v0 = verts[corner_verts[tri[0]]];
+    const float3 &v1 = verts[corner_verts[tri[1]]];
+    const float3 &v2 = verts[corner_verts[tri[2]]];
+
+    float u = NextRand01();
+    float v = NextRand01();
+    if (u + v > 1.0f) {
+      u = 1.0f - u;
+      v = 1.0f - v;
+    }
+    const float w = 1.0f - u - v;
+    const float3 p = v0 * w + v1 * u + v2 * v;
+    const float3 e1 = v1 - v0;
+    const float3 e2 = v2 - v0;
+    const float3 raw_n = math::cross(e1, e2);
+    const float nlen = math::length(raw_n);
+    const float3 n = (nlen > 1e-6f) ? (raw_n / nlen) : float3(0.0f, 0.0f, 1.0f);
+    const float elen = math::length(e1);
+    const float3 t = (elen > 1e-6f) ? (e1 / elen) : orthogonal_tangent(n);
+
+    m_emitTable[i].pos = float4(p, 0.0f);
+    m_emitTable[i].normal = float4(n, 0.0f);
+    m_emitTable[i].tangent = float4(t, 0.0f);
+  }
+}
+
+void KX_ParticleEmitter::UpdateOwnerTransform(float dt)
+{
+  if (m_owner == nullptr) {
+    return;
+  }
+  const MT_Vector3 pos = m_owner->NodeGetWorldPosition();
+  const MT_Matrix3x3 rot = m_owner->NodeGetWorldOrientation();
+  const MT_Vector3 scale = m_owner->NodeGetWorldScaling();
+
+  float4x4 mat = float4x4::identity();
+  for (int r = 0; r < 3; r++) {
+    mat[0][r] = float(rot[r][0] * scale[0]);
+    mat[1][r] = float(rot[r][1] * scale[1]);
+    mat[2][r] = float(rot[r][2] * scale[2]);
+    mat[3][r] = float(pos[r]);
+  }
+  m_worldMatrix = mat;
+
+  const float3 curr_pos{float(pos[0]), float(pos[1]), float(pos[2])};
+  if (m_hasPrevPos && dt > 1e-6f) {
+    m_ownerVelocity = (curr_pos - m_prevOwnerPos) / dt;
+  }
+  else {
+    m_ownerVelocity = float3(0.0f);
+  }
+  m_prevOwnerPos = curr_pos;
+  m_hasPrevPos = true;
+}
+
+const float3 KX_ParticleEmitter::GetWorldCenter() const
+{
+  return float3(m_worldMatrix.location());
+}
+
+int KX_ParticleEmitter::GetCount() const
+{
+  return (m_mode == PART_GAME_MODE_CPU) ? m_soa.count : -1;
+}
+
+void KX_ParticleEmitter::SpawnCPUFromTable(int count)
+{
+  if (count <= 0 || m_soa.count >= m_capacity || m_emitTable.empty()) {
+    return;
+  }
+  const int n = std::min(count, m_capacity - m_soa.count);
+  const uint32_t table_mask = uint32_t(m_emitTable.size() - 1);
+
+  /* Extract rotation/scale 3x3 for transforming normals & tangents. */
+  const float3x3 rot3 = float3x3(m_worldMatrix);
+
+  int idx = m_soa.count;
+  for (int i = 0; i < n; i++, idx++) {
+    const KX_ParticleEmitPoint &ep = m_emitTable[NextRng() & table_mask];
+    const float3 wp = math::transform_point(m_worldMatrix, ep.pos.xyz());
+    float3 wn = rot3 * ep.normal.xyz();
+    const float wn_len = math::length(wn);
+    wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
+
+    float3 wt = rot3 * ep.tangent.xyz();
+    const float wt_len = math::length(wt);
+    wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
+
+    float3 vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
+    if (m_factorRandom > 0.0f) {
+      vel += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
+    }
+
+    const float life = m_lifetimeSec * (1.0f - m_lifetimeRandom * NextRand01());
+    const float sz = m_size * (1.0f - m_sizeRandom * NextRand01());
+
+    m_soa.px[idx] = wp.x;
+    m_soa.py[idx] = wp.y;
+    m_soa.pz[idx] = wp.z;
+    m_soa.vx[idx] = vel.x;
+    m_soa.vy[idx] = vel.y;
+    m_soa.vz[idx] = vel.z;
+    m_soa.age[idx] = 0.0f;
+    m_soa.life[idx] = std::max(1e-4f, life);
+    m_soa.size[idx] = std::max(1e-4f, sz);
+    m_soa.flags[idx] = 0u;
+  }
+  m_soa.count = idx;
+}
+
+void KX_ParticleEmitter::SpawnCPUExplicit(int count, const float3 &pos, const float3 &vel)
+{
+  if (count <= 0) {
+    return;
+  }
+  if (m_mode == PART_GAME_MODE_CPU) {
+    const int n = std::min(count, m_capacity - m_soa.count);
+    int idx = m_soa.count;
+    for (int i = 0; i < n; i++, idx++) {
+      float3 v = vel;
+      if (m_factorRandom > 0.0f) {
+        v += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
+      }
+      const float life = m_lifetimeSec * (1.0f - m_lifetimeRandom * NextRand01());
+      const float sz = m_size * (1.0f - m_sizeRandom * NextRand01());
+
+      m_soa.px[idx] = pos.x;
+      m_soa.py[idx] = pos.y;
+      m_soa.pz[idx] = pos.z;
+      m_soa.vx[idx] = v.x;
+      m_soa.vy[idx] = v.y;
+      m_soa.vz[idx] = v.z;
+      m_soa.age[idx] = 0.0f;
+      m_soa.life[idx] = std::max(1e-4f, life);
+      m_soa.size[idx] = std::max(1e-4f, sz);
+      m_soa.flags[idx] = 0u;
+    }
+    m_soa.count = idx;
+  }
+  else if (m_mode == PART_GAME_MODE_MIXED) {
+    for (int i = 0; i < count; i++) {
+      float3 v = vel;
+      if (m_factorRandom > 0.0f) {
+        v += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
+      }
+      const float sz = std::max(1e-4f, m_size * (1.0f - m_sizeRandom * NextRand01()));
+      eevee_game::GameParticle rec;
+      rec.pos_size = float4(pos, sz);
+      rec.vel_age = float4(v, 0.0f);
+      m_mixedSpawnRing.push_back(rec);
+    }
+  }
+}
+
+void KX_ParticleEmitter::Burst(int count)
+{
+  if (count <= 0) {
+    return;
+  }
+  UpdateOwnerTransform(0.0f);
+  if (m_mode == PART_GAME_MODE_CPU) {
+    SpawnCPUFromTable(count);
+  }
+  else if (m_mode == PART_GAME_MODE_GPU) {
+    m_gpuPendingSpawns += uint32_t(count);
+  }
+  else if (m_mode == PART_GAME_MODE_MIXED) {
+    const uint32_t table_mask = uint32_t(m_emitTable.size() - 1);
+    const float3x3 rot3 = float3x3(m_worldMatrix);
+    for (int i = 0; i < count; i++) {
+      const KX_ParticleEmitPoint &ep = m_emitTable[NextRng() & table_mask];
+      const float3 wp = math::transform_point(m_worldMatrix, ep.pos.xyz());
+      float3 wn = rot3 * ep.normal.xyz();
+      const float wn_len = math::length(wn);
+      wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
+      float3 wt = rot3 * ep.tangent.xyz();
+      const float wt_len = math::length(wt);
+      wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
+      float3 vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
+      if (m_factorRandom > 0.0f) {
+        vel += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
+      }
+      const float sz = std::max(1e-4f, m_size * (1.0f - m_sizeRandom * NextRand01()));
+      eevee_game::GameParticle rec;
+      rec.pos_size = float4(wp, sz);
+      rec.vel_age = float4(vel, 0.0f);
+      m_mixedSpawnRing.push_back(rec);
+    }
+  }
+}
+
+void KX_ParticleEmitter::BurstExplicit(int count, const float3 &pos, const float3 &vel)
+{
+  if (count <= 0) {
+    return;
+  }
+  SpawnCPUExplicit(count, pos, vel);
+}
+
+void KX_ParticleEmitter::Clear()
+{
+  m_soa.count = 0;
+  m_spawnAccum = 0.0f;
+  m_gpuPendingSpawns = 0;
+  m_mixedSpawnRing.clear();
+  m_clearRequested = true;
+}
+
+void KX_ParticleEmitter::Step(float dt, const float3 &scene_gravity, bool culled)
+{
+  UpdateOwnerTransform(dt);
+
+  if (culled && (m_gameFlag & PART_GAME_SIMULATE_CULLED) == 0) {
+    return;
+  }
+
+  /* 1. Compute spawn count for this sub-step. */
+  int to_spawn = 0;
+  if (m_active) {
+    if (m_emission == PART_GAME_EMIT_CONTINUOUS) {
+      m_spawnAccum += m_rate * dt;
+      to_spawn = int(m_spawnAccum);
+      m_spawnAccum -= float(to_spawn);
+    }
+    else if (m_emission == PART_GAME_EMIT_BURST_ON_START && !m_burstDone) {
+      to_spawn = m_burstCount;
+      m_burstDone = true;
+    }
+  }
+
+  if (m_mode == PART_GAME_MODE_CPU) {
+    if (to_spawn > 0) {
+      SpawnCPUFromTable(to_spawn);
+    }
+    if (m_soa.count > 0) {
+      KX_ParticleIntegrateParams params;
+      params.gx = scene_gravity.x * m_gravityWeight;
+      params.gy = scene_gravity.y * m_gravityWeight;
+      params.gz = scene_gravity.z * m_gravityWeight;
+      params.dt = dt;
+      /* Exact exponential drag decay stays stable at large dt (§5.1). */
+      const float damp_factor = std::max(0.0f, 1.0f - m_damping * dt);
+      params.drag_decay = expf(-m_dragFactor * dt) * damp_factor;
+      params.brownian_scale = m_brownianFactor * sqrtf(std::max(0.0f, dt));
+      params.rng_state = NextRng();
+
+      const KX_ParticleSimKernels &kernels = KX_ParticleSimGetKernels();
+      kernels.integrate(m_soa, params);
+      kernels.compact(m_soa);
+    }
+  }
+  else if (m_mode == PART_GAME_MODE_GPU) {
+    m_gpuPendingSpawns += uint32_t(to_spawn);
+    m_gpuAccumDt += dt;
+  }
+  else if (m_mode == PART_GAME_MODE_MIXED) {
+    if (to_spawn > 0) {
+      Burst(to_spawn);
+    }
+    m_gpuAccumDt += dt;
+  }
+}
+
+void KX_ParticleEmitter::PackAndSubmit(const float3 & /*cam_pos*/,
+                                       const float3 & /*cam_fwd*/,
+                                       bool sort_material)
+{
+  eevee_game::GameParticleEmitterDraw req;
+  req.ob_orig = m_obOrig;
+  req.part = m_part;
+  req.capacity = uint32_t(m_capacity);
+  req.seed = m_seed;
+  req.lifetime_frames = m_lifetimeFrames;
+  req.mode = m_mode;
+  req.billboard_align = m_billboardAlign;
+  req.sort_back_to_front = sort_material;
+  req.clear_requested = m_clearRequested;
+  m_clearRequested = false;
+
+  if (m_mode == PART_GAME_MODE_CPU) {
+    const int n = m_soa.count;
+    for (int i = 0; i < n; i++) {
+      m_staging[i].pos_size = float4(m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
+      const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
+      m_staging[i].vel_age = float4(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
+    }
+    req.cpu_particles = m_staging.data();
+    req.count = uint32_t(n);
+  }
+  else {
+    req.gpu_spawn_count = m_gpuPendingSpawns;
+    req.gpu_dt = m_gpuAccumDt;
+    req.emitter_to_world = m_worldMatrix;
+    req.emitter_velocity = m_ownerVelocity;
+    req.emit_table = reinterpret_cast<const float4 *>(m_emitTable.data());
+    req.emit_table_count = uint32_t(m_emitTable.size());
+    req.mixed_spawns = m_mixedSpawnRing.empty() ? nullptr : m_mixedSpawnRing.data();
+    req.mixed_spawn_count = uint32_t(m_mixedSpawnRing.size());
+    req.drag = m_dragFactor;
+    req.brownian = m_brownianFactor;
+    req.damping = m_damping;
+    req.normal_factor = m_normalFactor;
+    req.object_factor = m_objectFactor;
+    req.factor_random = m_factorRandom;
+    req.tangent_factor = m_tangentFactor;
+    req.particle_size = m_size;
+    req.size_random = m_sizeRandom;
+    req.lifetime_sec = m_lifetimeSec;
+    req.lifetime_random = m_lifetimeRandom;
+    m_gpuPendingSpawns = 0;
+    m_gpuAccumDt = 0.0f;
+  }
+
+  eevee_game::game_particles_submit(req);
+
+  if (m_mode == PART_GAME_MODE_MIXED) {
+    m_mixedSpawnRing.clear();
+  }
+}
+
+#ifdef WITH_PYTHON
+
+PyTypeObject KX_ParticleEmitter::Type = {
+    PyVarObject_HEAD_INIT(nullptr, 0) "KX_ParticleEmitter",
+    sizeof(EXP_PyObjectPlus_Proxy),
+    0,
+    py_base_dealloc,
+    0,
+    0,
+    0,
+    0,
+    py_base_repr,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    Methods,
+    0,
+    0,
+    &EXP_Value::Type,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    py_base_new};
+
+PyMethodDef KX_ParticleEmitter::Methods[] = {
+    EXP_PYMETHODTABLE(KX_ParticleEmitter, burst),
+    EXP_PYMETHODTABLE_NOARGS(KX_ParticleEmitter, clear),
+    {nullptr, nullptr}};
+
+PyAttributeDef KX_ParticleEmitter::Attributes[] = {
+    EXP_PYATTRIBUTE_RW_FUNCTION("active", KX_ParticleEmitter, pyattr_get_active, pyattr_set_active),
+    EXP_PYATTRIBUTE_RW_FUNCTION("rate", KX_ParticleEmitter, pyattr_get_rate, pyattr_set_rate),
+    EXP_PYATTRIBUTE_RO_FUNCTION("mode", KX_ParticleEmitter, pyattr_get_mode),
+    EXP_PYATTRIBUTE_RO_FUNCTION("count", KX_ParticleEmitter, pyattr_get_count),
+    EXP_PYATTRIBUTE_NULL};
+
+EXP_PYMETHODDEF_DOC_VARARGS(KX_ParticleEmitter,
+                            burst,
+                            "burst(count[, position, velocity])\n"
+                            "Spawn particles immediately from the emission table or at an explicit position/velocity.\n")
+{
+  int count = 0;
+  PyObject *py_pos = nullptr;
+  PyObject *py_vel = nullptr;
+  if (!PyArg_ParseTuple(args, "i|OO:burst", &count, &py_pos, &py_vel)) {
+    return nullptr;
+  }
+  if (count <= 0) {
+    Py_RETURN_NONE;
+  }
+  if (py_pos != nullptr) {
+    MT_Vector3 pos(0.0f, 0.0f, 0.0f);
+    MT_Vector3 vel(0.0f, 0.0f, 0.0f);
+    if (!PyVecTo(py_pos, pos)) {
+      return nullptr;
+    }
+    if (py_vel != nullptr && !PyVecTo(py_vel, vel)) {
+      return nullptr;
+    }
+    BurstExplicit(count,
+                  float3(float(pos[0]), float(pos[1]), float(pos[2])),
+                  float3(float(vel[0]), float(vel[1]), float(vel[2])));
+  }
+  else {
+    Burst(count);
+  }
+  Py_RETURN_NONE;
+}
+
+EXP_PYMETHODDEF_DOC_NOARGS(KX_ParticleEmitter,
+                           clear,
+                           "clear()\n"
+                           "Kill all live particles in this emitter.\n")
+{
+  Clear();
+  Py_RETURN_NONE;
+}
+
+PyObject *KX_ParticleEmitter::pyattr_get_active(EXP_PyObjectPlus *self_v,
+                                                const EXP_PYATTRIBUTE_DEF * /*attrdef*/)
+{
+  KX_ParticleEmitter *self = static_cast<KX_ParticleEmitter *>(self_v);
+  return PyBool_FromLong(self->IsActive());
+}
+
+int KX_ParticleEmitter::pyattr_set_active(EXP_PyObjectPlus *self_v,
+                                          const EXP_PYATTRIBUTE_DEF * /*attrdef*/,
+                                          PyObject *value)
+{
+  KX_ParticleEmitter *self = static_cast<KX_ParticleEmitter *>(self_v);
+  const int val = PyObject_IsTrue(value);
+  if (val == -1) {
+    return PY_SET_ATTR_FAIL;
+  }
+  self->SetActive(val != 0);
+  return PY_SET_ATTR_SUCCESS;
+}
+
+PyObject *KX_ParticleEmitter::pyattr_get_rate(EXP_PyObjectPlus *self_v,
+                                              const EXP_PYATTRIBUTE_DEF * /*attrdef*/)
+{
+  KX_ParticleEmitter *self = static_cast<KX_ParticleEmitter *>(self_v);
+  return PyFloat_FromDouble(self->GetRate());
+}
+
+int KX_ParticleEmitter::pyattr_set_rate(EXP_PyObjectPlus *self_v,
+                                        const EXP_PYATTRIBUTE_DEF * /*attrdef*/,
+                                        PyObject *value)
+{
+  KX_ParticleEmitter *self = static_cast<KX_ParticleEmitter *>(self_v);
+  const double val = PyFloat_AsDouble(value);
+  if (val == -1.0 && PyErr_Occurred()) {
+    return PY_SET_ATTR_FAIL;
+  }
+  self->SetRate(float(val));
+  return PY_SET_ATTR_SUCCESS;
+}
+
+PyObject *KX_ParticleEmitter::pyattr_get_mode(EXP_PyObjectPlus *self_v,
+                                              const EXP_PYATTRIBUTE_DEF * /*attrdef*/)
+{
+  KX_ParticleEmitter *self = static_cast<KX_ParticleEmitter *>(self_v);
+  switch (self->GetMode()) {
+    case PART_GAME_MODE_GPU:
+      return PyUnicode_FromString("GPU");
+    case PART_GAME_MODE_MIXED:
+      return PyUnicode_FromString("MIXED");
+    case PART_GAME_MODE_CPU:
+    default:
+      return PyUnicode_FromString("CPU");
+  }
+}
+
+PyObject *KX_ParticleEmitter::pyattr_get_count(EXP_PyObjectPlus *self_v,
+                                               const EXP_PYATTRIBUTE_DEF * /*attrdef*/)
+{
+  KX_ParticleEmitter *self = static_cast<KX_ParticleEmitter *>(self_v);
+  return PyLong_FromLong(self->GetCount());
+}
+
+#endif

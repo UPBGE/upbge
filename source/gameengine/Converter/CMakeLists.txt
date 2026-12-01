@@ -41,6 +41,8 @@ set(INC
   ../SceneGraph
   ../VideoTexture
   ../../blender
+  ../../blender/draw
+  ../../blender/draw/intern
   ../../blender/ikplugin
   ../../blender/makesrna
   ../../../intern/termcolor

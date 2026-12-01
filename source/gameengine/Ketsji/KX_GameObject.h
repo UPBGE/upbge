@@ -56,6 +56,7 @@ struct bRigidBodyJointConstraint;
 struct KX_ClientObjectInfo;
 class KX_RayCast;
 class KX_LodManager;
+class KX_ParticleEmitter;
 class KX_PythonComponent;
 class RAS_MeshObject;
 class PHY_IPhysicsController;
@@ -119,6 +120,7 @@ class KX_GameObject : public SCA_IObject {
   std::string m_name;
   int m_layer;
   std::vector<RAS_MeshObject *> m_meshes;
+  std::vector<KX_ParticleEmitter *> m_particleEmitters;
   KX_LodManager *m_lodManager;
   short m_currentLodLevel;
   blender::Object *m_pBlenderObject;
@@ -330,6 +332,12 @@ class KX_GameObject : public SCA_IObject {
    * Gets the name of the current action
    */
   const std::string GetActionName(short layer);
+
+  void AddParticleEmitter(KX_ParticleEmitter *emitter);
+  const std::vector<KX_ParticleEmitter *> &GetParticleEmitters() const
+  {
+    return m_particleEmitters;
+  }
 
   /**
    * Sets the current frame of an action
@@ -1027,6 +1035,8 @@ class KX_GameObject : public SCA_IObject {
                               const EXP_PYATTRIBUTE_DEF *attrdef,
                               PyObject *value);
   static PyObject *pyattr_get_meshes(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static PyObject *pyattr_get_particle_emitters(EXP_PyObjectPlus *self_v,
+                                                const EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_children(EXP_PyObjectPlus *self_v,
                                        const EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_children_recursive(EXP_PyObjectPlus *self_v,

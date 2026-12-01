@@ -74,6 +74,8 @@
 #include "DEG_depsgraph_query.hh"
 #include "DNA_actuator_types.h"
 #include "DNA_meshdata_types.h"
+#include "DNA_modifier_types.h"
+#include "DNA_particle_types.h"
 #include "DNA_python_proxy_types.h"
 #include "wm_event_types.hh"
 
@@ -97,6 +99,8 @@
 #include "KX_NavMeshObject.h"
 #include "KX_NodeRelationships.h"
 #include "KX_ObstacleSimulation.h"
+#include "KX_ParticleEmitter.h"
+#include "KX_ParticleManager.h"
 #include "KX_PythonComponent.h"
 #include "RAS_ICanvas.h"
 #include "RAS_Vertex.h"
@@ -1385,6 +1389,68 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
     if (gameobj) {
       /* macro calls object conversion funcs */
       BL_CONVERTBLENDEROBJECT_SINGLE;
+
+      /* UPBGE Particle System conversion (§4.1, §7.5):
+       * Detect emitter particle systems, bake the emission table from the
+       * evaluated mesh before disabling Blender's legacy modifier evaluation,
+       * and attach runtime KX_ParticleEmitter instances when eevee-game is active. */
+      const bool is_eevee_game = STREQ(blenderscene->r.engine, "BLENDER_EEVEE_GAME");
+      const float scene_fps = (blenderscene->r.frs_sec > 0 && blenderscene->r.frs_sec_base > 0.0f) ?
+                                  float(blenderscene->r.frs_sec) / blenderscene->r.frs_sec_base :
+                                  60.0f;
+      int skipped_emitters = 0;
+      for (ModifierData &md : blenderobject->modifiers) {
+        if (md.type != eModifierType_ParticleSystem) {
+          continue;
+        }
+        ParticleSystem *psys = reinterpret_cast<ParticleSystemModifierData *>(&md)->psys;
+        if (psys == nullptr || psys->part == nullptr) {
+          continue;
+        }
+        ParticleSettings *part = psys->part;
+        if (part->type != PART_EMITTER) {
+          continue;
+        }
+        if (part->phystype == PART_PHYS_BOIDS || part->phystype == PART_PHYS_FLUID ||
+            part->phystype == PART_PHYS_KEYED || part->childtype != 0)
+        {
+          CM_Warning("Game particles: unsupported particle feature on '"
+                     << part->id.name + 2 << "' (children/boids/fluid/keyed ignored in v1).");
+        }
+
+        const Mesh *eval_mesh = nullptr;
+        if (blenderobject->type == OB_MESH) {
+          Object *ob_eval = DEG_get_evaluated(depsgraph, blenderobject);
+          if (ob_eval && ob_eval->type == OB_MESH) {
+            eval_mesh = reinterpret_cast<const Mesh *>(ob_eval->data);
+          }
+          else {
+            eval_mesh = reinterpret_cast<const Mesh *>(blenderobject->data);
+          }
+        }
+
+        /* Always disable Blender's legacy particle evaluation and back up mode (§4.1). */
+        kxscene->BackupModifierMode(blenderobject, &md, md.mode);
+        md.mode &= ~eModifierMode_Realtime;
+        DEG_id_tag_update(&blenderobject->id, ID_RECALC_GEOMETRY);
+
+        if (!is_eevee_game) {
+          skipped_emitters++;
+          continue;
+        }
+
+        KX_ParticleEmitter *emitter = new KX_ParticleEmitter(
+            gameobj, blenderobject, part, eval_mesh, scene_fps);
+        gameobj->AddParticleEmitter(emitter);
+        kxscene->GetParticleManager()->AddEmitter(emitter);
+        emitter->Release();
+      }
+      if (skipped_emitters > 0) {
+        CM_Warning("Game particles: skipped "
+                   << skipped_emitters
+                   << " emitter(s) on '" << blenderobject->id.name + 2
+                   << "' because the active renderer is not BLENDER_EEVEE_GAME.");
+      }
 
       if (gameobj->IsDupliGroup()) {  // Don't bother with groups during single object conversion
         grouplist.insert(blenderobject->instance_collection);

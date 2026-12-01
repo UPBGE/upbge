@@ -1,0 +1,158 @@
+/* SPDX-FileCopyrightText: 2026 UPBGE Authors
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "BLI_math_matrix_types.hh"
+#include "BLI_math_vector_types.hh"
+#include "EXP_Value.h"
+#include "KX_ParticleSim.h"
+#include "engines/eevee-game/eevee_game_particles.hh"
+
+namespace blender {
+struct Mesh;
+struct Object;
+struct ParticleSettings;
+}
+
+class KX_GameObject;
+class KX_Scene;
+
+/* Baked surface/volume spawn point: 3 x float4 = 48 bytes (matches §4.2). */
+struct KX_ParticleEmitPoint {
+  blender::float4 pos;     /* xyz object-space position, w unused */
+  blender::float4 normal;  /* xyz object-space normal, w unused */
+  blender::float4 tangent; /* xyz object-space tangent, w unused */
+};
+
+static_assert(sizeof(KX_ParticleEmitPoint) == 48, "KX_ParticleEmitPoint must be 48 bytes");
+
+class KX_ParticleEmitter : public EXP_Value {
+  Py_Header
+
+ private:
+  KX_GameObject *m_owner;
+  const blender::Object *m_obOrig;
+  const blender::ParticleSettings *m_part;
+
+  /* Runtime settings copied at conversion (zero DNA chase per frame). */
+  short m_mode;
+  short m_emission;
+  short m_billboardAlign;
+  short m_collision;
+  short m_collisionResponse;
+  short m_gameFlag;
+  int m_capacity;
+  uint32_t m_seed;
+  int m_rayBudget;
+  int m_collisionMask;
+  float m_cullDistance;
+  float m_restitution;
+  float m_friction;
+
+  float m_rate;
+  float m_lifetimeSec;
+  float m_lifetimeRandom;
+  float m_lifetimeFrames;
+  float m_normalFactor;
+  float m_objectFactor;
+  float m_factorRandom;
+  float m_tangentFactor;
+  float m_size;
+  float m_sizeRandom;
+  float m_dragFactor;
+  float m_brownianFactor;
+  float m_damping;
+  float m_gravityWeight;
+  int m_burstCount;
+  float m_boundRadius;
+
+  bool m_active;
+  bool m_burstDone;
+  bool m_clearRequested;
+  float m_spawnAccum;
+  uint32_t m_rngState;
+
+  /* Owner world transform and velocity tracked across sub-steps. */
+  blender::float4x4 m_worldMatrix;
+  blender::float3 m_prevOwnerPos;
+  blender::float3 m_ownerVelocity;
+  bool m_hasPrevPos;
+
+  /* Baked power-of-2 emission table (up to 4096 entries). */
+  std::vector<KX_ParticleEmitPoint> m_emitTable;
+
+  /* CPU backend state and persistent staging buffer (zero per-frame allocs). */
+  KX_ParticleSoA m_soa;
+  std::vector<blender::eevee_game::GameParticle> m_staging;
+
+  /* GPU / Mixed accumulated state across logic sub-steps. */
+  uint32_t m_gpuPendingSpawns;
+  float m_gpuAccumDt;
+  std::vector<blender::eevee_game::GameParticle> m_mixedSpawnRing;
+
+  /* Bullet collision round-robin cursor (used in Phase 7). */
+  int m_rayCursor;
+
+  uint32_t NextRng();
+  float NextRand01();
+  float NextRandM11();
+  void UpdateOwnerTransform(float dt);
+  void SpawnCPUFromTable(int count);
+  void SpawnCPUExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
+
+ public:
+  KX_ParticleEmitter(KX_GameObject *owner,
+                     const blender::Object *ob_orig,
+                     const blender::ParticleSettings *part,
+                     const blender::Mesh *eval_mesh,
+                     float scene_fps);
+  virtual ~KX_ParticleEmitter();
+
+  virtual std::string GetName() override;
+
+  void BakeEmissionTable(const blender::Mesh *eval_mesh);
+  void Step(float dt, const blender::float3 &scene_gravity, bool culled);
+  void PackAndSubmit(const blender::float3 &cam_pos,
+                     const blender::float3 &cam_fwd,
+                     bool sort_material);
+
+  /* Accessors */
+  KX_GameObject *GetOwner() const { return m_owner; }
+  const blender::Object *GetOrigObject() const { return m_obOrig; }
+  const blender::ParticleSettings *GetParticleSettings() const { return m_part; }
+  short GetMode() const { return m_mode; }
+  short GetGameFlag() const { return m_gameFlag; }
+  float GetCullDistance() const { return m_cullDistance; }
+  float GetBoundRadius() const { return m_boundRadius; }
+  const blender::float3 GetWorldCenter() const;
+  bool IsActive() const { return m_active; }
+  void SetActive(bool active) { m_active = active; }
+  float GetRate() const { return m_rate; }
+  void SetRate(float rate) { m_rate = rate > 0.0f ? rate : 0.0f; }
+  int GetCount() const;
+
+  void Burst(int count);
+  void BurstExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
+  void Clear();
+
+#ifdef WITH_PYTHON
+  EXP_PYMETHOD_DOC_VARARGS(KX_ParticleEmitter, burst);
+  EXP_PYMETHOD_DOC_NOARGS(KX_ParticleEmitter, clear);
+
+  static PyObject *pyattr_get_active(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_active(EXP_PyObjectPlus *self_v,
+                               const EXP_PYATTRIBUTE_DEF *attrdef,
+                               PyObject *value);
+  static PyObject *pyattr_get_rate(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_rate(EXP_PyObjectPlus *self_v,
+                             const EXP_PYATTRIBUTE_DEF *attrdef,
+                             PyObject *value);
+  static PyObject *pyattr_get_mode(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static PyObject *pyattr_get_count(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+#endif
+};

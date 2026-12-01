@@ -38,6 +38,7 @@ set(INC
   ../Rasterizer/RAS_OpenGLRasterizer
   ../SceneGraph
   ../../blender
+  ../../blender/draw
   ../../blender/draw/intern
   ../../blender/editors/include
   ../../blender/makesrna
@@ -89,6 +90,9 @@ set(SRC
   KX_NavMeshObject.cpp
   KX_ObColorIpoSGController.cpp
   KX_ObstacleSimulation.cpp
+  KX_ParticleEmitter.cpp
+  KX_ParticleManager.cpp
+  KX_ParticleSim.cpp
   KX_PolyProxy.cpp
   KX_PyConstraintBinding.cpp
   KX_PyMath.cpp
@@ -261,6 +265,17 @@ endif()
 
 if(WITH_XR_OPENXR)
   add_definitions(-DWITH_XR_OPENXR)
+endif()
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  list(APPEND SRC
+    KX_ParticleSimAVX2.cpp
+  )
+  if(MSVC)
+    set_source_files_properties(KX_ParticleSimAVX2.cpp PROPERTIES COMPILE_FLAGS "/arch:AVX2")
+  else()
+    set_source_files_properties(KX_ParticleSimAVX2.cpp PROPERTIES COMPILE_FLAGS "-mavx2 -mfma")
+  endif()
 endif()
 
 blender_add_lib(ge_ketsji "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")

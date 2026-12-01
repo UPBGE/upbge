@@ -213,6 +213,7 @@ class KX_KetsjiEngine {
   typedef enum {
     tc_first = 0,
     tc_physics = 0,
+    tc_particles,
     tc_logic,
     tc_animations,
     tc_depsgraph,

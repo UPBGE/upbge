@@ -54,6 +54,7 @@
 #include "DEG_depsgraph_query.hh"
 #include "DNA_camera_types.h"
 #include "DNA_collection_types.h"
+#include "DNA_modifier_types.h"
 #include "DNA_property_types.h"
 #include "DNA_rigidbody_types.h"
 #include "DRW_render.hh"
@@ -85,6 +86,7 @@
 #include "KX_NetworkMessageScene.h"
 #include "KX_NodeRelationships.h"
 #include "KX_ObstacleSimulation.h"
+#include "KX_ParticleManager.h"
 #include "KX_PyMath.h"
 #include "PHY_IPhysicsController.h"
 #include "PHY_IPhysicsEnvironment.h"
@@ -266,6 +268,7 @@ KX_Scene::KX_Scene(SCA_IInputDevice *inputDevice,
 
   m_kxobWithLod = {};
   m_obVisibilityFlag = {};
+  m_particleManager = new KX_ParticleManager(this);
   m_backupOverlayFlag = -1;
 
   /* REMINDER TO SET blender::bContext */
@@ -438,6 +441,11 @@ KX_Scene::~KX_Scene()
   if (m_logicmgr)
     delete m_logicmgr;
 
+  if (m_particleManager) {
+    delete m_particleManager;
+    m_particleManager = nullptr;
+  }
+
   if (m_physicsEnvironment)
     delete m_physicsEnvironment;
 
@@ -454,6 +462,7 @@ KX_Scene::~KX_Scene()
   DEG_unregister_bge_object_provider();
 
   RestoreVisibilityFlag();
+  RestoreModifierModes();
 
   BKE_scene_view_layers_synced_ensure(*bmain, scene);
   // Flush depsgraph updates a last time at ge exit
@@ -1326,6 +1335,29 @@ void KX_Scene::RestoreVisibilityFlag()
   DEG_relations_tag_update(bmain);
   BKE_main_collection_sync_remap(bmain);
   m_obVisibilityFlag.clear();
+}
+
+void KX_Scene::BackupModifierMode(blender::Object *ob, blender::ModifierData *md, int mode)
+{
+  m_modifierModeBackups.push_back({ob, md, mode});
+}
+
+void KX_Scene::RestoreModifierModes()
+{
+  for (const ModifierModeBackup &b : m_modifierModeBackups) {
+    if (b.md) {
+      b.md->mode = b.mode;
+    }
+    if (b.ob) {
+      DEG_id_tag_update(&b.ob->id, ID_RECALC_GEOMETRY);
+    }
+  }
+  m_modifierModeBackups.clear();
+}
+
+KX_ParticleManager *KX_Scene::GetParticleManager() const
+{
+  return m_particleManager;
 }
 
 void KX_Scene::TagForCollectionRemap()
@@ -2229,6 +2261,9 @@ void KX_Scene::DelayedRemoveObject(KX_GameObject *gameobj)
 
 bool KX_Scene::NewRemoveObject(KX_GameObject *gameobj)
 {
+  if (m_particleManager) {
+    m_particleManager->RemoveEmittersForObject(gameobj);
+  }
   m_cullingGate.Unregister(gameobj);
 
   gameobj->Dispose();

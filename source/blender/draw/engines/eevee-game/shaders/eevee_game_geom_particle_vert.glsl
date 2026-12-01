@@ -48,14 +48,39 @@ void main()
   float3 center = pos_size.xyz;
   float radius = pos_size.w;
 
-  /* VIEW billboard alignment: orient the unit quad [-1, 1]^2 along the camera
-   * basis extracted from viewinv so particles always face the viewer. */
+  /* Billboard alignment:
+   *   0 = VIEW (camera-facing)
+   *   1 = VELOCITY (stretched along velocity vector)
+   *   2 = AXIS_Z (world +Z vertical billboard facing camera horizontally) */
   float3 cam_right = drw_view().viewinv[0].xyz;
   float3 cam_up = drw_view().viewinv[1].xyz;
   float3 cam_fwd = drw_view().viewinv[2].xyz;
 
-  interp.P = center + (cam_right * pos.x + cam_up * pos.y) * radius;
-  interp.N = cam_fwd;
+  float3 b_right = cam_right;
+  float3 b_up = cam_up;
+  float3 b_norm = cam_fwd;
+
+  if (particle_billboard_align == 1) {
+    float speed = length(vel_age.xyz);
+    if (speed > 1e-4f) {
+      float3 vel_dir = vel_age.xyz / speed;
+      float3 side = cross(cam_fwd, vel_dir);
+      float side_len = length(side);
+      b_right = (side_len > 1e-4f) ? (side / side_len) : cam_right;
+      /* Stretch along velocity proportionally to speed. */
+      b_up = vel_dir * (1.0f + speed * 0.1f);
+    }
+  }
+  else if (particle_billboard_align == 2) {
+    b_up = float3(0.0f, 0.0f, 1.0f);
+    float3 side = cross(b_up, cam_fwd);
+    float side_len = length(side);
+    b_right = (side_len > 1e-4f) ? (side / side_len) : cam_right;
+    b_norm = normalize(cross(b_right, b_up));
+  }
+
+  interp.P = center + (b_right * pos.x + b_up * pos.y) * radius;
+  interp.N = b_norm;
 
   game_particle_info.index = float(gl_InstanceID);
   game_particle_info.random = float(particle_hash(uint(particle_seed) ^ uint(gl_InstanceID))) *

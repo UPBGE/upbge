@@ -63,6 +63,7 @@
 #include "KX_MeshProxy.h"
 #include "KX_NetworkMessageScene.h"  //Needed for sendMessage()
 #include "KX_NodeRelationships.h"
+#include "KX_ParticleEmitter.h"
 #include "KX_PolyProxy.h"
 #include "KX_PyMath.h"
 #include "KX_PythonComponent.h"
@@ -146,6 +147,11 @@ KX_GameObject::~KX_GameObject()
     m_components->Release();
   }
 #endif  // WITH_PYTHON
+
+  for (KX_ParticleEmitter *em : m_particleEmitters) {
+    em->Release();
+  }
+  m_particleEmitters.clear();
 
   /* EEVEE INTEGRATION */
 
@@ -2378,6 +2384,7 @@ PyAttributeDef KX_GameObject::Attributes[] = {
         "collisionMask", KX_GameObject, pyattr_get_collisionMask, pyattr_set_collisionMask),
     EXP_PYATTRIBUTE_RW_FUNCTION("state", KX_GameObject, pyattr_get_state, pyattr_set_state),
     EXP_PYATTRIBUTE_RO_FUNCTION("meshes", KX_GameObject, pyattr_get_meshes),
+    EXP_PYATTRIBUTE_RO_FUNCTION("particleEmitters", KX_GameObject, pyattr_get_particle_emitters),
     EXP_PYATTRIBUTE_RW_FUNCTION("localOrientation",
                                 KX_GameObject,
                                 pyattr_get_localOrientation,
@@ -3871,6 +3878,26 @@ PyObject *KX_GameObject::pyattr_get_meshes(EXP_PyObjectPlus *self_v,
   }
 
   return meshes;
+}
+
+void KX_GameObject::AddParticleEmitter(KX_ParticleEmitter *emitter)
+{
+  if (emitter == nullptr) {
+    return;
+  }
+  emitter->AddRef();
+  m_particleEmitters.push_back(emitter);
+}
+
+PyObject *KX_GameObject::pyattr_get_particle_emitters(EXP_PyObjectPlus *self_v,
+                                                      const EXP_PYATTRIBUTE_DEF * /*attrdef*/)
+{
+  KX_GameObject *self = static_cast<KX_GameObject *>(self_v);
+  PyObject *list = PyList_New(self->m_particleEmitters.size());
+  for (size_t i = 0; i < self->m_particleEmitters.size(); i++) {
+    PyList_SET_ITEM(list, i, self->m_particleEmitters[i]->GetProxy());
+  }
+  return list;
 }
 
 PyObject *KX_GameObject::pyattr_get_obcolor(EXP_PyObjectPlus *self_v,

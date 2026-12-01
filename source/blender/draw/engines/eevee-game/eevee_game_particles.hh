@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "BLI_map.hh"
+#include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
 
 #include "DRW_gpu_wrapper.hh"
@@ -16,6 +17,7 @@
 
 namespace blender {
 struct Object;
+struct ParticleSettings;
 }
 
 namespace blender::eevee_game {
@@ -39,15 +41,55 @@ struct GameParticle {
 
 static_assert(sizeof(GameParticle) == 32, "GameParticle must stay 2 x float4 (32 bytes)");
 
+/* Per-frame hand-off record submitted by KX_ParticleManager::Submit(). */
+struct GameParticleEmitterDraw {
+  const Object *ob_orig = nullptr;
+  const ParticleSettings *part = nullptr;
+  /* CPU mode: packed GameParticle array valid for this frame. */
+  const GameParticle *cpu_particles = nullptr;
+  uint32_t count = 0;
+  uint32_t capacity = 0;
+  uint32_t seed = 0;
+  float lifetime_frames = 50.0f;
+  short mode = 0;            /* eParticleGameMode */
+  short billboard_align = 0; /* eParticleGameAlign */
+  /* GPU / Mixed mode parameters (used in Phases 3-4). */
+  uint32_t gpu_spawn_count = 0;
+  float gpu_dt = 0.0f;
+  float4x4 emitter_to_world = float4x4::identity();
+  float3 emitter_velocity = float3(0.0f);
+  const GameParticle *mixed_spawns = nullptr;
+  uint32_t mixed_spawn_count = 0;
+  const float4 *emit_table = nullptr;
+  uint32_t emit_table_count = 0;
+  float3 gravity = float3(0.0f, 0.0f, -9.81f);
+  float drag = 0.0f;
+  float brownian = 0.0f;
+  float damping = 0.0f;
+  float normal_factor = 1.0f;
+  float object_factor = 0.0f;
+  float factor_random = 0.0f;
+  float tangent_factor = 0.0f;
+  float particle_size = 0.05f;
+  float size_random = 0.0f;
+  float lifetime_sec = 2.0f;
+  float lifetime_random = 0.0f;
+  bool clear_requested = false;
+  bool sort_back_to_front = false;
+};
+
+/* Per-frame registry called by KX_ParticleManager before rendering. */
+void game_particles_begin_frame();
+void game_particles_submit(const GameParticleEmitterDraw &emitter);
+void game_particles_clear_frame();
+
 /** \} */
 
 /* -------------------------------------------------------------------- */
 /** \name ParticleModule
  *
- * /* SPIKE: phase 1 *\/
- * Minimal static-SSBO emitter renderer that validates the `game_particle_codegen`
- * path, billboard quad attribute binding, Particle Info interface, and indirect
- * drawing before simulation backends are added in phases 2-3.
+ * Owns GPU particle buffers and draws submitted game particle emitters
+ * through `game_particle_codegen` + `eevee_game_geom_particle`.
  * \{ */
 
 class ParticleModule {
@@ -75,7 +117,6 @@ class ParticleModule {
     }
   };
 
-  /* SPIKE: phase 1 */
   struct EmitterEntry {
     StorageArrayBuffer<GameParticle> particle_buf = {"GameParticleBuf"};
     StorageBuffer<DrawCommand, true> indirect_buf = {"GameParticleIndirectBuf"};
@@ -85,6 +126,13 @@ class ParticleModule {
 
   void ensure_quad_batch();
   void ensure_textures_loaded(GPUMaterial *gpumat);
+  void draw_emitter(Object *ob,
+                    const ParticleSettings *part,
+                    EmitterEntry &entry,
+                    uint32_t seed,
+                    float lifetime_frames,
+                    int billboard_align,
+                    int resource_id);
 
   GameInstance &inst_;
   gpu::Batch *quad_batch_ = nullptr;
