@@ -42,6 +42,7 @@ GameInstance::GameInstance()
       world(*this),
       volume_probes(*this),
       sphere_probes(*this),
+      ddgi(*this),
       pipelines(&shaders, this),
       upscale(*this),
       temporal(*this),
@@ -199,6 +200,8 @@ void GameInstance::begin_sync()
    * sync fills the passes they reset here. */
   materials.begin_sync();
   pipelines.begin_sync();
+  /* After the pipelines (its voxelization pass binds their globals), before the objects. */
+  ddgi.begin_sync();
   lights.begin_sync();
   shadows.begin_sync();
   velocity.begin_sync();
@@ -336,6 +339,8 @@ void GameInstance::end_sync()
   sphere_probes.end_sync();
   /* Before the pipelines: they bind the world lighting maps it allocates. */
   world.sync();
+  /* After the lights and the sphere probes (its passes bind them), before the pipelines. */
+  ddgi.end_sync();
   pipelines.sync();
 }
 
@@ -351,6 +356,10 @@ void GameInstance::render_sample()
 void GameInstance::draw(Manager & /*manager*/)
 {
   render_sample();
+  /* The dynamic probes converge over the frames: keep drawing until they settle. */
+  if (ddgi.converging()) {
+    DRW_viewport_request_redraw();
+  }
 }
 
 void GameInstance::capture_geometry(View &view, int extent)
@@ -391,6 +400,10 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
     render_sample();
   }
   if (sphere_probes.probe_count() > 0) {
+    render_sample();
+  }
+  /* The dynamic probes: updated a few times each, which also gathers a few bounces. */
+  for (int i = 0; i < 1024 && ddgi.converging(); i++) {
     render_sample();
   }
 

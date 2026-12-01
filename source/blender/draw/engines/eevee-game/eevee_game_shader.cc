@@ -26,6 +26,67 @@ namespace blender::eevee_game {
 static constexpr uint64_t GAME_FORWARD_UUID_BIT = uint64_t(1) << 16;
 /* Same for the world of the lighting capture. */
 static constexpr uint64_t GAME_WORLD_UUID_BIT = uint64_t(1) << 17;
+/* Same for the voxelization (capture variant) of the dynamic global illumination. */
+static constexpr uint64_t GAME_VOXELIZE_UUID_BIT = uint64_t(1) << 18;
+
+/* Sampler slots of an info and of everything it includes. */
+static uint64_t sampler_slots_get(const gpu::shader::ShaderCreateInfo &info)
+{
+  using namespace gpu::shader;
+  uint64_t slots = 0;
+  for (const Vector<ShaderCreateInfo::Resource, 0> *resources :
+       {&info.pass_resources_, &info.geometry_resources_})
+  {
+    for (const ShaderCreateInfo::Resource &res : *resources) {
+      if (res.bind_type == ShaderCreateInfo::Resource::BindType::SAMPLER && res.slot >= 0 &&
+          res.slot < 64)
+      {
+        slots |= uint64_t(1) << res.slot;
+      }
+    }
+  }
+  for (const ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
+    const ShaderCreateInfo *other = reinterpret_cast<const ShaderCreateInfo *>(
+        GPU_shader_create_info_get(additional.name.c_str()));
+    if (other != nullptr) {
+      slots |= sampler_slots_get(*other);
+    }
+  }
+  return slots;
+}
+
+/**
+ * EEVEE gives the material textures the sampler slots its own interface leaves free, before the
+ * game swaps that interface for its own, which uses other slots. Moves the textures that landed
+ * on a slot of the game interface to a slot nothing uses.
+ */
+static void material_samplers_relocate(gpu::shader::ShaderCreateInfo &info)
+{
+  using namespace gpu::shader;
+  uint64_t used = sampler_slots_get(info);
+  for (const ShaderCreateInfo::Resource &res : info.batch_resources_) {
+    if (res.bind_type == ShaderCreateInfo::Resource::BindType::SAMPLER && res.slot >= 0 &&
+        res.slot < 64)
+    {
+      used |= uint64_t(1) << res.slot;
+    }
+  }
+  const uint64_t pass_used = sampler_slots_get(info);
+  for (ShaderCreateInfo::Resource &res : info.batch_resources_) {
+    if (res.bind_type != ShaderCreateInfo::Resource::BindType::SAMPLER || res.slot < 0 ||
+        res.slot >= 64 || (pass_used & (uint64_t(1) << res.slot)) == 0)
+    {
+      continue;
+    }
+    for (int slot = 0; slot < 64; slot++) {
+      if ((used & (uint64_t(1) << slot)) == 0) {
+        res.slot = slot;
+        used |= uint64_t(1) << slot;
+        break;
+      }
+    }
+  }
+}
 
 /* Runs EEVEE's codegen, then swaps EEVEE's forward surface interface for the
  * game one: same node tree code, same closure setup, lit by the game lights
@@ -42,6 +103,23 @@ static void game_forward_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput
       additional.name = "eevee_game_surf_forward";
     }
   }
+  material_samplers_relocate(info);
+  info.name_ += "_game";
+}
+
+/* Same swap for the capture variant: the voxelization of the dynamic global illumination. */
+static void game_voxelize_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+{
+  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
+
+  gpu::shader::ShaderCreateInfo &info = *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(
+      codegen->create_info);
+  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
+    if (additional.name == "eevee_surf_capture") {
+      additional.name = "eevee_game_surf_voxelize";
+    }
+  }
+  material_samplers_relocate(info);
   info.name_ += "_game";
 }
 
@@ -180,6 +258,15 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_lightprobe_volume_load";
     case SH_SPHERE_PROBE_CAPTURE_LIGHT:
       return "eevee_game_sphere_capture_light";
+    /* Only compiled when the dynamic global illumination is used, on first use. */
+    case SH_DDGI_INJECT:
+      return "eevee_game_ddgi_inject";
+    case SH_DDGI_TRACE:
+      return "eevee_game_ddgi_trace";
+    case SH_DDGI_BLEND_IRRADIANCE:
+      return "eevee_game_ddgi_blend_irradiance";
+    case SH_DDGI_BLEND_VISIBILITY:
+      return "eevee_game_ddgi_blend_visibility";
     case SH_FILM_PRESENT:
       return "eevee_game_film_present";
     case SH_FILM_MIST:
@@ -314,11 +401,12 @@ GPUMaterial *ShaderModule::material_shader_get(blender::Material *material,
                                                 blender::Material *default_mat)
 {
   eevee::ShaderModule *eevee_shaders = eevee::ShaderModule::module_get();
-  if (pipeline_type != eevee::MAT_PIPE_FORWARD) {
+  if (!ELEM(pipeline_type, eevee::MAT_PIPE_FORWARD, eevee::MAT_PIPE_CAPTURE)) {
     /* Depth, deferred and volume shaders are EEVEE's, unchanged. */
     return eevee_shaders->material_shader_get(
         material, ntree, pipeline_type, geometry_type, deferred, default_mat);
   }
+  const bool is_voxelize = pipeline_type == eevee::MAT_PIPE_CAPTURE;
 
   const uint64_t shader_uuid = eevee::shader_uuid_from_material_type(
                                    pipeline_type,
@@ -326,7 +414,7 @@ GPUMaterial *ShaderModule::material_shader_get(blender::Material *material,
                                    eevee::to_displacement_type(material->displacement_method),
                                    eevee::to_thickness_type(material->thickness_mode),
                                    material->blend_flag) |
-                               GAME_FORWARD_UUID_BIT;
+                               (is_voxelize ? GAME_VOXELIZE_UUID_BIT : GAME_FORWARD_UUID_BIT);
   /* No pass replacement: EEVEE's replacement callback decodes the uuid and
    * would hand back its own default forward pass. */
   GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(material,
@@ -336,7 +424,9 @@ GPUMaterial *ShaderModule::material_shader_get(blender::Material *material,
                                                                     GPU_MAT_EEVEE,
                                                                     shader_uuid,
                                                                     deferred,
-                                                                    game_forward_codegen,
+                                                                    is_voxelize ?
+                                                                        game_voxelize_codegen :
+                                                                        game_forward_codegen,
                                                                     eevee_shaders,
                                                                     nullptr);
   return result.material;

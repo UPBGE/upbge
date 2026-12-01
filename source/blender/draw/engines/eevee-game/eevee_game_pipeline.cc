@@ -262,6 +262,7 @@ template<typename PassT> void PipelineModule::forward_resources_bind(PassT &pass
   /* Not in light_data_bind(): the volume scatter pass has a texture in the atlas slot. */
   inst_->volume_probes.bind_resources(pass);
   inst_->sphere_probes.bind_resources(pass);
+  inst_->ddgi.bind_resources(pass);
   /* Shader To RGB materials declare the previous layer inputs of EEVEE's
    * layered transparency; this shader never reads them. Not combined_tx: it
    * is the color attachment being drawn to. */
@@ -503,6 +504,7 @@ void PipelineModule::sync()
   inst_->volume_probes.bind_resources(light_ps);
   inst_->sphere_probes.bind_radiance(light_ps);
   inst_->sphere_probes.bind_resources(light_ps);
+  inst_->ddgi.bind_resources(light_ps);
   light_ps.bind_ubo("game_lighting_buf", &lighting_buf_);
   light_ps.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
   light_ps.push_constant("use_ao", &use_ao_);
@@ -566,6 +568,11 @@ void PipelineModule::render(View &view, Framebuffer &combined_fb)
    * Has to come after the G-Buffer: the PCF compute reads its normals.
    * Has to come before lighting: that is what samples shadow_mask_tx. */
   inst_->shadows.set_view(view, extent);
+
+  /* ================================================================
+   * Pass 2b: Dynamic global illumination: voxels lit with this frame's shadow maps, then the
+   * probe update. Before anything samples the probes. */
+  inst_->ddgi.render();
 
   /* ================================================================
    * Pass 3: Screen-Space Ambient Occlusion (GTAO) */
@@ -730,6 +737,9 @@ PassMain::Sub *PipelineModule::material_add(Object * /*ob*/,
       sub.shader_set(GPU_material_get_shader(gpumat));
       return &sub;
     }
+    /* Voxelization of the dynamic global illumination. */
+    case MAT_PIPE_CAPTURE:
+      return inst_->ddgi.material_add(blender_mat, gpumat);
     /* Shadows reuse the depth prepass (see ShadowModule::render_tile). Volumes
      * and transparent overlap masking are handled per-object. */
     case MAT_PIPE_SHADOW:
@@ -763,6 +773,7 @@ template<typename PassT> void PipelineModule::eevee_globals_bind(PassT &pass)
 }
 template void PipelineModule::eevee_globals_bind(PassSimple &pass);
 template void PipelineModule::eevee_globals_bind(PassMain::Sub &pass);
+template void PipelineModule::eevee_globals_bind(PassMain &pass);
 
 void PipelineModule::render_pass_outputs_bind(PassSimple &pass)
 {

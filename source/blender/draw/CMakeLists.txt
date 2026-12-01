@@ -137,6 +137,7 @@ set(SRC
   engines/eevee/eevee_world.cc
   engines/eevee-game/eevee_game_bloom.cc
   engines/eevee-game/eevee_game_culling.cc
+  engines/eevee-game/eevee_game_ddgi.cc
   engines/eevee-game/eevee_game_depth_of_field.cc
   engines/eevee-game/eevee_game_motion_blur.cc
   engines/eevee-game/eevee_game_engine.cc
@@ -266,6 +267,7 @@ set(SRC
   engines/eevee/eevee_world.hh
   engines/eevee-game/eevee_game_bloom.hh
   engines/eevee-game/eevee_game_culling.hh
+  engines/eevee-game/eevee_game_ddgi.hh
   engines/eevee-game/eevee_game_defines.hh
   engines/eevee-game/eevee_game_depth_of_field.hh
   engines/eevee-game/eevee_game_motion_blur.hh
@@ -667,6 +669,11 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_bloom_lib.glsl
   engines/eevee-game/shaders/eevee_game_bloom_upsample_comp.glsl
   engines/eevee-game/shaders/eevee_game_culling_comp.glsl
+  engines/eevee-game/shaders/eevee_game_ddgi_blend_comp.glsl
+  engines/eevee-game/shaders/eevee_game_ddgi_common_lib.glsl
+  engines/eevee-game/shaders/eevee_game_ddgi_inject_comp.glsl
+  engines/eevee-game/shaders/eevee_game_ddgi_lib.glsl
+  engines/eevee-game/shaders/eevee_game_ddgi_trace_comp.glsl
   engines/eevee-game/shaders/eevee_game_deferred_light_frag.glsl
   engines/eevee-game/shaders/eevee_game_dof_fast_comp.glsl
   engines/eevee-game/shaders/eevee_game_film_mist_comp.glsl
@@ -689,6 +696,9 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_lightprobe_lib.glsl
   engines/eevee-game/shaders/eevee_game_volume_probe_world_comp.glsl
   engines/eevee-game/shaders/eevee_game_sphere_capture_frag.glsl
+  engines/eevee-game/shaders/eevee_game_surf_voxelize_frag.glsl
+  engines/eevee-game/shaders/eevee_game_voxel_lib.glsl
+  engines/eevee-game/shaders/eevee_game_voxel_trace_lib.glsl
   engines/eevee-game/shaders/eevee_game_shadow_pcf_comp.glsl
   engines/eevee-game/shaders/eevee_game_smaa_frag.glsl
   engines/eevee-game/shaders/eevee_game_smaa_vert.glsl

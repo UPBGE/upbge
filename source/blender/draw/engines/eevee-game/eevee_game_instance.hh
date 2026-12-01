@@ -6,6 +6,7 @@
 #include "eevee_game_defines.hh"
 #include "eevee_game_bloom.hh"
 #include "eevee_game_culling.hh"
+#include "eevee_game_ddgi.hh"
 #include "eevee_game_depth_of_field.hh"
 #include "eevee_game_film.hh"
 #include "eevee_game_gtao.hh"
@@ -200,6 +201,8 @@ class GameInstance : public DrawEngine {
   VolumeProbeModule volume_probes;
   /* Reflection cube maps of the light probe objects, and the world one (layer 0). */
   SphereProbeModule sphere_probes;
+  /* Dynamic diffuse global illumination: probes around the camera traced in voxels. */
+  DDGIModule ddgi;
   PipelineModule pipelines;
   UpscaleModule  upscale;
   TemporalModule temporal;    /* HWTAA */

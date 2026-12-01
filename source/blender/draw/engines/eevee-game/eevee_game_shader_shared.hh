@@ -161,6 +161,79 @@ struct [[host_shared]] VolumeBoxData {
 /* Face size of the mip the diffuse spherical harmonics are projected from. */
 #define WORLD_SH_RES 16
 
+/* -------------------------------------------------------------------- */
+/** \name Dynamic diffuse global illumination (DDGIModule)
+ *
+ * A grid of probes around the camera, each an octahedral map of the diffuse irradiance and of
+ * the distance to the surfaces around it, updated with rays traced in a voxelization of the
+ * scene that covers the same volume. The grid scrolls with the camera: a probe is stored at
+ * its world grid index modulo the grid size, so the probes the camera leaves behind are the
+ * ones reused for the probes it reaches.
+ * \{ */
+
+/* Probes of the grid: half as many vertically (Z). */
+#define DDGI_GRID_SIZE_XY 32
+#define DDGI_GRID_SIZE_Z 16
+#define DDGI_PROBE_COUNT (DDGI_GRID_SIZE_XY * DDGI_GRID_SIZE_XY * DDGI_GRID_SIZE_Z)
+/* Texels of the octahedral maps of a probe, without their one texel border. */
+#define DDGI_IRRADIANCE_RES 6
+#define DDGI_VISIBILITY_RES 14
+#define DDGI_RAY_MAX 256
+/* Rays traced per frame: the probes beyond it wait for a later frame. */
+#define DDGI_FRAME_RAY_BUDGET (512 * 1024)
+/* Update list entries: probe storage index, and this flag when the probe was just reused for a
+ * new position (its history is discarded). */
+#define DDGI_UPDATE_RESET_FLAG 0x80000000u
+/* Voxels per side of an occupancy block, the empty space the trace skips at once. */
+#define DDGI_VOXEL_BLOCK 4
+/* Bits of a voxel's face mask: the directions its surfaces face, +X -X +Y -Y +Z -Z. */
+#define DDGI_FACE_COUNT 6
+
+struct [[host_shared]] GameDDGIData {
+  /** World grid index of the probe at the lowest corner of the grid. A probe of world index w
+   * sits at w * probe_spacing and is stored at w modulo the grid size. */
+  packed_int3 grid_offset;
+  float probe_spacing;
+  packed_int3 grid_size;
+  /** False: nothing reads the probes, the light probes and the world light the surfaces. */
+  bool32_t enabled;
+  /** Voxels of the scene, covering the probe grid with half a probe spacing of margin. */
+  packed_int3 voxel_res;
+  float voxel_size;
+  /** World position of the lowest corner of voxel (0, 0, 0). */
+  packed_float3 voxel_origin;
+  /** Rays traced per probe update. */
+  int ray_count;
+  /** Offsets of the sampling point, in units of the probe spacing: along the normal and
+   * toward the viewer, so that it does not sit on the surface the probes see. */
+  float normal_bias;
+  float view_bias;
+  /** Distances the visibility maps hold are clamped to it. */
+  float max_distance;
+  /** Entries of the update list this frame. */
+  int update_count;
+  /** Rotation of the ray directions, a new one every frame. */
+  float4x4 ray_rotation;
+  /** Fraction of the history a probe keeps per update. */
+  float hysteresis;
+  /** Rays leaving the voxels read the world at this roughness. */
+  float sky_roughness;
+  /** One atlas holds both maps: the irradiance tiles from row 0, the visibility tiles from this
+   * row. */
+  int visibility_atlas_row;
+  /** And the offsets of the probes from their grid position, one texel per probe (x + z *
+   * grid_size.x, y) from this row: they move out of the geometry (relocation). */
+  int offset_atlas_row;
+  /** EEVEE_GAME_DDGI_DEBUG: the opaque surfaces show 1: the weight of the probes, 2: their
+   * irradiance alone, 3: the offset of the nearest probe. 0: off. */
+  int debug_mode;
+  int _pad0;
+  int _pad1;
+  int _pad2;
+};
+
+/** \} */
+
 #ifndef GPU_SHADER
 }  // namespace blender::eevee_game
 #endif

@@ -23,6 +23,7 @@ SHADER_LIBRARY_CREATE_INFO(eevee_game_light_data)
 SHADER_LIBRARY_CREATE_INFO(eevee_game_volume_probe_data)
 
 #include "draw_math_geom_lib.glsl"
+#include "eevee_game_ddgi_lib.glsl"
 #include "eevee_game_light_lib.glsl"
 #include "eevee_lightprobe_volume_eval_lib.glsl"
 #include "eevee_spherical_harmonics.bsl.hh"
@@ -35,6 +36,11 @@ struct IndirectSample {
   bool use_grids;
   /* Ambient term of the light at P: of the grids, or of the world without grids. */
   float ambient;
+  /* Dynamic probes (DDGI): how much of the diffuse light they give, 0 outside their grid. The
+   * light probes and the world give the rest. */
+  float ddgi_weight;
+  float3 V;
+  float3 Ng;
 };
 
 /* Ambient term of the world harmonics, in the unit of EEVEE's L0 (see
@@ -124,6 +130,8 @@ IndirectSample indirect_load(float3 P, float3 V, float3 Ng)
 {
   IndirectSample samp;
   samp.P = P;
+  samp.V = V;
+  samp.Ng = Ng;
   samp.use_grids = game_lighting_buf.volume_probe_count > 0;
   if (samp.use_grids) {
     samp.irradiance = volume_sample(P, V, Ng);
@@ -137,16 +145,45 @@ IndirectSample indirect_load(float3 P, float3 V, float3 Ng)
     samp.irradiance.L1.Mp1 = float4(0.0f);
     samp.ambient = world_ambient();
   }
+
+  /* The dynamic probes take over inside their grid. Their ambient term, for the normalization
+   * of the reflections: the world's, scaled by what the probes see around the normal over what
+   * the world alone gives there. The back side of the surface is not sampled: it faces the
+   * inside of the object, where the probes are disabled. */
+  samp.ddgi_weight = 0.0f;
+  if (ddgi_buf.enabled) {
+    float weight;
+    float3 ddgi = ddgi_irradiance(P, Ng, V, weight);
+    samp.ddgi_weight = weight;
+    if (weight > 0.0f) {
+      const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+      float ratio = dot(ddgi, luma) / max(dot(world_diffuse(Ng), luma), 1e-6f);
+      samp.ambient = mix(samp.ambient, world_ambient() * ratio, weight);
+    }
+  }
   return samp;
 }
 
 /* Light reflected by a white Lambertian surface of normal N. */
-float3 indirect_diffuse(IndirectSample samp, float3 N)
+float3 indirect_diffuse_probes(IndirectSample samp, float3 N)
 {
   if (samp.use_grids) {
     return samp.irradiance.evaluate_lambert(N).rgb;
   }
   return world_diffuse(N);
+}
+
+float3 indirect_diffuse(IndirectSample samp, float3 N)
+{
+  if (samp.ddgi_weight > 0.0f) {
+    float weight;
+    float3 ddgi = ddgi_irradiance(samp.P, N, samp.V, weight);
+    if (weight >= 1.0f) {
+      return ddgi;
+    }
+    return mix(indirect_diffuse_probes(samp, N), ddgi, weight);
+  }
+  return indirect_diffuse_probes(samp, N);
 }
 
 /* Scale of a reflection captured where the ambient light was `captured_ambient`: what the
@@ -225,10 +262,12 @@ float3 indirect_specular(IndirectSample samp, float3 R, float roughness)
     radiance += world_specular(R, roughness) *
                 (specular_normalization(samp, world_ambient()) * remaining);
   }
-  if (samp.use_grids) {
+  if (samp.use_grids || samp.ddgi_weight > 0.0f) {
     float fac = saturate((roughness - SPHERE_PROBE_MIX_START_ROUGHNESS) /
                          (SPHERE_PROBE_MIX_END_ROUGHNESS - SPHERE_PROBE_MIX_START_ROUGHNESS));
-    radiance = mix(radiance, samp.irradiance.evaluate_lambert(R).rgb, fac);
+    if (fac > 0.0f) {
+      radiance = mix(radiance, indirect_diffuse(samp, R), fac);
+    }
   }
   return radiance;
 }

@@ -230,6 +230,10 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
     if (mat.overlap_masking.sub_pass) {
       mat.overlap_masking.sub_pass->draw(geom, res_handle);
     }
+    /* Voxelization of the dynamic global illumination */
+    if (mat.voxelize.sub_pass) {
+      mat.voxelize.sub_pass->draw(geom, res_handle);
+    }
 
     /* Displacement inflate: expand bounding volume to cover tessellation */
     if (GPU_material_has_displacement_output(gpu_mat)) {
