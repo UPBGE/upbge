@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 import os
 import bpy
+from bpy.props import BoolProperty, FloatProperty
 from bpy.types import Operator
 import numpy as np
 
@@ -355,6 +356,20 @@ class PARTICLE_OT_game_setup_flipbook_material(Operator):
     bl_label = "Setup Flipbook Material"
     bl_options = {'REGISTER', 'UNDO'}
 
+    clamp_tile_uv: BoolProperty(
+        name="Clamp Tile UV",
+        description="Clamp local and Optical Flow warped UVs inside each flipbook cell to prevent neighbor-tile bleeding",
+        default=True,
+    )
+    tile_uv_margin: FloatProperty(
+        name="Tile UV Margin",
+        description="Inset margin inside each flipbook cell [margin, 1 - margin] when Clamp Tile UV is enabled",
+        default=0.015,
+        min=0.001,
+        max=0.1,
+        precision=3,
+    )
+
     @classmethod
     def poll(cls, context):
         _, psys, part, mat = _get_active_game_particle(context)
@@ -471,7 +486,9 @@ class PARTICLE_OT_game_setup_flipbook_material(Operator):
             nt.links.new(rot_ang.outputs["Value"], vrot.inputs["Angle"])
             uv_base = vrot.outputs["Vector"]
 
-        uv_local = _clamp_uv_local(nt, uv_base, 0.015, 0.985)
+        uv_lo = float(self.tile_uv_margin)
+        uv_hi = 1.0 - uv_lo
+        uv_local = _clamp_uv_local(nt, uv_base, uv_lo, uv_hi) if self.clamp_tile_uv else uv_base
 
         # Frame float in [0, cols * rows - 1]
         frame_f = nt.nodes.new("ShaderNodeMath")
@@ -526,7 +543,11 @@ class PARTICLE_OT_game_setup_flipbook_material(Operator):
             uv0_raw.operation = 'SUBTRACT'
             nt.links.new(uv_local, uv0_raw.inputs[0])
             nt.links.new(off0.outputs["Vector"], uv0_raw.inputs[1])
-            uv0_local = _clamp_uv_local(nt, uv0_raw.outputs["Vector"], 0.015, 0.985)
+            uv0_local = (
+                _clamp_uv_local(nt, uv0_raw.outputs["Vector"], uv_lo, uv_hi)
+                if self.clamp_tile_uv
+                else uv0_raw.outputs["Vector"]
+            )
 
             inv_blend = nt.nodes.new("ShaderNodeMath")
             inv_blend.operation = 'SUBTRACT'
@@ -542,7 +563,11 @@ class PARTICLE_OT_game_setup_flipbook_material(Operator):
             uv1_raw.operation = 'ADD'
             nt.links.new(uv_local, uv1_raw.inputs[0])
             nt.links.new(off1.outputs["Vector"], uv1_raw.inputs[1])
-            uv1_local = _clamp_uv_local(nt, uv1_raw.outputs["Vector"], 0.015, 0.985)
+            uv1_local = (
+                _clamp_uv_local(nt, uv1_raw.outputs["Vector"], uv_lo, uv_hi)
+                if self.clamp_tile_uv
+                else uv1_raw.outputs["Vector"]
+            )
 
         uv0 = _build_tile_uv(nt, uv0_local, f0.outputs["Value"], cols, rows)
         uv1 = _build_tile_uv(nt, uv1_local, f1.outputs["Value"], cols, rows)
