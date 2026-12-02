@@ -356,9 +356,9 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
         PassMain::Sub *sh_sub = inst_.pipelines.shadow_caster_add(bmat, shadow_gpumat);
         if (sh_sub != nullptr) {
           sh_sub->material_set(*inst_.manager, shadow_gpumat);
-          /* Offset billboard shadow quads behind the particle sphere along -light_fwd
-           * so camera-facing quads never intersect their own light-facing shadow plane. */
-          bind_and_draw(sh_sub, 1.15f);
+          /* Tiny offset behind center avoids exact Z-fighting when the billboard samples
+           * CSM at its own center, without pushing large shadow quads underground. */
+          bind_and_draw(sh_sub, 0.05f);
           inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
                                            8.0f,
                                            uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));
