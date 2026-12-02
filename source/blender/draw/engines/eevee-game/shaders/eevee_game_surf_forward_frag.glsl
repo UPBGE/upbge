@@ -72,7 +72,15 @@ float3 game_forward_radiance()
       }
       float2 lobe_factor = unpackHalf2x16(light.diffuse_specular);
       if (light.shadow_index >= 0) {
+#ifdef UPBGE_GAME_PARTICLE
+        /* Sample CSM/punctual shadows at the particle center for billboards so flat
+         * camera-facing quads never show hard planar intersection creases from other
+         * shadow-casting billboards, while still receiving shadows from scene geometry. */
+        float3 shadow_P = (particle_is_mesh == 0) ? game_particle_info.location : P;
+        incoming *= game_light_shadow(light, shadow_P, g_data.Ng, view_depth);
+#else
         incoming *= game_light_shadow(light, P, g_data.Ng, view_depth);
+#endif
       }
 
       for (int i = 0; i < LIGHT_CLOSURE_EVAL_COUNT; i++) {
