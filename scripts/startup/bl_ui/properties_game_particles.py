@@ -40,6 +40,7 @@ class PARTICLE_PT_game_settings(Panel):
         col.prop(game, "billboard_align")
         col.prop(game, "soft_fade")
         col.prop(game, "spherical_normals")
+        col.prop(game, "cast_shadow")
         col.prop(game, "capacity")
         col.prop(game, "seed")
         col.prop(game, "cull_distance")
@@ -48,13 +49,13 @@ class PARTICLE_PT_game_settings(Panel):
         layout.separator()
 
         col = layout.column()
-        col.enabled = (game.mode == 'CPU')
         col.prop(game, "collision")
         sub = col.column()
-        sub.active = (game.collision == 'BULLET')
+        sub.active = (game.collision != 'NONE')
         sub.prop(game, "collision_response")
-        sub.prop(game, "ray_budget")
-        sub.prop(game, "collision_mask")
+        if game.mode == 'CPU' and game.collision == 'BULLET':
+            sub.prop(game, "ray_budget")
+            sub.prop(game, "collision_mask")
         sub.prop(game, "restitution")
         sub.prop(game, "friction")
 

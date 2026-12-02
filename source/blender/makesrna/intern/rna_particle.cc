@@ -1470,6 +1470,51 @@ static PointerRNA rna_ParticleSettings_game_get(PointerRNA *ptr)
   return RNA_pointer_create_with_parent(*ptr, RNA_ParticleGameSettings, &part->game);
 }
 
+static const EnumPropertyItem *rna_ParticleGame_collision_itemf(bContext * /*C*/,
+                                                                PointerRNA *ptr,
+                                                                PropertyRNA * /*prop*/,
+                                                                bool *r_free)
+{
+  static const EnumPropertyItem cpu_items[] = {
+      {PART_GAME_COLLISION_NONE, "NONE", 0, "None", "Disable particle collisions"},
+      {PART_GAME_COLLISION_BULLET,
+       "BULLET",
+       0,
+       "Bullet (CPU)",
+       "Collide against physics world using Bullet raycasts (CPU mode only)"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem gpu_items[] = {
+      {PART_GAME_COLLISION_NONE, "NONE", 0, "None", "Disable particle collisions"},
+      {PART_GAME_COLLISION_DEPTH,
+       "DEPTH_BUFFER",
+       0,
+       "Depth Buffer (GPU)",
+       "Collide against visible scene geometry using the screen-space depth buffer (GPU/Mixed modes)"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  *r_free = false;
+  if (ptr == nullptr || ptr->data == nullptr) {
+    return cpu_items;
+  }
+  const ParticleGameSettings *game = static_cast<const ParticleGameSettings *>(ptr->data);
+  return (game->mode == PART_GAME_MODE_CPU) ? cpu_items : gpu_items;
+}
+
+static void rna_ParticleGame_mode_update(Main * /*bmain*/, Scene * /*scene*/, PointerRNA *ptr)
+{
+  if (ptr == nullptr || ptr->data == nullptr) {
+    return;
+  }
+  ParticleGameSettings *game = static_cast<ParticleGameSettings *>(ptr->data);
+  if (game->mode == PART_GAME_MODE_CPU && game->collision == PART_GAME_COLLISION_DEPTH) {
+    game->collision = PART_GAME_COLLISION_NONE;
+  }
+  else if (game->mode != PART_GAME_MODE_CPU && game->collision == PART_GAME_COLLISION_BULLET) {
+    game->collision = PART_GAME_COLLISION_NONE;
+  }
+}
+
 }  // namespace blender
 
 #else
@@ -3448,8 +3493,13 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       {PART_GAME_COLLISION_BULLET,
        "BULLET",
        0,
-       "Bullet",
+       "Bullet (CPU)",
        "Collide against physics world using Bullet raycasts (CPU mode only)"},
+      {PART_GAME_COLLISION_DEPTH,
+       "DEPTH_BUFFER",
+       0,
+       "Depth Buffer (GPU)",
+       "Collide against visible scene geometry using the screen-space depth buffer (GPU/Mixed modes)"},
       {0, nullptr, 0, nullptr, nullptr},
   };
 
@@ -3469,7 +3519,7 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
   prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, mode_items);
   RNA_def_property_ui_text(prop, "Simulation Mode", "Backend used to simulate this emitter");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_ParticleGame_mode_update");
 
   prop = RNA_def_property(srna, "emission", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, emission_items);
@@ -3483,8 +3533,11 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
 
   prop = RNA_def_property(srna, "collision", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, collision_items);
+  RNA_def_property_enum_funcs(prop, nullptr, nullptr, "rna_ParticleGame_collision_itemf");
   RNA_def_property_ui_text(
-      prop, "Collision", "Collision method for game particles (CPU mode only)");
+      prop,
+      "Collision",
+      "Collision method for game particles (Bullet for CPU mode, Depth Buffer for GPU/Mixed modes)");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 
   prop = RNA_def_property(srna, "collision_response", PROP_ENUM, PROP_NONE);
@@ -3626,6 +3679,14 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       prop,
       "Spherical Normals",
       "Blend billboard normals toward a 3D sphere for volumetric lighting from scene lights");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "cast_shadow", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_CAST_SHADOW);
+  RNA_def_property_ui_text(
+      prop,
+      "Cast Shadows",
+      "Allow transparent billboard particles to cast shadows onto scene geometry");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 

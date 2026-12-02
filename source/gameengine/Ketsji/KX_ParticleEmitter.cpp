@@ -648,6 +648,11 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.billboard_align = m_billboardAlign;
   req.soft_fade = m_softFade;
   req.spherical_normals = m_sphericalNormals;
+  req.collision = m_collision;
+  req.collision_response = m_collisionResponse;
+  req.restitution = m_restitution;
+  req.friction = m_friction;
+  req.cast_shadow = (m_gameFlag & PART_GAME_CAST_SHADOW) != 0;
   req.sort_back_to_front = sort_material;
   req.clear_requested = m_clearRequested;
   m_clearRequested = false;

@@ -91,6 +91,11 @@ void ParticleModule::ensure_quad_batch()
   dummy_alive_buf_.resize(1);
   dummy_alive_buf_[0] = 0u;
   dummy_alive_buf_.push_update();
+
+  /* Dummy 1x1 depth texture (far plane = 1.0) bound on frame 0 before Hi-Z is built. */
+  dummy_hiz_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32, int2(1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
+  const float far_val = 1.0f;
+  GPU_texture_update(dummy_hiz_tx_, GPU_DATA_FLOAT, &far_val);
 }
 
 void ParticleModule::ensure_textures_loaded(GPUMaterial *gpumat)
@@ -215,6 +220,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                                          int billboard_align,
                                          float soft_fade,
                                          float spherical_normals,
+                                         bool cast_shadow,
                                          int resource_id,
                                          int alive_buf_idx)
 {
@@ -328,6 +334,18 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
   }
   else {
     bind_and_draw(inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat));
+    if (cast_shadow && !(ob->visibility_flag & OB_HIDE_SHADOW)) {
+      GPUMaterial *shadow_gpumat = get_particle_gpumat(eevee::MAT_PIPE_PREPASS_DEFERRED);
+      if (shadow_gpumat != nullptr) {
+        inst_.manager->register_layer_attributes(shadow_gpumat);
+        ensure_textures_loaded(shadow_gpumat);
+        PassMain::Sub *sh_sub = inst_.pipelines.shadow_caster_add(bmat, shadow_gpumat);
+        if (sh_sub != nullptr) {
+          sh_sub->material_set(*inst_.manager, shadow_gpumat);
+          bind_and_draw(sh_sub);
+        }
+      }
+    }
   }
   return batch;
 }
@@ -385,6 +403,7 @@ void ParticleModule::sync_object(Object *ob,
                                          int(draw_req.billboard_align),
                                          draw_req.soft_fade,
                                          draw_req.spherical_normals,
+                                         draw_req.cast_shadow,
                                          res_id,
                                          -1);
         pending_cpu_indirects_.append(PendingCPUIndirect{&entry, batch, draw_req.count});
@@ -434,6 +453,7 @@ void ParticleModule::sync_object(Object *ob,
                                          int(draw_req.billboard_align),
                                          draw_req.soft_fade,
                                          draw_req.spherical_normals,
+                                         draw_req.cast_shadow,
                                          res_id,
                                          next_idx);
 
@@ -455,7 +475,6 @@ void ParticleModule::sync_object(Object *ob,
         sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
         sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
         sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
-        entry.sim_params_buf.push_update();
 
         pending_gpu_steps_.append(PendingGPUStep{&entry,
                                                  batch,
@@ -464,7 +483,11 @@ void ParticleModule::sync_object(Object *ob,
                                                  cur_idx,
                                                  next_idx,
                                                  is_mixed,
-                                                 draw_req.sort_back_to_front});
+                                                 draw_req.sort_back_to_front,
+                                                 draw_req.collision == PART_GAME_COLLISION_DEPTH,
+                                                 int(draw_req.collision_response),
+                                                 draw_req.restitution,
+                                                 draw_req.friction});
         entry.ping_pong = next_idx;
       }
     }
@@ -551,6 +574,7 @@ void ParticleModule::sync_object(Object *ob,
                  int(part->game.billboard_align),
                  part->game.soft_fade,
                  part->game.spherical_normals,
+                 (part->game.flag & PART_GAME_CAST_SHADOW) != 0,
                  int(ResourceIDRange(res_handle).first.index()),
                  -1);
   }
@@ -615,6 +639,13 @@ void ParticleModule::compute_step()
 
   const float3 cam_pos = float3(inst_.uniform_data.viewinv[3].xyz());
   const float3 cam_fwd = -float3(inst_.uniform_data.viewinv[2].xyz());
+  const bool hiz_valid = inst_.hiz_buffer.valid && (inst_.hiz_buffer.front.ref_tx_ != nullptr);
+  const float4x4 hiz_persmat = hiz_valid ? inst_.hiz_buffer.persmat : float4x4::identity();
+  const float4x4 hiz_persmat_inv = hiz_valid ? math::invert(hiz_persmat) : float4x4::identity();
+  const float2 hiz_uv_scale = hiz_valid ? inst_.hiz_buffer.uv_scale : float2(1.0f);
+  const int2 render_ext = inst_.film.render_extent_get();
+  gpu::Texture *hiz_tex = hiz_valid ? inst_.hiz_buffer.front.ref_tx_ :
+                                      static_cast<gpu::Texture *>(dummy_hiz_tx_);
 
   compute_ps_.init();
   for (const PendingGPUStep &step : pending_gpu_steps_) {
@@ -627,6 +658,16 @@ void ParticleModule::compute_step()
     ep.misc.x = int(vlen);
     ep.misc.w = int(vfirst);
     entry.emit_params_buf.push_update();
+
+    GameParticleSimParams &sp = entry.sim_params_buf;
+    sp.hiz_persmat = hiz_persmat;
+    sp.hiz_persmat_inv = hiz_persmat_inv;
+    sp.collision_params = float4(step.restitution, step.friction, hiz_uv_scale.x, hiz_uv_scale.y);
+    sp.collision_flags = int4((step.use_depth_collision && hiz_valid) ? 1 : 0,
+                              step.collision_response,
+                              render_ext.x,
+                              render_ext.y);
+    entry.sim_params_buf.push_update();
 
     /* 1. Emit pass (always dispatches at least 1 workgroup so thread 0 resets
      *    alive_count[next] and indirect.instance_len on GPU). */
@@ -653,6 +694,7 @@ void ParticleModule::compute_step()
     PassSimple::Sub &sim_sub = compute_ps_.sub("ParticleSim");
     sim_sub.shader_set(sim_sh);
     sim_sub.bind_ubo("sim_params", &entry.sim_params_buf);
+    sim_sub.bind_texture("hiz_tx", hiz_tex);
     sim_sub.bind_ssbo("particles_buf", &entry.particle_buf);
     sim_sub.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
     sim_sub.bind_ssbo("dead_list_buf", &entry.dead_list_buf);

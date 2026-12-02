@@ -95,6 +95,10 @@ class ParticleModule {
     int next_idx = 1;
     bool use_mixed_spawns = false;
     bool sort_back_to_front = false;
+    bool use_depth_collision = false;
+    int collision_response = 0;
+    float restitution = 0.3f;
+    float friction = 0.1f;
   };
 
   struct PendingCPUIndirect {
@@ -115,12 +119,14 @@ class ParticleModule {
                            int billboard_align,
                            float soft_fade,
                            float spherical_normals,
+                           bool cast_shadow,
                            int resource_id,
                            int alive_buf_idx);
 
   GameInstance &inst_;
   gpu::Batch *quad_batch_ = nullptr;
   StorageArrayBuffer<uint32_t> dummy_alive_buf_ = {"GameParticleDummyAlive"};
+  draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};
   Vector<PendingGPUStep> pending_gpu_steps_;
   Vector<PendingCPUIndirect> pending_cpu_indirects_;

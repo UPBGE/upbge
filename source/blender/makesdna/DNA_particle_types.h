@@ -552,6 +552,7 @@ enum eParticleGameAlign {
 enum eParticleGameCollision {
   PART_GAME_COLLISION_NONE = 0,
   PART_GAME_COLLISION_BULLET = 1, /* CPU mode only. */
+  PART_GAME_COLLISION_DEPTH = 2,  /* GPU / Mixed screen-space depth buffer. */
 };
 
 /** #ParticleGameSettings::collision_response — UPBGE */
@@ -567,6 +568,7 @@ enum eParticleGameFlag {
   PART_GAME_USE_FLIPBOOK = (1 << 1),
   PART_GAME_USE_OPTICAL_FLOW = (1 << 2),
   PART_GAME_FLIPBOOK_RANDOM_ROTATION = (1 << 3),
+  PART_GAME_CAST_SHADOW = (1 << 4),
 };
 
 /* UPBGE: game engine particle settings. Embedded, 64 bytes. */

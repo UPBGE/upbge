@@ -173,9 +173,13 @@ struct [[host_shared]] GameParticleEmitParams {
 
 /* Uniform block for `eevee_game_particle_sim_comp.glsl`. */
 struct [[host_shared]] GameParticleSimParams {
-  float4 gravity_dt;    /* xyz gravity, w dt */
-  float4 drag_brown;    /* x exp(-drag * dt), y brownian, z damping, w unused */
-  int4 counts_ping_seed; /* x capacity, y ping_pong, z frame_seed, w pad */
+  float4x4 hiz_persmat;
+  float4x4 hiz_persmat_inv;
+  float4 gravity_dt;       /* xyz gravity, w dt */
+  float4 drag_brown;       /* x exp(-drag * dt), y brownian, z damping, w unused */
+  float4 collision_params; /* x restitution, y friction, z hiz_uv_scale.x, w hiz_uv_scale.y */
+  int4 counts_ping_seed;   /* x capacity, y ping_pong, z frame_seed, w unused */
+  int4 collision_flags;    /* x use_depth_col, y response, z render_w, w render_h */
 };
 
 #ifndef GPU_SHADER
