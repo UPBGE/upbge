@@ -288,7 +288,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
 
   const float dt_prev = inst_.uniform_data.delta_time;
 
-  auto bind_and_draw = [&](PassMain::Sub *sub) {
+  auto bind_and_draw = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
     if (sub == nullptr) {
       return;
     }
@@ -308,6 +308,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     sub->push_constant("particle_dt_prev", dt_prev);
     sub->push_constant("particle_soft_fade", soft_fade);
     sub->push_constant("particle_spherical_normals", spherical_normals);
+    sub->push_constant("particle_shadow_offset", shadow_offset);
     sub->push_constant("particle_size_spin", size_spin);
     /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
      * per-object ResourceID is passed explicitly via particle_resource_id to avoid
@@ -355,7 +356,9 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
         PassMain::Sub *sh_sub = inst_.pipelines.shadow_caster_add(bmat, shadow_gpumat);
         if (sh_sub != nullptr) {
           sh_sub->material_set(*inst_.manager, shadow_gpumat);
-          bind_and_draw(sh_sub);
+          /* Offset billboard shadow quads behind the particle sphere along -light_fwd
+           * so camera-facing quads never intersect their own light-facing shadow plane. */
+          bind_and_draw(sh_sub, 1.15f);
           inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
                                            8.0f,
                                            uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));

@@ -119,7 +119,8 @@ void main()
       b_norm = normalize(cross(b_right, b_up));
     }
 
-    interp.P = center + (b_right * pos.x + b_up * pos.y) * radius;
+    interp.P = center - b_norm * (radius * particle_shadow_offset) +
+               (b_right * pos.x + b_up * pos.y) * radius;
     if (particle_spherical_normals > 1e-4f) {
       float3 sphere_n = normalize(b_right * pos.x + b_up * pos.y + b_norm * 0.70710678f);
       interp.N = normalize(mix(b_norm, sphere_n, particle_spherical_normals));
