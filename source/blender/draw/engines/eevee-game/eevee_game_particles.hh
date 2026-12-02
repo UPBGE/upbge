@@ -144,6 +144,7 @@ class ParticleModule {
 
   struct PendingGPUStep {
     EmitterEntry *entry = nullptr;
+    gpu::Batch *batch = nullptr;
     int spawn_count = 0;
     int capacity = 0;
     int cur_idx = 0;
@@ -152,23 +153,31 @@ class ParticleModule {
     bool sort_back_to_front = false;
   };
 
+  struct PendingCPUIndirect {
+    EmitterEntry *entry = nullptr;
+    gpu::Batch *batch = nullptr;
+    uint32_t instance_count = 0;
+  };
+
   void ensure_quad_batch();
   void ensure_textures_loaded(GPUMaterial *gpumat);
+  Object *resolve_instance_mesh(const ParticleSettings *part);
   void init_gpu_emitter(EmitterEntry &entry, const GameParticleEmitterDraw &req);
-  void draw_emitter(Object *ob,
-                    const ParticleSettings *part,
-                    EmitterEntry &entry,
-                    uint32_t seed,
-                    float lifetime_frames,
-                    int billboard_align,
-                    int resource_id,
-                    int alive_buf_idx);
+  gpu::Batch *draw_emitter(Object *ob,
+                           const ParticleSettings *part,
+                           EmitterEntry &entry,
+                           uint32_t seed,
+                           float lifetime_frames,
+                           int billboard_align,
+                           int resource_id,
+                           int alive_buf_idx);
 
   GameInstance &inst_;
   gpu::Batch *quad_batch_ = nullptr;
   StorageArrayBuffer<uint32_t> dummy_alive_buf_ = {"GameParticleDummyAlive"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};
   Vector<PendingGPUStep> pending_gpu_steps_;
+  Vector<PendingCPUIndirect> pending_cpu_indirects_;
   Map<EmitterKey, std::unique_ptr<EmitterEntry>> emitters_;
   uint64_t frame_index_ = 0;
 };

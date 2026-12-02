@@ -15,6 +15,7 @@
 #include "BLI_math_matrix.hh"
 #include "BLI_vector.hh"
 #include "DEG_depsgraph_query.hh"
+#include "DNA_collection_types.h"
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
@@ -22,10 +23,12 @@
 #include "DNA_particle_types.h"
 
 #include "DRW_render.hh"
+#include "GPU_index_buffer.hh"
 #include "GPU_material.hh"
 #include "GPU_storage_buffer.hh"
 #include "GPU_vertex_buffer.hh"
 #include "GPU_vertex_format.hh"
+#include "draw_cache.hh"
 
 #include "eevee_game_instance.hh"
 #include "eevee_game_sync.hh"
@@ -201,75 +204,156 @@ void ParticleModule::init_gpu_emitter(EmitterEntry &entry, const GameParticleEmi
   entry.gpu_initialized = true;
 }
 
-void ParticleModule::draw_emitter(Object *ob,
-                                  const ParticleSettings *part,
-                                  EmitterEntry &entry,
-                                  uint32_t seed,
-                                  float lifetime_frames,
-                                  int billboard_align,
-                                  int resource_id,
-                                  int alive_buf_idx)
+Object *ParticleModule::resolve_instance_mesh(const ParticleSettings *part)
 {
-  blender::Material *bmat = BKE_object_material_get_eval(ob, part->omat);
+  if (part == nullptr) {
+    return nullptr;
+  }
+  if (part->ren_as == PART_DRAW_OB && part->instance_object != nullptr) {
+    Object *ob_eval = DEG_get_evaluated(inst_.depsgraph, part->instance_object);
+    if (ob_eval != nullptr && ob_eval->type == OB_MESH) {
+      return ob_eval;
+    }
+  }
+  else if (part->ren_as == PART_DRAW_GR && part->instance_collection != nullptr) {
+    for (CollectionObject &cob : part->instance_collection->gobject) {
+      if (cob.ob != nullptr && cob.ob->type == OB_MESH) {
+        Object *ob_eval = DEG_get_evaluated(inst_.depsgraph, cob.ob);
+        if (ob_eval != nullptr && ob_eval->type == OB_MESH) {
+          return ob_eval;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+gpu::Batch *ParticleModule::draw_emitter(Object *ob,
+                                         const ParticleSettings *part,
+                                         EmitterEntry &entry,
+                                         uint32_t seed,
+                                         float lifetime_frames,
+                                         int billboard_align,
+                                         int resource_id,
+                                         int alive_buf_idx)
+{
+  Object *inst_ob = resolve_instance_mesh(part);
+  const bool is_mesh = (inst_ob != nullptr);
+
+  Object *mat_ob = is_mesh ? inst_ob : ob;
+  const int mat_slot = is_mesh ? 1 : part->omat;
+  blender::Material *bmat = BKE_object_material_get_eval(mat_ob, mat_slot);
   if (bmat == nullptr) {
     bmat = inst_.materials.default_surface;
   }
   bNodeTree *ntree = bmat->nodetree ? bmat->nodetree : inst_.materials.default_surface->nodetree;
 
-  GPUMaterial *gpumat = inst_.shaders.particle_shader_get(
-      bmat, ntree, true, inst_.materials.default_surface);
-  switch (GPU_material_status(gpumat)) {
-    case GPU_MAT_SUCCESS:
-      break;
-    case GPU_MAT_QUEUED:
-      inst_.materials.queued_shaders_count++;
-      gpumat = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
-                                                 inst_.materials.default_surface->nodetree,
-                                                 false,
-                                                 nullptr);
-      break;
-    case GPU_MAT_FAILED:
-    default:
-      gpumat = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
-                                                 inst_.materials.default_surface->nodetree,
-                                                 false,
-                                                 nullptr);
-      break;
-  }
-  if (GPU_material_status(gpumat) != GPU_MAT_SUCCESS) {
-    return;
+  auto get_particle_gpumat = [&](eevee::eMaterialPipeline pipe) -> GPUMaterial * {
+    GPUMaterial *gm = inst_.shaders.particle_shader_get(
+        bmat, ntree, true, inst_.materials.default_surface, pipe);
+    switch (GPU_material_status(gm)) {
+      case GPU_MAT_SUCCESS:
+        break;
+      case GPU_MAT_QUEUED:
+        inst_.materials.queued_shaders_count++;
+        gm = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
+                                               inst_.materials.default_surface->nodetree,
+                                               false,
+                                               nullptr,
+                                               pipe);
+        break;
+      case GPU_MAT_FAILED:
+      default:
+        gm = inst_.shaders.particle_shader_get(inst_.materials.default_surface,
+                                               inst_.materials.default_surface->nodetree,
+                                               false,
+                                               nullptr,
+                                               pipe);
+        break;
+    }
+    return (GPU_material_status(gm) == GPU_MAT_SUCCESS) ? gm : nullptr;
+  };
+
+  const bool is_opaque_mesh = is_mesh &&
+                              (bmat->surface_render_method != MA_SURFACE_METHOD_FORWARD);
+  GPUMaterial *main_gpumat = get_particle_gpumat(is_opaque_mesh ? eevee::MAT_PIPE_DEFERRED :
+                                                                  eevee::MAT_PIPE_FORWARD);
+  if (main_gpumat == nullptr) {
+    return quad_batch_;
   }
 
-  inst_.manager->register_layer_attributes(gpumat);
-  ensure_textures_loaded(gpumat);
-
-  PassMain::Sub *sub = inst_.pipelines.material_transparent_add(ob, bmat, gpumat);
-  if (sub == nullptr) {
-    return;
+  gpu::Batch *batch = quad_batch_;
+  if (is_mesh) {
+    const GPUMaterial *mat_arr[1] = {main_gpumat};
+    Span<gpu::Batch *> batches = DRW_cache_object_surface_material_get(
+        inst_ob, Span<const GPUMaterial *>(mat_arr, 1));
+    if (!batches.is_empty() && batches[0] != nullptr) {
+      batch = batches[0];
+    }
   }
-  sub->bind_ssbo("game_particle_buf", &entry.particle_buf);
-  if (alive_buf_idx >= 0) {
-    sub->bind_ssbo("game_particle_alive_buf", &entry.alive_buf[alive_buf_idx]);
+
+  const float dt_prev = inst_.uniform_data.delta_time;
+
+  auto bind_and_draw = [&](PassMain::Sub *sub) {
+    if (sub == nullptr) {
+      return;
+    }
+    sub->bind_ssbo("game_particle_buf", &entry.particle_buf);
+    if (alive_buf_idx >= 0) {
+      sub->bind_ssbo("game_particle_alive_buf", &entry.alive_buf[alive_buf_idx]);
+    }
+    else {
+      sub->bind_ssbo("game_particle_alive_buf", &dummy_alive_buf_);
+    }
+    sub->push_constant("particle_seed", int(seed));
+    sub->push_constant("particle_lifetime_frames", lifetime_frames);
+    sub->push_constant("particle_resource_id", resource_id);
+    sub->push_constant("particle_billboard_align", billboard_align);
+    sub->push_constant("particle_use_alive_list", alive_buf_idx >= 0 ? 1 : 0);
+    sub->push_constant("particle_is_mesh", (batch != quad_batch_) ? 1 : 0);
+    sub->push_constant("particle_dt_prev", dt_prev);
+    /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
+     * per-object ResourceID is passed explicitly via particle_resource_id to avoid
+     * out-of-bounds reads in resource_id_buf[gl_InstanceID]. */
+    sub->draw_indirect(batch, entry.indirect_buf, ResourceID{0});
+  };
+
+  inst_.manager->register_layer_attributes(main_gpumat);
+  ensure_textures_loaded(main_gpumat);
+
+  if (is_opaque_mesh) {
+    const bool has_velocity = inst_.upscale.is_initialized() || inst_.temporal.enabled() ||
+                              inst_.motion_blur.enabled();
+    const eevee::eMaterialPipeline prepass_pipe = has_velocity ?
+                                                      eevee::MAT_PIPE_PREPASS_DEFERRED_VELOCITY :
+                                                      eevee::MAT_PIPE_PREPASS_DEFERRED;
+    GPUMaterial *prepass_gpumat = get_particle_gpumat(prepass_pipe);
+    if (prepass_gpumat != nullptr) {
+      PassMain::Sub *pre_sub = inst_.pipelines.material_add(
+          mat_ob, bmat, prepass_gpumat, prepass_pipe);
+      if (pre_sub != nullptr) {
+        pre_sub->material_set(*inst_.manager, prepass_gpumat);
+        bind_and_draw(pre_sub);
+      }
+    }
+    PassMain::Sub *def_sub = inst_.pipelines.material_add(
+        mat_ob, bmat, main_gpumat, eevee::MAT_PIPE_DEFERRED);
+    if (def_sub != nullptr) {
+      def_sub->material_set(*inst_.manager, main_gpumat);
+      bind_and_draw(def_sub);
+    }
   }
   else {
-    sub->bind_ssbo("game_particle_alive_buf", &dummy_alive_buf_);
+    bind_and_draw(inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat));
   }
-  sub->push_constant("particle_seed", int(seed));
-  sub->push_constant("particle_lifetime_frames", lifetime_frames);
-  sub->push_constant("particle_resource_id", resource_id);
-  sub->push_constant("particle_billboard_align", billboard_align);
-  sub->push_constant("particle_use_alive_list", alive_buf_idx >= 0 ? 1 : 0);
-  /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
-   * billboards always face the camera in view space, and per-object ResourceID is
-   * passed explicitly via particle_resource_id to avoid out-of-bounds reads in
-   * resource_id_buf[gl_InstanceID]. */
-  sub->draw_indirect(quad_batch_, entry.indirect_buf, ResourceID{0});
+  return batch;
 }
 
 void ParticleModule::begin_sync()
 {
   frame_index_++;
   pending_gpu_steps_.clear();
+  pending_cpu_indirects_.clear();
 }
 
 void ParticleModule::sync_object(Object *ob,
@@ -399,27 +483,15 @@ void ParticleModule::end_sync()
         entry.particle_buf.push_update();
         entry.count = int(draw_req.count);
 
-        DrawCommand &cmd = entry.indirect_buf;
-        DrawCommandArray &arr = cmd.array();
-        arr.vertex_len = 6u;
-        arr.instance_len = draw_req.count;
-        arr.vertex_first = 0u;
-        arr.instance_first = 0u;
-        arr._pad0 = 0u;
-        arr._pad1 = 0u;
-        arr._pad2 = 0u;
-        arr._pad3 = 0u;
-        entry.indirect_buf.push_update();
-        GPU_storagebuf_sync_as_indirect_buffer(entry.indirect_buf);
-
-        draw_emitter(ob_eval,
-                     draw_req.part,
-                     entry,
-                     draw_req.seed,
-                     draw_req.lifetime_frames,
-                     int(draw_req.billboard_align),
-                     0,
-                     -1);
+        gpu::Batch *batch = draw_emitter(ob_eval,
+                                         draw_req.part,
+                                         entry,
+                                         draw_req.seed,
+                                         draw_req.lifetime_frames,
+                                         int(draw_req.billboard_align),
+                                         0,
+                                         -1);
+        pending_cpu_indirects_.append(PendingCPUIndirect{&entry, batch, draw_req.count});
       }
       else if (draw_req.mode == PART_GAME_MODE_GPU || draw_req.mode == PART_GAME_MODE_MIXED) {
         if (draw_req.capacity == 0) {
@@ -458,6 +530,15 @@ void ParticleModule::end_sync()
                                                                    0u;
         const int frame_seed = int(draw_req.seed ^ uint32_t(frame_index_ * 2654435761u));
 
+        gpu::Batch *batch = draw_emitter(ob_eval,
+                                         draw_req.part,
+                                         entry,
+                                         draw_req.seed,
+                                         draw_req.lifetime_frames,
+                                         int(draw_req.billboard_align),
+                                         0,
+                                         next_idx);
+
         GameParticleEmitParams &ep = entry.emit_params_buf;
         ep.emitter_to_world = draw_req.emitter_to_world;
         ep.emitter_vel_normal = float4(draw_req.emitter_velocity, draw_req.normal_factor);
@@ -469,7 +550,6 @@ void ParticleModule::end_sync()
             draw_req.size_random, draw_req.lifetime_sec, draw_req.lifetime_random, 0.0f);
         ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
         ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
-        entry.emit_params_buf.push_update();
 
         const float drag_decay = std::exp(-std::max(0.0f, draw_req.drag) *
                                           std::max(0.0f, draw_req.gpu_dt));
@@ -480,6 +560,7 @@ void ParticleModule::end_sync()
         entry.sim_params_buf.push_update();
 
         pending_gpu_steps_.append(PendingGPUStep{&entry,
+                                                 batch,
                                                  spawn_count,
                                                  entry.gpu_capacity,
                                                  cur_idx,
@@ -487,15 +568,6 @@ void ParticleModule::end_sync()
                                                  is_mixed,
                                                  draw_req.sort_back_to_front});
         entry.ping_pong = next_idx;
-
-        draw_emitter(ob_eval,
-                     draw_req.part,
-                     entry,
-                     draw_req.seed,
-                     draw_req.lifetime_frames,
-                     int(draw_req.billboard_align),
-                     0,
-                     next_idx);
       }
     }
   }
@@ -508,6 +580,41 @@ void ParticleModule::end_sync()
 
 void ParticleModule::compute_step()
 {
+  auto batch_vertex_range = [&](gpu::Batch *batch, uint32_t &r_len, uint32_t &r_first) {
+    r_len = 6u;
+    r_first = 0u;
+    if (batch != nullptr && batch != quad_batch_) {
+      if (batch->elem != nullptr) {
+        r_len = batch->elem->index_len_get();
+        r_first = batch->elem->index_start_get();
+      }
+      else if (batch->verts[0] != nullptr) {
+        r_len = uint32_t(batch->verts[0]->vertex_len);
+        r_first = 0u;
+      }
+    }
+  };
+
+  /* Resolve CPU indirect draw commands now that mesh batch caches are populated. */
+  for (const PendingCPUIndirect &cpu : pending_cpu_indirects_) {
+    uint32_t vlen = 6u;
+    uint32_t vfirst = 0u;
+    batch_vertex_range(cpu.batch, vlen, vfirst);
+    DrawCommand &cmd = cpu.entry->indirect_buf;
+    DrawCommandArray &arr = cmd.array();
+    arr.vertex_len = vlen;
+    arr.instance_len = cpu.instance_count;
+    arr.vertex_first = vfirst;
+    arr.instance_first = 0u;
+    arr._pad0 = 0u;
+    arr._pad1 = 0u;
+    arr._pad2 = 0u;
+    arr._pad3 = 0u;
+    cpu.entry->indirect_buf.push_update();
+    GPU_storagebuf_sync_as_indirect_buffer(cpu.entry->indirect_buf);
+  }
+  pending_cpu_indirects_.clear();
+
   if (pending_gpu_steps_.is_empty()) {
     return;
   }
@@ -526,6 +633,14 @@ void ParticleModule::compute_step()
   compute_ps_.init();
   for (const PendingGPUStep &step : pending_gpu_steps_) {
     EmitterEntry &entry = *step.entry;
+
+    uint32_t vlen = 6u;
+    uint32_t vfirst = 0u;
+    batch_vertex_range(step.batch, vlen, vfirst);
+    GameParticleEmitParams &ep = entry.emit_params_buf;
+    ep.misc.x = int(vlen);
+    ep.misc.w = int(vfirst);
+    entry.emit_params_buf.push_update();
 
     /* 1. Emit pass (always dispatches at least 1 workgroup so thread 0 resets
      *    alive_count[next] and indirect.instance_len on GPU). */

@@ -50,42 +50,65 @@ void main()
   float3 center = pos_size.xyz;
   float radius = pos_size.w;
 
-  /* Billboard alignment:
-   *   0 = VIEW (camera-facing)
-   *   1 = VELOCITY (stretched along velocity vector)
-   *   2 = AXIS_Z (world +Z vertical billboard facing camera horizontally) */
-  float3 cam_right = drw_view().viewinv[0].xyz;
-  float3 cam_up = drw_view().viewinv[1].xyz;
-  float3 cam_fwd = drw_view().viewinv[2].xyz;
-
-  float3 b_right = cam_right;
-  float3 b_up = cam_up;
-  float3 b_norm = cam_fwd;
-
-  if (particle_billboard_align == 1) {
+  if (particle_is_mesh != 0) {
+    /* Mesh instancing: orient local +Y along velocity (or identity if stationary)
+     * and scale uniformly by particle radius (§7.2). */
+    float3x3 rot = float3x3(1.0f);
     float speed = length(vel_age.xyz);
     if (speed > 1e-4f) {
-      float3 vel_dir = vel_age.xyz / speed;
-      float3 side = cross(cam_fwd, vel_dir);
+      float3 fwd = vel_age.xyz / speed;
+      float3 up_ref = (abs(fwd.z) < 0.99f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+      float3 right = normalize(cross(fwd, up_ref));
+      float3 up = cross(right, fwd);
+      rot = float3x3(right, fwd, up);
+    }
+    interp.P = center + (rot * pos) * radius;
+    interp.N = normalize(rot * nor);
+  }
+  else {
+    /* Billboard alignment:
+     *   0 = VIEW (camera-facing)
+     *   1 = VELOCITY (stretched along velocity vector)
+     *   2 = AXIS_Z (world +Z vertical billboard facing camera horizontally) */
+    float3 cam_right = drw_view().viewinv[0].xyz;
+    float3 cam_up = drw_view().viewinv[1].xyz;
+    float3 cam_fwd = drw_view().viewinv[2].xyz;
+
+    float3 b_right = cam_right;
+    float3 b_up = cam_up;
+    float3 b_norm = cam_fwd;
+
+    if (particle_billboard_align == 1) {
+      float speed = length(vel_age.xyz);
+      if (speed > 1e-4f) {
+        float3 vel_dir = vel_age.xyz / speed;
+        float3 side = cross(cam_fwd, vel_dir);
+        float side_len = length(side);
+        b_right = (side_len > 1e-4f) ? (side / side_len) : cam_right;
+        /* Stretch along velocity proportionally to speed. */
+        b_up = vel_dir * (1.0f + speed * 0.1f);
+      }
+    }
+    else if (particle_billboard_align == 2) {
+      b_up = float3(0.0f, 0.0f, 1.0f);
+      float3 side = cross(b_up, cam_fwd);
       float side_len = length(side);
       b_right = (side_len > 1e-4f) ? (side / side_len) : cam_right;
-      /* Stretch along velocity proportionally to speed. */
-      b_up = vel_dir * (1.0f + speed * 0.1f);
+      b_norm = normalize(cross(b_right, b_up));
     }
-  }
-  else if (particle_billboard_align == 2) {
-    b_up = float3(0.0f, 0.0f, 1.0f);
-    float3 side = cross(b_up, cam_fwd);
-    float side_len = length(side);
-    b_right = (side_len > 1e-4f) ? (side / side_len) : cam_right;
-    b_norm = normalize(cross(b_right, b_up));
+
+    interp.P = center + (b_right * pos.x + b_up * pos.y) * radius;
+    interp.N = b_norm;
   }
 
-  interp.P = center + (b_right * pos.x + b_up * pos.y) * radius;
-  interp.N = b_norm;
+#ifdef MAT_VELOCITY
+  /* Approximate previous/next motion displacement from particle velocity (§7.4). */
+  motion.prev = -vel_age.xyz * particle_dt_prev;
+  motion.next = vel_age.xyz * particle_dt_prev;
+#endif
 
-  game_particle_info.index = float(gl_InstanceID);
-  game_particle_info.random = float(particle_hash(uint(particle_seed) ^ uint(gl_InstanceID))) *
+  game_particle_info.index = float(slot);
+  game_particle_info.random = float(particle_hash(uint(particle_seed) ^ slot)) *
                               (1.0f / 4294967296.0f);
   game_particle_info.life_time = particle_lifetime_frames;
   game_particle_info.age = vel_age.w * particle_lifetime_frames;

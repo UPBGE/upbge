@@ -31,8 +31,9 @@ void main()
     counters_buf[1 + next_idx] = 0;
     indirect_buf[0] = uint(emit_params.misc.x);
     indirect_buf[1] = 0u;
-    indirect_buf[2] = 0u;
+    indirect_buf[2] = uint(emit_params.misc.w);
     indirect_buf[3] = 0u;
+    indirect_buf[4] = 0u;
   }
 
   int spawn_count = emit_params.counts_seed.x;

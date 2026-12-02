@@ -392,17 +392,21 @@ GPUMaterial *ShaderModule::world_shader_get(blender::World *world, bNodeTree *nt
 GPUMaterial *ShaderModule::particle_shader_get(blender::Material *material,
                                                bNodeTree *ntree,
                                                bool deferred,
-                                               blender::Material * /*default_mat*/)
+                                               blender::Material * /*default_mat*/,
+                                               eevee::eMaterialPipeline pipeline_type)
 {
   eevee::ShaderModule *eevee_shaders = eevee::ShaderModule::module_get();
-  const uint64_t shader_uuid =
+  uint64_t shader_uuid =
       eevee::shader_uuid_from_material_type(
-          eevee::MAT_PIPE_FORWARD,
+          pipeline_type,
           eevee::MAT_GEOM_MESH,
           eevee::to_displacement_type(material->displacement_method),
           eevee::to_thickness_type(material->thickness_mode),
           material->blend_flag) |
-      GAME_FORWARD_UUID_BIT | GAME_PARTICLE_UUID_BIT;
+      GAME_PARTICLE_UUID_BIT;
+  if (pipeline_type == eevee::MAT_PIPE_FORWARD) {
+    shader_uuid |= GAME_FORWARD_UUID_BIT;
+  }
   GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(material,
                                                                     ntree,
                                                                     &material->gpumaterial,

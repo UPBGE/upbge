@@ -177,7 +177,8 @@ class ShaderModule {
   GPUMaterial *particle_shader_get(blender::Material *material,
                                    bNodeTree *ntree,
                                    bool deferred,
-                                   blender::Material *default_mat);
+                                   blender::Material *default_mat,
+                                   eevee::eMaterialPipeline pipeline_type = eevee::MAT_PIPE_FORWARD);
 
   /* Maps enum to the ShaderCreateInfo name (shaders/infos/eevee_game_infos.hh),
    * or null when the shader is not implemented yet. */
