@@ -43,6 +43,10 @@ ParticleModule::ParticleModule(GameInstance &inst) : inst_(inst) {}
 ParticleModule::~ParticleModule()
 {
   GPU_BATCH_DISCARD_SAFE(quad_batch_);
+  for (gpu::Batch *batch : ribbon_batches_.values()) {
+    GPU_BATCH_DISCARD_SAFE(batch);
+  }
+  ribbon_batches_.clear();
 }
 
 void ParticleModule::ensure_quad_batch()
@@ -98,10 +102,63 @@ void ParticleModule::ensure_quad_batch()
   dummy_force_field_buf_[0].params = float4(0.0f);
   dummy_force_field_buf_.push_update();
 
+  dummy_trail_buf_.resize(1);
+  dummy_trail_buf_[0] = float4(0.0f);
+  dummy_trail_buf_.push_update();
+
   /* Dummy 1x1 depth texture (far plane = 1.0) bound on frame 0 before Hi-Z is built. */
   dummy_hiz_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32, int2(1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
   const float far_val = 1.0f;
   GPU_texture_update(dummy_hiz_tx_, GPU_DATA_FLOAT, &far_val);
+}
+
+gpu::Batch *ParticleModule::ensure_ribbon_batch(int segments)
+{
+  const int segs = std::clamp(segments, 2, 32);
+  if (gpu::Batch *const *found = ribbon_batches_.lookup_ptr(segs)) {
+    return *found;
+  }
+
+  struct RibbonVert {
+    float3 pos; /* x = segment index [0..segs], y = side (-1 or +1), z = 0 */
+    float3 nor;
+    float2 uv;  /* x = normalized length [0=head..1=tail], y = across [0..1] */
+  };
+
+  GPUVertFormat format = {0};
+  GPU_vertformat_attr_add(&format, "pos", gpu::VertAttrType::SFLOAT_32_32_32);
+  GPU_vertformat_attr_add(&format, "nor", gpu::VertAttrType::SFLOAT_32_32_32);
+  GPU_vertformat_attr_add(&format, "uv", gpu::VertAttrType::SFLOAT_32_32);
+  GPU_vertformat_alias_add(&format, "a");
+  GPU_vertformat_alias_add(&format, "au");
+
+  const int vert_count = segs * 6;
+  gpu::VertBuf *vbo = GPU_vertbuf_create_with_format(format);
+  vbo->allocate(vert_count);
+  MutableSpan<RibbonVert> dst = vbo->data<RibbonVert>();
+  const float inv_s = 1.0f / float(segs);
+  int vi = 0;
+  for (int s = 0; s < segs; s++) {
+    const float s0 = float(s);
+    const float s1 = float(s + 1);
+    const float u0 = s0 * inv_s;
+    const float u1 = s1 * inv_s;
+    const RibbonVert v00{{s0, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {u0, 0.0f}};
+    const RibbonVert v01{{s0, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {u0, 1.0f}};
+    const RibbonVert v11{{s1, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {u1, 1.0f}};
+    const RibbonVert v10{{s1, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {u1, 0.0f}};
+    dst[vi++] = v00;
+    dst[vi++] = v01;
+    dst[vi++] = v11;
+    dst[vi++] = v00;
+    dst[vi++] = v11;
+    dst[vi++] = v10;
+  }
+  vbo->upload();
+
+  gpu::Batch *batch = GPU_batch_create_ex(GPU_PRIM_TRIS, vbo, nullptr, GPU_BATCH_OWNS_VBO);
+  ribbon_batches_.add_new(segs, batch);
+  return batch;
 }
 
 void ParticleModule::ensure_textures_loaded(GPUMaterial *gpumat)
@@ -191,6 +248,15 @@ void ParticleModule::init_gpu_emitter(EmitterEntry &entry,
     entry.emit_table_count = 1;
   }
 
+  if (req.trail_segments >= 2) {
+    entry.trail_stride = std::clamp(req.trail_segments, 2, 32) + 1;
+    entry.trail_buf.resize(cap * entry.trail_stride);
+    entry.trail_buf.push_update();
+  }
+  else {
+    entry.trail_stride = 0;
+  }
+
   entry.gpu_initialized = true;
 }
 
@@ -227,12 +293,15 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                                          float soft_fade,
                                          float spherical_normals,
                                          float4 size_spin,
+                                         int trail_segments,
+                                         float2 trail_params,
                                          bool cast_shadow,
                                          int resource_id,
                                          int alive_buf_idx)
 {
   Object *inst_ob = resolve_instance_mesh(part);
   const bool is_mesh = (inst_ob != nullptr);
+  const bool is_trail = (!is_mesh && trail_segments >= 2 && entry.trail_stride >= 3);
 
   Object *mat_ob = is_mesh ? inst_ob : ob;
   const int mat_slot = is_mesh ? 1 : part->omat;
@@ -276,7 +345,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     return quad_batch_;
   }
 
-  gpu::Batch *batch = quad_batch_;
+  gpu::Batch *batch = is_trail ? ensure_ribbon_batch(trail_segments) : quad_batch_;
   if (is_mesh) {
     const GPUMaterial *mat_arr[1] = {main_gpumat};
     Span<gpu::Batch *> batches = DRW_cache_object_surface_material_get(
@@ -299,17 +368,25 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     else {
       sub->bind_ssbo("game_particle_alive_buf", &dummy_alive_buf_);
     }
+    if (is_trail) {
+      sub->bind_ssbo("game_particle_trail_buf", &entry.trail_buf);
+    }
+    else {
+      sub->bind_ssbo("game_particle_trail_buf", &dummy_trail_buf_);
+    }
     sub->push_constant("particle_seed", int(seed));
     sub->push_constant("particle_lifetime_frames", lifetime_frames);
     sub->push_constant("particle_resource_id", resource_id);
     sub->push_constant("particle_billboard_align", billboard_align);
     sub->push_constant("particle_use_alive_list", alive_buf_idx >= 0 ? 1 : 0);
-    sub->push_constant("particle_is_mesh", (batch != quad_batch_) ? 1 : 0);
+    sub->push_constant("particle_is_mesh", is_mesh ? 1 : 0);
     sub->push_constant("particle_dt_prev", dt_prev);
     sub->push_constant("particle_soft_fade", soft_fade);
     sub->push_constant("particle_spherical_normals", spherical_normals);
     sub->push_constant("particle_shadow_offset", shadow_offset);
     sub->push_constant("particle_size_spin", size_spin);
+    sub->push_constant("particle_trail_stride", is_trail ? entry.trail_stride : 0);
+    sub->push_constant("particle_trail_params", trail_params);
     /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
      * per-object ResourceID is passed explicitly via particle_resource_id to avoid
      * out-of-bounds reads in resource_id_buf[gl_InstanceID]. */
@@ -414,10 +491,26 @@ void ParticleModule::sync_object(Object *ob,
         entry.particle_buf.push_update();
         entry.count = int(draw_req.count);
 
+        if (draw_req.trail_segments >= 2 && !draw_req.cpu_trails.empty()) {
+          const int stride = std::clamp(draw_req.trail_segments, 2, 32) + 1;
+          const int needed = cap * stride;
+          if (entry.trail_buf.size() < needed) {
+            entry.trail_buf.resize(needed);
+          }
+          const size_t copy_n = std::min(draw_req.cpu_trails.size(), size_t(needed));
+          std::memcpy(entry.trail_buf.data(), draw_req.cpu_trails.data(), copy_n * sizeof(float4));
+          entry.trail_buf.push_update();
+          entry.trail_stride = stride;
+        }
+        else {
+          entry.trail_stride = 0;
+        }
+
         const float4 size_spin(draw_req.size_over_life_start,
                                draw_req.size_over_life_end,
                                draw_req.angular_velocity * draw_req.lifetime_sec,
                                draw_req.angular_velocity_random * draw_req.lifetime_sec);
+        const float2 trail_params(draw_req.trail_width, draw_req.trail_taper);
         gpu::Batch *batch = draw_emitter(ob,
                                          draw_req.part,
                                          entry,
@@ -427,6 +520,8 @@ void ParticleModule::sync_object(Object *ob,
                                          draw_req.soft_fade,
                                          draw_req.spherical_normals,
                                          size_spin,
+                                         draw_req.trail_segments,
+                                         trail_params,
                                          draw_req.cast_shadow,
                                          res_id,
                                          -1);
@@ -441,8 +536,11 @@ void ParticleModule::sync_object(Object *ob,
         EmitterEntry &entry = *entry_ptr;
         entry.last_seen_frame = frame_index_;
 
+        const int wanted_trail_stride = (draw_req.trail_segments >= 2) ?
+                                            (std::clamp(draw_req.trail_segments, 2, 32) + 1) :
+                                            0;
         if (!entry.gpu_initialized || entry.gpu_capacity != int(draw_req.capacity) ||
-            draw_req.clear_requested)
+            entry.trail_stride != wanted_trail_stride || draw_req.clear_requested)
         {
           init_gpu_emitter(entry, draw_req);
         }
@@ -473,6 +571,7 @@ void ParticleModule::sync_object(Object *ob,
                                draw_req.size_over_life_end,
                                draw_req.angular_velocity * draw_req.lifetime_sec,
                                draw_req.angular_velocity_random * draw_req.lifetime_sec);
+        const float2 trail_params(draw_req.trail_width, draw_req.trail_taper);
         gpu::Batch *batch = draw_emitter(ob,
                                          draw_req.part,
                                          entry,
@@ -482,6 +581,8 @@ void ParticleModule::sync_object(Object *ob,
                                          draw_req.soft_fade,
                                          draw_req.spherical_normals,
                                          size_spin,
+                                         draw_req.trail_segments,
+                                         trail_params,
                                          draw_req.cast_shadow,
                                          res_id,
                                          next_idx);
@@ -493,8 +594,10 @@ void ParticleModule::sync_object(Object *ob,
                                 draw_req.factor_random,
                                 draw_req.tangent_factor,
                                 draw_req.particle_size);
-        ep.life_size_params = float4(
-            draw_req.size_random, draw_req.lifetime_sec, draw_req.lifetime_random, 0.0f);
+        ep.life_size_params = float4(draw_req.size_random,
+                                     draw_req.lifetime_sec,
+                                     draw_req.lifetime_random,
+                                     float(entry.trail_stride));
         ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
         ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
 
@@ -504,7 +607,10 @@ void ParticleModule::sync_object(Object *ob,
         sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
         sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
         sp.wind_turb = float4(draw_req.wind, draw_req.turbulence_strength);
-        sp.turb_time = float4(draw_req.turbulence_scale, draw_req.sim_time, 0.0f, 0.0f);
+        sp.turb_time = float4(draw_req.turbulence_scale,
+                              draw_req.sim_time,
+                              float(entry.trail_stride),
+                              draw_req.trail_min_distance);
         const int ff_count = int(draw_req.force_fields.size());
         sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, ff_count);
         entry.force_field_count = ff_count;
@@ -624,6 +730,8 @@ void ParticleModule::sync_object(Object *ob,
                  part->game.soft_fade,
                  part->game.spherical_normals,
                  size_spin,
+                 0,
+                 float2(1.0f, 0.0f),
                  (part->game.flag & PART_GAME_CAST_SHADOW) != 0,
                  int(ResourceIDRange(res_handle).first.index()),
                  -1);
@@ -741,6 +849,12 @@ void ParticleModule::compute_step()
       else {
         emit_sub.bind_ssbo("emit_table_buf", &entry.emit_table_buf);
       }
+      if (entry.trail_stride >= 3) {
+        emit_sub.bind_ssbo("trail_buf", &entry.trail_buf);
+      }
+      else {
+        emit_sub.bind_ssbo("trail_buf", &dummy_trail_buf_);
+      }
       const int emit_groups = std::max(1, (step.spawn_count + 63) / 64);
       emit_sub.dispatch(int3(emit_groups, 1, 1));
     }
@@ -767,6 +881,12 @@ void ParticleModule::compute_step()
       }
       else {
         sim_sub.bind_ssbo("force_fields_buf", &dummy_force_field_buf_);
+      }
+      if (entry.trail_stride >= 3) {
+        sim_sub.bind_ssbo("trail_buf", &entry.trail_buf);
+      }
+      else {
+        sim_sub.bind_ssbo("trail_buf", &dummy_trail_buf_);
       }
       const int sim_groups = std::max(1, (step.capacity + 63) / 64);
       sim_sub.dispatch(int3(sim_groups, 1, 1));

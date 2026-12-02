@@ -571,7 +571,7 @@ enum eParticleGameFlag {
   PART_GAME_CAST_SHADOW = (1 << 4),
 };
 
-/* UPBGE: game engine particle settings. Embedded, 88 bytes. */
+/* UPBGE: game engine particle settings. Embedded, 104 bytes. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
   short emission = PART_GAME_EMIT_CONTINUOUS;
@@ -608,6 +608,14 @@ struct ParticleGameSettings {
   /** Coherent 3D curl-like turbulence force strength and spatial frequency. */
   float turbulence_strength = 0.0f;
   float turbulence_scale = 0.5f;
+  /** Ribbon trail segment count (0 = disabled, 2..32 segments per particle). */
+  int trail_segments = 0;
+  /** Ribbon width multiplier relative to particle size (default 1.0). */
+  float trail_width = 1.0f;
+  /** Minimum world distance (meters) before pushing a new trail sample (0 = every step). */
+  float trail_min_distance = 0.0f;
+  /** Tail width taper factor in [0, 1] (0 = taper to sharp point, 1 = constant width). */
+  float trail_taper = 0.0f;
 };
 
 struct ParticleSettings {

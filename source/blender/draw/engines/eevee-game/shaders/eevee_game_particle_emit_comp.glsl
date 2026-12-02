@@ -113,6 +113,15 @@ void main()
   particles_buf[slot * 2u + 1u] = float4(vel_ws, age_norm);
   inv_life_buf[slot] = 1.0f / life_sec;
 
+  int trail_stride = int(emit_params.life_size_params.w + 0.5f);
+  if (trail_stride >= 3) {
+    uint tbase = slot * uint(trail_stride);
+    float4 init_pt = float4(pos_ws, 0.0f);
+    for (int k = 0; k < trail_stride; k++) {
+      trail_buf[tbase + uint(k)] = init_pt;
+    }
+  }
+
   int alive_idx = atomicAdd(counters_buf[1 + cur_idx], 1);
   alive_cur_buf[alive_idx] = slot;
 }

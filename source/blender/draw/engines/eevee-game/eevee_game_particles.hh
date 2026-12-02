@@ -76,9 +76,11 @@ class ParticleModule {
     StorageArrayBuffer<float4> emit_table_buf = {"GameParticleEmitTableBuf"};
     StorageArrayBuffer<float4> mixed_spawns_buf = {"GameParticleMixedSpawnsBuf"};
     StorageArrayBuffer<GameParticleForceField> force_fields_buf = {"GameParticleForceFields"};
+    StorageArrayBuffer<float4> trail_buf = {"GameParticleTrailBuf"};
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
     int force_field_count = 0;
+    int trail_stride = 0;
     int count = 0;
     int gpu_capacity = 0;
     int sort_pow2 = 0;
@@ -110,6 +112,7 @@ class ParticleModule {
   };
 
   void ensure_quad_batch();
+  gpu::Batch *ensure_ribbon_batch(int segments);
   void ensure_textures_loaded(GPUMaterial *gpumat);
   Object *resolve_instance_mesh(const ParticleSettings *part);
   void init_gpu_emitter(EmitterEntry &entry, const bke::GameParticleEmitterState &req);
@@ -122,15 +125,19 @@ class ParticleModule {
                            float soft_fade,
                            float spherical_normals,
                            float4 size_spin,
+                           int trail_segments,
+                           float2 trail_params,
                            bool cast_shadow,
                            int resource_id,
                            int alive_buf_idx);
 
   GameInstance &inst_;
   gpu::Batch *quad_batch_ = nullptr;
+  Map<int, gpu::Batch *> ribbon_batches_;
   StorageArrayBuffer<uint32_t> dummy_alive_buf_ = {"GameParticleDummyAlive"};
   StorageArrayBuffer<GameParticleForceField> dummy_force_field_buf_ = {
       "GameParticleDummyForceField"};
+  StorageArrayBuffer<float4> dummy_trail_buf_ = {"GameParticleDummyTrail"};
   draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};
   Vector<PendingGPUStep> pending_gpu_steps_;

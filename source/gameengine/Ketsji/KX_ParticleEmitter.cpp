@@ -79,6 +79,12 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_effectorGroup(part->effector_weights ? part->effector_weights->group : nullptr),
       m_turbulenceStrength(std::max(0.0f, part->game.turbulence_strength)),
       m_turbulenceScale(std::max(0.01f, part->game.turbulence_scale)),
+      m_trailSegments(part->game.trail_segments >= 2 ?
+                          std::clamp(part->game.trail_segments, 2, 32) :
+                          0),
+      m_trailWidth(part->game.trail_width > 0.0f ? part->game.trail_width : 1.0f),
+      m_trailMinDistance(std::max(0.0f, part->game.trail_min_distance)),
+      m_trailTaper(std::clamp(part->game.trail_taper, 0.0f, 1.0f)),
       m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
@@ -130,6 +136,9 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
     m_soa.Allocate(m_capacity);
     m_sortA.resize(size_t(m_soa.capacity));
     m_sortB.resize(size_t(m_soa.capacity));
+    if (m_trailSegments >= 2) {
+      m_cpuTrails.resize(size_t(m_soa.capacity) * size_t(m_trailSegments + 1), float4(0.0f));
+    }
   }
   else if (m_mode == PART_GAME_MODE_MIXED) {
     m_mixedSpawnRing.reserve(size_t(std::min(m_capacity, 4096)));
@@ -358,6 +367,14 @@ void KX_ParticleEmitter::SpawnCPUFromTable(int count)
     m_soa.life[idx] = std::max(1e-4f, life);
     m_soa.size[idx] = std::max(1e-4f, sz);
     m_soa.flags[idx] = 0u;
+    if (m_trailSegments >= 2) {
+      const size_t stride = size_t(m_trailSegments + 1);
+      float4 *dst = m_cpuTrails.data() + size_t(idx) * stride;
+      const float4 init_pt(wp, 0.0f);
+      for (size_t k = 0; k < stride; k++) {
+        dst[k] = init_pt;
+      }
+    }
   }
   m_soa.count = idx;
 }
@@ -388,6 +405,14 @@ void KX_ParticleEmitter::SpawnCPUExplicit(int count, const float3 &pos, const fl
       m_soa.life[idx] = std::max(1e-4f, life);
       m_soa.size[idx] = std::max(1e-4f, sz);
       m_soa.flags[idx] = 0u;
+      if (m_trailSegments >= 2) {
+        const size_t stride = size_t(m_trailSegments + 1);
+        float4 *dst = m_cpuTrails.data() + size_t(idx) * stride;
+        const float4 init_pt(pos, 0.0f);
+        for (size_t k = 0; k < stride; k++) {
+          dst[k] = init_pt;
+        }
+      }
     }
     m_soa.count = idx;
   }
@@ -758,7 +783,46 @@ void KX_ParticleEmitter::Step(float dt,
       if (m_collision == PART_GAME_COLLISION_BULLET && phys_env != nullptr && m_rayBudget > 0) {
         CollideBullet(phys_env, dt);
       }
-      kernels.compact(m_soa);
+      if (m_trailSegments >= 2) {
+        const int stride = m_trailSegments + 1;
+        const float min_d2 = m_trailMinDistance * m_trailMinDistance;
+        int write = 0;
+        for (int i = 0; i < m_soa.count; i++) {
+          if (m_soa.age[i] < m_soa.life[i]) {
+            float4 *tr = m_cpuTrails.data() + size_t(i) * size_t(stride);
+            const float3 cur_p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+            const float3 prev_p = tr[1].xyz();
+            const float3 d = cur_p - prev_p;
+            if (min_d2 <= 1e-10f || math::dot(d, d) >= min_d2) {
+              for (int k = stride - 1; k > 0; k--) {
+                tr[k] = tr[k - 1];
+              }
+            }
+            const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
+            tr[0] = float4(cur_p, age_norm);
+            if (write != i) {
+              m_soa.px[write] = m_soa.px[i];
+              m_soa.py[write] = m_soa.py[i];
+              m_soa.pz[write] = m_soa.pz[i];
+              m_soa.vx[write] = m_soa.vx[i];
+              m_soa.vy[write] = m_soa.vy[i];
+              m_soa.vz[write] = m_soa.vz[i];
+              m_soa.age[write] = m_soa.age[i];
+              m_soa.life[write] = m_soa.life[i];
+              m_soa.size[write] = m_soa.size[i];
+              m_soa.flags[write] = m_soa.flags[i];
+              std::memcpy(m_cpuTrails.data() + size_t(write) * size_t(stride),
+                          tr,
+                          size_t(stride) * sizeof(float4));
+            }
+            write++;
+          }
+        }
+        m_soa.count = write;
+      }
+      else {
+        kernels.compact(m_soa);
+      }
     }
   }
   else if (m_mode == PART_GAME_MODE_GPU) {
@@ -803,6 +867,10 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.turbulence_strength = m_turbulenceStrength;
   req.turbulence_scale = m_turbulenceScale;
   req.sim_time = m_simTime;
+  req.trail_segments = m_trailSegments;
+  req.trail_width = m_trailWidth;
+  req.trail_min_distance = m_trailMinDistance;
+  req.trail_taper = m_trailTaper;
   req.force_fields = m_activeForceFields;
   req.lifetime_sec = m_lifetimeSec;
   req.collision = m_collision;
@@ -859,19 +927,42 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
       }
 
       /* Gather sorted particles directly into BKE runtime buffer. */
+      const int trail_stride = (m_trailSegments >= 2) ? (m_trailSegments + 1) : 0;
+      if (trail_stride > 0) {
+        req.cpu_trails.resize(size_t(n) * size_t(trail_stride));
+      }
+      else {
+        req.cpu_trails.clear();
+      }
       for (int i = 0; i < n; i++) {
         const uint32_t src = m_sortA[i].idx;
         req.cpu_particles[i].pos_size = float4(
             m_soa.px[src], m_soa.py[src], m_soa.pz[src], m_soa.size[src]);
         const float age_norm = std::clamp(m_soa.age[src] / m_soa.life[src], 0.0f, 1.0f);
         req.cpu_particles[i].vel_age = float4(m_soa.vx[src], m_soa.vy[src], m_soa.vz[src], age_norm);
+        if (trail_stride > 0) {
+          std::memcpy(req.cpu_trails.data() + size_t(i) * size_t(trail_stride),
+                      m_cpuTrails.data() + size_t(src) * size_t(trail_stride),
+                      size_t(trail_stride) * sizeof(float4));
+        }
       }
     }
     else {
+      const int trail_stride = (m_trailSegments >= 2) ? (m_trailSegments + 1) : 0;
       for (int i = 0; i < n; i++) {
         req.cpu_particles[i].pos_size = float4(m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
         const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
         req.cpu_particles[i].vel_age = float4(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
+      }
+      if (trail_stride > 0) {
+        const size_t total = size_t(n) * size_t(trail_stride);
+        req.cpu_trails.resize(total);
+        if (total > 0) {
+          std::memcpy(req.cpu_trails.data(), m_cpuTrails.data(), total * sizeof(float4));
+        }
+      }
+      else {
+        req.cpu_trails.clear();
       }
     }
     req.count = uint32_t(n);

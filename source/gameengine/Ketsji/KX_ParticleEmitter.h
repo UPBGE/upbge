@@ -77,6 +77,10 @@ class KX_ParticleEmitter : public EXP_Value {
   const blender::Collection *m_effectorGroup;
   float m_turbulenceStrength;
   float m_turbulenceScale;
+  int m_trailSegments;
+  float m_trailWidth;
+  float m_trailMinDistance;
+  float m_trailTaper;
   float m_simTime;
 
   float m_rate;
@@ -117,6 +121,7 @@ class KX_ParticleEmitter : public EXP_Value {
     uint32_t idx;
   };
   KX_ParticleSoA m_soa;
+  std::vector<blender::float4> m_cpuTrails;
   std::vector<SortEntry> m_sortA;
   std::vector<SortEntry> m_sortB;
 

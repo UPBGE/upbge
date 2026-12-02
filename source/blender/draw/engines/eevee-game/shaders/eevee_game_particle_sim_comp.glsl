@@ -218,6 +218,21 @@ void main()
     else {
       particles_buf[slot * 2u + 0u] = float4(pos, pos_size.w);
       particles_buf[slot * 2u + 1u] = float4(vel, age_norm);
+
+      int trail_stride = int(sim_params.turb_time.z + 0.5f);
+      if (trail_stride >= 3) {
+        uint tbase = slot * uint(trail_stride);
+        float min_dist = sim_params.turb_time.w;
+        bool push_new = (min_dist <= 1e-5f) ||
+                        (length(pos - trail_buf[tbase + 1u].xyz) >= min_dist);
+        if (push_new) {
+          for (int k = trail_stride - 1; k > 0; k--) {
+            trail_buf[tbase + uint(k)] = trail_buf[tbase + uint(k - 1)];
+          }
+        }
+        trail_buf[tbase] = float4(pos, age_norm);
+      }
+
       is_alive = true;
       local_idx = atomicAdd(wg_alive_count, 1);
     }

@@ -99,6 +99,11 @@ struct GameParticleEmitterState {
   float turbulence_strength = 0.0f;
   float turbulence_scale = 0.5f;
   float sim_time = 0.0f;
+  int trail_segments = 0;
+  float trail_width = 1.0f;
+  float trail_min_distance = 0.0f;
+  float trail_taper = 0.0f;
+  std::vector<float4> cpu_trails;
   std::vector<GameParticleForceFieldData> force_fields;
   short collision = 0;          /* eParticleGameCollision */
   short collision_response = 0; /* eParticleGameResponse */

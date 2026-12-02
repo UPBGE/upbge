@@ -59,7 +59,51 @@ void main()
     spin_angle = (particle_size_spin.z + spin_rand * particle_size_spin.w) * age_clamped;
   }
 
-  if (particle_is_mesh != 0) {
+  if (particle_trail_stride >= 3) {
+    /* Continuous camera-facing ribbon trail built from per-particle position history.
+     * pos.x = segment index [0..stride-1], pos.y = side (-1 or +1). */
+    int seg = clamp(int(pos.x + 0.5f), 0, particle_trail_stride - 1);
+    float side = pos.y;
+    uint tbase = slot * uint(particle_trail_stride);
+    float3 p_cur = game_particle_trail_buf[tbase + uint(seg)].xyz;
+
+    int seg_prev = max(0, seg - 1);
+    int seg_next = min(particle_trail_stride - 1, seg + 1);
+    float3 p_prev = game_particle_trail_buf[tbase + uint(seg_prev)].xyz;
+    float3 p_next = game_particle_trail_buf[tbase + uint(seg_next)].xyz;
+    float3 tangent = p_prev - p_next;
+    float t_len = length(tangent);
+    if (t_len > 1e-5f) {
+      tangent /= t_len;
+    }
+    else {
+      float spd = length(vel_age.xyz);
+      tangent = (spd > 1e-4f) ? (vel_age.xyz / spd) : drw_view().viewinv[1].xyz;
+    }
+
+    float3 cam_fwd = drw_view().viewinv[2].xyz;
+    float3 to_cam = drw_view_position() - p_cur;
+    float tc_len = length(to_cam);
+    to_cam = (tc_len > 1e-5f) ? (to_cam / tc_len) : cam_fwd;
+
+    float3 rib_right = cross(to_cam, tangent);
+    float rr_len = length(rib_right);
+    rib_right = (rr_len > 1e-5f) ? (rib_right / rr_len) : drw_view().viewinv[0].xyz;
+
+    float t_along = float(seg) / float(max(1, particle_trail_stride - 1));
+    float half_w = radius * particle_trail_params.x *
+                   mix(1.0f, particle_trail_params.y, t_along);
+
+    interp.P = p_cur - to_cam * (half_w * particle_shadow_offset) + rib_right * (side * half_w);
+    if (particle_spherical_normals > 1e-4f) {
+      float3 cyl_n = normalize(rib_right * side + to_cam * 0.70710678f);
+      interp.N = normalize(mix(to_cam, cyl_n, particle_spherical_normals));
+    }
+    else {
+      interp.N = to_cam;
+    }
+  }
+  else if (particle_is_mesh != 0) {
     /* Mesh instancing: orient local +Y along velocity (or identity if stationary),
      * apply optional angular spin around local up, and scale by particle radius. */
     float3x3 rot = float3x3(1.0f);

@@ -3732,6 +3732,38 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop, "Turbulence Frequency", "Spatial frequency of the 3D turbulence field");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "trail_segments", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 0, 32);
+  RNA_def_property_ui_text(
+      prop,
+      "Trail Segments",
+      "Number of ribbon trail segments per particle (0 disables trails; 2 to 32 enables continuous camera-facing ribbons)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "trail_width", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.01f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.05f, 3.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Trail Width", "Ribbon width multiplier relative to particle size");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "trail_min_distance", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 1.0f, 1.0f, 3);
+  RNA_def_property_ui_text(
+      prop,
+      "Trail Min Distance",
+      "Minimum distance a particle must travel before recording a new trail sample (0 records every step)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "trail_taper", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(
+      prop,
+      "Trail Tail Taper",
+      "Width multiplier at the tail end of the ribbon (0 tapers to a sharp tip, 1 keeps constant width)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)
