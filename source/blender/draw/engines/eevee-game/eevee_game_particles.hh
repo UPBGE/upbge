@@ -83,6 +83,8 @@ class ParticleModule {
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
+    UniformBuffer<GameParticleEmitParams> prewarm_emit_buf = {"GameParticlePrewarmEmit"};
+    UniformBuffer<GameParticleSimParams> prewarm_sim_buf = {"GameParticlePrewarmSim"};
     int force_field_count = 0;
     int collider_count = 0;
     int trail_stride = 0;
@@ -114,6 +116,9 @@ class ParticleModule {
     int sub_emitter_trigger = 0;
     int sub_emitter_count = 0;
     float sub_emitter_inherit_vel = 0.25f;
+    int prewarm_steps = 0;
+    float prewarm_dt = 0.0f;
+    int prewarm_spawns_per_step = 0;
   };
 
   struct PendingCPUIndirect {
@@ -139,6 +144,7 @@ class ParticleModule {
                            int trail_segments,
                            float2 trail_params,
                            bool cast_shadow,
+                           bool local_space,
                            int resource_id,
                            int alive_buf_idx);
 

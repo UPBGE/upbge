@@ -98,6 +98,13 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_shapeBoxSize(std::max(0.0f, part->game.shape_box_size[0]),
                      std::max(0.0f, part->game.shape_box_size[1]),
                      std::max(0.0f, part->game.shape_box_size[2])),
+      m_localSpace((part->game.flag & PART_GAME_LOCAL_SPACE) != 0),
+      m_prewarm((part->game.flag & PART_GAME_PREWARM) != 0),
+      m_prewarmDone(false),
+      m_prewarmTime(std::max(0.0f, part->game.prewarm_time)),
+      m_rateOverDistance(std::max(0.0f, part->game.rate_over_distance)),
+      m_distAccum(0.0f),
+      m_lastStepDelta(0.0f),
       m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
@@ -323,9 +330,11 @@ void KX_ParticleEmitter::UpdateOwnerTransform(float dt)
 
   const float3 curr_pos{float(pos[0]), float(pos[1]), float(pos[2])};
   if (m_hasPrevPos && dt > 1e-6f) {
+    m_lastStepDelta = m_prevOwnerPos - curr_pos;
     m_ownerVelocity = (curr_pos - m_prevOwnerPos) / dt;
   }
   else {
+    m_lastStepDelta = float3(0.0f);
     m_ownerVelocity = float3(0.0f);
   }
   m_prevOwnerPos = curr_pos;
@@ -455,7 +464,7 @@ void KX_ParticleEmitter::SampleEmissionPoint(float3 &out_pos, float3 &out_nor, f
   }
 }
 
-void KX_ParticleEmitter::SpawnCPUFromTable(int count)
+void KX_ParticleEmitter::SpawnCPUFromTable(int count, const float3 &pos_offset)
 {
   if (count <= 0 || m_soa.count >= m_capacity) {
     return;
@@ -469,16 +478,23 @@ void KX_ParticleEmitter::SpawnCPUFromTable(int count)
   for (int i = 0; i < n; i++, idx++) {
     float3 lp, ln, lt;
     SampleEmissionPoint(lp, ln, lt);
-    const float3 wp = math::transform_point(m_worldMatrix, lp);
-    float3 wn = rot3 * ln;
-    const float wn_len = math::length(wn);
-    wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
-
-    float3 wt = rot3 * lt;
-    const float wt_len = math::length(wt);
-    wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
-
-    float3 vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
+    float3 wp, wn, wt, vel;
+    if (m_localSpace) {
+      wp = lp + pos_offset;
+      wn = ln;
+      wt = lt;
+      vel = wn * m_normalFactor + wt * m_tangentFactor;
+    }
+    else {
+      wp = math::transform_point(m_worldMatrix, lp) + pos_offset;
+      wn = rot3 * ln;
+      const float wn_len = math::length(wn);
+      wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
+      wt = rot3 * lt;
+      const float wt_len = math::length(wt);
+      wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
+      vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
+    }
     if (m_factorRandom > 0.0f) {
       vel += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
     }
@@ -969,8 +985,45 @@ void KX_ParticleEmitter::Step(float dt,
     return;
   }
 
-  /* 1. Compute spawn count for this sub-step. */
+  /* 1. Optional one-time CPU prewarm on first step so emitter starts in steady state. */
+  if (m_prewarm && !m_prewarmDone && m_mode == PART_GAME_MODE_CPU) {
+    m_prewarmDone = true;
+    const float pw_dur = (m_prewarmTime > 0.0f) ? m_prewarmTime : m_lifetimeSec;
+    const int pw_steps = std::clamp(int(std::ceil(pw_dur * 30.0f)), 2, 120);
+    const float pw_dt = pw_dur / float(pw_steps);
+    const KX_ParticleSimKernels &kernels = KX_ParticleSimGetKernels();
+    for (int s = 0; s < pw_steps; s++) {
+      if (m_emission == PART_GAME_EMIT_CONTINUOUS) {
+        m_spawnAccum += m_rate * pw_dt;
+        const int sp = int(m_spawnAccum);
+        m_spawnAccum -= float(sp);
+        if (sp > 0) {
+          SpawnCPUFromTable(sp);
+        }
+      }
+      if (m_soa.count > 0) {
+        KX_ParticleIntegrateParams p;
+        p.gx = scene_gravity.x * m_gravityWeight;
+        p.gy = scene_gravity.y * m_gravityWeight;
+        p.gz = scene_gravity.z * m_gravityWeight;
+        p.dt = pw_dt;
+        p.drag_decay = expf(-m_dragFactor * pw_dt) * std::max(0.0f, 1.0f - m_damping * pw_dt);
+        p.brownian_scale = m_brownianFactor * sqrtf(pw_dt);
+        p.rng_state = NextRng();
+        kernels.integrate(m_soa, p);
+        if (m_collision == PART_GAME_COLLISION_SCENE_3D ||
+            m_collision == PART_GAME_COLLISION_DEPTH_AND_3D)
+        {
+          CollideScene3D(m_activeColliders);
+        }
+        kernels.compact(m_soa);
+      }
+    }
+  }
+
+  /* 2. Compute spawn count for this sub-step (time rate + distance rate). */
   int to_spawn = 0;
+  int dist_spawns = 0;
   if (m_active) {
     if (m_emission == PART_GAME_EMIT_CONTINUOUS) {
       m_spawnAccum += m_rate * dt;
@@ -981,11 +1034,25 @@ void KX_ParticleEmitter::Step(float dt,
       to_spawn = m_burstCount;
       m_burstDone = true;
     }
+    if (m_rateOverDistance > 0.0f && !m_localSpace) {
+      const float move_dist = math::length(m_lastStepDelta);
+      if (move_dist > 1e-5f) {
+        m_distAccum += move_dist * m_rateOverDistance;
+        dist_spawns = int(m_distAccum);
+        m_distAccum -= float(dist_spawns);
+      }
+    }
   }
 
   if (m_mode == PART_GAME_MODE_CPU) {
     if (to_spawn > 0) {
       SpawnCPUFromTable(to_spawn);
+    }
+    if (dist_spawns > 0) {
+      for (int di = 0; di < dist_spawns; di++) {
+        const float u = 1.0f - (float(di) + 0.5f) / float(dist_spawns);
+        SpawnCPUFromTable(1, m_lastStepDelta * u);
+      }
     }
     if (m_soa.count > 0) {
       const float time_off = m_simTime * 0.6f;
@@ -1125,13 +1192,38 @@ void KX_ParticleEmitter::Step(float dt,
     }
   }
   else if (m_mode == PART_GAME_MODE_GPU) {
-    m_gpuPendingSpawns += uint32_t(to_spawn);
+    m_gpuPendingSpawns += uint32_t(to_spawn + dist_spawns);
     m_gpuAccumDt += dt;
     m_lastGravity = scene_gravity * m_gravityWeight;
   }
   else if (m_mode == PART_GAME_MODE_MIXED) {
     if (to_spawn > 0) {
       Burst(to_spawn);
+    }
+    if (dist_spawns > 0) {
+      const float3x3 rot3 = float3x3(m_worldMatrix);
+      for (int di = 0; di < dist_spawns; di++) {
+        const float u = 1.0f - (float(di) + 0.5f) / float(dist_spawns);
+        float3 lp, ln, lt;
+        SampleEmissionPoint(lp, ln, lt);
+        const float3 wp = math::transform_point(m_worldMatrix, lp) + m_lastStepDelta * u;
+        float3 wn = rot3 * ln;
+        const float wn_len = math::length(wn);
+        wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
+        float3 wt = rot3 * lt;
+        const float wt_len = math::length(wt);
+        wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
+        float3 vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
+        if (m_factorRandom > 0.0f) {
+          vel += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
+        }
+        const float sz = std::max(1e-4f, m_size * (1.0f - m_sizeRandom * NextRand01()));
+        const float life = std::max(1e-3f, m_lifetimeSec * (1.0f - m_lifetimeRandom * NextRand01()));
+        bke::GameParticle rec;
+        rec.pos_size = float4(wp, sz);
+        rec.vel_age = float4(vel, life);
+        m_mixedSpawnRing.push_back(rec);
+      }
     }
     m_gpuAccumDt += dt;
     m_lastGravity = scene_gravity * m_gravityWeight;
@@ -1181,6 +1273,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.restitution = m_restitution;
   req.friction = m_friction;
   req.cast_shadow = (m_gameFlag & PART_GAME_CAST_SHADOW) != 0;
+  req.local_space = m_localSpace;
   req.sort_back_to_front = sort_material;
   req.clear_requested = m_clearRequested;
   m_clearRequested = false;
@@ -1309,6 +1402,22 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     req.shape_length = m_shapeLength;
     req.shape_box_size = m_shapeBoxSize;
     req.colliders = m_activeColliders;
+    req.local_space = m_localSpace;
+    req.emitter_prev_delta = (m_rateOverDistance > 0.0f && !m_localSpace) ? m_lastStepDelta :
+                                                                            float3(0.0f);
+    if (m_prewarm && !m_prewarmDone && m_mode == PART_GAME_MODE_GPU) {
+      m_prewarmDone = true;
+      const float pw_dur = (m_prewarmTime > 0.0f) ? m_prewarmTime : m_lifetimeSec;
+      const int pw_steps = std::clamp((int(std::ceil(pw_dur * 24.0f)) + 1) & ~1, 2, 48);
+      req.prewarm_steps = pw_steps;
+      req.prewarm_dt = pw_dur / float(pw_steps);
+      req.prewarm_spawns_per_step = std::max(1, int(m_rate * req.prewarm_dt));
+    }
+    else {
+      req.prewarm_steps = 0;
+      req.prewarm_dt = 0.0f;
+      req.prewarm_spawns_per_step = 0;
+    }
     m_gpuPendingSpawns = 0;
     m_gpuAccumDt = 0.0f;
   }

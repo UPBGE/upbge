@@ -315,6 +315,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                                          int trail_segments,
                                          float2 trail_params,
                                          bool cast_shadow,
+                                         bool local_space,
                                          int resource_id,
                                          int alive_buf_idx)
 {
@@ -381,8 +382,9 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                               (part->game.size_curve != nullptr);
   const bool use_color_ramp = ((part->game.flag & PART_GAME_USE_COLOR_RAMP) != 0) &&
                               (part->game.color_ramp != nullptr);
-  const int lut_flags = (use_size_curve ? 1 : 0) | (use_color_ramp ? 2 : 0);
-  if (lut_flags != 0) {
+  const int lut_flags = (use_size_curve ? 1 : 0) | (use_color_ramp ? 2 : 0) |
+                        (local_space ? 4 : 0);
+  if ((lut_flags & 3) != 0) {
     if (entry.lut_buf.size() < 128) {
       entry.lut_buf.resize(128);
     }
@@ -427,7 +429,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     else {
       sub->bind_ssbo("game_particle_trail_buf", &dummy_trail_buf_);
     }
-    if (lut_flags != 0) {
+    if ((lut_flags & 3) != 0) {
       sub->bind_ssbo("game_particle_lut_buf", &entry.lut_buf);
     }
     else {
@@ -583,6 +585,7 @@ void ParticleModule::sync_object(Object *ob,
                                          draw_req.trail_segments,
                                          trail_params,
                                          draw_req.cast_shadow,
+                                         draw_req.local_space,
                                          res_id,
                                          -1);
         pending_cpu_indirects_.append(PendingCPUIndirect{&entry, batch, draw_req.count});
@@ -644,12 +647,16 @@ void ParticleModule::sync_object(Object *ob,
                                          draw_req.trail_segments,
                                          trail_params,
                                          draw_req.cast_shadow,
+                                         draw_req.local_space,
                                          res_id,
                                          next_idx);
 
         GameParticleEmitParams &ep = entry.emit_params_buf;
-        ep.emitter_to_world = draw_req.emitter_to_world;
-        ep.emitter_vel_normal = float4(draw_req.emitter_velocity, draw_req.normal_factor);
+        ep.emitter_to_world = draw_req.local_space ? float4x4::identity() :
+                                                     draw_req.emitter_to_world;
+        ep.emitter_vel_normal = float4(
+            draw_req.local_space ? float3(0.0f) : draw_req.emitter_velocity,
+            draw_req.normal_factor);
         ep.vel_factors = float4(draw_req.object_factor,
                                 draw_req.factor_random,
                                 draw_req.tangent_factor,
@@ -665,6 +672,9 @@ void ParticleModule::sync_object(Object *ob,
         ep.shape_box_flags = float4(
             draw_req.shape_box_size,
             float(int(draw_req.emission_shape) + (draw_req.shape_emit_from_shell ? 16 : 0)));
+        const bool interp_motion = (!draw_req.local_space &&
+                                    math::length_squared(draw_req.emitter_prev_delta) > 1e-8f);
+        ep.motion_delta = float4(draw_req.emitter_prev_delta, interp_motion ? 1.0f : 0.0f);
         ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
         ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
 
@@ -739,7 +749,10 @@ void ParticleModule::sync_object(Object *ob,
                                                  want_sub_events ? int(draw_req.sub_emitter_trigger) :
                                                                    0,
                                                  int(draw_req.sub_emitter_count),
-                                                 draw_req.sub_emitter_inherit_vel});
+                                                 draw_req.sub_emitter_inherit_vel,
+                                                 draw_req.prewarm_steps,
+                                                 draw_req.prewarm_dt,
+                                                 draw_req.prewarm_spawns_per_step});
         entry.ping_pong = next_idx;
       }
     }
@@ -835,6 +848,7 @@ void ParticleModule::sync_object(Object *ob,
                  0,
                  float2(1.0f, 0.0f),
                  (part->game.flag & PART_GAME_CAST_SHADOW) != 0,
+                 false,
                  int(ResourceIDRange(res_handle).first.index()),
                  -1);
   }
@@ -934,6 +948,77 @@ void ParticleModule::compute_step()
                               render_ext.x,
                               render_ext.y);
     entry.sim_params_buf.push_update();
+
+    /* Optional one-time GPU prewarm on startup (even number of Emit+Sim steps preserves ping_pong). */
+    if (step.prewarm_steps > 0 && !step.use_mixed_spawns) {
+      const int pw_steps = (step.prewarm_steps + 1) & ~1;
+      int p_cur = step.cur_idx;
+      for (int ps_i = 0; ps_i < pw_steps; ps_i++) {
+        const int p_next = 1 - p_cur;
+        GameParticleEmitParams &pep = entry.prewarm_emit_buf;
+        pep = entry.emit_params_buf;
+        pep.counts_seed.x = step.prewarm_spawns_per_step;
+        pep.counts_seed.z = p_cur;
+        pep.counts_seed.w = entry.emit_params_buf.counts_seed.w ^ (ps_i * 747796405 + 17);
+        pep.motion_delta = float4(0.0f);
+        entry.prewarm_emit_buf.push_update();
+
+        GameParticleSimParams &psp = entry.prewarm_sim_buf;
+        psp = entry.sim_params_buf;
+        psp.gravity_dt.w = step.prewarm_dt;
+        psp.counts_ping_seed.y = p_cur;
+        psp.counts_ping_seed.z = pep.counts_seed.w;
+        psp.turb_time.y = float(ps_i) * step.prewarm_dt;
+        psp.collision_flags.x = 0; /* Depth buffer is not valid on frame 0 prewarm. */
+        entry.prewarm_sim_buf.push_update();
+
+        PassSimple pw_pass("GameParticles.Prewarm");
+        pw_pass.init();
+        {
+          PassSimple::Sub &es = pw_pass.sub("PrewarmEmit");
+          es.shader_set(emit_sh);
+          es.bind_ubo("emit_params", &entry.prewarm_emit_buf);
+          es.bind_ssbo("particles_buf", &entry.particle_buf);
+          es.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
+          es.bind_ssbo("dead_list_buf", &entry.dead_list_buf);
+          es.bind_ssbo("alive_cur_buf", &entry.alive_buf[p_cur]);
+          es.bind_ssbo("counters_buf", &entry.counters_buf);
+          es.bind_ssbo("indirect_buf", &entry.indirect_buf);
+          es.bind_ssbo("emit_table_buf", &entry.emit_table_buf);
+          es.bind_ssbo("trail_buf",
+                       (entry.trail_stride >= 3) ? &entry.trail_buf : &dummy_trail_buf_);
+          es.bind_ssbo("sub_event_count_buf", &dummy_counters_buf_);
+          es.dispatch(int3(std::max(1, (step.prewarm_spawns_per_step + 63) / 64), 1, 1));
+          es.barrier(GPU_BARRIER_SHADER_STORAGE);
+        }
+        {
+          PassSimple::Sub &ss = pw_pass.sub("PrewarmSim");
+          ss.shader_set(sim_sh);
+          ss.bind_texture("hiz_tx", hiz_tex);
+          ss.bind_ubo("sim_params", &entry.prewarm_sim_buf);
+          ss.bind_ssbo("particles_buf", &entry.particle_buf);
+          ss.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
+          ss.bind_ssbo("dead_list_buf", &entry.dead_list_buf);
+          ss.bind_ssbo("alive_cur_buf", &entry.alive_buf[p_cur]);
+          ss.bind_ssbo("alive_next_buf", &entry.alive_buf[p_next]);
+          ss.bind_ssbo("counters_buf", &entry.counters_buf);
+          ss.bind_ssbo("indirect_buf", &entry.indirect_buf);
+          ss.bind_ssbo("force_fields_buf",
+                       (entry.force_field_count > 0) ? &entry.force_fields_buf :
+                                                       &dummy_force_field_buf_);
+          ss.bind_ssbo("trail_buf",
+                       (entry.trail_stride >= 3) ? &entry.trail_buf : &dummy_trail_buf_);
+          ss.bind_ssbo("sub_events_buf",
+                       entry.has_sub_events ? &entry.sub_events_buf : &dummy_trail_buf_);
+          ss.bind_ssbo("colliders_buf",
+                       (entry.collider_count > 0) ? &entry.colliders_buf : &dummy_collider_buf_);
+          ss.dispatch(int3(std::max(1, (step.capacity + 63) / 64), 1, 1));
+          ss.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
+        }
+        inst_.manager->submit(pw_pass);
+        p_cur = p_next;
+      }
+    }
   }
 
   /* 1. Batched Emit stage across all emitters -> 1 single storage barrier. */

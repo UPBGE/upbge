@@ -169,6 +169,7 @@ struct [[host_shared]] GameParticleEmitParams {
   float4 life_size_params;   /* x size_random, y lifetime_sec, z lifetime_random, w trail_stride */
   float4 shape_params;       /* x radius, y inner_radius, z angle_rad, w length */
   float4 shape_box_flags;    /* xyz box_half_extents, w packed (shape_type + 16*shell) */
+  float4 motion_delta;       /* xyz (prev_pos - curr_pos) for distance-emit interp, w active */
   int4 counts_seed;          /* x spawn_count, y emit_table_mask, z ping_pong, w frame_seed */
   int4 misc;                 /* x vertex_len, y emit_mode, z capacity, w vertex_first */
 };

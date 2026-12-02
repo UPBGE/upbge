@@ -211,6 +211,10 @@ void main()
     }
 
     pos_ws = (emit_params.emitter_to_world * float4(local_pos, 1.0f)).xyz;
+    if (emit_params.motion_delta.w > 0.5f && spawn_count > 0) {
+      float u_step = 1.0f - (float(tid) + 0.5f) / float(spawn_count);
+      pos_ws += emit_params.motion_delta.xyz * u_step;
+    }
 
     float3x3 rot3 = float3x3(emit_params.emitter_to_world);
     float3 nor_ws = rot3 * local_nor;

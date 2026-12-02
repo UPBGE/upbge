@@ -573,6 +573,8 @@ enum eParticleGameFlag {
   PART_GAME_CAST_SHADOW = (1 << 4),
   PART_GAME_USE_SIZE_CURVE = (1 << 5),
   PART_GAME_USE_COLOR_RAMP = (1 << 6),
+  PART_GAME_LOCAL_SPACE = (1 << 7),
+  PART_GAME_PREWARM = (1 << 8),
 };
 
 /** #ParticleGameSettings::sub_emitter_trigger — UPBGE */
@@ -664,6 +666,10 @@ struct ParticleGameSettings {
   struct CurveMapping *size_curve = nullptr;
   /** Optional RGBA color-over-lifetime gradient (baked to GPU LUT when PART_GAME_USE_COLOR_RAMP). */
   struct ColorBand *color_ramp = nullptr;
+  /** Particles emitted per meter of emitter movement (0 = disabled). */
+  float rate_over_distance = 0.0f;
+  /** Prewarm simulation duration in seconds when PART_GAME_PREWARM is set (0 = 1x lifetime). */
+  float prewarm_time = 0.0f;
 };
 
 struct ParticleSettings {

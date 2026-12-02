@@ -37,6 +37,11 @@ class PARTICLE_PT_game_settings(Panel):
         col = layout.column()
         col.prop(game, "mode")
         col.prop(game, "emission")
+        col.prop(game, "local_space")
+        col.prop(game, "prewarm")
+        if game.prewarm:
+            col.prop(game, "prewarm_time")
+        col.prop(game, "rate_over_distance")
         col.prop(game, "emission_shape")
         if game.emission_shape in {'SPHERE', 'CONE', 'RING'}:
             col.prop(game, "shape_radius")

@@ -48,6 +48,11 @@ void main()
   float4 vel_age = game_particle_buf[base + 1u];
 
   float3 center = pos_size.xyz;
+  bool is_local_space = ((particle_lut_flags & 4) != 0);
+  if (is_local_space) {
+    center = (drw_modelmat() * float4(center, 1.0f)).xyz;
+    vel_age.xyz = float3x3(drw_modelmat()) * vel_age.xyz;
+  }
   float age_clamped = clamp(vel_age.w, 0.0f, 1.0f);
   float size_scale = mix(particle_size_spin.x, particle_size_spin.y, age_clamped);
   if ((particle_lut_flags & 1) != 0) {
@@ -82,6 +87,11 @@ void main()
     int seg_next = min(particle_trail_stride - 1, seg + 1);
     float3 p_prev = game_particle_trail_buf[tbase + uint(seg_prev)].xyz;
     float3 p_next = game_particle_trail_buf[tbase + uint(seg_next)].xyz;
+    if (is_local_space) {
+      p_cur = (drw_modelmat() * float4(p_cur, 1.0f)).xyz;
+      p_prev = (drw_modelmat() * float4(p_prev, 1.0f)).xyz;
+      p_next = (drw_modelmat() * float4(p_next, 1.0f)).xyz;
+    }
     float3 tangent = p_prev - p_next;
     float t_len = length(tangent);
     if (t_len > 1e-5f) {

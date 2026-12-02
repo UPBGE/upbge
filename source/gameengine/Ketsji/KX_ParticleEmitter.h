@@ -92,6 +92,13 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_shapeAngle;
   float m_shapeLength;
   blender::float3 m_shapeBoxSize;
+  bool m_localSpace;
+  bool m_prewarm;
+  bool m_prewarmDone;
+  float m_prewarmTime;
+  float m_rateOverDistance;
+  float m_distAccum;
+  blender::float3 m_lastStepDelta;
   float m_simTime;
 
   float m_rate;
@@ -163,7 +170,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void SampleEmissionPoint(blender::float3 &out_pos,
                            blender::float3 &out_nor,
                            blender::float3 &out_tan);
-  void SpawnCPUFromTable(int count);
+  void SpawnCPUFromTable(int count, const blender::float3 &pos_offset = blender::float3(0.0f));
   void SpawnCPUExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
   void CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt);
   void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders);

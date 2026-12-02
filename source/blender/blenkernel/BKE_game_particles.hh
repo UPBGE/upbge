@@ -145,6 +145,11 @@ struct GameParticleEmitterState {
   bool cast_shadow = false;
   bool clear_requested = false;
   bool sort_back_to_front = false;
+  bool local_space = false;
+  int prewarm_steps = 0;
+  float prewarm_dt = 0.0f;
+  int prewarm_spawns_per_step = 0;
+  float3 emitter_prev_delta = float3(0.0f); /* prev_pos - curr_pos for distance-emit interpolation */
   /* Set true when submitted for the current render pass; reset before Submit(). */
   bool submitted = false;
 };

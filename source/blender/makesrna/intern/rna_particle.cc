@@ -3952,6 +3952,38 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop, "Color over Lifetime", "RGBA gradient multiplied into particle shading over lifetime");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "local_space", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_LOCAL_SPACE);
+  RNA_def_property_ui_text(
+      prop,
+      "Local Space",
+      "Simulate particles in emitter local space so they move and rotate with the emitter object");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "prewarm", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_PREWARM);
+  RNA_def_property_ui_text(
+      prop,
+      "Prewarm",
+      "Pre-simulate one full cycle on startup so particles begin in steady state");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "prewarm_time", PROP_FLOAT, PROP_TIME);
+  RNA_def_property_range(prop, 0.0f, 60.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Prewarm Time", "Prewarm duration in seconds (0 = automatic 1x particle lifetime)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "rate_over_distance", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 10000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 200.0f, 10.0f, 1);
+  RNA_def_property_ui_text(
+      prop,
+      "Rate over Distance",
+      "Additional particles emitted per meter of emitter movement (0 = disabled)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)
