@@ -77,10 +77,13 @@ class ParticleModule {
     StorageArrayBuffer<float4> mixed_spawns_buf = {"GameParticleMixedSpawnsBuf"};
     StorageArrayBuffer<GameParticleForceField> force_fields_buf = {"GameParticleForceFields"};
     StorageArrayBuffer<float4> trail_buf = {"GameParticleTrailBuf"};
+    StorageArrayBuffer<float4> sub_events_buf = {"GameParticleSubEvents"};
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
+    UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
     int force_field_count = 0;
     int trail_stride = 0;
+    bool has_sub_events = false;
     int count = 0;
     int gpu_capacity = 0;
     int sort_pow2 = 0;
@@ -93,6 +96,8 @@ class ParticleModule {
   struct PendingGPUStep {
     EmitterEntry *entry = nullptr;
     gpu::Batch *batch = nullptr;
+    const Object *owner_ob_orig = nullptr;
+    const Object *sub_emitter_ob = nullptr;
     int spawn_count = 0;
     int capacity = 0;
     int cur_idx = 0;
@@ -103,6 +108,9 @@ class ParticleModule {
     int collision_response = 0;
     float restitution = 0.3f;
     float friction = 0.1f;
+    int sub_emitter_trigger = 0;
+    int sub_emitter_count = 0;
+    float sub_emitter_inherit_vel = 0.25f;
   };
 
   struct PendingCPUIndirect {
@@ -138,6 +146,7 @@ class ParticleModule {
   StorageArrayBuffer<GameParticleForceField> dummy_force_field_buf_ = {
       "GameParticleDummyForceField"};
   StorageArrayBuffer<float4> dummy_trail_buf_ = {"GameParticleDummyTrail"};
+  StorageArrayBuffer<int32_t> dummy_counters_buf_ = {"GameParticleDummyCounters"};
   draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};
   Vector<PendingGPUStep> pending_gpu_steps_;

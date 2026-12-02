@@ -571,7 +571,15 @@ enum eParticleGameFlag {
   PART_GAME_CAST_SHADOW = (1 << 4),
 };
 
-/* UPBGE: game engine particle settings. Embedded, 104 bytes. */
+/** #ParticleGameSettings::sub_emitter_trigger — UPBGE */
+enum eParticleGameSubEmitTrigger {
+  PART_GAME_SUBEMIT_NONE = 0,
+  PART_GAME_SUBEMIT_DEATH = (1 << 0),
+  PART_GAME_SUBEMIT_COLLISION = (1 << 1),
+  PART_GAME_SUBEMIT_BOTH = (1 << 0) | (1 << 1),
+};
+
+/* UPBGE: game engine particle settings. Embedded, 120 bytes. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
   short emission = PART_GAME_EMIT_CONTINUOUS;
@@ -616,6 +624,14 @@ struct ParticleGameSettings {
   float trail_min_distance = 0.0f;
   /** Tail width taper factor in [0, 1] (0 = taper to sharp point, 1 = constant width). */
   float trail_taper = 0.0f;
+  /** Optional target object whose particle emitter(s) receive sub-emitter bursts. */
+  struct Object *sub_emitter_ob = nullptr;
+  /** eParticleGameSubEmitTrigger bitmask (0=none, 1=death, 2=collision, 3=both). */
+  short sub_emitter_trigger = PART_GAME_SUBEMIT_NONE;
+  /** Child particles spawned per death/collision event. */
+  short sub_emitter_count = 4;
+  /** Fraction of parent velocity inherited by spawned child particles. */
+  float sub_emitter_inherit_vel = 0.25f;
 };
 
 struct ParticleSettings {

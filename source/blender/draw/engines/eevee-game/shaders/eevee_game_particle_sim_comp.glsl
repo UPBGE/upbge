@@ -156,6 +156,7 @@ void main()
     float3 pos = pos_size.xyz + vel * dt;
     float age_norm = vel_age.w + dt * inv_life;
     bool died = (age_norm >= 1.0f);
+    bool collided = false;
 
     /* Optional screen-space depth buffer collision against previous frame's opaque Hi-Z mip 0. */
     if (!died && sim_params.collision_flags.x != 0 && dt > 1e-6f) {
@@ -174,6 +175,7 @@ void main()
             float pen_dist = length(pos - scene_pos);
             float max_thick = max(pos_size.w * 2.5f, length(vel) * dt * 2.5f + 0.25f);
             if (pen_dist < max_thick) {
+              collided = true;
               int resp = sim_params.collision_flags.y;
               if (resp == 1) {
                 /* KILL */
@@ -207,6 +209,21 @@ void main()
               }
             }
           }
+        }
+      }
+    }
+
+    int sub_trigger = int(sim_params.sub_emit_params.x + 0.5f);
+    if (sub_trigger != 0) {
+      bool fire_sub = (died && ((sub_trigger & 1) != 0)) ||
+                      (collided && ((sub_trigger & 2) != 0));
+      if (fire_sub) {
+        int ev_idx = atomicAdd(counters_buf[3], 1);
+        int max_ev = int(sim_params.sub_emit_params.z + 0.5f);
+        if (ev_idx < max_ev) {
+          float inh = sim_params.sub_emit_params.y;
+          sub_events_buf[ev_idx * 2 + 0] = float4(pos, 0.0f);
+          sub_events_buf[ev_idx * 2 + 1] = float4(vel * inh, 0.0f);
         }
       }
     }

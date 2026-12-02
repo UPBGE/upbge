@@ -24,11 +24,13 @@ void main()
   uint tid = gl_GlobalInvocationID.x;
   int cur_idx = emit_params.counts_seed.z;
   int next_idx = 1 - cur_idx;
+  int emit_mode = emit_params.misc.y;
 
-  /* Thread 0 resets the next-frame alive counter and indirect draw command so the
-   * subsequent simulate pass starts clean without any CPU-GPU readback or sync. */
-  if (tid == 0u) {
+  /* Thread 0 resets the next-frame alive counter, sub-event counter, and indirect draw command
+   * during normal/mixed emit (mode 0 or 1). Sub-emit mode (2) appends directly to child alive. */
+  if (emit_mode != 2 && tid == 0u) {
     counters_buf[1 + next_idx] = 0;
+    counters_buf[3] = 0;
     indirect_buf[0] = uint(emit_params.misc.x);
     indirect_buf[1] = 0u;
     indirect_buf[2] = uint(emit_params.misc.w);
@@ -37,6 +39,10 @@ void main()
   }
 
   int spawn_count = emit_params.counts_seed.x;
+  if (emit_mode == 2) {
+    int ev_count = clamp(sub_event_count_buf[3], 0, 256);
+    spawn_count = ev_count * max(1, emit_params.counts_seed.x);
+  }
   if (int(tid) >= spawn_count) {
     return;
   }
@@ -55,7 +61,7 @@ void main()
   float age_norm = 0.0f;
   float life_sec;
 
-  if (emit_params.misc.y != 0) {
+  if (emit_mode == 1) {
     /* Mixed mode: CPU-authored spawn records packed as 2 x float4 in emit_table_buf[].
      * vel_life.w carries lifetime_sec; initial normalized age is 0. */
     float4 p_sz = emit_table_buf[tid * 2u + 0u];
@@ -64,6 +70,31 @@ void main()
     radius = max(1e-4f, p_sz.w);
     vel_ws = v_lf.xyz;
     life_sec = max(1e-3f, v_lf.w);
+  }
+  else if (emit_mode == 2) {
+    /* GPU-to-GPU sub-emitter mode: parent death/collision events in emit_table_buf[]. */
+    uint per_ev = uint(max(1, emit_params.counts_seed.x));
+    uint ev_idx = tid / per_ev;
+    pos_ws = emit_table_buf[ev_idx * 2u + 0u].xyz;
+    vel_ws = emit_table_buf[ev_idx * 2u + 1u].xyz;
+
+    uint rng = pcg_hash(uint(emit_params.counts_seed.w) ^ (tid * 1664525u + 1013904223u));
+    float spread = max(emit_params.vel_factors.y, abs(emit_params.emitter_vel_normal.w));
+    if (spread > 0.0f) {
+      float3 jitter = float3(
+          pcg_float01(rng) * 2.0f - 1.0f,
+          pcg_float01(rng) * 2.0f - 1.0f,
+          pcg_float01(rng) * 2.0f - 1.0f);
+      vel_ws += jitter * spread;
+    }
+
+    float base_size = emit_params.vel_factors.w;
+    float size_rand = emit_params.life_size_params.x;
+    radius = max(1e-4f, base_size * (1.0f - size_rand * pcg_float01(rng)));
+
+    float base_life = emit_params.life_size_params.y;
+    float life_rand = emit_params.life_size_params.z;
+    life_sec = max(1e-3f, base_life * (1.0f - life_rand * pcg_float01(rng)));
   }
   else {
     uint rng = pcg_hash(uint(emit_params.counts_seed.w) ^ (tid * 1664525u + 1013904223u));
@@ -124,4 +155,7 @@ void main()
 
   int alive_idx = atomicAdd(counters_buf[1 + cur_idx], 1);
   alive_cur_buf[alive_idx] = slot;
+  if (emit_mode == 2) {
+    atomicAdd(indirect_buf[1], 1u);
+  }
 }

@@ -103,6 +103,10 @@ struct GameParticleEmitterState {
   float trail_width = 1.0f;
   float trail_min_distance = 0.0f;
   float trail_taper = 0.0f;
+  const Object *sub_emitter_ob = nullptr;
+  short sub_emitter_trigger = 0;
+  short sub_emitter_count = 4;
+  float sub_emitter_inherit_vel = 0.25f;
   std::vector<float4> cpu_trails;
   std::vector<GameParticleForceFieldData> force_fields;
   short collision = 0;          /* eParticleGameCollision */

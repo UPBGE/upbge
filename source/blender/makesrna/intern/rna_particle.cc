@@ -3764,6 +3764,60 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       "Trail Tail Taper",
       "Width multiplier at the tail end of the ribbon (0 tapers to a sharp tip, 1 keeps constant width)");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  static const EnumPropertyItem sub_emit_trigger_items[] = {
+      {PART_GAME_SUBEMIT_NONE, "NONE", 0, "None", "Do not trigger a sub-emitter"},
+      {PART_GAME_SUBEMIT_DEATH,
+       "ON_DEATH",
+       0,
+       "On Death",
+       "Spawn child particles when a parent particle expires"},
+      {PART_GAME_SUBEMIT_COLLISION,
+       "ON_COLLISION",
+       0,
+       "On Collision",
+       "Spawn child particles when a parent particle collides"},
+      {PART_GAME_SUBEMIT_BOTH,
+       "BOTH",
+       0,
+       "Death & Collision",
+       "Spawn child particles on both particle death and collision"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "sub_emitter_trigger", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, sub_emit_trigger_items);
+  RNA_def_property_ui_text(
+      prop, "Sub-Emitter Trigger", "Event that spawns particles from the target sub-emitter");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "sub_emitter_object", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "sub_emitter_ob");
+  RNA_def_property_struct_type(prop, "Object");
+  RNA_def_property_flag(prop, PROP_EDITABLE);
+  RNA_def_property_ui_text(
+      prop,
+      "Sub-Emitter Object",
+      "Object whose particle emitter receives bursts when parent particles die or collide");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "sub_emitter_count", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 1, 64);
+  RNA_def_property_ui_text(
+      prop,
+      "Sub-Emitter Count",
+      "Number of child particles spawned per death or collision event");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "sub_emitter_inherit_velocity", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_float_sdna(prop, nullptr, "sub_emitter_inherit_vel");
+  RNA_def_property_range(prop, 0.0f, 2.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 1.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop,
+      "Inherit Velocity",
+      "Fraction of parent particle velocity inherited by spawned sub-emitter particles");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)

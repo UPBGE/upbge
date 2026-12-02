@@ -500,6 +500,8 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
         part.game.size_over_life_end = 1.0f;
         part.game.turbulence_scale = 0.5f;
         part.game.trail_width = 1.0f;
+        part.game.sub_emitter_count = 4;
+        part.game.sub_emitter_inherit_vel = 0.25f;
       }
     }
   }

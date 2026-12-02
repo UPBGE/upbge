@@ -81,6 +81,10 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_trailWidth;
   float m_trailMinDistance;
   float m_trailTaper;
+  const blender::Object *m_subEmitterOb;
+  short m_subEmitterTrigger;
+  short m_subEmitterCount;
+  float m_subEmitterInheritVel;
   float m_simTime;
 
   float m_rate;
@@ -124,6 +128,15 @@ class KX_ParticleEmitter : public EXP_Value {
   std::vector<blender::float4> m_cpuTrails;
   std::vector<SortEntry> m_sortA;
   std::vector<SortEntry> m_sortB;
+
+ public:
+  struct SubEmitEvent {
+    blender::float3 pos;
+    blender::float3 vel;
+  };
+
+ private:
+  std::vector<SubEmitEvent> m_subEmitEvents;
 
   /* GPU / Mixed accumulated state across logic sub-steps. */
   uint32_t m_gpuPendingSpawns;
@@ -181,6 +194,10 @@ class KX_ParticleEmitter : public EXP_Value {
   void Burst(int count);
   void BurstExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
   void Clear();
+
+  const blender::Object *GetSubEmitterObject() const { return m_subEmitterOb; }
+  short GetSubEmitterCount() const { return m_subEmitterCount; }
+  std::vector<SubEmitEvent> &GetSubEmitEvents() { return m_subEmitEvents; }
 
 #ifdef WITH_PYTHON
   EXP_PYMETHOD_DOC_VARARGS(KX_ParticleEmitter, burst);

@@ -187,8 +187,9 @@ struct [[host_shared]] GameParticleSimParams {
   float4 gravity_dt;       /* xyz gravity, w dt */
   float4 drag_brown;       /* x exp(-drag * dt), y brownian, z damping, w unused */
   float4 wind_turb;        /* xyz extra wind, w emitter turbulence_strength */
-  float4 turb_time;        /* x emitter turbulence_scale, y sim_time, zw unused */
+  float4 turb_time;        /* x emitter turbulence_scale, y sim_time, z trail_stride, w trail_min_dist */
   float4 collision_params; /* x restitution, y friction, z hiz_uv_scale.x, w hiz_uv_scale.y */
+  float4 sub_emit_params;  /* x trigger bitmask, y inherit_vel, z max_events, w unused */
   int4 counts_ping_seed;   /* x capacity, y ping_pong, z frame_seed, w force_field_count */
   int4 collision_flags;    /* x use_depth_col, y response, z render_w, w render_h */
 };

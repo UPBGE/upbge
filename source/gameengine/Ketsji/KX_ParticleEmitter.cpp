@@ -85,6 +85,10 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_trailWidth(part->game.trail_width > 0.0f ? part->game.trail_width : 1.0f),
       m_trailMinDistance(std::max(0.0f, part->game.trail_min_distance)),
       m_trailTaper(std::clamp(part->game.trail_taper, 0.0f, 1.0f)),
+      m_subEmitterOb(part->game.sub_emitter_ob),
+      m_subEmitterTrigger(part->game.sub_emitter_trigger),
+      m_subEmitterCount(short(std::clamp(int(part->game.sub_emitter_count), 1, 64))),
+      m_subEmitterInheritVel(std::clamp(part->game.sub_emitter_inherit_vel, 0.0f, 2.0f)),
       m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
@@ -565,10 +569,24 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
 
           if (m_collisionResponse == PART_GAME_RESPONSE_KILL) {
             /* Compaction immediately after CollideBullet removes this particle. */
+            if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+                m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+            {
+              const float3 vel(m_soa.vx[idx], m_soa.vy[idx], m_soa.vz[idx]);
+              m_subEmitEvents.push_back(
+                  SubEmitEvent{cb.hit_point + normal * 0.02f, vel * m_subEmitterInheritVel});
+            }
             m_soa.age[idx] = m_soa.life[idx];
           }
           else if (m_collisionResponse == PART_GAME_RESPONSE_STICK) {
             const float3 p_hit = cb.hit_point + normal * 1e-3f;
+            if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+                m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+            {
+              const float3 vel(m_soa.vx[idx], m_soa.vy[idx], m_soa.vz[idx]);
+              m_subEmitEvents.push_back(
+                  SubEmitEvent{cb.hit_point + normal * 0.02f, vel * m_subEmitterInheritVel});
+            }
             m_soa.px[idx] = p_hit.x;
             m_soa.py[idx] = p_hit.y;
             m_soa.pz[idx] = p_hit.z;
@@ -594,6 +612,12 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
             m_soa.vx[idx] = v_out.x;
             m_soa.vy[idx] = v_out.y;
             m_soa.vz[idx] = v_out.z;
+            if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+                m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+            {
+              m_subEmitEvents.push_back(
+                  SubEmitEvent{cb.hit_point + normal * 0.02f, v_out * m_subEmitterInheritVel});
+            }
           }
         }
       }
@@ -783,6 +807,16 @@ void KX_ParticleEmitter::Step(float dt,
       if (m_collision == PART_GAME_COLLISION_BULLET && phys_env != nullptr && m_rayBudget > 0) {
         CollideBullet(phys_env, dt);
       }
+      if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_DEATH) != 0 && m_subEmitterOb != nullptr) {
+        for (int i = 0; i < m_soa.count && m_subEmitEvents.size() < 256; i++) {
+          if (m_soa.age[i] >= m_soa.life[i]) {
+            m_subEmitEvents.push_back(
+                SubEmitEvent{float3(m_soa.px[i], m_soa.py[i], m_soa.pz[i]),
+                             float3(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]) *
+                                 m_subEmitterInheritVel});
+          }
+        }
+      }
       if (m_trailSegments >= 2) {
         const int stride = m_trailSegments + 1;
         const float min_d2 = m_trailMinDistance * m_trailMinDistance;
@@ -871,6 +905,10 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.trail_width = m_trailWidth;
   req.trail_min_distance = m_trailMinDistance;
   req.trail_taper = m_trailTaper;
+  req.sub_emitter_ob = m_subEmitterOb;
+  req.sub_emitter_trigger = m_subEmitterTrigger;
+  req.sub_emitter_count = m_subEmitterCount;
+  req.sub_emitter_inherit_vel = m_subEmitterInheritVel;
   req.force_fields = m_activeForceFields;
   req.lifetime_sec = m_lifetimeSec;
   req.collision = m_collision;

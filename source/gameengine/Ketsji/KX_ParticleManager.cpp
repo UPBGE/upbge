@@ -148,6 +148,27 @@ void KX_ParticleManager::Step(float dt)
     }
     em->Step(dt, gravity, m_sceneFields, culled, phys_env);
   }
+
+  /* Dispatch CPU sub-emitter death/collision bursts into target child emitter(s). */
+  for (KX_ParticleEmitter *em : m_emitters) {
+    auto &events = em->GetSubEmitEvents();
+    if (events.empty()) {
+      continue;
+    }
+    const Object *target_ob = em->GetSubEmitterObject();
+    const int burst_n = int(em->GetSubEmitterCount());
+    if (target_ob != nullptr && burst_n > 0) {
+      for (KX_ParticleEmitter *child : m_emitters) {
+        if (child == em || child->GetOrigObject() != target_ob) {
+          continue;
+        }
+        for (const KX_ParticleEmitter::SubEmitEvent &ev : events) {
+          child->BurstExplicit(burst_n, ev.pos, ev.vel);
+        }
+      }
+    }
+    events.clear();
+  }
 }
 
 void KX_ParticleManager::Submit(KX_Camera *cam)

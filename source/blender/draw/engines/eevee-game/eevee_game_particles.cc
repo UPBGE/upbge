@@ -106,6 +106,12 @@ void ParticleModule::ensure_quad_batch()
   dummy_trail_buf_[0] = float4(0.0f);
   dummy_trail_buf_.push_update();
 
+  dummy_counters_buf_.resize(4);
+  for (int i = 0; i < 4; i++) {
+    dummy_counters_buf_[i] = 0;
+  }
+  dummy_counters_buf_.push_update();
+
   /* Dummy 1x1 depth texture (far plane = 1.0) bound on frame 0 before Hi-Z is built. */
   dummy_hiz_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32, int2(1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
   const float far_val = 1.0f;
@@ -626,8 +632,20 @@ void ParticleModule::sync_object(Object *ob,
           entry.force_fields_buf.push_update();
         }
 
+        const bool want_sub_events = (draw_req.sub_emitter_trigger != 0 &&
+                                      draw_req.sub_emitter_ob != nullptr &&
+                                      draw_req.sub_emitter_ob != ob_orig);
+        if (want_sub_events && !entry.has_sub_events) {
+          entry.sub_events_buf.resize(256 * 2);
+          entry.sub_events_buf.push_update();
+          entry.has_sub_events = true;
+        }
+
         pending_gpu_steps_.append(PendingGPUStep{&entry,
                                                  batch,
+                                                 ob_orig,
+                                                 want_sub_events ? draw_req.sub_emitter_ob :
+                                                                   nullptr,
                                                  spawn_count,
                                                  entry.gpu_capacity,
                                                  cur_idx,
@@ -637,7 +655,11 @@ void ParticleModule::sync_object(Object *ob,
                                                  draw_req.collision == PART_GAME_COLLISION_DEPTH,
                                                  int(draw_req.collision_response),
                                                  draw_req.restitution,
-                                                 draw_req.friction});
+                                                 draw_req.friction,
+                                                 want_sub_events ? int(draw_req.sub_emitter_trigger) :
+                                                                   0,
+                                                 int(draw_req.sub_emitter_count),
+                                                 draw_req.sub_emitter_inherit_vel});
         entry.ping_pong = next_idx;
       }
     }
@@ -823,6 +845,8 @@ void ParticleModule::compute_step()
     sp.hiz_persmat = hiz_persmat;
     sp.hiz_persmat_inv = hiz_persmat_inv;
     sp.collision_params = float4(step.restitution, step.friction, hiz_uv_scale.x, hiz_uv_scale.y);
+    sp.sub_emit_params = float4(
+        float(step.sub_emitter_trigger), step.sub_emitter_inherit_vel, 256.0f, 0.0f);
     sp.collision_flags = int4((step.use_depth_collision && hiz_valid) ? 1 : 0,
                               step.collision_response,
                               render_ext.x,
@@ -855,6 +879,7 @@ void ParticleModule::compute_step()
       else {
         emit_sub.bind_ssbo("trail_buf", &dummy_trail_buf_);
       }
+      emit_sub.bind_ssbo("sub_event_count_buf", &dummy_counters_buf_);
       const int emit_groups = std::max(1, (step.spawn_count + 63) / 64);
       emit_sub.dispatch(int3(emit_groups, 1, 1));
     }
@@ -888,10 +913,68 @@ void ParticleModule::compute_step()
       else {
         sim_sub.bind_ssbo("trail_buf", &dummy_trail_buf_);
       }
+      if (entry.has_sub_events) {
+        sim_sub.bind_ssbo("sub_events_buf", &entry.sub_events_buf);
+      }
+      else {
+        sim_sub.bind_ssbo("sub_events_buf", &dummy_trail_buf_);
+      }
       const int sim_groups = std::max(1, (step.capacity + 63) / 64);
       sim_sub.dispatch(int3(sim_groups, 1, 1));
     }
     sim_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
+  }
+
+  /* 2.5. Optional GPU-to-GPU sub-emitter bursts (zero CPU readback). */
+  {
+    bool any_sub_dispatched = false;
+    PassSimple::Sub *sub_emit_pass = nullptr;
+    for (const PendingGPUStep &parent : pending_gpu_steps_) {
+      if (parent.sub_emitter_trigger == 0 || parent.sub_emitter_ob == nullptr ||
+          parent.sub_emitter_count <= 0 || !parent.entry->has_sub_events)
+      {
+        continue;
+      }
+      for (const PendingGPUStep &child : pending_gpu_steps_) {
+        if (child.entry == parent.entry || child.owner_ob_orig != parent.sub_emitter_ob) {
+          continue;
+        }
+        if (sub_emit_pass == nullptr) {
+          sub_emit_pass = &compute_ps_.sub("ParticleSubEmit");
+          sub_emit_pass->shader_set(emit_sh);
+        }
+        GameParticleEmitParams &sep = parent.entry->sub_emit_params_buf;
+        const GameParticleEmitParams &cep = child.entry->emit_params_buf;
+        sep = cep;
+        sep.counts_seed.x = parent.sub_emitter_count;
+        sep.counts_seed.z = child.next_idx;
+        sep.misc.y = 2; /* GPU sub-emit mode */
+        parent.entry->sub_emit_params_buf.push_update();
+
+        sub_emit_pass->bind_ubo("emit_params", &parent.entry->sub_emit_params_buf);
+        sub_emit_pass->bind_ssbo("particles_buf", &child.entry->particle_buf);
+        sub_emit_pass->bind_ssbo("inv_life_buf", &child.entry->inv_life_buf);
+        sub_emit_pass->bind_ssbo("dead_list_buf", &child.entry->dead_list_buf);
+        sub_emit_pass->bind_ssbo("alive_cur_buf", &child.entry->alive_buf[child.next_idx]);
+        sub_emit_pass->bind_ssbo("counters_buf", &child.entry->counters_buf);
+        sub_emit_pass->bind_ssbo("indirect_buf", &child.entry->indirect_buf);
+        sub_emit_pass->bind_ssbo("emit_table_buf", &parent.entry->sub_events_buf);
+        if (child.entry->trail_stride >= 3) {
+          sub_emit_pass->bind_ssbo("trail_buf", &child.entry->trail_buf);
+        }
+        else {
+          sub_emit_pass->bind_ssbo("trail_buf", &dummy_trail_buf_);
+        }
+        sub_emit_pass->bind_ssbo("sub_event_count_buf", &parent.entry->counters_buf);
+        const int max_spawns = 256 * parent.sub_emitter_count;
+        const int sub_groups = std::max(1, (max_spawns + 63) / 64);
+        sub_emit_pass->dispatch(int3(sub_groups, 1, 1));
+        any_sub_dispatched = true;
+      }
+    }
+    if (any_sub_dispatched && sub_emit_pass != nullptr) {
+      sub_emit_pass->barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
+    }
   }
 
   /* 3. Optional GPU shared-memory bitonic sort (back-to-front by view-space depth).
