@@ -48,11 +48,17 @@ void main()
   float4 vel_age = game_particle_buf[base + 1u];
 
   float3 center = pos_size.xyz;
-  float radius = pos_size.w;
+  float age_clamped = clamp(vel_age.w, 0.0f, 1.0f);
+  float radius = pos_size.w * mix(particle_size_spin.x, particle_size_spin.y, age_clamped);
+
+  float spin_rand = float(particle_hash(uint(particle_seed) ^ (slot * 2654435761u))) *
+                        (1.0f / 4294967296.0f) * 2.0f -
+                    1.0f;
+  float spin_angle = (particle_size_spin.z + spin_rand * particle_size_spin.w) * age_clamped;
 
   if (particle_is_mesh != 0) {
-    /* Mesh instancing: orient local +Y along velocity (or identity if stationary)
-     * and scale uniformly by particle radius (§7.2). */
+    /* Mesh instancing: orient local +Y along velocity (or identity if stationary),
+     * apply optional angular spin around local up, and scale by particle radius. */
     float3x3 rot = float3x3(1.0f);
     float speed = length(vel_age.xyz);
     if (speed > 1e-4f) {
@@ -61,6 +67,13 @@ void main()
       float3 right = normalize(cross(fwd, up_ref));
       float3 up = cross(right, fwd);
       rot = float3x3(right, fwd, up);
+    }
+    if (abs(spin_angle) > 1e-4f) {
+      float cs = cos(spin_angle);
+      float sn = sin(spin_angle);
+      float3x3 spin_m = float3x3(
+          float3(cs, sn, 0.0f), float3(-sn, cs, 0.0f), float3(0.0f, 0.0f, 1.0f));
+      rot = rot * spin_m;
     }
     interp.P = center + (rot * pos) * radius;
     interp.N = normalize(rot * nor);
@@ -78,7 +91,13 @@ void main()
     float3 b_up = cam_up;
     float3 b_norm = cam_fwd;
 
-    if (particle_billboard_align == 1) {
+    if (particle_billboard_align == 0 && abs(spin_angle) > 1e-4f) {
+      float cs = cos(spin_angle);
+      float sn = sin(spin_angle);
+      b_right = cam_right * cs + cam_up * sn;
+      b_up = -cam_right * sn + cam_up * cs;
+    }
+    else if (particle_billboard_align == 1) {
       float speed = length(vel_age.xyz);
       if (speed > 1e-4f) {
         float3 vel_dir = vel_age.xyz / speed;

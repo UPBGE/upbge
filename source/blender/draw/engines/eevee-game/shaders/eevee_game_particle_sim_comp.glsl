@@ -43,7 +43,19 @@ void main()
   float inv_life = inv_life_buf[slot];
 
   float dt = sim_params.gravity_dt.w;
-  float3 vel = vel_age.xyz + sim_params.gravity_dt.xyz * dt;
+  float3 vel = vel_age.xyz + (sim_params.gravity_dt.xyz + sim_params.wind_turb.xyz) * dt;
+
+  float turb_str = sim_params.wind_turb.w;
+  if (turb_str > 1e-4f && dt > 0.0f) {
+    float sc = sim_params.turb_time.x;
+    float t_off = sim_params.turb_time.y * 0.6f;
+    float3 q = pos_size.xyz * sc + float3(t_off, t_off * 0.73f, -t_off * 0.51f);
+    float3 curl = float3(
+        sin(q.y) * cos(q.z) - cos(q.y * 1.73f + 1.1f) * sin(q.z * 1.37f),
+        sin(q.z) * cos(q.x) - cos(q.z * 1.73f + 2.3f) * sin(q.x * 1.37f),
+        sin(q.x) * cos(q.y) - cos(q.x * 1.73f + 3.7f) * sin(q.y * 1.37f));
+    vel += curl * (turb_str * dt);
+  }
 
   float brownian = sim_params.drag_brown.y;
   if (brownian > 0.0f && dt > 0.0f) {

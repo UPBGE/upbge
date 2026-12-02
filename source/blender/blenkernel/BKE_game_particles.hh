@@ -72,6 +72,14 @@ struct GameParticleEmitterState {
   float lifetime_random = 0.0f;
   float soft_fade = 0.0f;
   float spherical_normals = 0.0f;
+  float size_over_life_start = 1.0f;
+  float size_over_life_end = 1.0f;
+  float angular_velocity = 0.0f;
+  float angular_velocity_random = 0.0f;
+  float3 wind = float3(0.0f);
+  float turbulence_strength = 0.0f;
+  float turbulence_scale = 0.5f;
+  float sim_time = 0.0f;
   short collision = 0;          /* eParticleGameCollision */
   short collision_response = 0; /* eParticleGameResponse */
   float restitution = 0.3f;

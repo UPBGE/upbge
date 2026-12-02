@@ -62,6 +62,14 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_friction(part->game.friction),
       m_softFade(std::max(0.0f, part->game.soft_fade)),
       m_sphericalNormals(std::clamp(part->game.spherical_normals, 0.0f, 1.0f)),
+      m_sizeOverLifeStart(std::max(0.0f, part->game.size_over_life_start)),
+      m_sizeOverLifeEnd(std::max(0.0f, part->game.size_over_life_end)),
+      m_angularVelocity(part->game.angular_velocity),
+      m_angularVelocityRandom(std::max(0.0f, part->game.angular_velocity_random)),
+      m_wind(part->game.wind[0], part->game.wind[1], part->game.wind[2]),
+      m_turbulenceStrength(std::max(0.0f, part->game.turbulence_strength)),
+      m_turbulenceScale(std::max(0.01f, part->game.turbulence_scale)),
+      m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
       m_lifetimeRandom(std::clamp(part->randlife, 0.0f, 1.0f)),
@@ -571,6 +579,7 @@ void KX_ParticleEmitter::Step(float dt,
                               PHY_IPhysicsEnvironment *phys_env)
 {
   UpdateOwnerTransform(dt);
+  m_simTime += dt;
 
   if (culled && (m_gameFlag & PART_GAME_SIMULATE_CULLED) == 0) {
     return;
@@ -595,10 +604,26 @@ void KX_ParticleEmitter::Step(float dt,
       SpawnCPUFromTable(to_spawn);
     }
     if (m_soa.count > 0) {
+      if (m_turbulenceStrength > 1e-4f) {
+        const float ts = m_turbulenceStrength * dt;
+        const float sc = m_turbulenceScale;
+        const float time_off = m_simTime * 0.6f;
+        for (int i = 0; i < m_soa.count; i++) {
+          const float qx = m_soa.px[i] * sc + time_off;
+          const float qy = m_soa.py[i] * sc + time_off * 0.73f;
+          const float qz = m_soa.pz[i] * sc - time_off * 0.51f;
+          const float tx = sinf(qy) * cosf(qz) - cosf(qy * 1.73f + 1.1f) * sinf(qz * 1.37f);
+          const float ty = sinf(qz) * cosf(qx) - cosf(qz * 1.73f + 2.3f) * sinf(qx * 1.37f);
+          const float tz = sinf(qx) * cosf(qy) - cosf(qx * 1.73f + 3.7f) * sinf(qy * 1.37f);
+          m_soa.vx[i] += tx * ts;
+          m_soa.vy[i] += ty * ts;
+          m_soa.vz[i] += tz * ts;
+        }
+      }
       KX_ParticleIntegrateParams params;
-      params.gx = scene_gravity.x * m_gravityWeight;
-      params.gy = scene_gravity.y * m_gravityWeight;
-      params.gz = scene_gravity.z * m_gravityWeight;
+      params.gx = scene_gravity.x * m_gravityWeight + m_wind.x;
+      params.gy = scene_gravity.y * m_gravityWeight + m_wind.y;
+      params.gz = scene_gravity.z * m_gravityWeight + m_wind.z;
       params.dt = dt;
       /* Exact exponential drag decay stays stable at large dt (§5.1). */
       const float damp_factor = std::max(0.0f, 1.0f - m_damping * dt);
@@ -648,6 +673,15 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.billboard_align = m_billboardAlign;
   req.soft_fade = m_softFade;
   req.spherical_normals = m_sphericalNormals;
+  req.size_over_life_start = m_sizeOverLifeStart;
+  req.size_over_life_end = m_sizeOverLifeEnd;
+  req.angular_velocity = m_angularVelocity;
+  req.angular_velocity_random = m_angularVelocityRandom;
+  req.wind = m_wind;
+  req.turbulence_strength = m_turbulenceStrength;
+  req.turbulence_scale = m_turbulenceScale;
+  req.sim_time = m_simTime;
+  req.lifetime_sec = m_lifetimeSec;
   req.collision = m_collision;
   req.collision_response = m_collisionResponse;
   req.restitution = m_restitution;

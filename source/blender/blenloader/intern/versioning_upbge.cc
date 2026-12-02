@@ -496,6 +496,9 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
         part.game.flipbook_rows = 5;
         part.game.optical_flow_strength = 0.08f;
         part.game.flipbook_radial_mask = 0.495f;
+        part.game.size_over_life_start = 1.0f;
+        part.game.size_over_life_end = 1.0f;
+        part.game.turbulence_scale = 0.5f;
       }
     }
   }

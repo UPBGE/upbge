@@ -56,6 +56,14 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_friction;
   float m_softFade;
   float m_sphericalNormals;
+  float m_sizeOverLifeStart;
+  float m_sizeOverLifeEnd;
+  float m_angularVelocity;
+  float m_angularVelocityRandom;
+  blender::float3 m_wind;
+  float m_turbulenceStrength;
+  float m_turbulenceScale;
+  float m_simTime;
 
   float m_rate;
   float m_lifetimeSec;

@@ -3688,6 +3688,57 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       "Cast Shadows",
       "Allow transparent billboard particles to cast shadows onto scene geometry");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "size_over_life_start", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Start Size Scale", "Particle size multiplier at birth (age = 0)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "size_over_life_end", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "End Size Scale", "Particle size multiplier at death (age = lifetime)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "angular_velocity", PROP_FLOAT, PROP_ANGLE);
+  RNA_def_property_range(prop, -50.0f, 50.0f);
+  RNA_def_property_ui_range(prop, -10.0f, 10.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Angular Velocity", "Spin speed of particles around their view/local axis (rad/s)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "angular_velocity_random", PROP_FLOAT, PROP_ANGLE);
+  RNA_def_property_range(prop, 0.0f, 50.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Angular Velocity Random", "Random +/- spin speed variation per particle (rad/s)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "wind", PROP_FLOAT, PROP_VELOCITY);
+  RNA_def_property_array(prop, 3);
+  RNA_def_property_ui_range(prop, -50.0f, 50.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Wind", "World-space directional wind acceleration applied to particles (m/s^2)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "turbulence_strength", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 20.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop,
+      "Turbulence Strength",
+      "Strength of coherent 3D curl-like turbulence force creating swirling air currents");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "turbulence_scale", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.01f, 20.0f);
+  RNA_def_property_ui_range(prop, 0.05f, 5.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Turbulence Frequency", "Spatial frequency of the 3D turbulence field");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)

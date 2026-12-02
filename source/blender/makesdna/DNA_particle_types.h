@@ -571,7 +571,7 @@ enum eParticleGameFlag {
   PART_GAME_CAST_SHADOW = (1 << 4),
 };
 
-/* UPBGE: game engine particle settings. Embedded, 64 bytes. */
+/* UPBGE: game engine particle settings. Embedded, 104 bytes. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
   short emission = PART_GAME_EMIT_CONTINUOUS;
@@ -599,6 +599,18 @@ struct ParticleGameSettings {
   float soft_fade = 0.0f;
   /** Spherical normal blending factor for billboards in [0, 1] (0 = flat camera normal). */
   float spherical_normals = 0.0f;
+  /** Size multiplier over particle lifetime (linearly interpolated from start to end). */
+  float size_over_life_start = 1.0f;
+  float size_over_life_end = 1.0f;
+  /** Angular velocity (rad/s) and random spread for billboard/mesh spin. */
+  float angular_velocity = 0.0f;
+  float angular_velocity_random = 0.0f;
+  /** World-space directional wind acceleration (m/s^2). */
+  float wind[3] = {0.0f, 0.0f, 0.0f};
+  /** Coherent 3D curl-like turbulence force strength and spatial frequency. */
+  float turbulence_strength = 0.0f;
+  float turbulence_scale = 0.5f;
+  float _pad_forces = 0.0f;
 };
 
 struct ParticleSettings {

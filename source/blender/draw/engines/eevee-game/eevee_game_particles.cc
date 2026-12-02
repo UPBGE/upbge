@@ -220,6 +220,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                                          int billboard_align,
                                          float soft_fade,
                                          float spherical_normals,
+                                         float4 size_spin,
                                          bool cast_shadow,
                                          int resource_id,
                                          int alive_buf_idx)
@@ -301,6 +302,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     sub->push_constant("particle_dt_prev", dt_prev);
     sub->push_constant("particle_soft_fade", soft_fade);
     sub->push_constant("particle_spherical_normals", spherical_normals);
+    sub->push_constant("particle_size_spin", size_spin);
     /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
      * per-object ResourceID is passed explicitly via particle_resource_id to avoid
      * out-of-bounds reads in resource_id_buf[gl_InstanceID]. */
@@ -395,6 +397,10 @@ void ParticleModule::sync_object(Object *ob,
         entry.particle_buf.push_update();
         entry.count = int(draw_req.count);
 
+        const float4 size_spin(draw_req.size_over_life_start,
+                               draw_req.size_over_life_end,
+                               draw_req.angular_velocity * draw_req.lifetime_sec,
+                               draw_req.angular_velocity_random * draw_req.lifetime_sec);
         gpu::Batch *batch = draw_emitter(ob,
                                          draw_req.part,
                                          entry,
@@ -403,6 +409,7 @@ void ParticleModule::sync_object(Object *ob,
                                          int(draw_req.billboard_align),
                                          draw_req.soft_fade,
                                          draw_req.spherical_normals,
+                                         size_spin,
                                          draw_req.cast_shadow,
                                          res_id,
                                          -1);
@@ -445,6 +452,10 @@ void ParticleModule::sync_object(Object *ob,
                                                                    0u;
         const int frame_seed = int(draw_req.seed ^ uint32_t(frame_index_ * 2654435761u));
 
+        const float4 size_spin(draw_req.size_over_life_start,
+                               draw_req.size_over_life_end,
+                               draw_req.angular_velocity * draw_req.lifetime_sec,
+                               draw_req.angular_velocity_random * draw_req.lifetime_sec);
         gpu::Batch *batch = draw_emitter(ob,
                                          draw_req.part,
                                          entry,
@@ -453,6 +464,7 @@ void ParticleModule::sync_object(Object *ob,
                                          int(draw_req.billboard_align),
                                          draw_req.soft_fade,
                                          draw_req.spherical_normals,
+                                         size_spin,
                                          draw_req.cast_shadow,
                                          res_id,
                                          next_idx);
@@ -474,6 +486,8 @@ void ParticleModule::sync_object(Object *ob,
         GameParticleSimParams &sp = entry.sim_params_buf;
         sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
         sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
+        sp.wind_turb = float4(draw_req.wind, draw_req.turbulence_strength);
+        sp.turb_time = float4(draw_req.turbulence_scale, draw_req.sim_time, 0.0f, 0.0f);
         sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
 
         pending_gpu_steps_.append(PendingGPUStep{&entry,
@@ -566,6 +580,11 @@ void ParticleModule::sync_object(Object *ob,
       GPU_storagebuf_sync_as_indirect_buffer(entry.indirect_buf);
     }
 
+    const float life_sec_est = std::max(0.01f, part->lifetime / 60.0f);
+    const float4 size_spin(part->game.size_over_life_start,
+                           part->game.size_over_life_end,
+                           part->game.angular_velocity * life_sec_est,
+                           part->game.angular_velocity_random * life_sec_est);
     draw_emitter(ob,
                  part,
                  entry,
@@ -574,6 +593,7 @@ void ParticleModule::sync_object(Object *ob,
                  int(part->game.billboard_align),
                  part->game.soft_fade,
                  part->game.spherical_normals,
+                 size_spin,
                  (part->game.flag & PART_GAME_CAST_SHADOW) != 0,
                  int(ResourceIDRange(res_handle).first.index()),
                  -1);

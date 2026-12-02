@@ -119,6 +119,7 @@ class ParticleModule {
                            int billboard_align,
                            float soft_fade,
                            float spherical_normals,
+                           float4 size_spin,
                            bool cast_shadow,
                            int resource_id,
                            int alive_buf_idx);
