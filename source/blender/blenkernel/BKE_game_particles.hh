@@ -1,0 +1,101 @@
+/* SPDX-FileCopyrightText: 2026 UPBGE Authors
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#pragma once
+
+/** \file
+ * \ingroup bke
+ *
+ * Engine-agnostic runtime data for game-engine particle emitters attached to
+ * `Object::runtime`. Written by Ketsji (`KX_ParticleManager`) and read by
+ * render engines (such as `eevee-game`) without coupling `gameengine` to any
+ * specific draw engine.
+ */
+
+#include <cstdint>
+#include <vector>
+
+#include "BLI_math_matrix_types.hh"
+#include "BLI_math_vector_types.hh"
+
+namespace blender {
+
+struct Object;
+struct ParticleSettings;
+
+namespace bke {
+
+/* Shared 32-byte GPU instance layout read by particle vertex/compute shaders
+ * as two consecutive `float4` entries. */
+struct GameParticle {
+  float4 pos_size; /* xyz world position, w radius */
+  float4 vel_age;  /* xyz world velocity, w normalized age/life in [0, 1] */
+};
+
+static_assert(sizeof(GameParticle) == 32, "GameParticle must stay 2 x float4 (32 bytes)");
+
+/* Per-emitter runtime snapshot owned by `GameParticleObjectRuntime`. */
+struct GameParticleEmitterState {
+  const ParticleSettings *part = nullptr;
+
+  /* CPU mode: packed live particles for the current frame. */
+  std::vector<GameParticle> cpu_particles;
+  uint32_t count = 0;
+  uint32_t capacity = 0;
+  uint32_t seed = 0;
+  float lifetime_frames = 50.0f;
+  short mode = 0;            /* eParticleGameMode */
+  short billboard_align = 0; /* eParticleGameAlign */
+
+  /* GPU / Mixed mode parameters. */
+  uint32_t gpu_spawn_count = 0;
+  float gpu_dt = 0.0f;
+  float4x4 emitter_to_world = float4x4::identity();
+  float3 emitter_velocity = float3(0.0f);
+  std::vector<GameParticle> mixed_spawns;
+  /* Baked surface/volume spawn points (3 x float4 per point), populated once. */
+  std::vector<float4> emit_table;
+  uint32_t emit_table_count = 0;
+
+  float3 gravity = float3(0.0f, 0.0f, -9.81f);
+  float drag = 0.0f;
+  float brownian = 0.0f;
+  float damping = 0.0f;
+  float normal_factor = 1.0f;
+  float object_factor = 0.0f;
+  float factor_random = 0.0f;
+  float tangent_factor = 0.0f;
+  float particle_size = 0.05f;
+  float size_random = 0.0f;
+  float lifetime_sec = 2.0f;
+  float lifetime_random = 0.0f;
+  bool clear_requested = false;
+  bool sort_back_to_front = false;
+  /* Set true when submitted for the current render pass; reset before Submit(). */
+  bool submitted = false;
+};
+
+struct GameParticleObjectRuntime {
+  std::vector<GameParticleEmitterState> emitters;
+  bool active = false;
+
+  GameParticleEmitterState &find_or_add(const ParticleSettings *part)
+  {
+    for (GameParticleEmitterState &st : emitters) {
+      if (st.part == part) {
+        return st;
+      }
+    }
+    emitters.emplace_back();
+    emitters.back().part = part;
+    return emitters.back();
+  }
+};
+
+GameParticleObjectRuntime &game_particles_runtime_ensure(Object &object);
+void game_particles_runtime_clear(Object &object);
+void game_particles_runtime_free(Object &object);
+
+}  // namespace bke
+}  // namespace blender

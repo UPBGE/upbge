@@ -28,6 +28,7 @@ struct SculptSession;
 
 namespace bke {
 
+struct GameParticleObjectRuntime;
 struct GeometrySet;
 
 struct ObjectRuntime {
@@ -146,6 +147,9 @@ struct ObjectRuntime {
   /* Runtime data used by mesh painting modes (Sculpt, Vertex, Weight). */
   /* TODO: Rename the struct and the variable to better indicate its wider usage */
   SculptSession *sculpt_session = nullptr;
+
+  /** Runtime game-engine particle state written by Ketsji and consumed by draw engines. */
+  GameParticleObjectRuntime *game_particles = nullptr;
 };
 
 }  // namespace bke

@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "BKE_game_particles.hh"
 #include "BLI_map.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
@@ -30,67 +31,10 @@ class GameInstance;
 struct ObjectHandle;
 
 /* -------------------------------------------------------------------- */
-/** \name GameParticle
- *
- * Shared 32-byte GPU instance layout read by `eevee_game_geom_particle_vert.glsl`
- * as two consecutive `float4` entries in `game_particle_buf[]`.
- * \{ */
-
-struct GameParticle {
-  float4 pos_size; /* xyz world position, w radius */
-  float4 vel_age;  /* xyz world velocity, w normalized age/life in [0, 1] */
-};
-
-static_assert(sizeof(GameParticle) == 32, "GameParticle must stay 2 x float4 (32 bytes)");
-
-/* Per-frame hand-off record submitted by KX_ParticleManager::Submit(). */
-struct GameParticleEmitterDraw {
-  const Object *ob_orig = nullptr;
-  const ParticleSettings *part = nullptr;
-  /* CPU mode: packed GameParticle array valid for this frame. */
-  const GameParticle *cpu_particles = nullptr;
-  uint32_t count = 0;
-  uint32_t capacity = 0;
-  uint32_t seed = 0;
-  float lifetime_frames = 50.0f;
-  short mode = 0;            /* eParticleGameMode */
-  short billboard_align = 0; /* eParticleGameAlign */
-  /* GPU / Mixed mode parameters (used in Phases 3-4). */
-  uint32_t gpu_spawn_count = 0;
-  float gpu_dt = 0.0f;
-  float4x4 emitter_to_world = float4x4::identity();
-  float3 emitter_velocity = float3(0.0f);
-  const GameParticle *mixed_spawns = nullptr;
-  uint32_t mixed_spawn_count = 0;
-  const float4 *emit_table = nullptr;
-  uint32_t emit_table_count = 0;
-  float3 gravity = float3(0.0f, 0.0f, -9.81f);
-  float drag = 0.0f;
-  float brownian = 0.0f;
-  float damping = 0.0f;
-  float normal_factor = 1.0f;
-  float object_factor = 0.0f;
-  float factor_random = 0.0f;
-  float tangent_factor = 0.0f;
-  float particle_size = 0.05f;
-  float size_random = 0.0f;
-  float lifetime_sec = 2.0f;
-  float lifetime_random = 0.0f;
-  bool clear_requested = false;
-  bool sort_back_to_front = false;
-};
-
-/* Per-frame registry called by KX_ParticleManager before rendering. */
-void game_particles_begin_frame();
-void game_particles_submit(const GameParticleEmitterDraw &emitter);
-void game_particles_clear_frame();
-
-/** \} */
-
-/* -------------------------------------------------------------------- */
 /** \name ParticleModule
  *
- * Owns GPU particle buffers and draws submitted game particle emitters
+ * Owns GPU particle buffers and draws game particle emitters read from
+ * `Object::runtime->game_particles` (or static viewport preview outside BGE)
  * through `game_particle_codegen` + `eevee_game_geom_particle`.
  * \{ */
 
@@ -121,7 +65,7 @@ class ParticleModule {
   };
 
   struct EmitterEntry {
-    StorageArrayBuffer<GameParticle> particle_buf = {"GameParticleBuf"};
+    StorageArrayBuffer<bke::GameParticle> particle_buf = {"GameParticleBuf"};
     StorageBuffer<DrawCommand, true> indirect_buf = {"GameParticleIndirectBuf"};
     /* GPU/Mixed simulation buffers (allocated lazily on first GPU/Mixed use). */
     StorageArrayBuffer<float> inv_life_buf = {"GameParticleInvLifeBuf"};
@@ -162,7 +106,7 @@ class ParticleModule {
   void ensure_quad_batch();
   void ensure_textures_loaded(GPUMaterial *gpumat);
   Object *resolve_instance_mesh(const ParticleSettings *part);
-  void init_gpu_emitter(EmitterEntry &entry, const GameParticleEmitterDraw &req);
+  void init_gpu_emitter(EmitterEntry &entry, const bke::GameParticleEmitterState &req);
   gpu::Batch *draw_emitter(Object *ob,
                            const ParticleSettings *part,
                            EmitterEntry &entry,

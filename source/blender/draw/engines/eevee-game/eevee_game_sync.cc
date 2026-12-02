@@ -90,7 +90,11 @@ void SyncModule::object_sync(const ObjectRef &ob_ref)
 
   const int visibility = DRW_object_visibility_in_active_context(ob);
   if (!(visibility & OB_VISIBLE_SELF)) {
-    if ((visibility & OB_VISIBLE_INSTANCES) && ob->type == OB_MESH) {
+    const Object *ob_orig = DEG_get_original(ob);
+    const bool has_game_particles = (ob_orig != nullptr && ob_orig->runtime != nullptr &&
+                                     ob_orig->runtime->game_particles != nullptr &&
+                                     ob_orig->runtime->game_particles->active);
+    if (((visibility & OB_VISIBLE_INSTANCES) && ob->type == OB_MESH) || has_game_particles) {
       ObjectHandle &handle = sync_object(ob_ref);
       ResourceHandleRange res_handle = inst_.manager->unique_handle(ob_ref);
       particles_.sync_object(ob, handle, res_handle);

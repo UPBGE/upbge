@@ -119,6 +119,7 @@
 #include "BKE_multires.hh"
 #include "BKE_node.hh"
 #include "BKE_object.hh"
+#include "BKE_game_particles.hh"
 #include "BKE_object_types.hh"
 #include "BKE_paint.hh"
 #include "BKE_particle.h"
@@ -5673,15 +5674,45 @@ void BKE_object_runtime_reset_on_copy(Object *object, const int /*flag*/)
   runtime->geometry_set_eval = nullptr;
   runtime->contained_geometry_types = 0;
   runtime->sculpt_session = nullptr;
+  runtime->game_particles = nullptr;
 
   runtime->crazyspace_deform_imats = {};
   runtime->crazyspace_deform_cos = {};
 }
 
+namespace bke { /* UPBGE Particles system */
+
+GameParticleObjectRuntime &game_particles_runtime_ensure(Object &object)
+{
+  if (object.runtime->game_particles == nullptr) {
+    object.runtime->game_particles = new GameParticleObjectRuntime();
+  }
+  return *object.runtime->game_particles;
+}
+
+void game_particles_runtime_clear(Object &object)
+{
+  if (object.runtime != nullptr && object.runtime->game_particles != nullptr) {
+    object.runtime->game_particles->emitters.clear();
+    object.runtime->game_particles->active = false;
+  }
+}
+
+void game_particles_runtime_free(Object &object)
+{
+  if (object.runtime != nullptr && object.runtime->game_particles != nullptr) {
+    delete object.runtime->game_particles;
+    object.runtime->game_particles = nullptr;
+  }
+}
+
+}  // namespace bke
+
 void BKE_object_runtime_free_data(Object *object)
 {
   BKE_object_free_derived_caches(object);
   BKE_sculptsession_free(object);
+  bke::game_particles_runtime_free(*object);
 
   BKE_object_runtime_reset(object);
 }

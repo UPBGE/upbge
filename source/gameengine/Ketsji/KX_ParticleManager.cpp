@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "BKE_game_particles.hh"
 #include "BKE_material.hh"
 #include "BLI_math_vector.hh"
 #include "DNA_material_types.h"
@@ -17,7 +18,6 @@
 #include "KX_GameObject.h"
 #include "KX_ParticleEmitter.h"
 #include "KX_Scene.h"
-#include "engines/eevee-game/eevee_game_particles.hh"
 
 using namespace blender;
 
@@ -26,10 +26,12 @@ KX_ParticleManager::KX_ParticleManager(KX_Scene *scene) : m_scene(scene) {}
 KX_ParticleManager::~KX_ParticleManager()
 {
   for (KX_ParticleEmitter *em : m_emitters) {
+    if (const Object *ob_orig = em->GetOrigObject()) {
+      bke::game_particles_runtime_free(*const_cast<Object *>(ob_orig));
+    }
     em->Release();
   }
   m_emitters.clear();
-  eevee_game::game_particles_clear_frame();
 }
 
 void KX_ParticleManager::AddEmitter(KX_ParticleEmitter *emitter)
@@ -45,6 +47,9 @@ void KX_ParticleManager::RemoveEmittersForObject(KX_GameObject *owner)
 {
   auto it = std::remove_if(m_emitters.begin(), m_emitters.end(), [&](KX_ParticleEmitter *em) {
     if (em->GetOwner() == owner) {
+      if (const Object *ob_orig = em->GetOrigObject()) {
+        bke::game_particles_runtime_free(*const_cast<Object *>(ob_orig));
+      }
       em->Release();
       return true;
     }
@@ -102,6 +107,18 @@ void KX_ParticleManager::Submit(KX_Camera *cam)
     cam_pos = float3(float(p[0]), float(p[1]), float(p[2]));
     /* Camera views along local -Z. */
     cam_fwd = float3(-float(r[0][2]), -float(r[1][2]), -float(r[2][2]));
+  }
+
+  /* Mark existing per-object emitter snapshots as unsubmitted for this camera pass. */
+  for (KX_ParticleEmitter *em : m_emitters) {
+    if (const Object *ob_orig = em->GetOrigObject()) {
+      bke::GameParticleObjectRuntime &rt = bke::game_particles_runtime_ensure(
+          *const_cast<Object *>(ob_orig));
+      rt.active = true;
+      for (bke::GameParticleEmitterState &st : rt.emitters) {
+        st.submitted = false;
+      }
+    }
   }
 
   for (KX_ParticleEmitter *em : m_emitters) {

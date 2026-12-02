@@ -7,11 +7,11 @@
 #include <cstdint>
 #include <vector>
 
+#include "BKE_game_particles.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
 #include "EXP_Value.h"
 #include "KX_ParticleSim.h"
-#include "engines/eevee-game/eevee_game_particles.hh"
 
 namespace blender {
 struct Mesh;
@@ -93,7 +93,6 @@ class KX_ParticleEmitter : public EXP_Value {
     uint32_t idx;
   };
   KX_ParticleSoA m_soa;
-  std::vector<blender::eevee_game::GameParticle> m_staging;
   std::vector<SortEntry> m_sortA;
   std::vector<SortEntry> m_sortB;
 
@@ -101,8 +100,7 @@ class KX_ParticleEmitter : public EXP_Value {
   uint32_t m_gpuPendingSpawns;
   float m_gpuAccumDt;
   blender::float3 m_lastGravity = blender::float3(0.0f, 0.0f, -9.81f);
-  std::vector<blender::eevee_game::GameParticle> m_mixedSpawnRing;
-  std::vector<blender::eevee_game::GameParticle> m_mixedSubmitCopy;
+  std::vector<blender::bke::GameParticle> m_mixedSpawnRing;
 
   /* Bullet collision round-robin cursor (used in Phase 7). */
   int m_rayCursor;

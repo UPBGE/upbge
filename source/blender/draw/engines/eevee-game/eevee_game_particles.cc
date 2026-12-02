@@ -11,6 +11,7 @@
 #include "BKE_image.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.hh"
+#include "BKE_object_types.hh"
 #include "BLI_listbase.h"
 #include "BLI_math_matrix.hh"
 #include "BLI_vector.hh"
@@ -36,30 +37,6 @@
 namespace blender::eevee_game {
 
 static constexpr uint64_t PARTICLE_EMITTER_TTL_FRAMES = 60;
-
-/* Per-frame registry populated by KX_ParticleManager::Submit() when BGE is active.
- * Use std::vector rather than blender::Vector so static teardown does not race with
- * MEM_guardedalloc shutdown leak checks. */
-static std::vector<GameParticleEmitterDraw> g_submitted_emitters;
-static bool g_runtime_frame_active = false;
-
-void game_particles_begin_frame()
-{
-  g_submitted_emitters.clear();
-  g_runtime_frame_active = true;
-}
-
-void game_particles_submit(const GameParticleEmitterDraw &emitter)
-{
-  g_submitted_emitters.push_back(emitter);
-}
-
-void game_particles_clear_frame()
-{
-  g_submitted_emitters.clear();
-  g_submitted_emitters.shrink_to_fit();
-  g_runtime_frame_active = false;
-}
 
 ParticleModule::ParticleModule(GameInstance &inst) : inst_(inst) {}
 
@@ -135,7 +112,8 @@ void ParticleModule::ensure_textures_loaded(GPUMaterial *gpumat)
   }
 }
 
-void ParticleModule::init_gpu_emitter(EmitterEntry &entry, const GameParticleEmitterDraw &req)
+void ParticleModule::init_gpu_emitter(EmitterEntry &entry,
+                                      const bke::GameParticleEmitterState &req)
 {
   const int cap = std::max(1, int(req.capacity));
   int pow2 = 2;
@@ -185,10 +163,11 @@ void ParticleModule::init_gpu_emitter(EmitterEntry &entry, const GameParticleEmi
   arr._pad3 = 0u;
   entry.indirect_buf.push_update();
 
-  if (req.emit_table != nullptr && req.emit_table_count > 0) {
+  if (!req.emit_table.empty() && req.emit_table_count > 0) {
     const int n_vec4 = int(req.emit_table_count) * 3;
     entry.emit_table_buf.resize(n_vec4);
-    std::memcpy(entry.emit_table_buf.data(), req.emit_table, size_t(n_vec4) * sizeof(float4));
+    std::memcpy(
+        entry.emit_table_buf.data(), req.emit_table.data(), size_t(n_vec4) * sizeof(float4));
     entry.emit_table_buf.push_update();
     entry.emit_table_count = req.emit_table_count;
   }
@@ -360,9 +339,127 @@ void ParticleModule::sync_object(Object *ob,
                                  const ObjectHandle &handle,
                                  ResourceHandleRange res_handle)
 {
-  /* When BGE runtime is driving particles via game_particles_submit(), consume
-   * the submitted records in end_sync() instead of the static viewport preview. */
-  if (g_runtime_frame_active) {
+  /* Check whether Ketsji has attached live game-particle runtime data to the original object. */
+  const Object *ob_orig = DEG_get_original(ob);
+  const bke::GameParticleObjectRuntime *rt = (ob_orig != nullptr && ob_orig->runtime != nullptr) ?
+                                                 ob_orig->runtime->game_particles :
+                                                 nullptr;
+  if (rt != nullptr && rt->active) {
+    ensure_quad_batch();
+    const int res_id = int(ResourceIDRange(res_handle).first.index());
+
+    for (const bke::GameParticleEmitterState &draw_req : rt->emitters) {
+      if (!draw_req.submitted || draw_req.part == nullptr) {
+        continue;
+      }
+      EmitterKey key{uint64_t(ob_orig), uint64_t(draw_req.part)};
+
+      if (draw_req.mode == PART_GAME_MODE_CPU) {
+        if (draw_req.count == 0 || draw_req.cpu_particles.size() < draw_req.count) {
+          continue;
+        }
+        std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
+            key, []() { return std::make_unique<EmitterEntry>(); });
+        EmitterEntry &entry = *entry_ptr;
+        entry.last_seen_frame = frame_index_;
+
+        const int cap = int(draw_req.capacity > 0 ? draw_req.capacity : draw_req.count);
+        if (entry.particle_buf.size() < cap) {
+          entry.particle_buf.resize(cap);
+        }
+        std::memcpy(entry.particle_buf.data(),
+                    draw_req.cpu_particles.data(),
+                    size_t(draw_req.count) * sizeof(bke::GameParticle));
+        entry.particle_buf.push_update();
+        entry.count = int(draw_req.count);
+
+        gpu::Batch *batch = draw_emitter(ob,
+                                         draw_req.part,
+                                         entry,
+                                         draw_req.seed,
+                                         draw_req.lifetime_frames,
+                                         int(draw_req.billboard_align),
+                                         res_id,
+                                         -1);
+        pending_cpu_indirects_.append(PendingCPUIndirect{&entry, batch, draw_req.count});
+      }
+      else if (draw_req.mode == PART_GAME_MODE_GPU || draw_req.mode == PART_GAME_MODE_MIXED) {
+        if (draw_req.capacity == 0) {
+          continue;
+        }
+        std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
+            key, []() { return std::make_unique<EmitterEntry>(); });
+        EmitterEntry &entry = *entry_ptr;
+        entry.last_seen_frame = frame_index_;
+
+        if (!entry.gpu_initialized || entry.gpu_capacity != int(draw_req.capacity) ||
+            draw_req.clear_requested)
+        {
+          init_gpu_emitter(entry, draw_req);
+        }
+
+        const bool is_mixed = (draw_req.mode == PART_GAME_MODE_MIXED);
+        int spawn_count = int(draw_req.gpu_spawn_count);
+        if (is_mixed) {
+          spawn_count = int(draw_req.mixed_spawns.size());
+          const int needed_vec4 = std::max(2, spawn_count * 2);
+          if (entry.mixed_spawns_buf.size() < needed_vec4) {
+            entry.mixed_spawns_buf.resize(needed_vec4);
+          }
+          if (spawn_count > 0) {
+            std::memcpy(entry.mixed_spawns_buf.data(),
+                        draw_req.mixed_spawns.data(),
+                        size_t(spawn_count) * sizeof(bke::GameParticle));
+          }
+          entry.mixed_spawns_buf.push_update();
+        }
+
+        const int cur_idx = entry.ping_pong;
+        const int next_idx = 1 - cur_idx;
+        const uint32_t table_mask = (entry.emit_table_count > 0) ? (entry.emit_table_count - 1u) :
+                                                                   0u;
+        const int frame_seed = int(draw_req.seed ^ uint32_t(frame_index_ * 2654435761u));
+
+        gpu::Batch *batch = draw_emitter(ob,
+                                         draw_req.part,
+                                         entry,
+                                         draw_req.seed,
+                                         draw_req.lifetime_frames,
+                                         int(draw_req.billboard_align),
+                                         res_id,
+                                         next_idx);
+
+        GameParticleEmitParams &ep = entry.emit_params_buf;
+        ep.emitter_to_world = draw_req.emitter_to_world;
+        ep.emitter_vel_normal = float4(draw_req.emitter_velocity, draw_req.normal_factor);
+        ep.vel_factors = float4(draw_req.object_factor,
+                                draw_req.factor_random,
+                                draw_req.tangent_factor,
+                                draw_req.particle_size);
+        ep.life_size_params = float4(
+            draw_req.size_random, draw_req.lifetime_sec, draw_req.lifetime_random, 0.0f);
+        ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
+        ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
+
+        const float drag_decay = std::exp(-std::max(0.0f, draw_req.drag) *
+                                          std::max(0.0f, draw_req.gpu_dt));
+        GameParticleSimParams &sp = entry.sim_params_buf;
+        sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
+        sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
+        sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
+        entry.sim_params_buf.push_update();
+
+        pending_gpu_steps_.append(PendingGPUStep{&entry,
+                                                 batch,
+                                                 spawn_count,
+                                                 entry.gpu_capacity,
+                                                 cur_idx,
+                                                 next_idx,
+                                                 is_mixed,
+                                                 draw_req.sort_back_to_front});
+        entry.ping_pong = next_idx;
+      }
+    }
     return;
   }
 
@@ -451,127 +548,6 @@ void ParticleModule::sync_object(Object *ob,
 
 void ParticleModule::end_sync()
 {
-  if (g_runtime_frame_active && !g_submitted_emitters.empty()) {
-    ensure_quad_batch();
-
-    for (const GameParticleEmitterDraw &draw_req : g_submitted_emitters) {
-      if (draw_req.ob_orig == nullptr || draw_req.part == nullptr) {
-        continue;
-      }
-      Object *ob_eval = DEG_get_evaluated(inst_.depsgraph, const_cast<Object *>(draw_req.ob_orig));
-      if (ob_eval == nullptr) {
-        ob_eval = const_cast<Object *>(draw_req.ob_orig);
-      }
-      EmitterKey key{uint64_t(draw_req.ob_orig), uint64_t(draw_req.part)};
-
-      if (draw_req.mode == PART_GAME_MODE_CPU) {
-        if (draw_req.count == 0 || draw_req.cpu_particles == nullptr) {
-          continue;
-        }
-        std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
-            key, []() { return std::make_unique<EmitterEntry>(); });
-        EmitterEntry &entry = *entry_ptr;
-        entry.last_seen_frame = frame_index_;
-
-        const int cap = int(draw_req.capacity > 0 ? draw_req.capacity : draw_req.count);
-        if (entry.particle_buf.size() < cap) {
-          entry.particle_buf.resize(cap);
-        }
-        std::memcpy(entry.particle_buf.data(),
-                    draw_req.cpu_particles,
-                    size_t(draw_req.count) * sizeof(GameParticle));
-        entry.particle_buf.push_update();
-        entry.count = int(draw_req.count);
-
-        gpu::Batch *batch = draw_emitter(ob_eval,
-                                         draw_req.part,
-                                         entry,
-                                         draw_req.seed,
-                                         draw_req.lifetime_frames,
-                                         int(draw_req.billboard_align),
-                                         0,
-                                         -1);
-        pending_cpu_indirects_.append(PendingCPUIndirect{&entry, batch, draw_req.count});
-      }
-      else if (draw_req.mode == PART_GAME_MODE_GPU || draw_req.mode == PART_GAME_MODE_MIXED) {
-        if (draw_req.capacity == 0) {
-          continue;
-        }
-        std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
-            key, []() { return std::make_unique<EmitterEntry>(); });
-        EmitterEntry &entry = *entry_ptr;
-        entry.last_seen_frame = frame_index_;
-
-        if (!entry.gpu_initialized || entry.gpu_capacity != int(draw_req.capacity) ||
-            draw_req.clear_requested)
-        {
-          init_gpu_emitter(entry, draw_req);
-        }
-
-        const bool is_mixed = (draw_req.mode == PART_GAME_MODE_MIXED);
-        int spawn_count = int(draw_req.gpu_spawn_count);
-        if (is_mixed) {
-          spawn_count = int(draw_req.mixed_spawn_count);
-          const int needed_vec4 = std::max(2, spawn_count * 2);
-          if (entry.mixed_spawns_buf.size() < needed_vec4) {
-            entry.mixed_spawns_buf.resize(needed_vec4);
-          }
-          if (spawn_count > 0 && draw_req.mixed_spawns != nullptr) {
-            std::memcpy(entry.mixed_spawns_buf.data(),
-                        draw_req.mixed_spawns,
-                        size_t(spawn_count) * sizeof(GameParticle));
-          }
-          entry.mixed_spawns_buf.push_update();
-        }
-
-        const int cur_idx = entry.ping_pong;
-        const int next_idx = 1 - cur_idx;
-        const uint32_t table_mask = (entry.emit_table_count > 0) ? (entry.emit_table_count - 1u) :
-                                                                   0u;
-        const int frame_seed = int(draw_req.seed ^ uint32_t(frame_index_ * 2654435761u));
-
-        gpu::Batch *batch = draw_emitter(ob_eval,
-                                         draw_req.part,
-                                         entry,
-                                         draw_req.seed,
-                                         draw_req.lifetime_frames,
-                                         int(draw_req.billboard_align),
-                                         0,
-                                         next_idx);
-
-        GameParticleEmitParams &ep = entry.emit_params_buf;
-        ep.emitter_to_world = draw_req.emitter_to_world;
-        ep.emitter_vel_normal = float4(draw_req.emitter_velocity, draw_req.normal_factor);
-        ep.vel_factors = float4(draw_req.object_factor,
-                                draw_req.factor_random,
-                                draw_req.tangent_factor,
-                                draw_req.particle_size);
-        ep.life_size_params = float4(
-            draw_req.size_random, draw_req.lifetime_sec, draw_req.lifetime_random, 0.0f);
-        ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
-        ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
-
-        const float drag_decay = std::exp(-std::max(0.0f, draw_req.drag) *
-                                          std::max(0.0f, draw_req.gpu_dt));
-        GameParticleSimParams &sp = entry.sim_params_buf;
-        sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
-        sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
-        sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
-        entry.sim_params_buf.push_update();
-
-        pending_gpu_steps_.append(PendingGPUStep{&entry,
-                                                 batch,
-                                                 spawn_count,
-                                                 entry.gpu_capacity,
-                                                 cur_idx,
-                                                 next_idx,
-                                                 is_mixed,
-                                                 draw_req.sort_back_to_front});
-        entry.ping_pong = next_idx;
-      }
-    }
-  }
-
   /* Release buffers for emitters that are no longer submitted. */
   emitters_.remove_if([&](const auto &item) {
     return (frame_index_ - item.value->last_seen_frame) > PARTICLE_EMITTER_TTL_FRAMES;

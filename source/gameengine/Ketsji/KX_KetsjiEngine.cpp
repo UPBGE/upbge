@@ -53,7 +53,6 @@
 #include "KX_NetworkMessageScene.h"
 #include "KX_ParticleManager.h"
 #include "KX_PythonInit.h"  // for updatePythonJoysticks
-#include "engines/eevee-game/eevee_game_particles.hh"
 #include "PHY_IPhysicsEnvironment.h"
 #include "RAS_FrameBuffer.h"
 #include "RAS_ICanvas.h"
@@ -818,7 +817,6 @@ void KX_KetsjiEngine::Render()
       for (const CameraRenderData &cameraFrameData : sceneFrameData.m_cameraDataList) {
         if (scene->GetParticleManager()->HasEmitters()) {
           m_logger.StartLog(tc_particles);
-          blender::eevee_game::game_particles_begin_frame();
           scene->GetParticleManager()->Submit(cameraFrameData.m_renderCamera);
           m_logger.StartLog(tc_rasterizer);
         }
@@ -1152,7 +1150,6 @@ RAS_FrameBuffer *KX_KetsjiEngine::PostRenderScene(KX_Scene *scene,
 
 void KX_KetsjiEngine::StopEngine()
 {
-  blender::eevee_game::game_particles_clear_frame();
   if (m_bInitialized) {
     m_converter->FinalizeAsyncLoads();
 

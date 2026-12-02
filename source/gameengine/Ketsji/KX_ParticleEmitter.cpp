@@ -108,7 +108,6 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
 
   if (m_mode == PART_GAME_MODE_CPU) {
     m_soa.Allocate(m_capacity);
-    m_staging.resize(size_t(m_soa.capacity));
     m_sortA.resize(size_t(m_soa.capacity));
     m_sortB.resize(size_t(m_soa.capacity));
   }
@@ -380,7 +379,7 @@ void KX_ParticleEmitter::SpawnCPUExplicit(int count, const float3 &pos, const fl
       }
       const float sz = std::max(1e-4f, m_size * (1.0f - m_sizeRandom * NextRand01()));
       const float life = std::max(1e-3f, m_lifetimeSec * (1.0f - m_lifetimeRandom * NextRand01()));
-      eevee_game::GameParticle rec;
+      bke::GameParticle rec;
       rec.pos_size = float4(pos, sz);
       rec.vel_age = float4(v, life);
       m_mixedSpawnRing.push_back(rec);
@@ -418,7 +417,7 @@ void KX_ParticleEmitter::Burst(int count)
       }
       const float sz = std::max(1e-4f, m_size * (1.0f - m_sizeRandom * NextRand01()));
       const float life = std::max(1e-3f, m_lifetimeSec * (1.0f - m_lifetimeRandom * NextRand01()));
-      eevee_game::GameParticle rec;
+      bke::GameParticle rec;
       rec.pos_size = float4(wp, sz);
       rec.vel_age = float4(vel, life);
       m_mixedSpawnRing.push_back(rec);
@@ -631,8 +630,14 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
                                        const float3 &cam_fwd,
                                        bool sort_material)
 {
-  eevee_game::GameParticleEmitterDraw req;
-  req.ob_orig = m_obOrig;
+  if (m_obOrig == nullptr || m_part == nullptr) {
+    return;
+  }
+
+  bke::GameParticleObjectRuntime &rt = bke::game_particles_runtime_ensure(
+      *const_cast<Object *>(m_obOrig));
+  rt.active = true;
+  bke::GameParticleEmitterState &req = rt.find_or_add(m_part);
   req.part = m_part;
   req.capacity = uint32_t(m_capacity);
   req.seed = m_seed;
@@ -645,6 +650,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
 
   if (m_mode == PART_GAME_MODE_CPU) {
     const int n = m_soa.count;
+    req.cpu_particles.resize(size_t(n));
     if (sort_material && n > 1) {
       /* Compute depth along cam_fwd and quantize back-to-front to 16-bit key
        * (largest depth -> key 0) for a 2-pass 8-bit LSD radix sort (§6). */
@@ -696,23 +702,22 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
         m_sortA[off1[(e.key >> 8) & 0xFFu]++] = e;
       }
 
-      /* Gather sorted particles into staging buffer. */
+      /* Gather sorted particles directly into BKE runtime buffer. */
       for (int i = 0; i < n; i++) {
         const uint32_t src = m_sortA[i].idx;
-        m_staging[i].pos_size = float4(
+        req.cpu_particles[i].pos_size = float4(
             m_soa.px[src], m_soa.py[src], m_soa.pz[src], m_soa.size[src]);
         const float age_norm = std::clamp(m_soa.age[src] / m_soa.life[src], 0.0f, 1.0f);
-        m_staging[i].vel_age = float4(m_soa.vx[src], m_soa.vy[src], m_soa.vz[src], age_norm);
+        req.cpu_particles[i].vel_age = float4(m_soa.vx[src], m_soa.vy[src], m_soa.vz[src], age_norm);
       }
     }
     else {
       for (int i = 0; i < n; i++) {
-        m_staging[i].pos_size = float4(m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
+        req.cpu_particles[i].pos_size = float4(m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
         const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
-        m_staging[i].vel_age = float4(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
+        req.cpu_particles[i].vel_age = float4(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
       }
     }
-    req.cpu_particles = m_staging.data();
     req.count = uint32_t(n);
   }
   else {
@@ -720,19 +725,19 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     req.gpu_dt = m_gpuAccumDt;
     req.emitter_to_world = m_worldMatrix;
     req.emitter_velocity = m_ownerVelocity;
-    req.emit_table = reinterpret_cast<const float4 *>(m_emitTable.data());
-    req.emit_table_count = uint32_t(m_emitTable.size());
+    if (req.emit_table.empty() && !m_emitTable.empty()) {
+      const size_t n_vec4 = m_emitTable.size() * 3;
+      req.emit_table.resize(n_vec4);
+      std::memcpy(req.emit_table.data(), m_emitTable.data(), n_vec4 * sizeof(float4));
+      req.emit_table_count = uint32_t(m_emitTable.size());
+    }
     if (m_mode == PART_GAME_MODE_MIXED) {
-      /* Swap into m_mixedSubmitCopy so the pointer stays valid until eevee-game end_sync()
-       * consumes it during Render(), while m_mixedSpawnRing is immediately empty for next step. */
-      m_mixedSubmitCopy.swap(m_mixedSpawnRing);
+      /* Transfer pending spawns directly into the BKE runtime state (zero copy). */
+      req.mixed_spawns.swap(m_mixedSpawnRing);
       m_mixedSpawnRing.clear();
-      req.mixed_spawns = m_mixedSubmitCopy.empty() ? nullptr : m_mixedSubmitCopy.data();
-      req.mixed_spawn_count = uint32_t(m_mixedSubmitCopy.size());
     }
     else {
-      req.mixed_spawns = nullptr;
-      req.mixed_spawn_count = 0;
+      req.mixed_spawns.clear();
     }
     req.drag = m_dragFactor;
     req.gravity = m_lastGravity;
@@ -750,7 +755,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     m_gpuAccumDt = 0.0f;
   }
 
-  eevee_game::game_particles_submit(req);
+  req.submitted = true;
 }
 
 #ifdef WITH_PYTHON
