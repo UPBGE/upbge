@@ -233,6 +233,7 @@ class ShadowModule {
     uint64_t key;
   };
   std::vector<CasterRecord> casters_;
+  std::vector<CasterRecord> dynamic_casters_;
   uint64_t casters_signature_ = 0;
 
   /* What each static tile holds, to skip the tiles that would be redrawn
@@ -256,6 +257,8 @@ class ShadowModule {
   };
   CascadeCache cascade_cache_ = {};
   bool cascades_need_update_ = true;
+  uint32_t cascades_dirty_mask_ = 0;
+  uint32_t prev_dynamic_cascade_mask_ = 0;
 
   /* Faces of every shadowed punctual light, indexed by GameLightData::shadow_index. */
   StorageArrayBuffer<GameShadowTileData, MAX_SHADOW_TILES> tile_buf_ = {"shadow_tile_buf"};

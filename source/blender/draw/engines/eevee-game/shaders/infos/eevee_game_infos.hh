@@ -778,6 +778,7 @@ STORAGE_BUF(3, read, uint, alive_cur_buf[])
 STORAGE_BUF(4, write, uint, alive_next_buf[])
 STORAGE_BUF(5, read_write, int, counters_buf[])
 STORAGE_BUF(6, read_write, uint, indirect_buf[])
+STORAGE_BUF(7, read, GameParticleForceField, force_fields_buf[])
 COMPUTE_SOURCE("eevee_game_particle_sim_comp.glsl")
 GPU_SHADER_CREATE_END()
 

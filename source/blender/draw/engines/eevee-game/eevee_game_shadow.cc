@@ -103,6 +103,7 @@ void ShadowModule::begin_sync()
   caster_min_ = float3(FLT_MAX);
   caster_max_ = float3(-FLT_MAX);
   casters_.clear();
+  dynamic_casters_.clear();
   casters_signature_ = 0;
 }
 
@@ -554,15 +555,35 @@ void ShadowModule::end_sync()
   }
   tile_buf_.push_update();
 
-  /* Cascades follow the camera: redrawn when their matrices move or any
-   * caster changed. */
+  /* Cascades follow the camera: redrawn per-cascade when its matrix moves,
+   * any static caster changed, or a dynamic caster overlaps that cascade. */
   CascadeCache &cc = cascade_cache_;
-  bool cascades_same = cc.valid && cc.count == int(cascades_.size()) &&
-                       cc.signature == casters_signature_;
-  for (int i = 0; i < int(cascades_.size()) && cascades_same; i++) {
-    cascades_same = cc.view_proj[i] == cascades_[i].view_proj;
+  const bool static_dirty = !cc.valid || cc.count != int(cascades_.size()) ||
+                            cc.signature != casters_signature_;
+  uint32_t dynamic_mask = 0;
+  for (int i = 0; i < int(cascades_.size()); i++) {
+    const float sx = fabsf(cascades_[i].proj[0][0]);
+    const float sy = fabsf(cascades_[i].proj[1][1]);
+    for (const CasterRecord &dc : dynamic_casters_) {
+      const float4 p = cascades_[i].view_proj * float4(dc.center, 1.0f);
+      if (fabsf(p.x) <= 1.0f + dc.half_size.x * sx &&
+          fabsf(p.y) <= 1.0f + dc.half_size.y * sy)
+      {
+        dynamic_mask |= (1u << i);
+        break;
+      }
+    }
   }
-  cascades_need_update_ = !cascades_same && !cascades_.empty();
+  cascades_dirty_mask_ = 0;
+  for (int i = 0; i < int(cascades_.size()); i++) {
+    const bool mat_changed = !cc.valid || (cc.view_proj[i] != cascades_[i].view_proj);
+    const bool dyn_dirty = ((dynamic_mask | prev_dynamic_cascade_mask_) & (1u << i)) != 0;
+    if (static_dirty || mat_changed || dyn_dirty) {
+      cascades_dirty_mask_ |= (1u << i);
+    }
+  }
+  prev_dynamic_cascade_mask_ = dynamic_mask;
+  cascades_need_update_ = (cascades_dirty_mask_ != 0) && !cascades_.empty();
   cc.count = int(cascades_.size());
   cc.signature = casters_signature_;
   cc.valid = true;
@@ -610,8 +631,9 @@ void ShadowModule::add_dynamic_caster(const float3 &world_center,
   caster_min_ = math::min(caster_min_, world_center - ext);
   caster_max_ = math::max(caster_max_, world_center + ext);
   const uint64_t key = mix64(dynamic_key);
-  casters_.push_back({world_center, ext, key});
-  casters_signature_ += key;
+  const CasterRecord rec{world_center, ext, key};
+  casters_.push_back(rec);
+  dynamic_casters_.push_back(rec);
 }
 
 /* =========================================================================
@@ -708,10 +730,13 @@ void ShadowModule::render_static_atlas()
   GPU_debug_group_begin("Shadow.Static");
   static_fb_.bind();
 
-  /* CSM cascades: row 0. */
+  /* CSM cascades: row 0 — clear and render only dirty cascades. */
   if (cascades_need_update_) {
-    clear_rect(static_fb_, int2(0), int2(STATIC_ATLAS_RES, STATIC_TILE_SIZE));
     for (int i = 0; i < int(cascades_.size()); ++i) {
+      if ((cascades_dirty_mask_ & (1u << i)) == 0) {
+        continue;
+      }
+      clear_rect(static_fb_, int2(i * STATIC_TILE_SIZE, 0), int2(STATIC_TILE_SIZE));
       View &view = *cascade_views_[i];
       view.sync(cascades_[i].view, cascades_[i].proj);
       render_tile(static_fb_, view, int2(i * STATIC_TILE_SIZE, 0), STATIC_TILE_SIZE);

@@ -73,14 +73,14 @@ void main()
     vel += curl * (turb_str * dt);
   }
 
-  int ff_count = min(sim_params.counts_ping_seed.w, GAME_PARTICLE_FORCE_FIELD_MAX);
+  int ff_count = sim_params.counts_ping_seed.w;
   if (ff_count > 0 && dt > 0.0f) {
     float3 acc = float3(0.0f);
     float extra_drag = 0.0f;
     for (int i = 0; i < ff_count; i++) {
-      float4 pos_str = sim_params.force_fields[i].pos_strength;
-      float4 dir_type = sim_params.force_fields[i].dir_type;
-      float4 fparams = sim_params.force_fields[i].params;
+      float4 pos_str = force_fields_buf[i].pos_strength;
+      float4 dir_type = force_fields_buf[i].dir_type;
+      float4 fparams = force_fields_buf[i].params;
       int ftype = int(dir_type.w + 0.5f);
       float3 rel = pos_size.xyz - pos_str.xyz;
       float dist = length(rel);

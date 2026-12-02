@@ -73,7 +73,7 @@ void KX_ParticleManager::Step(float dt)
                      bscene->physics_settings.gravity[2]);
   }
 
-  std::vector<KX_ParticleSceneForceField> scene_fields;
+  m_sceneFields.clear();
   if (m_scene) {
     if (EXP_ListValue<KX_GameObject> *obj_list = m_scene->GetObjectList()) {
       const int obj_count = obj_list->GetCount();
@@ -124,7 +124,7 @@ void KX_ParticleManager::Step(float dt)
         sf.data.params = float4(bob->pd->f_power, max_dist, min_dist, size_or_flow);
         sf.source_ob = bob;
         sf.pfield_type = bob->pd->forcefield;
-        scene_fields.push_back(sf);
+        m_sceneFields.push_back(sf);
       }
     }
   }
@@ -146,7 +146,7 @@ void KX_ParticleManager::Step(float dt)
         culled = true;
       }
     }
-    em->Step(dt, gravity, scene_fields, culled, phys_env);
+    em->Step(dt, gravity, m_sceneFields, culled, phys_env);
   }
 }
 

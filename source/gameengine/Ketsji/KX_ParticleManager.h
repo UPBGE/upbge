@@ -6,15 +6,17 @@
 
 #include <vector>
 
+#include "KX_ParticleEmitter.h"
+
 class KX_Camera;
 class KX_GameObject;
-class KX_ParticleEmitter;
 class KX_Scene;
 
 class KX_ParticleManager {
  private:
   KX_Scene *m_scene;
   std::vector<KX_ParticleEmitter *> m_emitters;
+  std::vector<KX_ParticleSceneForceField> m_sceneFields;
 
  public:
   explicit KX_ParticleManager(KX_Scene *scene);

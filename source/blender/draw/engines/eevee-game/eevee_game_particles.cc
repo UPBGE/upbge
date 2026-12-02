@@ -92,6 +92,12 @@ void ParticleModule::ensure_quad_batch()
   dummy_alive_buf_[0] = 0u;
   dummy_alive_buf_.push_update();
 
+  dummy_force_field_buf_.resize(1);
+  dummy_force_field_buf_[0].pos_strength = float4(0.0f);
+  dummy_force_field_buf_[0].dir_type = float4(0.0f);
+  dummy_force_field_buf_[0].params = float4(0.0f);
+  dummy_force_field_buf_.push_update();
+
   /* Dummy 1x1 depth texture (far plane = 1.0) bound on frame 0 before Hi-Z is built. */
   dummy_hiz_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32, int2(1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
   const float far_val = 1.0f;
@@ -333,9 +339,9 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
       def_sub->material_set(*inst_.manager, main_gpumat);
       bind_and_draw(def_sub);
     }
-    if (!(ob->visibility_flag & OB_HIDE_SHADOW)) {
+    if (cast_shadow && !(ob->visibility_flag & OB_HIDE_SHADOW)) {
       inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
-                                       16.0f,
+                                       8.0f,
                                        uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));
     }
   }
@@ -351,7 +357,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
           sh_sub->material_set(*inst_.manager, shadow_gpumat);
           bind_and_draw(sh_sub);
           inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
-                                           16.0f,
+                                           8.0f,
                                            uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));
         }
       }
@@ -496,18 +502,19 @@ void ParticleModule::sync_object(Object *ob,
         sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
         sp.wind_turb = float4(draw_req.wind, draw_req.turbulence_strength);
         sp.turb_time = float4(draw_req.turbulence_scale, draw_req.sim_time, 0.0f, 0.0f);
-        const int ff_count = std::min(int(draw_req.force_fields.size()),
-                                      GAME_PARTICLE_FORCE_FIELD_MAX);
+        const int ff_count = int(draw_req.force_fields.size());
         sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, ff_count);
-        for (int fi = 0; fi < ff_count; fi++) {
-          sp.force_fields[fi].pos_strength = draw_req.force_fields[fi].pos_strength;
-          sp.force_fields[fi].dir_type = draw_req.force_fields[fi].dir_type;
-          sp.force_fields[fi].params = draw_req.force_fields[fi].params;
-        }
-        for (int fi = ff_count; fi < GAME_PARTICLE_FORCE_FIELD_MAX; fi++) {
-          sp.force_fields[fi].pos_strength = float4(0.0f);
-          sp.force_fields[fi].dir_type = float4(0.0f);
-          sp.force_fields[fi].params = float4(0.0f);
+        entry.force_field_count = ff_count;
+        if (ff_count > 0) {
+          if (entry.force_fields_buf.size() < ff_count) {
+            entry.force_fields_buf.resize(ff_count);
+          }
+          for (int fi = 0; fi < ff_count; fi++) {
+            entry.force_fields_buf[fi].pos_strength = draw_req.force_fields[fi].pos_strength;
+            entry.force_fields_buf[fi].dir_type = draw_req.force_fields[fi].dir_type;
+            entry.force_fields_buf[fi].params = draw_req.force_fields[fi].params;
+          }
+          entry.force_fields_buf.push_update();
         }
 
         pending_gpu_steps_.append(PendingGPUStep{&entry,
@@ -742,6 +749,12 @@ void ParticleModule::compute_step()
     sim_sub.bind_ssbo("alive_next_buf", &entry.alive_buf[step.next_idx]);
     sim_sub.bind_ssbo("counters_buf", &entry.counters_buf);
     sim_sub.bind_ssbo("indirect_buf", &entry.indirect_buf);
+    if (entry.force_field_count > 0) {
+      sim_sub.bind_ssbo("force_fields_buf", &entry.force_fields_buf);
+    }
+    else {
+      sim_sub.bind_ssbo("force_fields_buf", &dummy_force_field_buf_);
+    }
     const int sim_groups = std::max(1, (step.capacity + 63) / 64);
     sim_sub.dispatch(int3(sim_groups, 1, 1));
     sim_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);

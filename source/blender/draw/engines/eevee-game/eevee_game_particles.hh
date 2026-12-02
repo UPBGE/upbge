@@ -75,8 +75,10 @@ class ParticleModule {
     StorageArrayBuffer<uint32_t> sort_keys_buf = {"GameParticleSortKeysBuf"};
     StorageArrayBuffer<float4> emit_table_buf = {"GameParticleEmitTableBuf"};
     StorageArrayBuffer<float4> mixed_spawns_buf = {"GameParticleMixedSpawnsBuf"};
+    StorageArrayBuffer<GameParticleForceField> force_fields_buf = {"GameParticleForceFields"};
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
+    int force_field_count = 0;
     int count = 0;
     int gpu_capacity = 0;
     int sort_pow2 = 0;
@@ -127,6 +129,8 @@ class ParticleModule {
   GameInstance &inst_;
   gpu::Batch *quad_batch_ = nullptr;
   StorageArrayBuffer<uint32_t> dummy_alive_buf_ = {"GameParticleDummyAlive"};
+  StorageArrayBuffer<GameParticleForceField> dummy_force_field_buf_ = {
+      "GameParticleDummyForceField"};
   draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};
   Vector<PendingGPUStep> pending_gpu_steps_;
