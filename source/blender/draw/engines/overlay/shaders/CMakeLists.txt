@@ -27,7 +27,6 @@ set(INC_GLSL
 )
 
 set(SRC_GLSL_VERT
-  overlay_clipbound_vert.glsl
   overlay_edit_curves_handle_vert.glsl
   overlay_edit_pointcloud_vert.glsl
   overlay_edit_mesh_skin_root_vert.glsl
@@ -43,7 +42,6 @@ set(SRC_GLSL_VERT
   overlay_paint_face_vert.glsl
   overlay_paint_point_vert.glsl
   overlay_paint_texture_vert.glsl
-  overlay_paint_weight_vert.glsl
   overlay_paint_wire_vert.glsl
   overlay_sculpt_curves_cage_vert.glsl
   overlay_sculpt_curves_selection_vert.glsl
@@ -55,7 +53,6 @@ set(SRC_GLSL_VERT
 )
 
 set(SRC_GLSL_FRAG
-  overlay_background_frag.glsl
   overlay_edit_uv_image_mask_frag.glsl
   overlay_extra_frag.glsl
   overlay_grid_frag.glsl
@@ -63,7 +60,6 @@ set(SRC_GLSL_FRAG
   overlay_motion_path_line_frag.glsl
   overlay_outline_detect_frag.glsl
   overlay_paint_texture_frag.glsl
-  overlay_paint_weight_frag.glsl
   overlay_point_varying_color_frag.glsl
   overlay_sculpt_curves_selection_frag.glsl
   overlay_sculpt_mask_frag.glsl

@@ -562,7 +562,6 @@ set(SHADER_SRC_EEVEE
 
 set(SHADER_SRC_OVERLAY
   engines/overlay/shaders/infos/overlay_armature_infos.hh
-  engines/overlay/shaders/infos/overlay_background_infos.hh
   engines/overlay/shaders/infos/overlay_common_infos.hh
   engines/overlay/shaders/infos/overlay_edit_mode_infos.hh
   engines/overlay/shaders/infos/overlay_extra_infos.hh
@@ -576,8 +575,7 @@ set(SHADER_SRC_OVERLAY
 
   engines/overlay/shaders/overlay_antialiasing.bsl.hh
   engines/overlay/shaders/overlay_armature.bsl.hh
-  engines/overlay/shaders/overlay_background_frag.glsl
-  engines/overlay/shaders/overlay_clipbound_vert.glsl
+  engines/overlay/shaders/overlay_background.bsl.hh
   engines/overlay/shaders/overlay_common_lib.glsl
   engines/overlay/shaders/overlay_common.bsl.hh
   engines/overlay/shaders/overlay_depth_only_vert.glsl
@@ -617,8 +615,7 @@ set(SHADER_SRC_OVERLAY
   engines/overlay/shaders/overlay_paint_point_vert.glsl
   engines/overlay/shaders/overlay_paint_texture_frag.glsl
   engines/overlay/shaders/overlay_paint_texture_vert.glsl
-  engines/overlay/shaders/overlay_paint_weight_frag.glsl
-  engines/overlay/shaders/overlay_paint_weight_vert.glsl
+  engines/overlay/shaders/overlay_paint_weight.bsl.hh
   engines/overlay/shaders/overlay_paint_wire_vert.glsl
   engines/overlay/shaders/overlay_particle.bsl.hh
   engines/overlay/shaders/overlay_point_varying_color_frag.glsl
