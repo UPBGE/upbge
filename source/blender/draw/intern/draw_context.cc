@@ -1134,6 +1134,10 @@ static void foreach_obref_in_scene(
   if (v3d && v3d->flag2 & V3D_SHOW_VIEWER) {
     deg_iter_settings.viewer_path = &v3d->viewer_path;
   }
+  copy_v3_v3(deg_iter_settings.camera_pos, float3(0.0f));
+  if (draw_ctx.rv3d) {
+    copy_v3_v3(deg_iter_settings.camera_pos, draw_ctx.rv3d->viewinv[3]);
+  }
 
   DEG_OBJECT_ITER_BEGIN (&deg_iter_settings, ob) {
 
@@ -1204,7 +1208,7 @@ static void foreach_obref_in_scene(
         }
 
         bool tempobj_ok = evil::DEG_iterator_temp_object_from_dupli(
-                ob, dupli, eval_mode, false, &tmp_object, &tmp_runtime);
+                ob, dupli, eval_mode, false, &tmp_object, depsgraph, deg_iter_settings.camera_pos, &tmp_runtime);
         if (!tempobj_ok) {
           continue;
         }
@@ -1229,7 +1233,7 @@ static void foreach_obref_in_scene(
       for (const auto &[key, instances] : dupli_map.items()) {
         DupliObject *first_dupli = instances.first();
         bool range_tempobj_ok = evil::DEG_iterator_temp_object_from_dupli(
-                ob, first_dupli, eval_mode, false, &tmp_object, &tmp_runtime);
+                ob, first_dupli, eval_mode, false, &tmp_object, depsgraph, deg_iter_settings.camera_pos, &tmp_runtime);
         if (!range_tempobj_ok) {
           continue;
         }
@@ -1317,7 +1321,7 @@ static void foreach_obref_in_scene(
 
       /* Otherwise, sync the dupli as a single object. */
       if (!evil::DEG_iterator_temp_object_from_dupli(
-              ob, &dupli, eval_mode, false, &tmp_object, &tmp_runtime) ||
+              ob, &dupli, eval_mode, false, &tmp_object, depsgraph, deg_iter_settings.camera_pos, &tmp_runtime) ||
           !ELEM(should_draw_object_cb(tmp_object, &dupli),
                 DrawFilter::Draw,
                 DrawFilter::DrawNonRecursive))
@@ -1340,7 +1344,7 @@ static void foreach_obref_in_scene(
     for (const auto &[key, instances] : dupli_map.items()) {
       DupliObject *first_dupli = instances.first();
       if (!evil::DEG_iterator_temp_object_from_dupli(
-              ob, first_dupli, eval_mode, false, &tmp_object, &tmp_runtime) ||
+              ob, first_dupli, eval_mode, false, &tmp_object, depsgraph, deg_iter_settings.camera_pos, &tmp_runtime) ||
           !ELEM(should_draw_object_cb(tmp_object, first_dupli),
                 DrawFilter::Draw,
                 DrawFilter::DrawNonRecursive))

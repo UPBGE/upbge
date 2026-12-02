@@ -50,6 +50,31 @@ namespace blender {
 using evil::DEG_iterator_temp_object_free_properties;
 using evil::DEG_iterator_temp_object_from_dupli;
 
+/* UPBGE */
+static void update_lods(Depsgraph *depsgraph, DupliObject *dupli, float camera_pos[3])
+{
+  Object *ob_eval = dupli->ob;
+
+  if (ob_eval->type != OB_MESH) {
+    return;
+  }
+  Object *ob_orig = DEG_get_original(ob_eval);
+  BKE_object_lod_update(ob_orig, camera_pos);
+
+  if (ob_orig->currentlod) {
+    Object *lod_ob = BKE_object_lod_meshob_get(ob_orig);
+    Object *eval_lod_ob = DEG_get_evaluated(depsgraph, lod_ob);
+    if (DEG_is_evaluated(eval_lod_ob)) {
+      dupli->ob_data = eval_lod_ob->runtime->data_eval;
+    }
+    else {
+      //DEG_id_tag_update(&lod_ob->id, ID_RECALC_SYNC_TO_EVAL);
+      dupli->ob_data = lod_ob->data;
+    }
+  }
+}
+/* End of UPBGE */
+
 /* ************************ DEG ITERATORS ********************* */
 
 namespace {
@@ -149,6 +174,8 @@ bool deg_iterator_duplis_step(DEGObjectIterData *data)
                                             data->eval_mode,
                                             true,
                                             &data->temp_dupli_object,
+                                            data->graph,
+                                            data->settings->camera_pos,
                                             &data->temp_dupli_object_runtime))
     {
       data->next_object = &data->temp_dupli_object;
@@ -493,8 +520,11 @@ bool evil::DEG_iterator_temp_object_from_dupli(const Object *dupli_parent,
                                                eEvaluationMode eval_mode,
                                                bool do_matrix_setup,
                                                Object *r_temp_object,
+                                               Depsgraph *depsgraph,
+                                               float camera_pos[3],
                                                bke::ObjectRuntime *r_temp_runtime)
 {
+  update_lods(depsgraph, const_cast<DupliObject *>(dupli), camera_pos);
   *r_temp_object = dna::shallow_copy(*dupli->ob);
   r_temp_object->runtime = r_temp_runtime;
   *r_temp_object->runtime = *dupli->ob->runtime;

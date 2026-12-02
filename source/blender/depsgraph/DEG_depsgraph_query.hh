@@ -259,6 +259,8 @@ struct DEGObjectIterSettings {
    * instances are in it). Pointers in this span should be the original data-block.
    */
   Set<const Object *> *included_objects;
+
+  float camera_pos[3];
 };
 
 /**
@@ -375,6 +377,8 @@ namespace evil {
                                                        eEvaluationMode eval_mode,
                                                        bool do_matrix_setup,
                                                        Object *r_temp_object,
+                                                       Depsgraph *depsgraph,
+                                                       float camera_pos[3],
                                                        bke::ObjectRuntime *r_temp_runtime);
 
 /**
