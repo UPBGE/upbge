@@ -504,6 +504,11 @@ void ParticleModule::sync_object(Object *ob,
           sp.force_fields[fi].dir_type = draw_req.force_fields[fi].dir_type;
           sp.force_fields[fi].params = draw_req.force_fields[fi].params;
         }
+        for (int fi = ff_count; fi < GAME_PARTICLE_FORCE_FIELD_MAX; fi++) {
+          sp.force_fields[fi].pos_strength = float4(0.0f);
+          sp.force_fields[fi].dir_type = float4(0.0f);
+          sp.force_fields[fi].params = float4(0.0f);
+        }
 
         pending_gpu_steps_.append(PendingGPUStep{&entry,
                                                  batch,
