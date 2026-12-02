@@ -894,6 +894,26 @@ static void rna_ParticleSettings_use_twist_curve_update(Main *bmain, Scene *scen
   rna_Particle_redo_child(bmain, scene, ptr);
 }
 
+static void rna_ParticleGameSettings_use_size_curve_update(Main * /*bmain*/,
+                                                           Scene * /*scene*/,
+                                                           PointerRNA *ptr)
+{
+  ParticleSettings *part = id_cast<ParticleSettings *>(ptr->owner_id);
+  if (part && (part->game.flag & PART_GAME_USE_SIZE_CURVE) && !part->game.size_curve) {
+    BKE_particlesettings_game_size_curve_init(part);
+  }
+}
+
+static void rna_ParticleGameSettings_use_color_ramp_update(Main * /*bmain*/,
+                                                           Scene * /*scene*/,
+                                                           PointerRNA *ptr)
+{
+  ParticleSettings *part = id_cast<ParticleSettings *>(ptr->owner_id);
+  if (part && (part->game.flag & PART_GAME_USE_COLOR_RAMP) && !part->game.color_ramp) {
+    BKE_particlesettings_game_color_ramp_init(part);
+  }
+}
+
 static void rna_ParticleSystem_name_set(PointerRNA *ptr, const char *value)
 {
   Object *ob = id_cast<Object *>(ptr->owner_id);
@@ -3872,6 +3892,37 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
   RNA_def_property_range(prop, 0.0f, 10000.0f);
   RNA_def_property_ui_range(prop, 0.0f, 50.0f, 5.0f, 3);
   RNA_def_property_ui_text(prop, "Box Half-Extents", "Half-size along local X, Y, Z for box emission");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "use_size_curve", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_USE_SIZE_CURVE);
+  RNA_def_property_ui_text(
+      prop,
+      "Use Size Curve",
+      "Modulate particle size over lifetime with a 1D curve LUT instead of linear start/end");
+  RNA_def_property_update(
+      prop, NC_OBJECT | ND_DRAW, "rna_ParticleGameSettings_use_size_curve_update");
+
+  prop = RNA_def_property(srna, "size_curve", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "size_curve");
+  RNA_def_property_struct_type(prop, "CurveMapping");
+  RNA_def_property_ui_text(prop, "Size over Lifetime Curve", "Curve modulating particle size over lifetime");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "use_color_ramp", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_USE_COLOR_RAMP);
+  RNA_def_property_ui_text(
+      prop,
+      "Use Color over Lifetime",
+      "Multiply particle color and alpha over lifetime using a 1D RGBA gradient LUT");
+  RNA_def_property_update(
+      prop, NC_OBJECT | ND_DRAW, "rna_ParticleGameSettings_use_color_ramp_update");
+
+  prop = RNA_def_property(srna, "color_ramp", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "color_ramp");
+  RNA_def_property_struct_type(prop, "ColorRamp");
+  RNA_def_property_ui_text(
+      prop, "Color over Lifetime", "RGBA gradient multiplied into particle shading over lifetime");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 

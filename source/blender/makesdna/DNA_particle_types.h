@@ -569,6 +569,8 @@ enum eParticleGameFlag {
   PART_GAME_USE_OPTICAL_FLOW = (1 << 2),
   PART_GAME_FLIPBOOK_RANDOM_ROTATION = (1 << 3),
   PART_GAME_CAST_SHADOW = (1 << 4),
+  PART_GAME_USE_SIZE_CURVE = (1 << 5),
+  PART_GAME_USE_COLOR_RAMP = (1 << 6),
 };
 
 /** #ParticleGameSettings::sub_emitter_trigger — UPBGE */
@@ -656,6 +658,10 @@ struct ParticleGameSettings {
   float shape_length = 0.0f;
   /** Box half-extents (X, Y, Z) in meters. */
   float shape_box_size[3] = {1.0f, 1.0f, 1.0f};
+  /** Optional 1D size-over-lifetime curve (baked to GPU/CPU LUT when PART_GAME_USE_SIZE_CURVE). */
+  struct CurveMapping *size_curve = nullptr;
+  /** Optional RGBA color-over-lifetime gradient (baked to GPU LUT when PART_GAME_USE_COLOR_RAMP). */
+  struct ColorBand *color_ramp = nullptr;
 };
 
 struct ParticleSettings {

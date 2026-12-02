@@ -78,6 +78,7 @@ class ParticleModule {
     StorageArrayBuffer<GameParticleForceField> force_fields_buf = {"GameParticleForceFields"};
     StorageArrayBuffer<float4> trail_buf = {"GameParticleTrailBuf"};
     StorageArrayBuffer<float4> sub_events_buf = {"GameParticleSubEvents"};
+    StorageArrayBuffer<float4> lut_buf = {"GameParticleLUTBuf"};
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
@@ -146,6 +147,7 @@ class ParticleModule {
   StorageArrayBuffer<GameParticleForceField> dummy_force_field_buf_ = {
       "GameParticleDummyForceField"};
   StorageArrayBuffer<float4> dummy_trail_buf_ = {"GameParticleDummyTrail"};
+  StorageArrayBuffer<float4> dummy_lut_buf_ = {"GameParticleDummyLUT"};
   StorageArrayBuffer<int32_t> dummy_counters_buf_ = {"GameParticleDummyCounters"};
   draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};

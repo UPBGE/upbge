@@ -217,6 +217,8 @@ void main()
   float coverage = clamp(1.0f - average(g_transmittance), 0.0f, 1.0f);
 
 #ifdef UPBGE_GAME_PARTICLE
+  radiance *= game_particle_info.color.rgb * game_particle_info.color.a;
+  coverage *= game_particle_info.color.a;
   if (particle_soft_fade > 1e-4f) {
     float2 screen_uv = gl_FragCoord.xy / float2(game_lighting_buf.render_extent);
     float scene_depth_ndc = textureLod(hiz_tx, screen_uv * uniform_buf.hiz.uv_scale, 0.0f).r;

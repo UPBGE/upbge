@@ -49,7 +49,18 @@ void main()
 
   float3 center = pos_size.xyz;
   float age_clamped = clamp(vel_age.w, 0.0f, 1.0f);
-  float radius = pos_size.w * mix(particle_size_spin.x, particle_size_spin.y, age_clamped);
+  float size_scale = mix(particle_size_spin.x, particle_size_spin.y, age_clamped);
+  if ((particle_lut_flags & 1) != 0) {
+    float fidx = age_clamped * 63.0f;
+    uint i0 = uint(floor(fidx));
+    uint i1 = min(i0 + 1u, 63u);
+    float frac = fidx - float(i0);
+    size_scale = max(0.0f,
+                     mix(game_particle_lut_buf[64u + i0].x,
+                         game_particle_lut_buf[64u + i1].x,
+                         frac));
+  }
+  float radius = pos_size.w * size_scale;
 
   float spin_angle = 0.0f;
   if (particle_size_spin.z != 0.0f || particle_size_spin.w != 0.0f) {
@@ -188,6 +199,16 @@ void main()
   game_particle_info.size = radius;
   game_particle_info.location = center;
   game_particle_info.velocity = vel_age.xyz;
+  if ((particle_lut_flags & 2) != 0) {
+    float fidx = age_clamped * 63.0f;
+    uint i0 = uint(floor(fidx));
+    uint i1 = min(i0 + 1u, 63u);
+    float frac = fidx - float(i0);
+    game_particle_info.color = mix(game_particle_lut_buf[i0], game_particle_lut_buf[i1], frac);
+  }
+  else {
+    game_particle_info.color = float4(1.0f);
+  }
 
   init_globals();
   attrib_load(MeshVertex{0});

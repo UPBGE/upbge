@@ -56,9 +56,16 @@ class PARTICLE_PT_game_settings(Panel):
         col.prop(game, "spherical_normals")
         col.prop(game, "cast_shadow")
         col.separator()
-        row = col.row(align=True)
-        row.prop(game, "size_over_life_start", text="Size Scale Start")
-        row.prop(game, "size_over_life_end", text="End")
+        col.prop(game, "use_size_curve")
+        if game.use_size_curve and game.size_curve is not None:
+            col.template_curve_mapping(game, "size_curve")
+        else:
+            row = col.row(align=True)
+            row.prop(game, "size_over_life_start", text="Size Scale Start")
+            row.prop(game, "size_over_life_end", text="End")
+        col.prop(game, "use_color_ramp")
+        if game.use_color_ramp and game.color_ramp is not None:
+            col.template_color_ramp(game, "color_ramp", expand=True)
         col.prop(game, "angular_velocity")
         col.prop(game, "angular_velocity_random")
         col.separator()

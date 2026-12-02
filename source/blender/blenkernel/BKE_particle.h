@@ -442,6 +442,8 @@ bool psys_get_particle_state(struct ParticleSimulationData *sim,
 void BKE_particlesettings_clump_curve_init(struct ParticleSettings *part);
 void BKE_particlesettings_rough_curve_init(struct ParticleSettings *part);
 void BKE_particlesettings_twist_curve_init(struct ParticleSettings *part);
+void BKE_particlesettings_game_size_curve_init(struct ParticleSettings *part);
+void BKE_particlesettings_game_color_ramp_init(struct ParticleSettings *part);
 void psys_apply_child_modifiers(struct ParticleThreadContext *ctx,
                                 ListBaseT<ModifierData> *modifiers,
                                 struct ChildParticle *cpa,

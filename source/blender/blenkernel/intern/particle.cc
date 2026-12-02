@@ -53,6 +53,7 @@
 #include "BKE_boids.h"
 #include "BKE_cloth.hh"
 #include "BKE_collection.hh"
+#include "BKE_colorband.hh"
 #include "BKE_colortools.hh"
 #include "BKE_customdata.hh"
 #include "BKE_deform.hh"
@@ -123,6 +124,14 @@ static void particle_settings_copy_data(Main * /*bmain*/,
   if (partticle_settings_src->twistcurve) {
     particle_settings_dst->twistcurve = BKE_curvemapping_copy(partticle_settings_src->twistcurve);
   }
+  if (partticle_settings_src->game.size_curve) {
+    particle_settings_dst->game.size_curve = BKE_curvemapping_copy(
+        partticle_settings_src->game.size_curve);
+  }
+  if (partticle_settings_src->game.color_ramp) {
+    particle_settings_dst->game.color_ramp = static_cast<ColorBand *>(
+        MEM_dupalloc(partticle_settings_src->game.color_ramp));
+  }
 
   particle_settings_dst->boids = boid_copy_settings(partticle_settings_src->boids);
 
@@ -153,6 +162,12 @@ static void particle_settings_free_data(ID *id)
   }
   if (particle_settings->twistcurve) {
     BKE_curvemapping_free(particle_settings->twistcurve);
+  }
+  if (particle_settings->game.size_curve) {
+    BKE_curvemapping_free(particle_settings->game.size_curve);
+  }
+  if (particle_settings->game.color_ramp) {
+    MEM_SAFE_DELETE(particle_settings->game.color_ramp);
   }
 
   BKE_partdeflect_free(particle_settings->pd);
@@ -277,6 +292,12 @@ static void particle_settings_blend_write(BlendWriter *writer, ID *id, const voi
   if (part->twistcurve) {
     BKE_curvemapping_blend_write(writer, part->twistcurve);
   }
+  if (part->game.size_curve) {
+    BKE_curvemapping_blend_write(writer, part->game.size_curve);
+  }
+  if (part->game.color_ramp) {
+    writer->write_struct(part->game.color_ramp);
+  }
 
   for (ParticleDupliWeight &dw : part->instance_weights) {
     /* update indices, but only if dw->ob is set (can be nullptr after loading e.g.) */
@@ -338,6 +359,11 @@ static void particle_settings_blend_read_data(BlendDataReader *reader, ID *id)
   if (part->twistcurve) {
     BKE_curvemapping_blend_read(reader, part->twistcurve);
   }
+  BLO_read_struct(reader, CurveMapping, &part->game.size_curve);
+  if (part->game.size_curve) {
+    BKE_curvemapping_blend_read(reader, part->game.size_curve);
+  }
+  BLO_read_struct(reader, ColorBand, &part->game.color_ramp);
 
   BLO_read_struct(reader, EffectorWeights, &part->effector_weights);
   if (!part->effector_weights) {
@@ -4136,6 +4162,34 @@ void BKE_particlesettings_twist_curve_init(ParticleSettings *part)
   BKE_curvemapping_init(cumap);
 
   part->twistcurve = cumap;
+}
+
+void BKE_particlesettings_game_size_curve_init(ParticleSettings *part)
+{
+  CurveMapping *cumap = BKE_curvemapping_add(1, 0.0f, 0.0f, 1.0f, 2.0f);
+  cumap->cm[0].curve[0].x = 0.0f;
+  cumap->cm[0].curve[0].y = 1.0f;
+  cumap->cm[0].curve[1].x = 1.0f;
+  cumap->cm[0].curve[1].y = 0.0f;
+  BKE_curvemapping_init(cumap);
+  part->game.size_curve = cumap;
+}
+
+void BKE_particlesettings_game_color_ramp_init(ParticleSettings *part)
+{
+  ColorBand *coba = BKE_colorband_add(false);
+  coba->tot = 2;
+  coba->data[0].pos = 0.0f;
+  coba->data[0].r = 1.0f;
+  coba->data[0].g = 1.0f;
+  coba->data[0].b = 1.0f;
+  coba->data[0].a = 1.0f;
+  coba->data[1].pos = 1.0f;
+  coba->data[1].r = 1.0f;
+  coba->data[1].g = 1.0f;
+  coba->data[1].b = 1.0f;
+  coba->data[1].a = 0.0f;
+  part->game.color_ramp = coba;
 }
 
 /************************************************/

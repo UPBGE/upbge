@@ -8,6 +8,8 @@
 #include <cstring>
 #include <vector>
 
+#include "BKE_colorband.hh"
+#include "BKE_colortools.hh"
 #include "BKE_image.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.hh"
@@ -105,6 +107,10 @@ void ParticleModule::ensure_quad_batch()
   dummy_trail_buf_.resize(1);
   dummy_trail_buf_[0] = float4(0.0f);
   dummy_trail_buf_.push_update();
+
+  dummy_lut_buf_.resize(1);
+  dummy_lut_buf_[0] = float4(1.0f);
+  dummy_lut_buf_.push_update();
 
   dummy_counters_buf_.resize(4);
   for (int i = 0; i < 4; i++) {
@@ -363,6 +369,40 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
 
   const float dt_prev = inst_.uniform_data.delta_time;
 
+  /* Bake 1D over-lifetime LUT (64 RGBA color samples + 64 size-scale samples) when active. */
+  const bool use_size_curve = ((part->game.flag & PART_GAME_USE_SIZE_CURVE) != 0) &&
+                              (part->game.size_curve != nullptr);
+  const bool use_color_ramp = ((part->game.flag & PART_GAME_USE_COLOR_RAMP) != 0) &&
+                              (part->game.color_ramp != nullptr);
+  const int lut_flags = (use_size_curve ? 1 : 0) | (use_color_ramp ? 2 : 0);
+  if (lut_flags != 0) {
+    if (entry.lut_buf.size() < 128) {
+      entry.lut_buf.resize(128);
+    }
+    if (use_size_curve && part->game.size_curve->cm[0].table == nullptr) {
+      BKE_curvemapping_init(part->game.size_curve);
+    }
+    for (int i = 0; i < 64; i++) {
+      const float u = float(i) * (1.0f / 63.0f);
+      if (use_color_ramp) {
+        float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        BKE_colorband_evaluate(part->game.color_ramp, u, rgba);
+        entry.lut_buf[i] = float4(rgba[0], rgba[1], rgba[2], rgba[3]);
+      }
+      else {
+        entry.lut_buf[i] = float4(1.0f);
+      }
+      if (use_size_curve) {
+        const float s = std::max(0.0f, BKE_curvemapping_evaluateF(part->game.size_curve, 0, u));
+        entry.lut_buf[64 + i] = float4(s, 0.0f, 0.0f, 0.0f);
+      }
+      else {
+        entry.lut_buf[64 + i] = float4(1.0f, 0.0f, 0.0f, 0.0f);
+      }
+    }
+    entry.lut_buf.push_update();
+  }
+
   auto bind_and_draw = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
     if (sub == nullptr) {
       return;
@@ -380,6 +420,12 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     else {
       sub->bind_ssbo("game_particle_trail_buf", &dummy_trail_buf_);
     }
+    if (lut_flags != 0) {
+      sub->bind_ssbo("game_particle_lut_buf", &entry.lut_buf);
+    }
+    else {
+      sub->bind_ssbo("game_particle_lut_buf", &dummy_lut_buf_);
+    }
     sub->push_constant("particle_seed", int(seed));
     sub->push_constant("particle_lifetime_frames", lifetime_frames);
     sub->push_constant("particle_resource_id", resource_id);
@@ -393,6 +439,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     sub->push_constant("particle_size_spin", size_spin);
     sub->push_constant("particle_trail_stride", is_trail ? entry.trail_stride : 0);
     sub->push_constant("particle_trail_params", trail_params);
+    sub->push_constant("particle_lut_flags", lut_flags);
     /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
      * per-object ResourceID is passed explicitly via particle_resource_id to avoid
      * out-of-bounds reads in resource_id_buf[gl_InstanceID]. */
