@@ -38,6 +38,8 @@ class PARTICLE_PT_game_settings(Panel):
         col.prop(game, "mode")
         col.prop(game, "emission")
         col.prop(game, "billboard_align")
+        col.prop(game, "soft_fade")
+        col.prop(game, "spherical_normals")
         col.prop(game, "capacity")
         col.prop(game, "seed")
         col.prop(game, "cull_distance")

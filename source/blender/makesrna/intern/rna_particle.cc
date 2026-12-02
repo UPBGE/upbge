@@ -3610,6 +3610,23 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       "Radial Mask",
       "Outer radius of the smooth circular mask that prevents square tile edge artifacts");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "soft_fade", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 5.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop,
+      "Soft Particles",
+      "Fade blended particles smoothly near opaque scene geometry within this distance (0 disables)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "spherical_normals", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(
+      prop,
+      "Spherical Normals",
+      "Blend billboard normals toward a 3D sphere for volumetric lighting from scene lights");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)

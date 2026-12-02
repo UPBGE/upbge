@@ -113,6 +113,8 @@ class ParticleModule {
                            uint32_t seed,
                            float lifetime_frames,
                            int billboard_align,
+                           float soft_fade,
+                           float spherical_normals,
                            int resource_id,
                            int alive_buf_idx);
 

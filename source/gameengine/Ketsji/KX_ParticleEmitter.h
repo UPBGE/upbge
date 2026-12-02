@@ -54,6 +54,8 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_cullDistance;
   float m_restitution;
   float m_friction;
+  float m_softFade;
+  float m_sphericalNormals;
 
   float m_rate;
   float m_lifetimeSec;

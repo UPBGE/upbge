@@ -60,6 +60,8 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_cullDistance(std::max(0.0f, part->game.cull_distance)),
       m_restitution(part->game.restitution),
       m_friction(part->game.friction),
+      m_softFade(std::max(0.0f, part->game.soft_fade)),
+      m_sphericalNormals(std::clamp(part->game.spherical_normals, 0.0f, 1.0f)),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
       m_lifetimeRandom(std::clamp(part->randlife, 0.0f, 1.0f)),
@@ -644,6 +646,8 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.lifetime_frames = m_lifetimeFrames;
   req.mode = m_mode;
   req.billboard_align = m_billboardAlign;
+  req.soft_fade = m_softFade;
+  req.spherical_normals = m_sphericalNormals;
   req.sort_back_to_front = sort_material;
   req.clear_requested = m_clearRequested;
   m_clearRequested = false;

@@ -98,7 +98,13 @@ void main()
     }
 
     interp.P = center + (b_right * pos.x + b_up * pos.y) * radius;
-    interp.N = b_norm;
+    if (particle_spherical_normals > 1e-4f) {
+      float3 sphere_n = normalize(b_right * pos.x + b_up * pos.y + b_norm * 0.70710678f);
+      interp.N = normalize(mix(b_norm, sphere_n, particle_spherical_normals));
+    }
+    else {
+      interp.N = b_norm;
+    }
   }
 
 #ifdef MAT_VELOCITY

@@ -569,7 +569,7 @@ enum eParticleGameFlag {
   PART_GAME_FLIPBOOK_RANDOM_ROTATION = (1 << 3),
 };
 
-/* UPBGE: game engine particle settings. Embedded, 56 bytes. */
+/* UPBGE: game engine particle settings. Embedded, 64 bytes. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
   short emission = PART_GAME_EMIT_CONTINUOUS;
@@ -593,6 +593,10 @@ struct ParticleGameSettings {
   float optical_flow_strength = 0.08f;
   float flipbook_random_phase = 0.0f;
   float flipbook_radial_mask = 0.495f;
+  /** Soft particle depth-fade distance in meters (0 = disabled). */
+  float soft_fade = 0.0f;
+  /** Spherical normal blending factor for billboards in [0, 1] (0 = flat camera normal). */
+  float spherical_normals = 0.0f;
 };
 
 struct ParticleSettings {

@@ -208,6 +208,20 @@ void main()
 
   float coverage = clamp(1.0f - average(g_transmittance), 0.0f, 1.0f);
 
+#ifdef UPBGE_GAME_PARTICLE
+  if (particle_soft_fade > 1e-4f) {
+    float2 screen_uv = gl_FragCoord.xy / float2(game_lighting_buf.render_extent);
+    float scene_depth_ndc = textureLod(hiz_tx, screen_uv * uniform_buf.hiz.uv_scale, 0.0f).r;
+    if (scene_depth_ndc < 0.99999f) {
+      float scene_z = -drw_depth_screen_to_view(scene_depth_ndc);
+      float part_z = -drw_point_world_to_view(g_data.P).z;
+      float soft = smoothstep(0.0f, particle_soft_fade, scene_z - part_z);
+      radiance *= soft;
+      coverage *= soft;
+    }
+  }
+#endif
+
   /* Fog between the camera and the surface, already integrated in the froxel
    * grid (the resolve pass gave the same to the opaque pixels). The surface
    * light is dimmed by the transmittance T in front of it, per channel.

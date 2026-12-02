@@ -213,6 +213,8 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                                          uint32_t seed,
                                          float lifetime_frames,
                                          int billboard_align,
+                                         float soft_fade,
+                                         float spherical_normals,
                                          int resource_id,
                                          int alive_buf_idx)
 {
@@ -291,6 +293,8 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     sub->push_constant("particle_use_alive_list", alive_buf_idx >= 0 ? 1 : 0);
     sub->push_constant("particle_is_mesh", (batch != quad_batch_) ? 1 : 0);
     sub->push_constant("particle_dt_prev", dt_prev);
+    sub->push_constant("particle_soft_fade", soft_fade);
+    sub->push_constant("particle_spherical_normals", spherical_normals);
     /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
      * per-object ResourceID is passed explicitly via particle_resource_id to avoid
      * out-of-bounds reads in resource_id_buf[gl_InstanceID]. */
@@ -379,6 +383,8 @@ void ParticleModule::sync_object(Object *ob,
                                          draw_req.seed,
                                          draw_req.lifetime_frames,
                                          int(draw_req.billboard_align),
+                                         draw_req.soft_fade,
+                                         draw_req.spherical_normals,
                                          res_id,
                                          -1);
         pending_cpu_indirects_.append(PendingCPUIndirect{&entry, batch, draw_req.count});
@@ -426,6 +432,8 @@ void ParticleModule::sync_object(Object *ob,
                                          draw_req.seed,
                                          draw_req.lifetime_frames,
                                          int(draw_req.billboard_align),
+                                         draw_req.soft_fade,
+                                         draw_req.spherical_normals,
                                          res_id,
                                          next_idx);
 
@@ -541,6 +549,8 @@ void ParticleModule::sync_object(Object *ob,
                  uint32_t(part->game.seed),
                  part->lifetime,
                  int(part->game.billboard_align),
+                 part->game.soft_fade,
+                 part->game.spherical_normals,
                  int(ResourceIDRange(res_handle).first.index()),
                  -1);
   }

@@ -70,6 +70,8 @@ struct GameParticleEmitterState {
   float size_random = 0.0f;
   float lifetime_sec = 2.0f;
   float lifetime_random = 0.0f;
+  float soft_fade = 0.0f;
+  float spherical_normals = 0.0f;
   bool clear_requested = false;
   bool sort_back_to_front = false;
   /* Set true when submitted for the current render pass; reset before Submit(). */
