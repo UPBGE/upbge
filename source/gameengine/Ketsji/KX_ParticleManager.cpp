@@ -8,8 +8,10 @@
 
 #include "BKE_game_particles.hh"
 #include "BKE_material.hh"
+#include "BKE_mesh.hh"
 #include "BLI_math_vector.hh"
 #include "DNA_material_types.h"
+#include "DNA_mesh_types.h"
 #include "DNA_object_force_types.h"
 #include "DNA_object_types.h"
 #include "DNA_particle_types.h"
@@ -74,6 +76,7 @@ void KX_ParticleManager::Step(float dt)
   }
 
   m_sceneFields.clear();
+  m_sceneColliders.clear();
   if (m_scene) {
     if (EXP_ListValue<KX_GameObject> *obj_list = m_scene->GetObjectList()) {
       const int obj_count = obj_list->GetCount();
@@ -83,7 +86,75 @@ void KX_ParticleManager::Step(float dt)
           continue;
         }
         const Object *bob = go->GetBlenderObject();
-        if (bob == nullptr || bob->pd == nullptr || bob->pd->f_strength == 0.0f) {
+        if (bob == nullptr || bob->pd == nullptr) {
+          continue;
+        }
+
+        /* Gather 3D analytical colliders (any object with Blender Collision physics enabled). */
+        if (bob->pd->deflect != 0 &&
+            int(m_sceneColliders.size()) < bke::GAME_PARTICLE_COLLIDER_MAX_COUNT)
+        {
+          const MT_Vector3 pos = go->NodeGetWorldPosition();
+          const MT_Matrix3x3 rot = go->NodeGetWorldOrientation();
+          const MT_Vector3 scl = go->NodeGetWorldScaling();
+
+          float3 rx{float(rot[0][0]), float(rot[1][0]), float(rot[2][0])};
+          float3 ry{float(rot[0][1]), float(rot[1][1]), float(rot[2][1])};
+          float3 rz{float(rot[0][2]), float(rot[1][2]), float(rot[2][2])};
+          const float lx = math::length(rx);
+          const float ly = math::length(ry);
+          const float lz = math::length(rz);
+          rx = (lx > 1e-6f) ? (rx / lx) : float3(1.0f, 0.0f, 0.0f);
+          ry = (ly > 1e-6f) ? (ry / ly) : float3(0.0f, 1.0f, 0.0f);
+          rz = (lz > 1e-6f) ? (rz / lz) : float3(0.0f, 0.0f, 1.0f);
+
+          float3 local_center(0.0f);
+          float3 local_half(1.0f);
+          if (bob->type == OB_MESH && bob->data != nullptr) {
+            const Mesh *me = reinterpret_cast<const Mesh *>(bob->data);
+            if (const std::optional<Bounds<float3>> bounds = me->bounds_min_max()) {
+              local_center = (bounds->min + bounds->max) * 0.5f;
+              local_half = (bounds->max - bounds->min) * 0.5f;
+            }
+          }
+          const float3 abs_scl(fabsf(float(scl[0])), fabsf(float(scl[1])), fabsf(float(scl[2])));
+          const float3 half_ext = local_half * abs_scl;
+          const float3 world_center = float3(float(pos[0]), float(pos[1]), float(pos[2])) +
+                                      rx * (local_center.x * float(scl[0])) +
+                                      ry * (local_center.y * float(scl[1])) +
+                                      rz * (local_center.z * float(scl[2]));
+
+          int col_type = bke::GAME_PCOL_BOX;
+          float3 ext = half_ext;
+          if (bob->boundtype == OB_BOUND_SPHERE) {
+            col_type = bke::GAME_PCOL_SPHERE;
+            const float rad = std::max({half_ext.x, half_ext.y, half_ext.z, 0.01f});
+            ext = float3(rad, rad, rad);
+          }
+          else if (bob->boundtype == OB_BOUND_CYLINDER) {
+            col_type = bke::GAME_PCOL_CYLINDER;
+            const float rad = std::max({half_ext.x, half_ext.y, 0.01f});
+            ext = float3(rad, rad, std::max(half_ext.z, 0.01f));
+          }
+          else if (half_ext.z < 0.02f && half_ext.x > 0.05f && half_ext.y > 0.05f) {
+            col_type = bke::GAME_PCOL_PLANE;
+            ext = float3(half_ext.x, half_ext.y, 0.35f);
+          }
+          else {
+            ext = float3(std::max(half_ext.x, 0.01f),
+                         std::max(half_ext.y, 0.01f),
+                         std::max(half_ext.z, 0.01f));
+          }
+
+          bke::GameParticleColliderData cd;
+          cd.inv_mat_x = float4(rx, -math::dot(rx, world_center));
+          cd.inv_mat_y = float4(ry, -math::dot(ry, world_center));
+          cd.inv_mat_z = float4(rz, -math::dot(rz, world_center));
+          cd.extents_type = float4(ext, float(col_type));
+          m_sceneColliders.push_back(cd);
+        }
+
+        if (bob->pd->f_strength == 0.0f) {
           continue;
         }
         int gtype = bke::GAME_PFIELD_NONE;
@@ -146,7 +217,7 @@ void KX_ParticleManager::Step(float dt)
         culled = true;
       }
     }
-    em->Step(dt, gravity, m_sceneFields, culled, phys_env);
+    em->Step(dt, gravity, m_sceneFields, m_sceneColliders, culled, phys_env);
   }
 
   /* Dispatch CPU sub-emitter death/collision bursts into target child emitter(s). */

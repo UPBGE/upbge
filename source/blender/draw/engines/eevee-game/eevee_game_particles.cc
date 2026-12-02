@@ -104,6 +104,13 @@ void ParticleModule::ensure_quad_batch()
   dummy_force_field_buf_[0].params = float4(0.0f);
   dummy_force_field_buf_.push_update();
 
+  dummy_collider_buf_.resize(1);
+  dummy_collider_buf_[0].inv_mat_x = float4(1.0f, 0.0f, 0.0f, 0.0f);
+  dummy_collider_buf_[0].inv_mat_y = float4(0.0f, 1.0f, 0.0f, 0.0f);
+  dummy_collider_buf_[0].inv_mat_z = float4(0.0f, 0.0f, 1.0f, 0.0f);
+  dummy_collider_buf_[0].extents_type = float4(0.0f);
+  dummy_collider_buf_.push_update();
+
   dummy_trail_buf_.resize(1);
   dummy_trail_buf_[0] = float4(0.0f);
   dummy_trail_buf_.push_update();
@@ -686,6 +693,23 @@ void ParticleModule::sync_object(Object *ob,
           entry.force_fields_buf.push_update();
         }
 
+        const bool use_3d_col = (draw_req.collision == PART_GAME_COLLISION_SCENE_3D ||
+                                 draw_req.collision == PART_GAME_COLLISION_DEPTH_AND_3D);
+        const int col_count = use_3d_col ? int(draw_req.colliders.size()) : 0;
+        entry.collider_count = col_count;
+        if (col_count > 0) {
+          if (entry.colliders_buf.size() < col_count) {
+            entry.colliders_buf.resize(col_count);
+          }
+          for (int ci = 0; ci < col_count; ci++) {
+            entry.colliders_buf[ci].inv_mat_x = draw_req.colliders[ci].inv_mat_x;
+            entry.colliders_buf[ci].inv_mat_y = draw_req.colliders[ci].inv_mat_y;
+            entry.colliders_buf[ci].inv_mat_z = draw_req.colliders[ci].inv_mat_z;
+            entry.colliders_buf[ci].extents_type = draw_req.colliders[ci].extents_type;
+          }
+          entry.colliders_buf.push_update();
+        }
+
         const bool want_sub_events = (draw_req.sub_emitter_trigger != 0 &&
                                       draw_req.sub_emitter_ob != nullptr &&
                                       draw_req.sub_emitter_ob != ob_orig);
@@ -706,7 +730,9 @@ void ParticleModule::sync_object(Object *ob,
                                                  next_idx,
                                                  is_mixed,
                                                  draw_req.sort_back_to_front,
-                                                 draw_req.collision == PART_GAME_COLLISION_DEPTH,
+                                                 draw_req.collision == PART_GAME_COLLISION_DEPTH ||
+                                                     draw_req.collision ==
+                                                         PART_GAME_COLLISION_DEPTH_AND_3D,
                                                  int(draw_req.collision_response),
                                                  draw_req.restitution,
                                                  draw_req.friction,
@@ -899,8 +925,10 @@ void ParticleModule::compute_step()
     sp.hiz_persmat = hiz_persmat;
     sp.hiz_persmat_inv = hiz_persmat_inv;
     sp.collision_params = float4(step.restitution, step.friction, hiz_uv_scale.x, hiz_uv_scale.y);
-    sp.sub_emit_params = float4(
-        float(step.sub_emitter_trigger), step.sub_emitter_inherit_vel, 256.0f, 0.0f);
+    sp.sub_emit_params = float4(float(step.sub_emitter_trigger),
+                                step.sub_emitter_inherit_vel,
+                                256.0f,
+                                float(entry.collider_count));
     sp.collision_flags = int4((step.use_depth_collision && hiz_valid) ? 1 : 0,
                               step.collision_response,
                               render_ext.x,
@@ -972,6 +1000,12 @@ void ParticleModule::compute_step()
       }
       else {
         sim_sub.bind_ssbo("sub_events_buf", &dummy_trail_buf_);
+      }
+      if (entry.collider_count > 0) {
+        sim_sub.bind_ssbo("colliders_buf", &entry.colliders_buf);
+      }
+      else {
+        sim_sub.bind_ssbo("colliders_buf", &dummy_collider_buf_);
       }
       const int sim_groups = std::max(1, (step.capacity + 63) / 64);
       sim_sub.dispatch(int3(sim_groups, 1, 1));

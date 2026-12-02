@@ -150,6 +150,7 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_gpuAccumDt;
   blender::float3 m_lastGravity = blender::float3(0.0f, 0.0f, -9.81f);
   std::vector<blender::bke::GameParticleForceFieldData> m_activeForceFields;
+  std::vector<blender::bke::GameParticleColliderData> m_activeColliders;
   std::vector<blender::bke::GameParticle> m_mixedSpawnRing;
 
   /* Bullet collision round-robin cursor (used in Phase 7). */
@@ -165,6 +166,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void SpawnCPUFromTable(int count);
   void SpawnCPUExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
   void CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt);
+  void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders);
 
  public:
   KX_ParticleEmitter(KX_GameObject *owner,
@@ -180,6 +182,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void Step(float dt,
             const blender::float3 &scene_gravity,
             const std::vector<KX_ParticleSceneForceField> &scene_fields,
+            const std::vector<blender::bke::GameParticleColliderData> &scene_colliders,
             bool culled,
             PHY_IPhysicsEnvironment *phys_env = nullptr);
   void PackAndSubmit(const blender::float3 &cam_pos,

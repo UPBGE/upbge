@@ -76,6 +76,7 @@ class ParticleModule {
     StorageArrayBuffer<float4> emit_table_buf = {"GameParticleEmitTableBuf"};
     StorageArrayBuffer<float4> mixed_spawns_buf = {"GameParticleMixedSpawnsBuf"};
     StorageArrayBuffer<GameParticleForceField> force_fields_buf = {"GameParticleForceFields"};
+    StorageArrayBuffer<GameParticleCollider> colliders_buf = {"GameParticleColliders"};
     StorageArrayBuffer<float4> trail_buf = {"GameParticleTrailBuf"};
     StorageArrayBuffer<float4> sub_events_buf = {"GameParticleSubEvents"};
     StorageArrayBuffer<float4> lut_buf = {"GameParticleLUTBuf"};
@@ -83,6 +84,7 @@ class ParticleModule {
     UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
     int force_field_count = 0;
+    int collider_count = 0;
     int trail_stride = 0;
     bool has_sub_events = false;
     int count = 0;
@@ -146,6 +148,7 @@ class ParticleModule {
   StorageArrayBuffer<uint32_t> dummy_alive_buf_ = {"GameParticleDummyAlive"};
   StorageArrayBuffer<GameParticleForceField> dummy_force_field_buf_ = {
       "GameParticleDummyForceField"};
+  StorageArrayBuffer<GameParticleCollider> dummy_collider_buf_ = {"GameParticleDummyCollider"};
   StorageArrayBuffer<float4> dummy_trail_buf_ = {"GameParticleDummyTrail"};
   StorageArrayBuffer<float4> dummy_lut_buf_ = {"GameParticleDummyLUT"};
   StorageArrayBuffer<int32_t> dummy_counters_buf_ = {"GameParticleDummyCounters"};

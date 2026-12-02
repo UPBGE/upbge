@@ -175,11 +175,19 @@ struct [[host_shared]] GameParticleEmitParams {
 
 /* Maximum active scene Force Fields evaluated per GPU particle emitter. */
 #define GAME_PARTICLE_FORCE_FIELD_MAX 16
+#define GAME_PARTICLE_COLLIDER_MAX 32
 
 struct [[host_shared]] GameParticleForceField {
   float4 pos_strength; /* xyz world pos, w weighted strength */
   float4 dir_type;     /* xyz world +Z axis, w type (1=WIND,2=FORCE,3=VORTEX,4=TURB,5=DRAG) */
   float4 params;       /* x falloff_power, y max_dist (<=0 unlimited), z min_dist, w size/flow */
+};
+
+struct [[host_shared]] GameParticleCollider {
+  float4 inv_mat_x;    /* row 0 of world->local rigid matrix */
+  float4 inv_mat_y;    /* row 1 of world->local rigid matrix */
+  float4 inv_mat_z;    /* row 2 of world->local rigid matrix */
+  float4 extents_type; /* xyz half-extents, w type (1=BOX,2=SPHERE,3=PLANE,4=CYLINDER) */
 };
 
 /* Uniform block for `eevee_game_particle_sim_comp.glsl`. */

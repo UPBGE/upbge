@@ -757,6 +757,139 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
   m_rayCursor = idx;
 }
 
+void KX_ParticleEmitter::CollideScene3D(
+    const std::vector<bke::GameParticleColliderData> &colliders)
+{
+  const int n = m_soa.count;
+  if (n <= 0 || colliders.empty()) {
+    return;
+  }
+  const float tang_keep = std::max(0.0f, 1.0f - m_friction);
+
+  for (int i = 0; i < n; i++) {
+    if (m_soa.age[i] >= m_soa.life[i]) {
+      continue;
+    }
+    float3 pos(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+    float3 vel(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
+    const float p_rad = std::max(m_soa.size[i] * 0.5f, 0.01f);
+    bool died = false;
+
+    for (const bke::GameParticleColliderData &c : colliders) {
+      const int ctype = int(c.extents_type.w + 0.5f);
+      const float3 ext = c.extents_type.xyz();
+      const float3 pl(math::dot(c.inv_mat_x.xyz(), pos) + c.inv_mat_x.w,
+                      math::dot(c.inv_mat_y.xyz(), pos) + c.inv_mat_y.w,
+                      math::dot(c.inv_mat_z.xyz(), pos) + c.inv_mat_z.w);
+      bool hit = false;
+      float3 n_loc(0.0f, 0.0f, 1.0f);
+      float pen = 0.0f;
+
+      if (ctype == bke::GAME_PCOL_BOX) {
+        const float3 q(fabsf(pl.x) - ext.x, fabsf(pl.y) - ext.y, fabsf(pl.z) - ext.z);
+        const float3 qpos(std::max(q.x, 0.0f), std::max(q.y, 0.0f), std::max(q.z, 0.0f));
+        const float out_d = math::length(qpos);
+        const float in_d = std::min(std::max({q.x, q.y, q.z}), 0.0f);
+        const float sd = out_d + in_d;
+        if (sd < p_rad) {
+          hit = true;
+          pen = p_rad - sd;
+          if (out_d > 1e-5f) {
+            n_loc = math::normalize(float3(qpos.x * (pl.x >= 0.0f ? 1.0f : -1.0f),
+                                           qpos.y * (pl.y >= 0.0f ? 1.0f : -1.0f),
+                                           qpos.z * (pl.z >= 0.0f ? 1.0f : -1.0f)));
+          }
+          else if (q.x >= q.y && q.x >= q.z) {
+            n_loc = float3(pl.x >= 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f);
+          }
+          else if (q.y >= q.z) {
+            n_loc = float3(0.0f, pl.y >= 0.0f ? 1.0f : -1.0f, 0.0f);
+          }
+          else {
+            n_loc = float3(0.0f, 0.0f, pl.z >= 0.0f ? 1.0f : -1.0f);
+          }
+        }
+      }
+      else if (ctype == bke::GAME_PCOL_SPHERE) {
+        const float d = math::length(pl);
+        if (d < ext.x + p_rad) {
+          hit = true;
+          pen = (ext.x + p_rad) - d;
+          n_loc = (d > 1e-5f) ? (pl / d) : float3(0.0f, 0.0f, 1.0f);
+        }
+      }
+      else if (ctype == bke::GAME_PCOL_PLANE) {
+        if (fabsf(pl.x) <= ext.x + p_rad && fabsf(pl.y) <= ext.y + p_rad &&
+            pl.z < p_rad && pl.z > -ext.z)
+        {
+          hit = true;
+          pen = p_rad - pl.z;
+          n_loc = float3(0.0f, 0.0f, 1.0f);
+        }
+      }
+      else if (ctype == bke::GAME_PCOL_CYLINDER) {
+        const float r_xy = sqrtf(pl.x * pl.x + pl.y * pl.y);
+        const float d_rad = r_xy - ext.x;
+        const float d_z = fabsf(pl.z) - ext.z;
+        const float out_d = sqrtf(std::max(d_rad, 0.0f) * std::max(d_rad, 0.0f) +
+                                  std::max(d_z, 0.0f) * std::max(d_z, 0.0f));
+        const float in_d = std::min(std::max(d_rad, d_z), 0.0f);
+        const float sd = out_d + in_d;
+        if (sd < p_rad) {
+          hit = true;
+          pen = p_rad - sd;
+          if (d_z > d_rad) {
+            n_loc = float3(0.0f, 0.0f, pl.z >= 0.0f ? 1.0f : -1.0f);
+          }
+          else if (r_xy > 1e-5f) {
+            n_loc = float3(pl.x / r_xy, pl.y / r_xy, 0.0f);
+          }
+          else {
+            n_loc = float3(1.0f, 0.0f, 0.0f);
+          }
+        }
+      }
+
+      if (hit) {
+        const float3 n_ws = math::normalize(c.inv_mat_x.xyz() * n_loc.x +
+                                            c.inv_mat_y.xyz() * n_loc.y +
+                                            c.inv_mat_z.xyz() * n_loc.z);
+        pos += n_ws * pen;
+        if (m_collisionResponse == PART_GAME_RESPONSE_KILL) {
+          m_soa.age[i] = m_soa.life[i] + 1.0f;
+          died = true;
+        }
+        else if (m_collisionResponse == PART_GAME_RESPONSE_STICK) {
+          vel = float3(0.0f);
+        }
+        else {
+          const float vn_mag = math::dot(vel, n_ws);
+          if (vn_mag < 0.0f) {
+            const float3 vn = n_ws * vn_mag;
+            const float3 vt = vel - vn;
+            vel = (-vn * m_restitution) + (vt * tang_keep);
+          }
+        }
+        if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+            m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+        {
+          m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
+        }
+        if (died) {
+          break;
+        }
+      }
+    }
+
+    m_soa.px[i] = pos.x;
+    m_soa.py[i] = pos.y;
+    m_soa.pz[i] = pos.z;
+    m_soa.vx[i] = vel.x;
+    m_soa.vy[i] = vel.y;
+    m_soa.vz[i] = vel.z;
+  }
+}
+
 static float eval_force_falloff(float dist, float power, float min_dist, float max_dist)
 {
   if (max_dist > 0.0f && dist >= max_dist) {
@@ -782,11 +915,13 @@ static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
 void KX_ParticleEmitter::Step(float dt,
                               const float3 &scene_gravity,
                               const std::vector<KX_ParticleSceneForceField> &scene_fields,
+                              const std::vector<bke::GameParticleColliderData> &scene_colliders,
                               bool culled,
                               PHY_IPhysicsEnvironment *phys_env)
 {
   UpdateOwnerTransform(dt);
   m_simTime += dt;
+  m_activeColliders = scene_colliders;
 
   m_activeForceFields.clear();
   if (!scene_fields.empty() && fabsf(m_effectorAllWeight) > 1e-6f) {
@@ -931,6 +1066,11 @@ void KX_ParticleEmitter::Step(float dt,
       kernels.integrate(m_soa, params);
       if (m_collision == PART_GAME_COLLISION_BULLET && phys_env != nullptr && m_rayBudget > 0) {
         CollideBullet(phys_env, dt);
+      }
+      else if (m_collision == PART_GAME_COLLISION_SCENE_3D ||
+               m_collision == PART_GAME_COLLISION_DEPTH_AND_3D)
+      {
+        CollideScene3D(m_activeColliders);
       }
       if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_DEATH) != 0 && m_subEmitterOb != nullptr) {
         for (int i = 0; i < m_soa.count && m_subEmitEvents.size() < 256; i++) {
@@ -1168,6 +1308,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     req.shape_angle = m_shapeAngle;
     req.shape_length = m_shapeLength;
     req.shape_box_size = m_shapeBoxSize;
+    req.colliders = m_activeColliders;
     m_gpuPendingSpawns = 0;
     m_gpuAccumDt = 0.0f;
   }

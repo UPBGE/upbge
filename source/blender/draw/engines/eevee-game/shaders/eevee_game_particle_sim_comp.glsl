@@ -158,6 +158,117 @@ void main()
     bool died = (age_norm >= 1.0f);
     bool collided = false;
 
+    /* 3D analytical scene colliders (Box OBB, Sphere, Plane, Cylinder) — works off-screen. */
+    int col_count = min(int(sim_params.sub_emit_params.w + 0.5f), GAME_PARTICLE_COLLIDER_MAX);
+    if (!died && col_count > 0) {
+      float p_rad = max(pos_size.w * 0.5f, 0.01f);
+      int resp = sim_params.collision_flags.y;
+      float restitution = sim_params.collision_params.x;
+      float tang_keep = max(0.0f, 1.0f - sim_params.collision_params.y);
+      for (int ci = 0; ci < col_count; ci++) {
+        GameParticleCollider c = colliders_buf[ci];
+        int ctype = int(c.extents_type.w + 0.5f);
+        float3 ext = c.extents_type.xyz;
+        float3 pl = float3(dot(c.inv_mat_x.xyz, pos) + c.inv_mat_x.w,
+                           dot(c.inv_mat_y.xyz, pos) + c.inv_mat_y.w,
+                           dot(c.inv_mat_z.xyz, pos) + c.inv_mat_z.w);
+
+        bool hit = false;
+        float3 n_loc = float3(0.0f, 0.0f, 1.0f);
+        float pen = 0.0f;
+
+        if (ctype == 1) {
+          /* Oriented Bounding Box (OBB). */
+          float3 q = abs(pl) - ext;
+          float outside_d = length(max(q, float3(0.0f)));
+          float inside_d = min(max(q.x, max(q.y, q.z)), 0.0f);
+          float sd = outside_d + inside_d;
+          if (sd < p_rad) {
+            hit = true;
+            pen = p_rad - sd;
+            if (outside_d > 1e-5f) {
+              float3 sgn = float3(pl.x >= 0.0f ? 1.0f : -1.0f,
+                                  pl.y >= 0.0f ? 1.0f : -1.0f,
+                                  pl.z >= 0.0f ? 1.0f : -1.0f);
+              n_loc = normalize(max(q, float3(0.0f)) * sgn);
+            }
+            else if (q.x >= q.y && q.x >= q.z) {
+              n_loc = float3(pl.x >= 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f);
+            }
+            else if (q.y >= q.z) {
+              n_loc = float3(0.0f, pl.y >= 0.0f ? 1.0f : -1.0f, 0.0f);
+            }
+            else {
+              n_loc = float3(0.0f, 0.0f, pl.z >= 0.0f ? 1.0f : -1.0f);
+            }
+          }
+        }
+        else if (ctype == 2) {
+          /* Sphere. */
+          float d = length(pl);
+          if (d < ext.x + p_rad) {
+            hit = true;
+            pen = (ext.x + p_rad) - d;
+            n_loc = (d > 1e-5f) ? (pl / d) : float3(0.0f, 0.0f, 1.0f);
+          }
+        }
+        else if (ctype == 3) {
+          /* Oriented finite plane in local XY (+Z normal, slab thickness ext.z). */
+          if (abs(pl.x) <= ext.x + p_rad && abs(pl.y) <= ext.y + p_rad &&
+              pl.z < p_rad && pl.z > -ext.z)
+          {
+            hit = true;
+            pen = p_rad - pl.z;
+            n_loc = float3(0.0f, 0.0f, 1.0f);
+          }
+        }
+        else if (ctype == 4) {
+          /* Oriented cylinder along local Z (radius ext.x, half-height ext.z). */
+          float r_xy = length(pl.xy);
+          float d_rad = r_xy - ext.x;
+          float d_z = abs(pl.z) - ext.z;
+          float out_d = length(float2(max(d_rad, 0.0f), max(d_z, 0.0f)));
+          float in_d = min(max(d_rad, d_z), 0.0f);
+          float sd = out_d + in_d;
+          if (sd < p_rad) {
+            hit = true;
+            pen = p_rad - sd;
+            if (d_z > d_rad) {
+              n_loc = float3(0.0f, 0.0f, pl.z >= 0.0f ? 1.0f : -1.0f);
+            }
+            else if (r_xy > 1e-5f) {
+              n_loc = float3(pl.x / r_xy, pl.y / r_xy, 0.0f);
+            }
+            else {
+              n_loc = float3(1.0f, 0.0f, 0.0f);
+            }
+          }
+        }
+
+        if (hit) {
+          float3 n_ws = normalize(c.inv_mat_x.xyz * n_loc.x + c.inv_mat_y.xyz * n_loc.y +
+                                  c.inv_mat_z.xyz * n_loc.z);
+          pos += n_ws * pen;
+          collided = true;
+          if (resp == 1) {
+            died = true;
+            break;
+          }
+          else if (resp == 2) {
+            vel = float3(0.0f);
+          }
+          else {
+            float vn_mag = dot(vel, n_ws);
+            if (vn_mag < 0.0f) {
+              float3 vn = n_ws * vn_mag;
+              float3 vt = vel - vn;
+              vel = (-vn * restitution) + (vt * tang_keep);
+            }
+          }
+        }
+      }
+    }
+
     /* Optional screen-space depth buffer collision against previous frame's opaque Hi-Z mip 0. */
     if (!died && sim_params.collision_flags.x != 0 && dt > 1e-6f) {
       float4 clip = sim_params.hiz_persmat * float4(pos, 1.0f);

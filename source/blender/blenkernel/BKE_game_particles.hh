@@ -54,6 +54,27 @@ struct GameParticleForceFieldData {
   float4 params;       /* x falloff_power, y max_dist (<=0 unlimited), z min_dist, w size/flow */
 };
 
+/* Maximum active 3D analytical scene colliders evaluated per game particle emitter. */
+constexpr int GAME_PARTICLE_COLLIDER_MAX_COUNT = 32;
+
+enum GameParticleColliderType : int {
+  GAME_PCOL_NONE = 0,
+  GAME_PCOL_BOX = 1,      /* Oriented Bounding Box (extents = half-size xyz) */
+  GAME_PCOL_SPHERE = 2,   /* Sphere (extents.x = radius) */
+  GAME_PCOL_PLANE = 3,    /* Oriented finite plane in XY (extents.xy = half-size, z = thickness) */
+  GAME_PCOL_CYLINDER = 4, /* Oriented cylinder along Z (extents.x = radius, extents.z = half-height) */
+};
+
+/* Engine-agnostic packed 3D analytical collider (4 x float4 = 64 bytes).
+ * inv_mat_{x,y,z} hold the orthonormal world-to-local rigid transform rows
+ * (world_to_local * p_ws = p_local); scale is baked into extents_type.xyz. */
+struct GameParticleColliderData {
+  float4 inv_mat_x;    /* row 0 of world->local rigid matrix */
+  float4 inv_mat_y;    /* row 1 of world->local rigid matrix */
+  float4 inv_mat_z;    /* row 2 of world->local rigid matrix */
+  float4 extents_type; /* xyz half-extents (meters), w GameParticleColliderType */
+};
+
 /* Per-emitter runtime snapshot owned by `GameParticleObjectRuntime`. */
 struct GameParticleEmitterState {
   const ParticleSettings *part = nullptr;
@@ -116,6 +137,7 @@ struct GameParticleEmitterState {
   float3 shape_box_size = float3(1.0f);
   std::vector<float4> cpu_trails;
   std::vector<GameParticleForceFieldData> force_fields;
+  std::vector<GameParticleColliderData> colliders;
   short collision = 0;          /* eParticleGameCollision */
   short collision_response = 0; /* eParticleGameResponse */
   float restitution = 0.3f;

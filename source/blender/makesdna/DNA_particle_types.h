@@ -551,8 +551,10 @@ enum eParticleGameAlign {
 /** #ParticleGameSettings::collision — UPBGE */
 enum eParticleGameCollision {
   PART_GAME_COLLISION_NONE = 0,
-  PART_GAME_COLLISION_BULLET = 1, /* CPU mode only. */
-  PART_GAME_COLLISION_DEPTH = 2,  /* GPU / Mixed screen-space depth buffer. */
+  PART_GAME_COLLISION_BULLET = 1,       /* CPU mode only. */
+  PART_GAME_COLLISION_DEPTH = 2,        /* GPU / Mixed screen-space depth buffer. */
+  PART_GAME_COLLISION_SCENE_3D = 3,     /* Analytical 3D scene colliders (CPU/Mixed/GPU, off-screen). */
+  PART_GAME_COLLISION_DEPTH_AND_3D = 4, /* Both Depth Buffer and 3D scene colliders (GPU/Mixed). */
 };
 
 /** #ParticleGameSettings::collision_response — UPBGE */

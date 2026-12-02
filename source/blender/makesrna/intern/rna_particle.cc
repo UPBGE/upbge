@@ -1502,6 +1502,11 @@ static const EnumPropertyItem *rna_ParticleGame_collision_itemf(bContext * /*C*/
        0,
        "Bullet (CPU)",
        "Collide against physics world using Bullet raycasts (CPU mode only)"},
+      {PART_GAME_COLLISION_SCENE_3D,
+       "SCENE_3D",
+       0,
+       "3D Colliders",
+       "Collide against scene Collision objects (Box, Sphere, Plane, Cylinder) in 3D space"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem gpu_items[] = {
@@ -1511,6 +1516,16 @@ static const EnumPropertyItem *rna_ParticleGame_collision_itemf(bContext * /*C*/
        0,
        "Depth Buffer (GPU)",
        "Collide against visible scene geometry using the screen-space depth buffer (GPU/Mixed modes)"},
+      {PART_GAME_COLLISION_SCENE_3D,
+       "SCENE_3D",
+       0,
+       "3D Colliders (GPU)",
+       "Collide against scene Collision objects (Box, Sphere, Plane, Cylinder) in 3D space, works off-screen"},
+      {PART_GAME_COLLISION_DEPTH_AND_3D,
+       "DEPTH_AND_3D",
+       0,
+       "Depth + 3D Colliders",
+       "Combine screen-space Depth Buffer with 3D scene Collision objects"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   *r_free = false;
@@ -1527,8 +1542,11 @@ static void rna_ParticleGame_mode_update(Main * /*bmain*/, Scene * /*scene*/, Po
     return;
   }
   ParticleGameSettings *game = static_cast<ParticleGameSettings *>(ptr->data);
-  if (game->mode == PART_GAME_MODE_CPU && game->collision == PART_GAME_COLLISION_DEPTH) {
-    game->collision = PART_GAME_COLLISION_NONE;
+  if (game->mode == PART_GAME_MODE_CPU &&
+      (game->collision == PART_GAME_COLLISION_DEPTH ||
+       game->collision == PART_GAME_COLLISION_DEPTH_AND_3D))
+  {
+    game->collision = PART_GAME_COLLISION_SCENE_3D;
   }
   else if (game->mode != PART_GAME_MODE_CPU && game->collision == PART_GAME_COLLISION_BULLET) {
     game->collision = PART_GAME_COLLISION_NONE;
@@ -3520,6 +3538,16 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
        0,
        "Depth Buffer (GPU)",
        "Collide against visible scene geometry using the screen-space depth buffer (GPU/Mixed modes)"},
+      {PART_GAME_COLLISION_SCENE_3D,
+       "SCENE_3D",
+       0,
+       "3D Colliders",
+       "Collide against scene Collision objects (Box, Sphere, Plane, Cylinder) in 3D space, works off-screen"},
+      {PART_GAME_COLLISION_DEPTH_AND_3D,
+       "DEPTH_AND_3D",
+       0,
+       "Depth + 3D Colliders",
+       "Combine screen-space Depth Buffer with 3D scene Collision objects"},
       {0, nullptr, 0, nullptr, nullptr},
   };
 
