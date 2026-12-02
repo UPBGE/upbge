@@ -12,10 +12,7 @@ class PARTICLE_PT_game_settings(Panel):
     bl_label = "Game Engine"
     bl_options = {'DEFAULT_CLOSED'}
     COMPAT_ENGINES = {
-        'BLENDER_RENDER',
-        'BLENDER_EEVEE',
         'BLENDER_EEVEE_GAME',
-        'BLENDER_WORKBENCH',
     }
 
     @classmethod

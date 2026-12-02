@@ -78,7 +78,7 @@ class SyncModule {
 
   GameInstance &inst_;
 
-  /** SPIKE: phase 1 game particle emitters. */
+  /** game particle emitters. */
   ParticleModule particles_;
 
   /** Persistent map: stable object identity → per-frame handle. */
