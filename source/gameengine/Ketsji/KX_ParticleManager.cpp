@@ -74,6 +74,8 @@ void KX_ParticleManager::Step(float dt)
     cam_pos = float3(float(p[0]), float(p[1]), float(p[2]));
   }
 
+  PHY_IPhysicsEnvironment *phys_env = m_scene ? m_scene->GetPhysicsEnvironment() : nullptr;
+
   for (KX_ParticleEmitter *em : m_emitters) {
     bool culled = false;
     if (cam && em->GetCullDistance() > 0.0f) {
@@ -82,7 +84,7 @@ void KX_ParticleManager::Step(float dt)
         culled = true;
       }
     }
-    em->Step(dt, gravity, culled);
+    em->Step(dt, gravity, culled, phys_env);
   }
 }
 

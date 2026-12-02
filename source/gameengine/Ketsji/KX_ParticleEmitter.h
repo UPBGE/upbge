@@ -20,6 +20,7 @@ struct ParticleSettings;
 }
 
 class KX_GameObject;
+class PHY_IPhysicsEnvironment;
 class KX_Scene;
 
 /* Baked surface/volume spawn point: 3 x float4 = 48 bytes (matches §4.2). */
@@ -112,6 +113,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void UpdateOwnerTransform(float dt);
   void SpawnCPUFromTable(int count);
   void SpawnCPUExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
+  void CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt);
 
  public:
   KX_ParticleEmitter(KX_GameObject *owner,
@@ -124,7 +126,10 @@ class KX_ParticleEmitter : public EXP_Value {
   virtual std::string GetName() override;
 
   void BakeEmissionTable(const blender::Mesh *eval_mesh);
-  void Step(float dt, const blender::float3 &scene_gravity, bool culled);
+  void Step(float dt,
+            const blender::float3 &scene_gravity,
+            bool culled,
+            PHY_IPhysicsEnvironment *phys_env = nullptr);
   void PackAndSubmit(const blender::float3 &cam_pos,
                      const blender::float3 &cam_fwd,
                      bool sort_material);

@@ -17,6 +17,8 @@
 
 #include "KX_GameObject.h"
 #include "KX_PyMath.h"
+#include "PHY_IPhysicsController.h"
+#include "PHY_IPhysicsEnvironment.h"
 
 using namespace blender;
 
@@ -441,7 +443,131 @@ void KX_ParticleEmitter::Clear()
   m_clearRequested = true;
 }
 
-void KX_ParticleEmitter::Step(float dt, const float3 &scene_gravity, bool culled)
+namespace {
+
+struct ParticleRayCallback : public PHY_IRayCastFilterCallback {
+  unsigned short mask;
+  bool hit = false;
+  blender::float3 hit_point = blender::float3(0.0f);
+  blender::float3 hit_normal = blender::float3(0.0f, 0.0f, 1.0f);
+
+  ParticleRayCallback(PHY_IPhysicsController *ignore, unsigned short collision_mask)
+      : PHY_IRayCastFilterCallback(ignore, false, false), mask(collision_mask)
+  {
+  }
+
+  bool needBroadphaseRayCast(PHY_IPhysicsController *controller) override
+  {
+    if (controller == nullptr || controller == m_ignoreController) {
+      return false;
+    }
+    return (controller->GetCollisionGroup() & mask) != 0;
+  }
+
+  void reportHit(PHY_RayCastResult *result) override
+  {
+    hit = true;
+    hit_point = blender::float3(
+        float(result->m_hitPoint[0]), float(result->m_hitPoint[1]), float(result->m_hitPoint[2]));
+    hit_normal = blender::float3(float(result->m_hitNormal[0]),
+                                 float(result->m_hitNormal[1]),
+                                 float(result->m_hitNormal[2]));
+  }
+};
+
+}  // namespace
+
+void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt)
+{
+  const int n = m_soa.count;
+  if (n <= 0 || phys_env == nullptr || m_rayBudget <= 0 || dt <= 1e-6f) {
+    return;
+  }
+
+  PHY_IPhysicsController *ignore = m_owner ? m_owner->GetPhysicsController() : nullptr;
+  const unsigned short mask = static_cast<unsigned short>(m_collisionMask & 0xFFFF);
+  const float tang_keep = std::max(0.0f, 1.0f - m_friction);
+
+  if (m_rayCursor >= n) {
+    m_rayCursor = 0;
+  }
+
+  int rays_cast = 0;
+  int visited = 0;
+  int idx = m_rayCursor;
+
+  while (visited < n && rays_cast < m_rayBudget) {
+    visited++;
+    if ((m_soa.flags[idx] & 1u) == 0u) {
+      const float dx = m_soa.vx[idx] * dt;
+      const float dy = m_soa.vy[idx] * dt;
+      const float dz = m_soa.vz[idx] * dt;
+      if (dx * dx + dy * dy + dz * dz > 1e-10f) {
+        const float to_x = m_soa.px[idx];
+        const float to_y = m_soa.py[idx];
+        const float to_z = m_soa.pz[idx];
+        const float from_x = to_x - dx;
+        const float from_y = to_y - dy;
+        const float from_z = to_z - dz;
+
+        ParticleRayCallback cb(ignore, mask);
+        phys_env->RayTest(cb, from_x, from_y, from_z, to_x, to_y, to_z);
+        rays_cast++;
+
+        if (cb.hit) {
+          float3 normal = cb.hit_normal;
+          const float nlen = math::length(normal);
+          normal = (nlen > 1e-6f) ? (normal / nlen) : float3(0.0f, 0.0f, 1.0f);
+
+          if (m_collisionResponse == PART_GAME_RESPONSE_KILL) {
+            /* Compaction immediately after CollideBullet removes this particle. */
+            m_soa.age[idx] = m_soa.life[idx];
+          }
+          else if (m_collisionResponse == PART_GAME_RESPONSE_STICK) {
+            const float3 p_hit = cb.hit_point + normal * 1e-3f;
+            m_soa.px[idx] = p_hit.x;
+            m_soa.py[idx] = p_hit.y;
+            m_soa.pz[idx] = p_hit.z;
+            m_soa.vx[idx] = 0.0f;
+            m_soa.vy[idx] = 0.0f;
+            m_soa.vz[idx] = 0.0f;
+            m_soa.flags[idx] |= 1u;
+          }
+          else {
+            /* PART_GAME_COLLIDE_BOUNCE: reflect normal velocity with restitution,
+             * damp tangential velocity with friction. */
+            const float offset = std::max(m_soa.size[idx] * 0.5f, 1e-3f);
+            const float3 p_hit = cb.hit_point + normal * offset;
+            m_soa.px[idx] = p_hit.x;
+            m_soa.py[idx] = p_hit.y;
+            m_soa.pz[idx] = p_hit.z;
+
+            const float3 vel(m_soa.vx[idx], m_soa.vy[idx], m_soa.vz[idx]);
+            const float vn_mag = math::dot(vel, normal);
+            const float3 vn = normal * vn_mag;
+            const float3 vt = vel - vn;
+            const float3 v_out = (-vn * m_restitution) + (vt * tang_keep);
+            m_soa.vx[idx] = v_out.x;
+            m_soa.vy[idx] = v_out.y;
+            m_soa.vz[idx] = v_out.z;
+          }
+        }
+      }
+    }
+
+    idx++;
+    if (idx >= n) {
+      idx = 0;
+    }
+  }
+
+  m_rayCursor = idx;
+}
+
+void KX_ParticleEmitter::Step(float dt,
+                              const float3 &scene_gravity,
+                              bool culled,
+                              PHY_IPhysicsEnvironment *phys_env)
 {
   UpdateOwnerTransform(dt);
 
@@ -481,6 +607,9 @@ void KX_ParticleEmitter::Step(float dt, const float3 &scene_gravity, bool culled
 
       const KX_ParticleSimKernels &kernels = KX_ParticleSimGetKernels();
       kernels.integrate(m_soa, params);
+      if (m_collision == PART_GAME_COLLISION_BULLET && phys_env != nullptr && m_rayBudget > 0) {
+        CollideBullet(phys_env, dt);
+      }
       kernels.compact(m_soa);
     }
   }
