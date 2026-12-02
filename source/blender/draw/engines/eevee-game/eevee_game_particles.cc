@@ -604,6 +604,13 @@ void ParticleModule::sync_object(Object *ob,
                                      draw_req.lifetime_sec,
                                      draw_req.lifetime_random,
                                      float(entry.trail_stride));
+        ep.shape_params = float4(draw_req.shape_radius,
+                                 draw_req.shape_inner_radius,
+                                 draw_req.shape_angle,
+                                 draw_req.shape_length);
+        ep.shape_box_flags = float4(
+            draw_req.shape_box_size,
+            float(int(draw_req.emission_shape) + (draw_req.shape_emit_from_shell ? 16 : 0)));
         ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
         ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
 

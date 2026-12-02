@@ -3818,6 +3818,61 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       "Inherit Velocity",
       "Fraction of parent particle velocity inherited by spawned sub-emitter particles");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  static const EnumPropertyItem emission_shape_items[] = {
+      {PART_GAME_SHAPE_MESH, "MESH", 0, "Mesh", "Emit from the owner object's mesh geometry"},
+      {PART_GAME_SHAPE_POINT, "POINT", 0, "Point", "Emit from a single point at the object origin"},
+      {PART_GAME_SHAPE_SPHERE, "SPHERE", 0, "Sphere", "Emit from a sphere volume or shell"},
+      {PART_GAME_SHAPE_CONE, "CONE", 0, "Cone", "Emit from a cone along local +Z"},
+      {PART_GAME_SHAPE_RING, "RING", 0, "Ring", "Emit from a flat ring or disc in the local XY plane"},
+      {PART_GAME_SHAPE_BOX, "BOX", 0, "Box", "Emit from a box volume or surface shell"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "emission_shape", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, emission_shape_items);
+  RNA_def_property_ui_text(
+      prop, "Emission Shape", "Parametric volume or surface shape used to spawn particles");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "shape_emit_from_shell", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "shape_emit_from_shell", 1);
+  RNA_def_property_ui_text(
+      prop, "Emit from Shell", "Spawn particles only on the outer surface or rim of the shape");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "shape_radius", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, 10000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 50.0f, 5.0f, 3);
+  RNA_def_property_ui_text(
+      prop, "Shape Radius", "Outer radius of the sphere, cone base, or ring in meters");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "shape_inner_radius", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, 10000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 50.0f, 5.0f, 3);
+  RNA_def_property_ui_text(
+      prop, "Inner Radius", "Inner hollow radius for sphere or ring emission in meters");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "shape_angle", PROP_FLOAT, PROP_ANGLE);
+  RNA_def_property_range(prop, 0.0f, M_PI_2);
+  RNA_def_property_ui_text(prop, "Cone Angle", "Half-angle of the emission cone");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "shape_length", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, 10000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 50.0f, 5.0f, 3);
+  RNA_def_property_ui_text(
+      prop, "Cone Length", "Height along local +Z for volumetric cone emission (0 = base disc)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "shape_box_size", PROP_FLOAT, PROP_XYZ);
+  RNA_def_property_array(prop, 3);
+  RNA_def_property_range(prop, 0.0f, 10000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 50.0f, 5.0f, 3);
+  RNA_def_property_ui_text(prop, "Box Half-Extents", "Half-size along local X, Y, Z for box emission");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)

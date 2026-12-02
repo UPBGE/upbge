@@ -579,6 +579,16 @@ enum eParticleGameSubEmitTrigger {
   PART_GAME_SUBEMIT_BOTH = (1 << 0) | (1 << 1),
 };
 
+/** #ParticleGameSettings::emission_shape — UPBGE */
+enum eParticleGameEmissionShape {
+  PART_GAME_SHAPE_MESH = 0,
+  PART_GAME_SHAPE_POINT = 1,
+  PART_GAME_SHAPE_SPHERE = 2,
+  PART_GAME_SHAPE_CONE = 3,
+  PART_GAME_SHAPE_RING = 4,
+  PART_GAME_SHAPE_BOX = 5,
+};
+
 /* UPBGE: game engine particle settings. Embedded, 120 bytes. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
@@ -632,6 +642,20 @@ struct ParticleGameSettings {
   short sub_emitter_count = 4;
   /** Fraction of parent velocity inherited by spawned child particles. */
   float sub_emitter_inherit_vel = 0.25f;
+  /** Parametric emission shape (eParticleGameEmissionShape; 0 = Mesh). */
+  short emission_shape = PART_GAME_SHAPE_MESH;
+  /** Emit only from outer surface/rim when non-zero (Sphere, Cone, Ring, Box). */
+  short shape_emit_from_shell = 0;
+  /** Primary radius in meters (Sphere, Cone base, Ring outer). */
+  float shape_radius = 1.0f;
+  /** Inner radius in meters (Ring inner hole, or hollow sphere inner bound). */
+  float shape_inner_radius = 0.0f;
+  /** Cone half-angle in radians (default 25 degrees). */
+  float shape_angle = 0.4363323f;
+  /** Cone length along +Z in meters (0 = base disc only). */
+  float shape_length = 0.0f;
+  /** Box half-extents (X, Y, Z) in meters. */
+  float shape_box_size[3] = {1.0f, 1.0f, 1.0f};
 };
 
 struct ParticleSettings {

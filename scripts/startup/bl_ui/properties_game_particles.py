@@ -37,6 +37,20 @@ class PARTICLE_PT_game_settings(Panel):
         col = layout.column()
         col.prop(game, "mode")
         col.prop(game, "emission")
+        col.prop(game, "emission_shape")
+        if game.emission_shape in {'SPHERE', 'CONE', 'RING'}:
+            col.prop(game, "shape_radius")
+        if game.emission_shape in {'SPHERE', 'RING'}:
+            sub_ir = col.column()
+            sub_ir.active = not game.shape_emit_from_shell
+            sub_ir.prop(game, "shape_inner_radius")
+        if game.emission_shape == 'CONE':
+            col.prop(game, "shape_angle")
+            col.prop(game, "shape_length")
+        if game.emission_shape == 'BOX':
+            col.prop(game, "shape_box_size")
+        if game.emission_shape in {'SPHERE', 'CONE', 'RING', 'BOX'}:
+            col.prop(game, "shape_emit_from_shell")
         col.prop(game, "billboard_align")
         col.prop(game, "soft_fade")
         col.prop(game, "spherical_normals")

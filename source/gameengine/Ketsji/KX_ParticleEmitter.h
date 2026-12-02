@@ -85,6 +85,13 @@ class KX_ParticleEmitter : public EXP_Value {
   short m_subEmitterTrigger;
   short m_subEmitterCount;
   float m_subEmitterInheritVel;
+  short m_emissionShape;
+  short m_shapeEmitFromShell;
+  float m_shapeRadius;
+  float m_shapeInnerRadius;
+  float m_shapeAngle;
+  float m_shapeLength;
+  blender::float3 m_shapeBoxSize;
   float m_simTime;
 
   float m_rate;
@@ -152,6 +159,9 @@ class KX_ParticleEmitter : public EXP_Value {
   float NextRand01();
   float NextRandM11();
   void UpdateOwnerTransform(float dt);
+  void SampleEmissionPoint(blender::float3 &out_pos,
+                           blender::float3 &out_nor,
+                           blender::float3 &out_tan);
   void SpawnCPUFromTable(int count);
   void SpawnCPUExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
   void CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt);

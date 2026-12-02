@@ -107,6 +107,13 @@ struct GameParticleEmitterState {
   short sub_emitter_trigger = 0;
   short sub_emitter_count = 4;
   float sub_emitter_inherit_vel = 0.25f;
+  short emission_shape = 0;
+  short shape_emit_from_shell = 0;
+  float shape_radius = 1.0f;
+  float shape_inner_radius = 0.0f;
+  float shape_angle = 0.4363323f;
+  float shape_length = 0.0f;
+  float3 shape_box_size = float3(1.0f);
   std::vector<float4> cpu_trails;
   std::vector<GameParticleForceFieldData> force_fields;
   short collision = 0;          /* eParticleGameCollision */

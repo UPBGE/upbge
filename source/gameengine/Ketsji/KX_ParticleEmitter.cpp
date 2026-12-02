@@ -89,6 +89,15 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_subEmitterTrigger(part->game.sub_emitter_trigger),
       m_subEmitterCount(short(std::clamp(int(part->game.sub_emitter_count), 1, 64))),
       m_subEmitterInheritVel(std::clamp(part->game.sub_emitter_inherit_vel, 0.0f, 2.0f)),
+      m_emissionShape(part->game.emission_shape),
+      m_shapeEmitFromShell(part->game.shape_emit_from_shell),
+      m_shapeRadius(std::max(0.0f, part->game.shape_radius)),
+      m_shapeInnerRadius(std::max(0.0f, part->game.shape_inner_radius)),
+      m_shapeAngle(std::clamp(part->game.shape_angle, 0.0f, float(M_PI_2))),
+      m_shapeLength(std::max(0.0f, part->game.shape_length)),
+      m_shapeBoxSize(std::max(0.0f, part->game.shape_box_size[0]),
+                     std::max(0.0f, part->game.shape_box_size[1]),
+                     std::max(0.0f, part->game.shape_box_size[2])),
       m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
@@ -132,7 +141,10 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
   const float max_speed = fabsf(m_normalFactor) + fabsf(m_factorRandom) + fabsf(m_tangentFactor);
   const float max_life = m_lifetimeSec;
   const float max_g = 9.81f * fabsf(m_gravityWeight);
-  m_boundRadius = max_speed * max_life + 0.5f * max_g * max_life * max_life + m_size + 2.0f;
+  const float shape_extent = std::max(
+      {m_shapeRadius + m_shapeLength, math::length(m_shapeBoxSize), 0.0f});
+  m_boundRadius = max_speed * max_life + 0.5f * max_g * max_life * max_life + m_size +
+                  shape_extent + 2.0f;
 
   BakeEmissionTable(eval_mesh);
 
@@ -330,26 +342,139 @@ int KX_ParticleEmitter::GetCount() const
   return (m_mode == PART_GAME_MODE_CPU) ? m_soa.count : -1;
 }
 
+void KX_ParticleEmitter::SampleEmissionPoint(float3 &out_pos, float3 &out_nor, float3 &out_tan)
+{
+  out_pos = float3(0.0f);
+  out_nor = float3(0.0f, 0.0f, 1.0f);
+  out_tan = float3(1.0f, 0.0f, 0.0f);
+
+  switch (m_emissionShape) {
+    case PART_GAME_SHAPE_MESH: {
+      if (!m_emitTable.empty()) {
+        const uint32_t table_mask = uint32_t(m_emitTable.size() - 1);
+        const KX_ParticleEmitPoint &ep = m_emitTable[NextRng() & table_mask];
+        out_pos = ep.pos.xyz();
+        out_nor = ep.normal.xyz();
+        out_tan = ep.tangent.xyz();
+      }
+      break;
+    }
+    case PART_GAME_SHAPE_POINT: {
+      break;
+    }
+    case PART_GAME_SHAPE_SPHERE: {
+      const float z = NextRandM11();
+      const float phi = NextRand01() * 6.2831853f;
+      const float r_xy = std::sqrt(std::max(0.0f, 1.0f - z * z));
+      const float3 dir(r_xy * std::cos(phi), r_xy * std::sin(phi), z);
+      const float r_out = m_shapeRadius;
+      const float r_in = std::clamp(m_shapeInnerRadius, 0.0f, r_out);
+      float r = r_out;
+      if (!m_shapeEmitFromShell) {
+        const float u = NextRand01();
+        const float r3 = r_in * r_in * r_in + (r_out * r_out * r_out - r_in * r_in * r_in) * u;
+        r = std::cbrt(std::max(0.0f, r3));
+      }
+      out_pos = dir * r;
+      out_nor = dir;
+      const float3 ref_ax = (std::fabs(dir.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) :
+                                                        float3(1.0f, 0.0f, 0.0f);
+      out_tan = math::normalize(math::cross(ref_ax, dir));
+      break;
+    }
+    case PART_GAME_SHAPE_CONE: {
+      const float phi = NextRand01() * 6.2831853f;
+      const float r_frac = m_shapeEmitFromShell ? 1.0f : std::sqrt(NextRand01());
+      const float r_base = m_shapeRadius * r_frac;
+      const float cp = std::cos(phi);
+      const float sp = std::sin(phi);
+      const float3 radial(cp, sp, 0.0f);
+      const float tilt = m_shapeEmitFromShell ? m_shapeAngle : (m_shapeAngle * r_frac);
+      out_nor = math::normalize(radial * std::sin(tilt) + float3(0.0f, 0.0f, std::cos(tilt)));
+      const float h = m_shapeLength * NextRand01();
+      out_pos = radial * r_base + out_nor * h;
+      out_tan = float3(-sp, cp, 0.0f);
+      break;
+    }
+    case PART_GAME_SHAPE_RING: {
+      const float phi = NextRand01() * 6.2831853f;
+      const float r_out = m_shapeRadius;
+      const float r_in = std::clamp(m_shapeInnerRadius, 0.0f, r_out);
+      const float r = m_shapeEmitFromShell ?
+                          r_out :
+                          std::sqrt(r_in * r_in + (r_out * r_out - r_in * r_in) * NextRand01());
+      const float cp = std::cos(phi);
+      const float sp = std::sin(phi);
+      out_pos = float3(r * cp, r * sp, 0.0f);
+      out_nor = float3(0.0f, 0.0f, 1.0f);
+      out_tan = float3(-sp, cp, 0.0f);
+      break;
+    }
+    case PART_GAME_SHAPE_BOX: {
+      const float sx = NextRandM11();
+      const float sy = NextRandM11();
+      const float sz = NextRandM11();
+      if (!m_shapeEmitFromShell) {
+        out_pos = float3(sx * m_shapeBoxSize.x, sy * m_shapeBoxSize.y, sz * m_shapeBoxSize.z);
+      }
+      else {
+        const int face = std::min(5, int(NextRand01() * 6.0f));
+        if (face == 0) {
+          out_pos = float3(m_shapeBoxSize.x, sy * m_shapeBoxSize.y, sz * m_shapeBoxSize.z);
+          out_nor = float3(1.0f, 0.0f, 0.0f);
+          out_tan = float3(0.0f, 1.0f, 0.0f);
+        }
+        else if (face == 1) {
+          out_pos = float3(-m_shapeBoxSize.x, sy * m_shapeBoxSize.y, sz * m_shapeBoxSize.z);
+          out_nor = float3(-1.0f, 0.0f, 0.0f);
+          out_tan = float3(0.0f, -1.0f, 0.0f);
+        }
+        else if (face == 2) {
+          out_pos = float3(sx * m_shapeBoxSize.x, m_shapeBoxSize.y, sz * m_shapeBoxSize.z);
+          out_nor = float3(0.0f, 1.0f, 0.0f);
+          out_tan = float3(-1.0f, 0.0f, 0.0f);
+        }
+        else if (face == 3) {
+          out_pos = float3(sx * m_shapeBoxSize.x, -m_shapeBoxSize.y, sz * m_shapeBoxSize.z);
+          out_nor = float3(0.0f, -1.0f, 0.0f);
+          out_tan = float3(1.0f, 0.0f, 0.0f);
+        }
+        else if (face == 4) {
+          out_pos = float3(sx * m_shapeBoxSize.x, sy * m_shapeBoxSize.y, m_shapeBoxSize.z);
+          out_nor = float3(0.0f, 0.0f, 1.0f);
+          out_tan = float3(1.0f, 0.0f, 0.0f);
+        }
+        else {
+          out_pos = float3(sx * m_shapeBoxSize.x, sy * m_shapeBoxSize.y, -m_shapeBoxSize.z);
+          out_nor = float3(0.0f, 0.0f, -1.0f);
+          out_tan = float3(-1.0f, 0.0f, 0.0f);
+        }
+      }
+      break;
+    }
+  }
+}
+
 void KX_ParticleEmitter::SpawnCPUFromTable(int count)
 {
-  if (count <= 0 || m_soa.count >= m_capacity || m_emitTable.empty()) {
+  if (count <= 0 || m_soa.count >= m_capacity) {
     return;
   }
   const int n = std::min(count, m_capacity - m_soa.count);
-  const uint32_t table_mask = uint32_t(m_emitTable.size() - 1);
 
   /* Extract rotation/scale 3x3 for transforming normals & tangents. */
   const float3x3 rot3 = float3x3(m_worldMatrix);
 
   int idx = m_soa.count;
   for (int i = 0; i < n; i++, idx++) {
-    const KX_ParticleEmitPoint &ep = m_emitTable[NextRng() & table_mask];
-    const float3 wp = math::transform_point(m_worldMatrix, ep.pos.xyz());
-    float3 wn = rot3 * ep.normal.xyz();
+    float3 lp, ln, lt;
+    SampleEmissionPoint(lp, ln, lt);
+    const float3 wp = math::transform_point(m_worldMatrix, lp);
+    float3 wn = rot3 * ln;
     const float wn_len = math::length(wn);
     wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
 
-    float3 wt = rot3 * ep.tangent.xyz();
+    float3 wt = rot3 * lt;
     const float wt_len = math::length(wt);
     wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
 
@@ -449,15 +574,15 @@ void KX_ParticleEmitter::Burst(int count)
     m_gpuPendingSpawns += uint32_t(count);
   }
   else if (m_mode == PART_GAME_MODE_MIXED) {
-    const uint32_t table_mask = uint32_t(m_emitTable.size() - 1);
     const float3x3 rot3 = float3x3(m_worldMatrix);
     for (int i = 0; i < count; i++) {
-      const KX_ParticleEmitPoint &ep = m_emitTable[NextRng() & table_mask];
-      const float3 wp = math::transform_point(m_worldMatrix, ep.pos.xyz());
-      float3 wn = rot3 * ep.normal.xyz();
+      float3 lp, ln, lt;
+      SampleEmissionPoint(lp, ln, lt);
+      const float3 wp = math::transform_point(m_worldMatrix, lp);
+      float3 wn = rot3 * ln;
       const float wn_len = math::length(wn);
       wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
-      float3 wt = rot3 * ep.tangent.xyz();
+      float3 wt = rot3 * lt;
       const float wt_len = math::length(wt);
       wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
       float3 vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
@@ -1036,6 +1161,13 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     req.size_random = m_sizeRandom;
     req.lifetime_sec = m_lifetimeSec;
     req.lifetime_random = m_lifetimeRandom;
+    req.emission_shape = m_emissionShape;
+    req.shape_emit_from_shell = m_shapeEmitFromShell;
+    req.shape_radius = m_shapeRadius;
+    req.shape_inner_radius = m_shapeInnerRadius;
+    req.shape_angle = m_shapeAngle;
+    req.shape_length = m_shapeLength;
+    req.shape_box_size = m_shapeBoxSize;
     m_gpuPendingSpawns = 0;
     m_gpuAccumDt = 0.0f;
   }

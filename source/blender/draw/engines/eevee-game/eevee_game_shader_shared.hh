@@ -166,9 +166,11 @@ struct [[host_shared]] GameParticleEmitParams {
   float4x4 emitter_to_world;
   float4 emitter_vel_normal; /* xyz emitter world velocity, w normal_factor */
   float4 vel_factors;        /* x object_factor, y factor_random, z tangent_factor, w particle_size */
-  float4 life_size_params;   /* x size_random, y lifetime_sec, z lifetime_random, w unused */
+  float4 life_size_params;   /* x size_random, y lifetime_sec, z lifetime_random, w trail_stride */
+  float4 shape_params;       /* x radius, y inner_radius, z angle_rad, w length */
+  float4 shape_box_flags;    /* xyz box_half_extents, w packed (shape_type + 16*shell) */
   int4 counts_seed;          /* x spawn_count, y emit_table_mask, z ping_pong, w frame_seed */
-  int4 misc;                 /* x vertex_len, y use_mixed_spawns, z capacity, w pad */
+  int4 misc;                 /* x vertex_len, y emit_mode, z capacity, w vertex_first */
 };
 
 /* Maximum active scene Force Fields evaluated per GPU particle emitter. */

@@ -99,13 +99,116 @@ void main()
   else {
     uint rng = pcg_hash(uint(emit_params.counts_seed.w) ^ (tid * 1664525u + 1013904223u));
 
-    /* Sample baked object-space emission table (48 B / 3 x float4 per entry). */
-    uint table_mask = uint(emit_params.counts_seed.y);
-    rng = pcg_hash(rng);
-    uint ep_idx = (rng & table_mask) * 3u;
-    float3 local_pos = emit_table_buf[ep_idx + 0u].xyz;
-    float3 local_nor = emit_table_buf[ep_idx + 1u].xyz;
-    float3 local_tan = emit_table_buf[ep_idx + 2u].xyz;
+    int shape_packed = int(emit_params.shape_box_flags.w + 0.5f);
+    int shape_type = shape_packed & 15;
+    bool emit_shell = (shape_packed >= 16);
+
+    float3 local_pos = float3(0.0f);
+    float3 local_nor = float3(0.0f, 0.0f, 1.0f);
+    float3 local_tan = float3(1.0f, 0.0f, 0.0f);
+
+    if (shape_type == 0) {
+      /* MESH: sample baked object-space emission table (48 B / 3 x float4 per entry). */
+      uint table_mask = uint(emit_params.counts_seed.y);
+      rng = pcg_hash(rng);
+      uint ep_idx = (rng & table_mask) * 3u;
+      local_pos = emit_table_buf[ep_idx + 0u].xyz;
+      local_nor = emit_table_buf[ep_idx + 1u].xyz;
+      local_tan = emit_table_buf[ep_idx + 2u].xyz;
+    }
+    else if (shape_type == 1) {
+      /* POINT: origin with +Z normal. */
+    }
+    else if (shape_type == 2) {
+      /* SPHERE: uniform volume or shell, outward radial normal. */
+      float z = pcg_float01(rng) * 2.0f - 1.0f;
+      float phi = pcg_float01(rng) * 6.2831853f;
+      float r_xy = sqrt(max(0.0f, 1.0f - z * z));
+      float3 dir = float3(r_xy * cos(phi), r_xy * sin(phi), z);
+      float r_out = max(0.0f, emit_params.shape_params.x);
+      float r_in = clamp(emit_params.shape_params.y, 0.0f, r_out);
+      float r = r_out;
+      if (!emit_shell) {
+        float r3 = mix(r_in * r_in * r_in, r_out * r_out * r_out, pcg_float01(rng));
+        r = pow(max(0.0f, r3), 0.33333334f);
+      }
+      local_pos = dir * r;
+      local_nor = dir;
+      float3 ref_ax = (abs(dir.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+      local_tan = normalize(cross(ref_ax, dir));
+    }
+    else if (shape_type == 3) {
+      /* CONE: base disc in XY + cone angle around +Z + optional volumetric length. */
+      float phi = pcg_float01(rng) * 6.2831853f;
+      float r_frac = emit_shell ? 1.0f : sqrt(pcg_float01(rng));
+      float r_base = max(0.0f, emit_params.shape_params.x) * r_frac;
+      float cp = cos(phi);
+      float sp = sin(phi);
+      float3 radial = float3(cp, sp, 0.0f);
+      float angle = clamp(emit_params.shape_params.z, 0.0f, 1.5707963f);
+      float tilt = emit_shell ? angle : (angle * r_frac);
+      local_nor = normalize(radial * sin(tilt) + float3(0.0f, 0.0f, cos(tilt)));
+      float h = max(0.0f, emit_params.shape_params.w) * pcg_float01(rng);
+      local_pos = radial * r_base + local_nor * h;
+      local_tan = float3(-sp, cp, 0.0f);
+    }
+    else if (shape_type == 4) {
+      /* RING: flat annulus/disc in XY plane (inner_radius..radius), +Z normal, swirl tangent. */
+      float phi = pcg_float01(rng) * 6.2831853f;
+      float r_out = max(0.0f, emit_params.shape_params.x);
+      float r_in = clamp(emit_params.shape_params.y, 0.0f, r_out);
+      float r = emit_shell ? r_out : sqrt(mix(r_in * r_in, r_out * r_out, pcg_float01(rng)));
+      float cp = cos(phi);
+      float sp = sin(phi);
+      local_pos = float3(r * cp, r * sp, 0.0f);
+      local_nor = float3(0.0f, 0.0f, 1.0f);
+      local_tan = float3(-sp, cp, 0.0f);
+    }
+    else if (shape_type == 5) {
+      /* BOX: half-extents volume or 6-face surface shell. */
+      float3 ext = max(float3(0.0f), emit_params.shape_box_flags.xyz);
+      float sx = pcg_float01(rng) * 2.0f - 1.0f;
+      float sy = pcg_float01(rng) * 2.0f - 1.0f;
+      float sz = pcg_float01(rng) * 2.0f - 1.0f;
+      if (!emit_shell) {
+        local_pos = float3(sx * ext.x, sy * ext.y, sz * ext.z);
+        local_nor = float3(0.0f, 0.0f, 1.0f);
+        local_tan = float3(1.0f, 0.0f, 0.0f);
+      }
+      else {
+        int face = min(5, int(pcg_float01(rng) * 6.0f));
+        if (face == 0) {
+          local_pos = float3(ext.x, sy * ext.y, sz * ext.z);
+          local_nor = float3(1.0f, 0.0f, 0.0f);
+          local_tan = float3(0.0f, 1.0f, 0.0f);
+        }
+        else if (face == 1) {
+          local_pos = float3(-ext.x, sy * ext.y, sz * ext.z);
+          local_nor = float3(-1.0f, 0.0f, 0.0f);
+          local_tan = float3(0.0f, -1.0f, 0.0f);
+        }
+        else if (face == 2) {
+          local_pos = float3(sx * ext.x, ext.y, sz * ext.z);
+          local_nor = float3(0.0f, 1.0f, 0.0f);
+          local_tan = float3(-1.0f, 0.0f, 0.0f);
+        }
+        else if (face == 3) {
+          local_pos = float3(sx * ext.x, -ext.y, sz * ext.z);
+          local_nor = float3(0.0f, -1.0f, 0.0f);
+          local_tan = float3(1.0f, 0.0f, 0.0f);
+        }
+        else if (face == 4) {
+          local_pos = float3(sx * ext.x, sy * ext.y, ext.z);
+          local_nor = float3(0.0f, 0.0f, 1.0f);
+          local_tan = float3(1.0f, 0.0f, 0.0f);
+        }
+        else {
+          local_pos = float3(sx * ext.x, sy * ext.y, -ext.z);
+          local_nor = float3(0.0f, 0.0f, -1.0f);
+          local_tan = float3(-1.0f, 0.0f, 0.0f);
+        }
+      }
+    }
 
     pos_ws = (emit_params.emitter_to_world * float4(local_pos, 1.0f)).xyz;
 
