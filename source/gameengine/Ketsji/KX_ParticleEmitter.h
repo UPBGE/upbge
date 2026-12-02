@@ -14,10 +14,18 @@
 #include "KX_ParticleSim.h"
 
 namespace blender {
+struct Collection;
 struct Mesh;
 struct Object;
 struct ParticleSettings;
 }
+
+/* Scene Force Field collected once per step by KX_ParticleManager. */
+struct KX_ParticleSceneForceField {
+  blender::bke::GameParticleForceFieldData data;
+  const blender::Object *source_ob = nullptr;
+  int pfield_type = 0; /* ePFieldType */
+};
 
 class KX_GameObject;
 class PHY_IPhysicsEnvironment;
@@ -60,7 +68,13 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_sizeOverLifeEnd;
   float m_angularVelocity;
   float m_angularVelocityRandom;
+  float m_effectorAllWeight;
   float m_windWeight;
+  float m_forceWeight;
+  float m_vortexWeight;
+  float m_turbulenceWeight;
+  float m_dragWeight;
+  const blender::Collection *m_effectorGroup;
   float m_turbulenceStrength;
   float m_turbulenceScale;
   float m_simTime;
@@ -110,7 +124,7 @@ class KX_ParticleEmitter : public EXP_Value {
   uint32_t m_gpuPendingSpawns;
   float m_gpuAccumDt;
   blender::float3 m_lastGravity = blender::float3(0.0f, 0.0f, -9.81f);
-  blender::float3 m_lastWind = blender::float3(0.0f);
+  std::vector<blender::bke::GameParticleForceFieldData> m_activeForceFields;
   std::vector<blender::bke::GameParticle> m_mixedSpawnRing;
 
   /* Bullet collision round-robin cursor (used in Phase 7). */
@@ -137,7 +151,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void BakeEmissionTable(const blender::Mesh *eval_mesh);
   void Step(float dt,
             const blender::float3 &scene_gravity,
-            const blender::float3 &scene_wind,
+            const std::vector<KX_ParticleSceneForceField> &scene_fields,
             bool culled,
             PHY_IPhysicsEnvironment *phys_env = nullptr);
   void PackAndSubmit(const blender::float3 &cam_pos,

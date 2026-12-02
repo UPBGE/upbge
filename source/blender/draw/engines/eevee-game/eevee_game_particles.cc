@@ -496,7 +496,14 @@ void ParticleModule::sync_object(Object *ob,
         sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
         sp.wind_turb = float4(draw_req.wind, draw_req.turbulence_strength);
         sp.turb_time = float4(draw_req.turbulence_scale, draw_req.sim_time, 0.0f, 0.0f);
-        sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
+        const int ff_count = std::min(int(draw_req.force_fields.size()),
+                                      GAME_PARTICLE_FORCE_FIELD_MAX);
+        sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, ff_count);
+        for (int fi = 0; fi < ff_count; fi++) {
+          sp.force_fields[fi].pos_strength = draw_req.force_fields[fi].pos_strength;
+          sp.force_fields[fi].dir_type = draw_req.force_fields[fi].dir_type;
+          sp.force_fields[fi].params = draw_req.force_fields[fi].params;
+        }
 
         pending_gpu_steps_.append(PendingGPUStep{&entry,
                                                  batch,

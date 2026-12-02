@@ -35,6 +35,25 @@ struct GameParticle {
 
 static_assert(sizeof(GameParticle) == 32, "GameParticle must stay 2 x float4 (32 bytes)");
 
+/* Maximum active scene Force Fields evaluated per game particle emitter. */
+constexpr int GAME_PARTICLE_FORCE_FIELD_MAX_COUNT = 16;
+
+enum GameParticleForceFieldType : int {
+  GAME_PFIELD_NONE = 0,
+  GAME_PFIELD_WIND = 1,
+  GAME_PFIELD_FORCE = 2,
+  GAME_PFIELD_VORTEX = 3,
+  GAME_PFIELD_TURBULENCE = 4,
+  GAME_PFIELD_DRAG = 5,
+};
+
+/* Engine-agnostic packed scene Force Field (3 x float4 = 48 bytes). */
+struct GameParticleForceFieldData {
+  float4 pos_strength; /* xyz world position, w weighted strength */
+  float4 dir_type;     /* xyz world +Z axis, w GameParticleForceFieldType */
+  float4 params;       /* x falloff_power, y max_dist (<=0 unlimited), z min_dist, w size/flow */
+};
+
 /* Per-emitter runtime snapshot owned by `GameParticleObjectRuntime`. */
 struct GameParticleEmitterState {
   const ParticleSettings *part = nullptr;
@@ -80,6 +99,7 @@ struct GameParticleEmitterState {
   float turbulence_strength = 0.0f;
   float turbulence_scale = 0.5f;
   float sim_time = 0.0f;
+  std::vector<GameParticleForceFieldData> force_fields;
   short collision = 0;          /* eParticleGameCollision */
   short collision_response = 0; /* eParticleGameResponse */
   float restitution = 0.3f;

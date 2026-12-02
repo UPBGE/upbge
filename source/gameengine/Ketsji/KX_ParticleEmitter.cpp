@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "BKE_collection.hh"
 #include "BKE_mesh.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
@@ -66,9 +67,16 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_sizeOverLifeEnd(std::max(0.0f, part->game.size_over_life_end)),
       m_angularVelocity(part->game.angular_velocity),
       m_angularVelocityRandom(std::max(0.0f, part->game.angular_velocity_random)),
-      m_windWeight(part->effector_weights ? (part->effector_weights->weight[PFIELD_NULL] *
-                                             part->effector_weights->weight[PFIELD_WIND]) :
-                                            1.0f),
+      m_effectorAllWeight(part->effector_weights ? part->effector_weights->weight[PFIELD_NULL] :
+                                                   1.0f),
+      m_windWeight(part->effector_weights ? part->effector_weights->weight[PFIELD_WIND] : 1.0f),
+      m_forceWeight(part->effector_weights ? part->effector_weights->weight[PFIELD_FORCE] : 1.0f),
+      m_vortexWeight(part->effector_weights ? part->effector_weights->weight[PFIELD_VORTEX] :
+                                              1.0f),
+      m_turbulenceWeight(
+          part->effector_weights ? part->effector_weights->weight[PFIELD_TURBULENCE] : 1.0f),
+      m_dragWeight(part->effector_weights ? part->effector_weights->weight[PFIELD_DRAG] : 1.0f),
+      m_effectorGroup(part->effector_weights ? part->effector_weights->group : nullptr),
       m_turbulenceStrength(std::max(0.0f, part->game.turbulence_strength)),
       m_turbulenceScale(std::max(0.01f, part->game.turbulence_scale)),
       m_simTime(0.0f),
@@ -575,15 +583,78 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
   m_rayCursor = idx;
 }
 
+static float eval_force_falloff(float dist, float power, float min_dist, float max_dist)
+{
+  if (max_dist > 0.0f && dist >= max_dist) {
+    return 0.0f;
+  }
+  if (power <= 0.0f) {
+    return 1.0f;
+  }
+  const float d = std::max(dist - min_dist, 0.0f);
+  return powf(1.0f + d, -power);
+}
+
+static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
+{
+  const float qx = p.x * sc + time_off;
+  const float qy = p.y * sc + time_off * 0.73f;
+  const float qz = p.z * sc - time_off * 0.51f;
+  return float3(sinf(qy) * cosf(qz) - cosf(qy * 1.73f + 1.1f) * sinf(qz * 1.37f),
+                sinf(qz) * cosf(qx) - cosf(qz * 1.73f + 2.3f) * sinf(qx * 1.37f),
+                sinf(qx) * cosf(qy) - cosf(qx * 1.73f + 3.7f) * sinf(qy * 1.37f));
+}
+
 void KX_ParticleEmitter::Step(float dt,
                               const float3 &scene_gravity,
-                              const float3 &scene_wind,
+                              const std::vector<KX_ParticleSceneForceField> &scene_fields,
                               bool culled,
                               PHY_IPhysicsEnvironment *phys_env)
 {
   UpdateOwnerTransform(dt);
   m_simTime += dt;
-  m_lastWind = scene_wind * m_windWeight;
+
+  m_activeForceFields.clear();
+  if (!scene_fields.empty() && fabsf(m_effectorAllWeight) > 1e-6f) {
+    for (const KX_ParticleSceneForceField &sf : scene_fields) {
+      if (int(m_activeForceFields.size()) >= bke::GAME_PARTICLE_FORCE_FIELD_MAX_COUNT) {
+        break;
+      }
+      if (m_effectorGroup != nullptr && sf.source_ob != nullptr &&
+          !BKE_collection_has_object_recursive(const_cast<Collection *>(m_effectorGroup),
+                                               const_cast<Object *>(sf.source_ob)))
+      {
+        continue;
+      }
+      float w = 0.0f;
+      switch (sf.pfield_type) {
+        case PFIELD_WIND:
+          w = m_windWeight;
+          break;
+        case PFIELD_FORCE:
+          w = m_forceWeight;
+          break;
+        case PFIELD_VORTEX:
+          w = m_vortexWeight;
+          break;
+        case PFIELD_TURBULENCE:
+          w = m_turbulenceWeight;
+          break;
+        case PFIELD_DRAG:
+          w = m_dragWeight;
+          break;
+        default:
+          continue;
+      }
+      const float weighted_str = sf.data.pos_strength.w * m_effectorAllWeight * w;
+      if (fabsf(weighted_str) <= 1e-6f) {
+        continue;
+      }
+      bke::GameParticleForceFieldData entry = sf.data;
+      entry.pos_strength.w = weighted_str;
+      m_activeForceFields.push_back(entry);
+    }
+  }
 
   if (culled && (m_gameFlag & PART_GAME_SIMULATE_CULLED) == 0) {
     return;
@@ -608,26 +679,73 @@ void KX_ParticleEmitter::Step(float dt,
       SpawnCPUFromTable(to_spawn);
     }
     if (m_soa.count > 0) {
+      const float time_off = m_simTime * 0.6f;
       if (m_turbulenceStrength > 1e-4f) {
         const float ts = m_turbulenceStrength * dt;
         const float sc = m_turbulenceScale;
-        const float time_off = m_simTime * 0.6f;
         for (int i = 0; i < m_soa.count; i++) {
-          const float qx = m_soa.px[i] * sc + time_off;
-          const float qy = m_soa.py[i] * sc + time_off * 0.73f;
-          const float qz = m_soa.pz[i] * sc - time_off * 0.51f;
-          const float tx = sinf(qy) * cosf(qz) - cosf(qy * 1.73f + 1.1f) * sinf(qz * 1.37f);
-          const float ty = sinf(qz) * cosf(qx) - cosf(qz * 1.73f + 2.3f) * sinf(qx * 1.37f);
-          const float tz = sinf(qx) * cosf(qy) - cosf(qx * 1.73f + 3.7f) * sinf(qy * 1.37f);
-          m_soa.vx[i] += tx * ts;
-          m_soa.vy[i] += ty * ts;
-          m_soa.vz[i] += tz * ts;
+          const float3 curl = eval_curl_noise(
+              float3(m_soa.px[i], m_soa.py[i], m_soa.pz[i]), sc, time_off);
+          m_soa.vx[i] += curl.x * ts;
+          m_soa.vy[i] += curl.y * ts;
+          m_soa.vz[i] += curl.z * ts;
+        }
+      }
+      if (!m_activeForceFields.empty()) {
+        for (int i = 0; i < m_soa.count; i++) {
+          const float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+          float3 acc(0.0f);
+          float extra_drag = 0.0f;
+          for (const bke::GameParticleForceFieldData &ff : m_activeForceFields) {
+            const float3 rel = p - ff.pos_strength.xyz();
+            const float dist = math::length(rel);
+            const float falloff = eval_force_falloff(
+                dist, ff.params.x, ff.params.z, ff.params.y);
+            if (falloff <= 1e-6f) {
+              continue;
+            }
+            const float str = ff.pos_strength.w * falloff;
+            const int ftype = int(ff.dir_type.w + 0.5f);
+            if (ftype == bke::GAME_PFIELD_WIND) {
+              acc += ff.dir_type.xyz() * str;
+            }
+            else if (ftype == bke::GAME_PFIELD_FORCE) {
+              const float3 radial = (dist > 1e-4f) ? (rel / dist) : float3(0.0f, 0.0f, 1.0f);
+              acc += radial * str;
+            }
+            else if (ftype == bke::GAME_PFIELD_VORTEX) {
+              const float3 axis = ff.dir_type.xyz();
+              const float3 radial_v = rel - axis * math::dot(rel, axis);
+              const float r = math::length(radial_v);
+              if (r > 1e-4f) {
+                const float3 tang = math::normalize(math::cross(axis, radial_v));
+                const float3 inflow = (-radial_v / r) * ff.params.w;
+                acc += (tang + inflow) * str;
+              }
+            }
+            else if (ftype == bke::GAME_PFIELD_TURBULENCE) {
+              const float sc = 1.0f / std::max(0.05f, ff.params.w);
+              acc += eval_curl_noise(rel, sc, time_off) * str;
+            }
+            else if (ftype == bke::GAME_PFIELD_DRAG) {
+              extra_drag += std::max(0.0f, str);
+            }
+          }
+          m_soa.vx[i] += acc.x * dt;
+          m_soa.vy[i] += acc.y * dt;
+          m_soa.vz[i] += acc.z * dt;
+          if (extra_drag > 1e-6f) {
+            const float decay = expf(-extra_drag * dt);
+            m_soa.vx[i] *= decay;
+            m_soa.vy[i] *= decay;
+            m_soa.vz[i] *= decay;
+          }
         }
       }
       KX_ParticleIntegrateParams params;
-      params.gx = scene_gravity.x * m_gravityWeight + m_lastWind.x;
-      params.gy = scene_gravity.y * m_gravityWeight + m_lastWind.y;
-      params.gz = scene_gravity.z * m_gravityWeight + m_lastWind.z;
+      params.gx = scene_gravity.x * m_gravityWeight;
+      params.gy = scene_gravity.y * m_gravityWeight;
+      params.gz = scene_gravity.z * m_gravityWeight;
       params.dt = dt;
       /* Exact exponential drag decay stays stable at large dt (§5.1). */
       const float damp_factor = std::max(0.0f, 1.0f - m_damping * dt);
@@ -681,10 +799,11 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.size_over_life_end = m_sizeOverLifeEnd;
   req.angular_velocity = m_angularVelocity;
   req.angular_velocity_random = m_angularVelocityRandom;
-  req.wind = m_lastWind;
+  req.wind = float3(0.0f);
   req.turbulence_strength = m_turbulenceStrength;
   req.turbulence_scale = m_turbulenceScale;
   req.sim_time = m_simTime;
+  req.force_fields = m_activeForceFields;
   req.lifetime_sec = m_lifetimeSec;
   req.collision = m_collision;
   req.collision_response = m_collisionResponse;

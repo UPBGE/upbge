@@ -73,7 +73,7 @@ void KX_ParticleManager::Step(float dt)
                      bscene->physics_settings.gravity[2]);
   }
 
-  float3 scene_wind(0.0f);
+  std::vector<KX_ParticleSceneForceField> scene_fields;
   if (m_scene) {
     if (EXP_ListValue<KX_GameObject> *obj_list = m_scene->GetObjectList()) {
       const int obj_count = obj_list->GetCount();
@@ -83,11 +83,48 @@ void KX_ParticleManager::Step(float dt)
           continue;
         }
         const Object *bob = go->GetBlenderObject();
-        if (bob && bob->pd && bob->pd->forcefield == PFIELD_WIND && bob->pd->f_strength != 0.0f) {
-          const MT_Matrix3x3 rot = go->NodeGetWorldOrientation();
-          const float3 dir_z{float(rot[0][2]), float(rot[1][2]), float(rot[2][2])};
-          scene_wind += dir_z * bob->pd->f_strength;
+        if (bob == nullptr || bob->pd == nullptr || bob->pd->f_strength == 0.0f) {
+          continue;
         }
+        int gtype = bke::GAME_PFIELD_NONE;
+        switch (bob->pd->forcefield) {
+          case PFIELD_WIND:
+            gtype = bke::GAME_PFIELD_WIND;
+            break;
+          case PFIELD_FORCE:
+            gtype = bke::GAME_PFIELD_FORCE;
+            break;
+          case PFIELD_VORTEX:
+            gtype = bke::GAME_PFIELD_VORTEX;
+            break;
+          case PFIELD_TURBULENCE:
+            gtype = bke::GAME_PFIELD_TURBULENCE;
+            break;
+          case PFIELD_DRAG:
+            gtype = bke::GAME_PFIELD_DRAG;
+            break;
+          default:
+            continue;
+        }
+        const MT_Vector3 pos = go->NodeGetWorldPosition();
+        const MT_Matrix3x3 rot = go->NodeGetWorldOrientation();
+        float3 dir_z{float(rot[0][2]), float(rot[1][2]), float(rot[2][2])};
+        const float dir_len = math::length(dir_z);
+        dir_z = (dir_len > 1e-6f) ? (dir_z / dir_len) : float3(0.0f, 0.0f, 1.0f);
+
+        const float max_dist = (bob->pd->flag & PFIELD_USEMAX) ? bob->pd->maxdist : 0.0f;
+        const float min_dist = (bob->pd->flag & PFIELD_USEMIN) ? bob->pd->mindist : 0.0f;
+        const float size_or_flow = (gtype == bke::GAME_PFIELD_TURBULENCE) ? bob->pd->f_size :
+                                                                            bob->pd->f_flow;
+
+        KX_ParticleSceneForceField sf;
+        sf.data.pos_strength = float4(
+            float(pos[0]), float(pos[1]), float(pos[2]), bob->pd->f_strength);
+        sf.data.dir_type = float4(dir_z, float(gtype));
+        sf.data.params = float4(bob->pd->f_power, max_dist, min_dist, size_or_flow);
+        sf.source_ob = bob;
+        sf.pfield_type = bob->pd->forcefield;
+        scene_fields.push_back(sf);
       }
     }
   }
@@ -109,7 +146,7 @@ void KX_ParticleManager::Step(float dt)
         culled = true;
       }
     }
-    em->Step(dt, gravity, scene_wind, culled, phys_env);
+    em->Step(dt, gravity, scene_fields, culled, phys_env);
   }
 }
 

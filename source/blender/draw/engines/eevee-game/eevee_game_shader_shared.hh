@@ -171,17 +171,27 @@ struct [[host_shared]] GameParticleEmitParams {
   int4 misc;                 /* x vertex_len, y use_mixed_spawns, z capacity, w pad */
 };
 
+/* Maximum active scene Force Fields evaluated per GPU particle emitter. */
+#define GAME_PARTICLE_FORCE_FIELD_MAX 16
+
+struct [[host_shared]] GameParticleForceField {
+  float4 pos_strength; /* xyz world pos, w weighted strength */
+  float4 dir_type;     /* xyz world +Z axis, w type (1=WIND,2=FORCE,3=VORTEX,4=TURB,5=DRAG) */
+  float4 params;       /* x falloff_power, y max_dist (<=0 unlimited), z min_dist, w size/flow */
+};
+
 /* Uniform block for `eevee_game_particle_sim_comp.glsl`. */
 struct [[host_shared]] GameParticleSimParams {
   float4x4 hiz_persmat;
   float4x4 hiz_persmat_inv;
   float4 gravity_dt;       /* xyz gravity, w dt */
   float4 drag_brown;       /* x exp(-drag * dt), y brownian, z damping, w unused */
-  float4 wind_turb;        /* xyz world wind, w turbulence_strength */
-  float4 turb_time;        /* x turbulence_scale, y sim_time, zw unused */
+  float4 wind_turb;        /* xyz extra wind, w emitter turbulence_strength */
+  float4 turb_time;        /* x emitter turbulence_scale, y sim_time, zw unused */
   float4 collision_params; /* x restitution, y friction, z hiz_uv_scale.x, w hiz_uv_scale.y */
-  int4 counts_ping_seed;   /* x capacity, y ping_pong, z frame_seed, w unused */
+  int4 counts_ping_seed;   /* x capacity, y ping_pong, z frame_seed, w force_field_count */
   int4 collision_flags;    /* x use_depth_col, y response, z render_w, w render_h */
+  struct GameParticleForceField force_fields[GAME_PARTICLE_FORCE_FIELD_MAX];
 };
 
 #ifndef GPU_SHADER

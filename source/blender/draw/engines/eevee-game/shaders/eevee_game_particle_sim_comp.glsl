@@ -26,6 +26,27 @@ float3 unproject_hiz(float2 uv, float depth)
   return ws.xyz / max(ws.w, 1e-6f);
 }
 
+float eval_force_falloff(float dist, float power, float min_dist, float max_dist)
+{
+  if (max_dist > 0.0f && dist >= max_dist) {
+    return 0.0f;
+  }
+  if (power <= 0.0f) {
+    return 1.0f;
+  }
+  float d = max(dist - min_dist, 0.0f);
+  return pow(1.0f + d, -power);
+}
+
+float3 eval_curl_noise(float3 p, float sc, float t_off)
+{
+  float3 q = p * sc + float3(t_off, t_off * 0.73f, -t_off * 0.51f);
+  return float3(
+      sin(q.y) * cos(q.z) - cos(q.y * 1.73f + 1.1f) * sin(q.z * 1.37f),
+      sin(q.z) * cos(q.x) - cos(q.z * 1.73f + 2.3f) * sin(q.x * 1.37f),
+      sin(q.x) * cos(q.y) - cos(q.x * 1.73f + 3.7f) * sin(q.y * 1.37f));
+}
+
 void main()
 {
   int tid = int(gl_GlobalInvocationID.x);
@@ -44,17 +65,64 @@ void main()
 
   float dt = sim_params.gravity_dt.w;
   float3 vel = vel_age.xyz + (sim_params.gravity_dt.xyz + sim_params.wind_turb.xyz) * dt;
+  float t_off = sim_params.turb_time.y * 0.6f;
 
   float turb_str = sim_params.wind_turb.w;
   if (turb_str > 1e-4f && dt > 0.0f) {
-    float sc = sim_params.turb_time.x;
-    float t_off = sim_params.turb_time.y * 0.6f;
-    float3 q = pos_size.xyz * sc + float3(t_off, t_off * 0.73f, -t_off * 0.51f);
-    float3 curl = float3(
-        sin(q.y) * cos(q.z) - cos(q.y * 1.73f + 1.1f) * sin(q.z * 1.37f),
-        sin(q.z) * cos(q.x) - cos(q.z * 1.73f + 2.3f) * sin(q.x * 1.37f),
-        sin(q.x) * cos(q.y) - cos(q.x * 1.73f + 3.7f) * sin(q.y * 1.37f));
+    float3 curl = eval_curl_noise(pos_size.xyz, sim_params.turb_time.x, t_off);
     vel += curl * (turb_str * dt);
+  }
+
+  int ff_count = min(sim_params.counts_ping_seed.w, GAME_PARTICLE_FORCE_FIELD_MAX);
+  if (ff_count > 0 && dt > 0.0f) {
+    float3 acc = float3(0.0f);
+    float extra_drag = 0.0f;
+    for (int i = 0; i < ff_count; i++) {
+      float4 pos_str = sim_params.force_fields[i].pos_strength;
+      float4 dir_type = sim_params.force_fields[i].dir_type;
+      float4 fparams = sim_params.force_fields[i].params;
+      int ftype = int(dir_type.w + 0.5f);
+      float3 rel = pos_size.xyz - pos_str.xyz;
+      float dist = length(rel);
+      float falloff = eval_force_falloff(dist, fparams.x, fparams.z, fparams.y);
+      if (falloff <= 1e-6f) {
+        continue;
+      }
+      float str = pos_str.w * falloff;
+      if (ftype == 1) {
+        /* WIND */
+        acc += dir_type.xyz * str;
+      }
+      else if (ftype == 2) {
+        /* FORCE (radial point attractor/repulsor) */
+        float3 radial = (dist > 1e-4f) ? (rel / dist) : float3(0.0f, 0.0f, 1.0f);
+        acc += radial * str;
+      }
+      else if (ftype == 3) {
+        /* VORTEX (swirl around +Z axis with optional inflow) */
+        float3 axis = dir_type.xyz;
+        float3 radial_v = rel - axis * dot(rel, axis);
+        float r = length(radial_v);
+        if (r > 1e-4f) {
+          float3 tang = normalize(cross(axis, radial_v));
+          float3 inflow = (-radial_v / r) * fparams.w;
+          acc += (tang + inflow) * str;
+        }
+      }
+      else if (ftype == 4) {
+        /* TURBULENCE (3D divergence-free curl field) */
+        float sc = 1.0f / max(0.05f, fparams.w);
+        acc += eval_curl_noise(rel, sc, t_off) * str;
+      }
+      else if (ftype == 5) {
+        /* DRAG (exponential velocity damping) */
+        extra_drag += max(0.0f, str);
+      }
+    }
+    vel += acc * dt;
+    if (extra_drag > 1e-6f) {
+      vel *= exp(-extra_drag * dt);
+    }
   }
 
   float brownian = sim_params.drag_brown.y;
