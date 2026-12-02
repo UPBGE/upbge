@@ -10,6 +10,7 @@
 #include "BKE_material.hh"
 #include "BLI_math_vector.hh"
 #include "DNA_material_types.h"
+#include "DNA_object_force_types.h"
 #include "DNA_object_types.h"
 #include "DNA_particle_types.h"
 #include "DNA_scene_types.h"
@@ -72,6 +73,25 @@ void KX_ParticleManager::Step(float dt)
                      bscene->physics_settings.gravity[2]);
   }
 
+  float3 scene_wind(0.0f);
+  if (m_scene) {
+    if (EXP_ListValue<KX_GameObject> *obj_list = m_scene->GetObjectList()) {
+      const int obj_count = obj_list->GetCount();
+      for (int i = 0; i < obj_count; i++) {
+        KX_GameObject *go = obj_list->GetValue(i);
+        if (go == nullptr) {
+          continue;
+        }
+        const Object *bob = go->GetBlenderObject();
+        if (bob && bob->pd && bob->pd->forcefield == PFIELD_WIND && bob->pd->f_strength != 0.0f) {
+          const MT_Matrix3x3 rot = go->NodeGetWorldOrientation();
+          const float3 dir_z{float(rot[0][2]), float(rot[1][2]), float(rot[2][2])};
+          scene_wind += dir_z * bob->pd->f_strength;
+        }
+      }
+    }
+  }
+
   KX_Camera *cam = m_scene ? m_scene->GetActiveCamera() : nullptr;
   float3 cam_pos(0.0f);
   if (cam) {
@@ -89,7 +109,7 @@ void KX_ParticleManager::Step(float dt)
         culled = true;
       }
     }
-    em->Step(dt, gravity, culled, phys_env);
+    em->Step(dt, gravity, scene_wind, culled, phys_env);
   }
 }
 

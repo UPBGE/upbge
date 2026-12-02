@@ -48,7 +48,6 @@ class PARTICLE_PT_game_settings(Panel):
         col.prop(game, "angular_velocity")
         col.prop(game, "angular_velocity_random")
         col.separator()
-        col.prop(game, "wind")
         col.prop(game, "turbulence_strength")
         sub_t = col.column()
         sub_t.active = (game.turbulence_strength > 0.0)

@@ -60,7 +60,7 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_sizeOverLifeEnd;
   float m_angularVelocity;
   float m_angularVelocityRandom;
-  blender::float3 m_wind;
+  float m_windWeight;
   float m_turbulenceStrength;
   float m_turbulenceScale;
   float m_simTime;
@@ -110,6 +110,7 @@ class KX_ParticleEmitter : public EXP_Value {
   uint32_t m_gpuPendingSpawns;
   float m_gpuAccumDt;
   blender::float3 m_lastGravity = blender::float3(0.0f, 0.0f, -9.81f);
+  blender::float3 m_lastWind = blender::float3(0.0f);
   std::vector<blender::bke::GameParticle> m_mixedSpawnRing;
 
   /* Bullet collision round-robin cursor (used in Phase 7). */
@@ -136,6 +137,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void BakeEmissionTable(const blender::Mesh *eval_mesh);
   void Step(float dt,
             const blender::float3 &scene_gravity,
+            const blender::float3 &scene_wind,
             bool culled,
             PHY_IPhysicsEnvironment *phys_env = nullptr);
   void PackAndSubmit(const blender::float3 &cam_pos,

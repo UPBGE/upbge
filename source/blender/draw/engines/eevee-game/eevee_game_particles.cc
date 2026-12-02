@@ -333,6 +333,11 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
       def_sub->material_set(*inst_.manager, main_gpumat);
       bind_and_draw(def_sub);
     }
+    if (!(ob->visibility_flag & OB_HIDE_SHADOW)) {
+      inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
+                                       16.0f,
+                                       uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));
+    }
   }
   else {
     bind_and_draw(inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat));
@@ -345,6 +350,9 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
         if (sh_sub != nullptr) {
           sh_sub->material_set(*inst_.manager, shadow_gpumat);
           bind_and_draw(sh_sub);
+          inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
+                                           16.0f,
+                                           uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));
         }
       }
     }

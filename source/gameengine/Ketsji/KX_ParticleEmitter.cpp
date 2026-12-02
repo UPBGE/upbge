@@ -66,7 +66,9 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_sizeOverLifeEnd(std::max(0.0f, part->game.size_over_life_end)),
       m_angularVelocity(part->game.angular_velocity),
       m_angularVelocityRandom(std::max(0.0f, part->game.angular_velocity_random)),
-      m_wind(part->game.wind[0], part->game.wind[1], part->game.wind[2]),
+      m_windWeight(part->effector_weights ? (part->effector_weights->weight[PFIELD_NULL] *
+                                             part->effector_weights->weight[PFIELD_WIND]) :
+                                            1.0f),
       m_turbulenceStrength(std::max(0.0f, part->game.turbulence_strength)),
       m_turbulenceScale(std::max(0.01f, part->game.turbulence_scale)),
       m_simTime(0.0f),
@@ -575,11 +577,13 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
 
 void KX_ParticleEmitter::Step(float dt,
                               const float3 &scene_gravity,
+                              const float3 &scene_wind,
                               bool culled,
                               PHY_IPhysicsEnvironment *phys_env)
 {
   UpdateOwnerTransform(dt);
   m_simTime += dt;
+  m_lastWind = scene_wind * m_windWeight;
 
   if (culled && (m_gameFlag & PART_GAME_SIMULATE_CULLED) == 0) {
     return;
@@ -621,9 +625,9 @@ void KX_ParticleEmitter::Step(float dt,
         }
       }
       KX_ParticleIntegrateParams params;
-      params.gx = scene_gravity.x * m_gravityWeight + m_wind.x;
-      params.gy = scene_gravity.y * m_gravityWeight + m_wind.y;
-      params.gz = scene_gravity.z * m_gravityWeight + m_wind.z;
+      params.gx = scene_gravity.x * m_gravityWeight + m_lastWind.x;
+      params.gy = scene_gravity.y * m_gravityWeight + m_lastWind.y;
+      params.gz = scene_gravity.z * m_gravityWeight + m_lastWind.z;
       params.dt = dt;
       /* Exact exponential drag decay stays stable at large dt (§5.1). */
       const float damp_factor = std::max(0.0f, 1.0f - m_damping * dt);
@@ -677,7 +681,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.size_over_life_end = m_sizeOverLifeEnd;
   req.angular_velocity = m_angularVelocity;
   req.angular_velocity_random = m_angularVelocityRandom;
-  req.wind = m_wind;
+  req.wind = m_lastWind;
   req.turbulence_strength = m_turbulenceStrength;
   req.turbulence_scale = m_turbulenceScale;
   req.sim_time = m_simTime;

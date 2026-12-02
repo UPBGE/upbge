@@ -602,6 +602,18 @@ void ShadowModule::sync_object(Object *ob, uint64_t uid)
   casters_signature_ += key;
 }
 
+void ShadowModule::add_dynamic_caster(const float3 &world_center,
+                                      float radius,
+                                      uint64_t dynamic_key)
+{
+  const float3 ext(std::max(0.5f, radius));
+  caster_min_ = math::min(caster_min_, world_center - ext);
+  caster_max_ = math::max(caster_max_, world_center + ext);
+  const uint64_t key = mix64(dynamic_key);
+  casters_.push_back({world_center, ext, key});
+  casters_signature_ += key;
+}
+
 /* =========================================================================
  * set_view(): main entry point called from pipeline.cc
  * ========================================================================= */

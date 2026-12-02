@@ -128,6 +128,9 @@ class ShadowModule {
    * ObjectKey hash. Feeds the cascade near plane and the caster signatures
    * that decide which static tiles are re-rendered. */
   void sync_object(Object *ob, uint64_t uid);
+  /* Register a dynamically changing shadow caster (e.g. animated particles) so
+   * static/CSM shadow tiles invalidate every frame while it is active. */
+  void add_dynamic_caster(const float3 &world_center, float radius, uint64_t dynamic_key);
 
   /* Render both shadow atlases, then dispatch the PCF compute pass that
    * writes shadow_mask_tx for the deferred lighting pass. */

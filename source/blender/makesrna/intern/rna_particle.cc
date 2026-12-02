@@ -3717,13 +3717,6 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       prop, "Angular Velocity Random", "Random +/- spin speed variation per particle (rad/s)");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 
-  prop = RNA_def_property(srna, "wind", PROP_FLOAT, PROP_VELOCITY);
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -50.0f, 50.0f, 10.0f, 2);
-  RNA_def_property_ui_text(
-      prop, "Wind", "World-space directional wind acceleration applied to particles (m/s^2)");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
-
   prop = RNA_def_property(srna, "turbulence_strength", PROP_FLOAT, PROP_NONE);
   RNA_def_property_range(prop, 0.0f, 100.0f);
   RNA_def_property_ui_range(prop, 0.0f, 20.0f, 10.0f, 2);
