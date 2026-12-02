@@ -2551,7 +2551,6 @@ static void ui_apply_but_LINK(bContext *C, Button *but, HandleButtonData *data)
       ui_but_link_add(C, bt, but);
 
     apply_but_func(C, but);
-    data->retval = but->retval;
   }
   data->applied = true;
 }

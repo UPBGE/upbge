@@ -24,6 +24,7 @@
 #  include "Exception.h"
 #  include "BLI_listbase.hh"
 #  include "BLI_string.hh"
+#  include "BLI_task_c.hh"
 #  include "BLI_time.hh"
 #  include "movie_util.hh"
 
@@ -81,7 +82,6 @@ VideoFFmpeg::VideoFFmpeg(HRESULT *hRslt)
   setFlip(true);
   // construction is OK
   *hRslt = S_OK;
-  BLI_listbase_clear(&m_thread);
   pthread_mutex_init(&m_cacheMutex, nullptr);
   BLI_listbase_clear(&m_frameCacheFree);
   BLI_listbase_clear(&m_frameCacheBase);
@@ -351,7 +351,7 @@ int VideoFFmpeg::openStream(const char *filename,
  * function: it sends a signal to stop the cache thread and wait for confirmation), then
  * change the position in the stream and restarts the cache thread.
  */
-void *VideoFFmpeg::cacheThread(void *data)
+void VideoFFmpeg::cacheThread(TaskPool *__restrict /*task_pool*/, void *data)
 {
   VideoFFmpeg *video = (VideoFFmpeg *)data;
   // holds the frame that is being decoded
@@ -472,7 +472,6 @@ void *VideoFFmpeg::cacheThread(void *data)
     BLI_addtail(&video->m_frameCacheFree, currentFrame);
     pthread_mutex_unlock(&video->m_cacheMutex);
   }
-  return 0;
 }
 
 // start thread to cache video frame from file/capture/stream
@@ -491,8 +490,8 @@ bool VideoFFmpeg::startCache()
       CachePacket *packet = new CachePacket();
       BLI_addtail(&m_packetCacheFree, packet);
     }
-    BLI_threadpool_init(reinterpret_cast<ListBaseT<ThreadSlot> *>(&m_thread), cacheThread, 1);
-    BLI_threadpool_insert(reinterpret_cast<ListBaseT<ThreadSlot> *>(&m_thread), this);
+    m_taskPool = BLI_task_pool_create_background_serial(nullptr, TASK_PRIORITY_LOW);
+    BLI_task_pool_push(m_taskPool, cacheThread, this, false, nullptr);
     m_cacheStarted = true;
   }
   return m_cacheStarted;
@@ -502,7 +501,9 @@ void VideoFFmpeg::stopCache()
 {
   if (m_cacheStarted) {
     m_stopThread = true;
-    BLI_threadpool_end(reinterpret_cast<ListBaseT<ThreadSlot> *>(&m_thread));
+    BLI_task_pool_work_and_wait(m_taskPool);
+    BLI_task_pool_free(m_taskPool);
+    m_taskPool = nullptr;
     // now delete the cache
     CacheFrame *frame;
     CachePacket *packet;

@@ -17,6 +17,10 @@
 
 #  include "BLI_threads.hh"
 
+namespace blender {
+struct TaskPool;
+}
+
 extern "C" {
 #  include "ffmpeg_compat.h"
 #  include <libavcodec/avcodec.h>
@@ -175,7 +179,7 @@ class VideoFFmpeg : public VideoBase {
 
   bool m_stopThread;
   bool m_cacheStarted;
-  blender::ListBaseT<blender::ThreadSlot> m_thread;
+  blender::TaskPool *m_taskPool = nullptr;
   blender::ListBaseT<CacheFrame> m_frameCacheBase;  // list of frames that are ready
   blender::ListBaseT<CacheFrame> m_frameCacheFree;  // list of frames that are unused
   blender::ListBaseT<CachePacket> m_packetCacheBase;  // list of packets that are ready for decoding
@@ -183,7 +187,7 @@ class VideoFFmpeg : public VideoBase {
   pthread_mutex_t m_cacheMutex;
 
   AVFrame *allocFrameRGB();
-  static void *cacheThread(void *);
+  static void cacheThread(blender::TaskPool *__restrict, void *);
 };
 
 inline VideoFFmpeg *getFFmpeg(PyImage *self)
