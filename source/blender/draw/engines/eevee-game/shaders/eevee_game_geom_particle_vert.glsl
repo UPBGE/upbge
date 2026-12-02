@@ -51,10 +51,13 @@ void main()
   float age_clamped = clamp(vel_age.w, 0.0f, 1.0f);
   float radius = pos_size.w * mix(particle_size_spin.x, particle_size_spin.y, age_clamped);
 
-  float spin_rand = float(particle_hash(uint(particle_seed) ^ (slot * 2654435761u))) *
-                        (1.0f / 4294967296.0f) * 2.0f -
-                    1.0f;
-  float spin_angle = (particle_size_spin.z + spin_rand * particle_size_spin.w) * age_clamped;
+  float spin_angle = 0.0f;
+  if (particle_size_spin.z != 0.0f || particle_size_spin.w != 0.0f) {
+    float spin_rand = float(particle_hash(uint(particle_seed) ^ (slot * 2654435761u))) *
+                          (1.0f / 4294967296.0f) * 2.0f -
+                      1.0f;
+    spin_angle = (particle_size_spin.z + spin_rand * particle_size_spin.w) * age_clamped;
+  }
 
   if (particle_is_mesh != 0) {
     /* Mesh instancing: orient local +Y along velocity (or identity if stationary),

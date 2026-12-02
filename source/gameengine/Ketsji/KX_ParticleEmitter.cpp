@@ -818,28 +818,18 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     const int n = m_soa.count;
     req.cpu_particles.resize(size_t(n));
     if (sort_material && n > 1) {
-      /* Compute depth along cam_fwd and quantize back-to-front to 16-bit key
-       * (largest depth -> key 0) for a 2-pass 8-bit LSD radix sort (§6). */
-      float min_d = 1e30f;
-      float max_d = -1e30f;
-      for (int i = 0; i < n; i++) {
-        const float d = (m_soa.px[i] - cam_pos.x) * cam_fwd.x +
-                        (m_soa.py[i] - cam_pos.y) * cam_fwd.y +
-                        (m_soa.pz[i] - cam_pos.z) * cam_fwd.z;
-        min_d = std::min(min_d, d);
-        max_d = std::max(max_d, d);
-      }
-      const float span = max_d - min_d;
-      const float inv_span = (span > 1e-5f) ? (65535.0f / span) : 0.0f;
-
+      /* Single-pass IEEE-754 monotonic float->uint16 key for -depth (farthest -> smallest key)
+       * fed into a 2-pass 8-bit LSD radix sort without a separate min/max pre-pass. */
       uint32_t counts0[256] = {};
       uint32_t counts1[256] = {};
       for (int i = 0; i < n; i++) {
-        const float d = (m_soa.px[i] - cam_pos.x) * cam_fwd.x +
-                        (m_soa.py[i] - cam_pos.y) * cam_fwd.y +
-                        (m_soa.pz[i] - cam_pos.z) * cam_fwd.z;
-        const float norm = std::clamp((d - min_d) * inv_span, 0.0f, 65535.0f);
-        const uint16_t key = uint16_t(65535u - uint32_t(norm));
+        const float neg_d = -((m_soa.px[i] - cam_pos.x) * cam_fwd.x +
+                              (m_soa.py[i] - cam_pos.y) * cam_fwd.y +
+                              (m_soa.pz[i] - cam_pos.z) * cam_fwd.z);
+        uint32_t u;
+        std::memcpy(&u, &neg_d, sizeof(u));
+        const uint32_t sortable = (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
+        const uint16_t key = uint16_t(sortable >> 16);
         m_sortA[i] = SortEntry{key, uint32_t(i)};
         counts0[key & 0xFFu]++;
         counts1[(key >> 8) & 0xFFu]++;

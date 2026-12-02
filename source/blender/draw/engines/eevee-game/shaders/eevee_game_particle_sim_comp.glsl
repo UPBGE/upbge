@@ -6,6 +6,12 @@
 
 COMPUTE_SHADER_CREATE_INFO(eevee_game_particle_sim)
 
+/* Workgroup-level compaction counters (64x fewer global atomics on alive/dead lists). */
+shared int wg_alive_count;
+shared int wg_dead_count;
+shared int wg_alive_base;
+shared int wg_dead_base;
+
 uint pcg_hash(uint v)
 {
   uint state = v * 747796405u + 2891336453u;
@@ -49,164 +55,190 @@ float3 eval_curl_noise(float3 p, float sc, float t_off)
 
 void main()
 {
+  uint lid = gl_LocalInvocationID.x;
+  if (lid == 0u) {
+    wg_alive_count = 0;
+    wg_dead_count = 0;
+  }
+  barrier();
+
   int tid = int(gl_GlobalInvocationID.x);
   int cur_idx = sim_params.counts_ping_seed.y;
   int next_idx = 1 - cur_idx;
   int alive_cur_count = counters_buf[1 + cur_idx];
 
-  if (tid >= alive_cur_count) {
-    return;
-  }
+  bool is_alive = false;
+  bool is_dead = false;
+  uint slot = 0u;
+  int local_idx = 0;
 
-  uint slot = alive_cur_buf[tid];
-  float4 pos_size = particles_buf[slot * 2u + 0u];
-  float4 vel_age = particles_buf[slot * 2u + 1u];
-  float inv_life = inv_life_buf[slot];
+  if (tid < alive_cur_count) {
+    slot = alive_cur_buf[tid];
+    float4 pos_size = particles_buf[slot * 2u + 0u];
+    float4 vel_age = particles_buf[slot * 2u + 1u];
+    float inv_life = inv_life_buf[slot];
 
-  float dt = sim_params.gravity_dt.w;
-  float3 vel = vel_age.xyz + (sim_params.gravity_dt.xyz + sim_params.wind_turb.xyz) * dt;
-  float t_off = sim_params.turb_time.y * 0.6f;
+    float dt = sim_params.gravity_dt.w;
+    float3 vel = vel_age.xyz + (sim_params.gravity_dt.xyz + sim_params.wind_turb.xyz) * dt;
+    float t_off = sim_params.turb_time.y * 0.6f;
 
-  float turb_str = sim_params.wind_turb.w;
-  if (turb_str > 1e-4f && dt > 0.0f) {
-    float3 curl = eval_curl_noise(pos_size.xyz, sim_params.turb_time.x, t_off);
-    vel += curl * (turb_str * dt);
-  }
+    float turb_str = sim_params.wind_turb.w;
+    if (turb_str > 1e-4f && dt > 0.0f) {
+      float3 curl = eval_curl_noise(pos_size.xyz, sim_params.turb_time.x, t_off);
+      vel += curl * (turb_str * dt);
+    }
 
-  int ff_count = sim_params.counts_ping_seed.w;
-  if (ff_count > 0 && dt > 0.0f) {
-    float3 acc = float3(0.0f);
-    float extra_drag = 0.0f;
-    for (int i = 0; i < ff_count; i++) {
-      float4 pos_str = force_fields_buf[i].pos_strength;
-      float4 dir_type = force_fields_buf[i].dir_type;
-      float4 fparams = force_fields_buf[i].params;
-      int ftype = int(dir_type.w + 0.5f);
-      float3 rel = pos_size.xyz - pos_str.xyz;
-      float dist = length(rel);
-      float falloff = eval_force_falloff(dist, fparams.x, fparams.z, fparams.y);
-      if (falloff <= 1e-6f) {
-        continue;
-      }
-      float str = pos_str.w * falloff;
-      if (ftype == 1) {
-        /* WIND */
-        acc += dir_type.xyz * str;
-      }
-      else if (ftype == 2) {
-        /* FORCE (radial point attractor/repulsor) */
-        float3 radial = (dist > 1e-4f) ? (rel / dist) : float3(0.0f, 0.0f, 1.0f);
-        acc += radial * str;
-      }
-      else if (ftype == 3) {
-        /* VORTEX (swirl around +Z axis with optional inflow) */
-        float3 axis = dir_type.xyz;
-        float3 radial_v = rel - axis * dot(rel, axis);
-        float r = length(radial_v);
-        if (r > 1e-4f) {
-          float3 tang = normalize(cross(axis, radial_v));
-          float3 inflow = (-radial_v / r) * fparams.w;
-          acc += (tang + inflow) * str;
+    int ff_count = sim_params.counts_ping_seed.w;
+    if (ff_count > 0 && dt > 0.0f) {
+      float3 acc = float3(0.0f);
+      float extra_drag = 0.0f;
+      for (int i = 0; i < ff_count; i++) {
+        float4 pos_str = force_fields_buf[i].pos_strength;
+        float4 dir_type = force_fields_buf[i].dir_type;
+        float4 fparams = force_fields_buf[i].params;
+        int ftype = int(dir_type.w + 0.5f);
+        float3 rel = pos_size.xyz - pos_str.xyz;
+        float dist = length(rel);
+        float falloff = eval_force_falloff(dist, fparams.x, fparams.z, fparams.y);
+        if (falloff <= 1e-6f) {
+          continue;
+        }
+        float str = pos_str.w * falloff;
+        if (ftype == 1) {
+          /* WIND */
+          acc += dir_type.xyz * str;
+        }
+        else if (ftype == 2) {
+          /* FORCE (radial point attractor/repulsor) */
+          float3 radial = (dist > 1e-4f) ? (rel / dist) : float3(0.0f, 0.0f, 1.0f);
+          acc += radial * str;
+        }
+        else if (ftype == 3) {
+          /* VORTEX (swirl around +Z axis with optional inflow) */
+          float3 axis = dir_type.xyz;
+          float3 radial_v = rel - axis * dot(rel, axis);
+          float r = length(radial_v);
+          if (r > 1e-4f) {
+            float3 tang = normalize(cross(axis, radial_v));
+            float3 inflow = (-radial_v / r) * fparams.w;
+            acc += (tang + inflow) * str;
+          }
+        }
+        else if (ftype == 4) {
+          /* TURBULENCE (3D divergence-free curl field) */
+          float sc = 1.0f / max(0.05f, fparams.w);
+          acc += eval_curl_noise(rel, sc, t_off) * str;
+        }
+        else if (ftype == 5) {
+          /* DRAG (exponential velocity damping) */
+          extra_drag += max(0.0f, str);
         }
       }
-      else if (ftype == 4) {
-        /* TURBULENCE (3D divergence-free curl field) */
-        float sc = 1.0f / max(0.05f, fparams.w);
-        acc += eval_curl_noise(rel, sc, t_off) * str;
-      }
-      else if (ftype == 5) {
-        /* DRAG (exponential velocity damping) */
-        extra_drag += max(0.0f, str);
+      vel += acc * dt;
+      if (extra_drag > 1e-6f) {
+        vel *= exp(-extra_drag * dt);
       }
     }
-    vel += acc * dt;
-    if (extra_drag > 1e-6f) {
-      vel *= exp(-extra_drag * dt);
+
+    float brownian = sim_params.drag_brown.y;
+    if (brownian > 0.0f && dt > 0.0f) {
+      uint rng = pcg_hash(uint(sim_params.counts_ping_seed.z) ^ (slot * 747796405u + 2891336453u));
+      float3 jitter = float3(
+          pcg_float01(rng) * 2.0f - 1.0f,
+          pcg_float01(rng) * 2.0f - 1.0f,
+          pcg_float01(rng) * 2.0f - 1.0f);
+      vel += jitter * (brownian * dt);
     }
-  }
 
-  float brownian = sim_params.drag_brown.y;
-  if (brownian > 0.0f && dt > 0.0f) {
-    uint rng = pcg_hash(uint(sim_params.counts_ping_seed.z) ^ (slot * 747796405u + 2891336453u));
-    float3 jitter = float3(
-        pcg_float01(rng) * 2.0f - 1.0f,
-        pcg_float01(rng) * 2.0f - 1.0f,
-        pcg_float01(rng) * 2.0f - 1.0f);
-    vel += jitter * (brownian * dt);
-  }
+    /* Exact exponential drag decay: stable for arbitrary accumulated dt. */
+    vel *= sim_params.drag_brown.x;
 
-  /* Exact exponential drag decay: stable for arbitrary accumulated dt. */
-  vel *= sim_params.drag_brown.x;
+    float3 pos = pos_size.xyz + vel * dt;
+    float age_norm = vel_age.w + dt * inv_life;
+    bool died = (age_norm >= 1.0f);
 
-  float3 pos = pos_size.xyz + vel * dt;
-  float age_norm = vel_age.w + dt * inv_life;
-
-  if (age_norm >= 1.0f) {
-    int dead_idx = atomicAdd(counters_buf[0], 1);
-    dead_list_buf[dead_idx] = int(slot);
-    return;
-  }
-
-  /* Optional screen-space depth buffer collision against previous frame's opaque Hi-Z mip 0. */
-  if (sim_params.collision_flags.x != 0 && dt > 1e-6f) {
-    float4 clip = sim_params.hiz_persmat * float4(pos, 1.0f);
-    if (clip.w > 1e-4f) {
-      float3 ndc = clip.xyz / clip.w;
-      float2 uv = ndc.xy * 0.5f + 0.5f;
-      float part_depth = ndc.z * 0.5f + 0.5f;
-      if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f && part_depth > 0.0f &&
-          part_depth < 1.0f)
-      {
-        float2 hiz_scale = sim_params.collision_params.zw;
-        float scene_d = textureLod(hiz_tx, uv * hiz_scale, 0.0f).r;
-        if (scene_d < 0.99999f && part_depth > scene_d) {
-          float3 scene_pos = unproject_hiz(uv, scene_d);
-          float pen_dist = length(pos - scene_pos);
-          float max_thick = max(pos_size.w * 2.5f, length(vel) * dt * 2.5f + 0.25f);
-          if (pen_dist < max_thick) {
-            int resp = sim_params.collision_flags.y;
-            if (resp == 1) {
-              /* KILL */
-              int dead_idx = atomicAdd(counters_buf[0], 1);
-              dead_list_buf[dead_idx] = int(slot);
-              return;
-            }
-            else if (resp == 2) {
-              /* STICK */
-              pos = scene_pos;
-              vel = float3(0.0f);
-            }
-            else {
-              /* BOUNCE: reconstruct world-space surface normal from 2 neighboring depth samples. */
-              float2 texel = float2(1.0f / float(max(1, sim_params.collision_flags.z)),
-                                    1.0f / float(max(1, sim_params.collision_flags.w)));
-              float2 uv_r = clamp(uv + float2(texel.x, 0.0f), float2(0.0f), float2(1.0f));
-              float2 uv_u = clamp(uv + float2(0.0f, texel.y), float2(0.0f), float2(1.0f));
-              float3 p_r = unproject_hiz(uv_r, textureLod(hiz_tx, uv_r * hiz_scale, 0.0f).r);
-              float3 p_u = unproject_hiz(uv_u, textureLod(hiz_tx, uv_u * hiz_scale, 0.0f).r);
-              float3 n = cross(p_r - scene_pos, p_u - scene_pos);
-              float nlen = length(n);
-              n = (nlen > 1e-6f) ? (n / nlen) : float3(0.0f, 0.0f, 1.0f);
-              if (dot(n, vel) > 0.0f) {
-                n = -n;
+    /* Optional screen-space depth buffer collision against previous frame's opaque Hi-Z mip 0. */
+    if (!died && sim_params.collision_flags.x != 0 && dt > 1e-6f) {
+      float4 clip = sim_params.hiz_persmat * float4(pos, 1.0f);
+      if (clip.w > 1e-4f) {
+        float3 ndc = clip.xyz / clip.w;
+        float2 uv = ndc.xy * 0.5f + 0.5f;
+        float part_depth = ndc.z * 0.5f + 0.5f;
+        if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f && part_depth > 0.0f &&
+            part_depth < 1.0f)
+        {
+          float2 hiz_scale = sim_params.collision_params.zw;
+          float scene_d = textureLod(hiz_tx, uv * hiz_scale, 0.0f).r;
+          if (scene_d < 0.99999f && part_depth > scene_d) {
+            float3 scene_pos = unproject_hiz(uv, scene_d);
+            float pen_dist = length(pos - scene_pos);
+            float max_thick = max(pos_size.w * 2.5f, length(vel) * dt * 2.5f + 0.25f);
+            if (pen_dist < max_thick) {
+              int resp = sim_params.collision_flags.y;
+              if (resp == 1) {
+                /* KILL */
+                died = true;
               }
-              float restitution = sim_params.collision_params.x;
-              float tang_keep = max(0.0f, 1.0f - sim_params.collision_params.y);
-              float3 vn = n * dot(vel, n);
-              float3 vt = vel - vn;
-              vel = (-vn * restitution) + (vt * tang_keep);
-              pos = scene_pos + n * max(pos_size.w * 0.5f, 0.015f);
+              else if (resp == 2) {
+                /* STICK */
+                pos = scene_pos;
+                vel = float3(0.0f);
+              }
+              else {
+                /* BOUNCE: reconstruct world-space surface normal from 2 neighboring depth samples. */
+                float2 texel = float2(1.0f / float(max(1, sim_params.collision_flags.z)),
+                                      1.0f / float(max(1, sim_params.collision_flags.w)));
+                float2 uv_r = clamp(uv + float2(texel.x, 0.0f), float2(0.0f), float2(1.0f));
+                float2 uv_u = clamp(uv + float2(0.0f, texel.y), float2(0.0f), float2(1.0f));
+                float3 p_r = unproject_hiz(uv_r, textureLod(hiz_tx, uv_r * hiz_scale, 0.0f).r);
+                float3 p_u = unproject_hiz(uv_u, textureLod(hiz_tx, uv_u * hiz_scale, 0.0f).r);
+                float3 n = cross(p_r - scene_pos, p_u - scene_pos);
+                float nlen = length(n);
+                n = (nlen > 1e-6f) ? (n / nlen) : float3(0.0f, 0.0f, 1.0f);
+                if (dot(n, vel) > 0.0f) {
+                  n = -n;
+                }
+                float restitution = sim_params.collision_params.x;
+                float tang_keep = max(0.0f, 1.0f - sim_params.collision_params.y);
+                float3 vn = n * dot(vel, n);
+                float3 vt = vel - vn;
+                vel = (-vn * restitution) + (vt * tang_keep);
+                pos = scene_pos + n * max(pos_size.w * 0.5f, 0.015f);
+              }
             }
           }
         }
       }
     }
+
+    if (died) {
+      is_dead = true;
+      local_idx = atomicAdd(wg_dead_count, 1);
+    }
+    else {
+      particles_buf[slot * 2u + 0u] = float4(pos, pos_size.w);
+      particles_buf[slot * 2u + 1u] = float4(vel, age_norm);
+      is_alive = true;
+      local_idx = atomicAdd(wg_alive_count, 1);
+    }
   }
 
-  particles_buf[slot * 2u + 0u] = float4(pos, pos_size.w);
-  particles_buf[slot * 2u + 1u] = float4(vel, age_norm);
+  barrier();
+  if (lid == 0u) {
+    if (wg_alive_count > 0) {
+      wg_alive_base = atomicAdd(counters_buf[1 + next_idx], wg_alive_count);
+      atomicAdd(indirect_buf[1], uint(wg_alive_count));
+    }
+    if (wg_dead_count > 0) {
+      wg_dead_base = atomicAdd(counters_buf[0], wg_dead_count);
+    }
+  }
+  barrier();
 
-  int out_idx = atomicAdd(counters_buf[1 + next_idx], 1);
-  alive_next_buf[out_idx] = slot;
-  atomicAdd(indirect_buf[1], 1u);
+  if (is_alive) {
+    alive_next_buf[wg_alive_base + local_idx] = slot;
+  }
+  else if (is_dead) {
+    dead_list_buf[wg_dead_base + local_idx] = int(slot);
+  }
 }
