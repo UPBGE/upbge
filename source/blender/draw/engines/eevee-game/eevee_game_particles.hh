@@ -128,12 +128,14 @@ class ParticleModule {
     StorageArrayBuffer<int32_t> dead_list_buf = {"GameParticleDeadListBuf"};
     StorageArrayBuffer<uint32_t> alive_buf[2] = {{"GameParticleAlive0"}, {"GameParticleAlive1"}};
     StorageArrayBuffer<int32_t> counters_buf = {"GameParticleCountersBuf"};
+    StorageArrayBuffer<uint32_t> sort_keys_buf = {"GameParticleSortKeysBuf"};
     StorageArrayBuffer<float4> emit_table_buf = {"GameParticleEmitTableBuf"};
     StorageArrayBuffer<float4> mixed_spawns_buf = {"GameParticleMixedSpawnsBuf"};
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
     int count = 0;
     int gpu_capacity = 0;
+    int sort_pow2 = 0;
     int ping_pong = 0;
     uint32_t emit_table_count = 0;
     bool gpu_initialized = false;
@@ -147,6 +149,7 @@ class ParticleModule {
     int cur_idx = 0;
     int next_idx = 1;
     bool use_mixed_spawns = false;
+    bool sort_back_to_front = false;
   };
 
   void ensure_quad_batch();

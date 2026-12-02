@@ -117,6 +117,7 @@ enum eShaderType {
   /* Game Particles (GPU compute simulation). */
   SH_PARTICLE_EMIT,
   SH_PARTICLE_SIM,
+  SH_PARTICLE_SORT,
 
   MAX_SHADER_TYPE,
 };

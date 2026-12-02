@@ -87,8 +87,14 @@ class KX_ParticleEmitter : public EXP_Value {
   std::vector<KX_ParticleEmitPoint> m_emitTable;
 
   /* CPU backend state and persistent staging buffer (zero per-frame allocs). */
+  struct SortEntry {
+    uint16_t key;
+    uint32_t idx;
+  };
   KX_ParticleSoA m_soa;
   std::vector<blender::eevee_game::GameParticle> m_staging;
+  std::vector<SortEntry> m_sortA;
+  std::vector<SortEntry> m_sortB;
 
   /* GPU / Mixed accumulated state across logic sub-steps. */
   uint32_t m_gpuPendingSpawns;

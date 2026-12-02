@@ -135,7 +135,12 @@ void ParticleModule::ensure_textures_loaded(GPUMaterial *gpumat)
 void ParticleModule::init_gpu_emitter(EmitterEntry &entry, const GameParticleEmitterDraw &req)
 {
   const int cap = std::max(1, int(req.capacity));
+  int pow2 = 2;
+  while (pow2 < cap) {
+    pow2 <<= 1;
+  }
   entry.gpu_capacity = cap;
+  entry.sort_pow2 = pow2;
   entry.ping_pong = 0;
 
   entry.particle_buf.resize(cap);
@@ -150,10 +155,13 @@ void ParticleModule::init_gpu_emitter(EmitterEntry &entry, const GameParticleEmi
   }
   entry.dead_list_buf.push_update();
 
-  entry.alive_buf[0].resize(cap);
+  /* Size alive lists and sort keys to next power-of-2 for bitonic sort. */
+  entry.alive_buf[0].resize(pow2);
   entry.alive_buf[0].push_update();
-  entry.alive_buf[1].resize(cap);
+  entry.alive_buf[1].resize(pow2);
   entry.alive_buf[1].push_update();
+  entry.sort_keys_buf.resize(pow2);
+  entry.sort_keys_buf.push_update();
 
   entry.counters_buf.resize(4);
   entry.counters_buf[0] = cap;
@@ -471,8 +479,13 @@ void ParticleModule::end_sync()
         sp.counts_ping_seed = int4(entry.gpu_capacity, cur_idx, frame_seed, 0);
         entry.sim_params_buf.push_update();
 
-        pending_gpu_steps_.append(PendingGPUStep{
-            &entry, spawn_count, entry.gpu_capacity, cur_idx, next_idx, is_mixed});
+        pending_gpu_steps_.append(PendingGPUStep{&entry,
+                                                 spawn_count,
+                                                 entry.gpu_capacity,
+                                                 cur_idx,
+                                                 next_idx,
+                                                 is_mixed,
+                                                 draw_req.sort_back_to_front});
         entry.ping_pong = next_idx;
 
         draw_emitter(ob_eval,
@@ -501,10 +514,14 @@ void ParticleModule::compute_step()
 
   gpu::Shader *emit_sh = inst_.shaders.static_shader_get(SH_PARTICLE_EMIT);
   gpu::Shader *sim_sh = inst_.shaders.static_shader_get(SH_PARTICLE_SIM);
+  gpu::Shader *sort_sh = inst_.shaders.static_shader_get(SH_PARTICLE_SORT);
   if (emit_sh == nullptr || sim_sh == nullptr) {
     pending_gpu_steps_.clear();
     return;
   }
+
+  const float3 cam_pos = float3(inst_.uniform_data.viewinv[3].xyz());
+  const float3 cam_fwd = -float3(inst_.uniform_data.viewinv[2].xyz());
 
   compute_ps_.init();
   for (const PendingGPUStep &step : pending_gpu_steps_) {
@@ -545,6 +562,52 @@ void ParticleModule::compute_step()
     const int sim_groups = std::max(1, (step.capacity + 63) / 64);
     sim_sub.dispatch(int3(sim_groups, 1, 1));
     sim_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
+
+    /* 3. Optional GPU bitonic sort (back-to-front by view-space depth) when material
+     *    enables GEMAT_PARTICLE_SORT (§6). */
+    if (step.sort_back_to_front && sort_sh != nullptr && entry.sort_pow2 >= 2) {
+      const int sort_len = entry.sort_pow2;
+      const int sort_groups = std::max(1, (sort_len + 63) / 64);
+      const int alive_counter_idx = 1 + step.next_idx;
+
+      /* Key build pass. */
+      PassSimple::Sub &key_sub = compute_ps_.sub("ParticleSortKeys");
+      key_sub.shader_set(sort_sh);
+      key_sub.bind_ssbo("particles_buf", &entry.particle_buf);
+      key_sub.bind_ssbo("alive_buf", &entry.alive_buf[step.next_idx]);
+      key_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
+      key_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+      key_sub.push_constant("sort_mode", 0);
+      key_sub.push_constant("sort_j", 0);
+      key_sub.push_constant("sort_k", 0);
+      key_sub.push_constant("sort_len", sort_len);
+      key_sub.push_constant("alive_counter_idx", alive_counter_idx);
+      key_sub.push_constant("cam_pos", cam_pos);
+      key_sub.push_constant("cam_fwd", cam_fwd);
+      key_sub.dispatch(int3(sort_groups, 1, 1));
+      key_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+
+      /* Bitonic merge network passes. */
+      for (int k = 2; k <= sort_len; k <<= 1) {
+        for (int j = k >> 1; j > 0; j >>= 1) {
+          PassSimple::Sub &bit_sub = compute_ps_.sub("ParticleSortStep");
+          bit_sub.shader_set(sort_sh);
+          bit_sub.bind_ssbo("particles_buf", &entry.particle_buf);
+          bit_sub.bind_ssbo("alive_buf", &entry.alive_buf[step.next_idx]);
+          bit_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
+          bit_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+          bit_sub.push_constant("sort_mode", 1);
+          bit_sub.push_constant("sort_j", j);
+          bit_sub.push_constant("sort_k", k);
+          bit_sub.push_constant("sort_len", sort_len);
+          bit_sub.push_constant("alive_counter_idx", alive_counter_idx);
+          bit_sub.push_constant("cam_pos", cam_pos);
+          bit_sub.push_constant("cam_fwd", cam_fwd);
+          bit_sub.dispatch(int3(sort_groups, 1, 1));
+          bit_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+        }
+      }
+    }
   }
 
   inst_.manager->submit(compute_ps_);

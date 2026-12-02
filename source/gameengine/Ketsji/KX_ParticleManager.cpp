@@ -98,7 +98,8 @@ void KX_ParticleManager::Submit(KX_Camera *cam)
     const MT_Vector3 p = cam->NodeGetWorldPosition();
     const MT_Matrix3x3 r = cam->NodeGetWorldOrientation();
     cam_pos = float3(float(p[0]), float(p[1]), float(p[2]));
-    cam_fwd = float3(float(r[0][2]), float(r[1][2]), float(r[2][2]));
+    /* Camera views along local -Z. */
+    cam_fwd = float3(-float(r[0][2]), -float(r[1][2]), -float(r[2][2]));
   }
 
   for (KX_ParticleEmitter *em : m_emitters) {

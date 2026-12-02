@@ -107,6 +107,8 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
   if (m_mode == PART_GAME_MODE_CPU) {
     m_soa.Allocate(m_capacity);
     m_staging.resize(size_t(m_soa.capacity));
+    m_sortA.resize(size_t(m_soa.capacity));
+    m_sortB.resize(size_t(m_soa.capacity));
   }
   else if (m_mode == PART_GAME_MODE_MIXED) {
     m_mixedSpawnRing.reserve(size_t(std::min(m_capacity, 4096)));
@@ -496,8 +498,8 @@ void KX_ParticleEmitter::Step(float dt, const float3 &scene_gravity, bool culled
   }
 }
 
-void KX_ParticleEmitter::PackAndSubmit(const float3 & /*cam_pos*/,
-                                       const float3 & /*cam_fwd*/,
+void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
+                                       const float3 &cam_fwd,
                                        bool sort_material)
 {
   eevee_game::GameParticleEmitterDraw req;
@@ -514,10 +516,72 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 & /*cam_pos*/,
 
   if (m_mode == PART_GAME_MODE_CPU) {
     const int n = m_soa.count;
-    for (int i = 0; i < n; i++) {
-      m_staging[i].pos_size = float4(m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
-      const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
-      m_staging[i].vel_age = float4(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
+    if (sort_material && n > 1) {
+      /* Compute depth along cam_fwd and quantize back-to-front to 16-bit key
+       * (largest depth -> key 0) for a 2-pass 8-bit LSD radix sort (§6). */
+      float min_d = 1e30f;
+      float max_d = -1e30f;
+      for (int i = 0; i < n; i++) {
+        const float d = (m_soa.px[i] - cam_pos.x) * cam_fwd.x +
+                        (m_soa.py[i] - cam_pos.y) * cam_fwd.y +
+                        (m_soa.pz[i] - cam_pos.z) * cam_fwd.z;
+        min_d = std::min(min_d, d);
+        max_d = std::max(max_d, d);
+      }
+      const float span = max_d - min_d;
+      const float inv_span = (span > 1e-5f) ? (65535.0f / span) : 0.0f;
+
+      uint32_t counts0[256] = {};
+      uint32_t counts1[256] = {};
+      for (int i = 0; i < n; i++) {
+        const float d = (m_soa.px[i] - cam_pos.x) * cam_fwd.x +
+                        (m_soa.py[i] - cam_pos.y) * cam_fwd.y +
+                        (m_soa.pz[i] - cam_pos.z) * cam_fwd.z;
+        const float norm = std::clamp((d - min_d) * inv_span, 0.0f, 65535.0f);
+        const uint16_t key = uint16_t(65535u - uint32_t(norm));
+        m_sortA[i] = SortEntry{key, uint32_t(i)};
+        counts0[key & 0xFFu]++;
+        counts1[(key >> 8) & 0xFFu]++;
+      }
+
+      /* Prefix sums for both passes. */
+      uint32_t off0[256];
+      uint32_t off1[256];
+      uint32_t sum0 = 0;
+      uint32_t sum1 = 0;
+      for (int b = 0; b < 256; b++) {
+        off0[b] = sum0;
+        sum0 += counts0[b];
+        off1[b] = sum1;
+        sum1 += counts1[b];
+      }
+
+      /* Pass 0: low 8 bits (m_sortA -> m_sortB). */
+      for (int i = 0; i < n; i++) {
+        const SortEntry &e = m_sortA[i];
+        m_sortB[off0[e.key & 0xFFu]++] = e;
+      }
+      /* Pass 1: high 8 bits (m_sortB -> m_sortA). */
+      for (int i = 0; i < n; i++) {
+        const SortEntry &e = m_sortB[i];
+        m_sortA[off1[(e.key >> 8) & 0xFFu]++] = e;
+      }
+
+      /* Gather sorted particles into staging buffer. */
+      for (int i = 0; i < n; i++) {
+        const uint32_t src = m_sortA[i].idx;
+        m_staging[i].pos_size = float4(
+            m_soa.px[src], m_soa.py[src], m_soa.pz[src], m_soa.size[src]);
+        const float age_norm = std::clamp(m_soa.age[src] / m_soa.life[src], 0.0f, 1.0f);
+        m_staging[i].vel_age = float4(m_soa.vx[src], m_soa.vy[src], m_soa.vz[src], age_norm);
+      }
+    }
+    else {
+      for (int i = 0; i < n; i++) {
+        m_staging[i].pos_size = float4(m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
+        const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
+        m_staging[i].vel_age = float4(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
+      }
     }
     req.cpu_particles = m_staging.data();
     req.count = uint32_t(n);
