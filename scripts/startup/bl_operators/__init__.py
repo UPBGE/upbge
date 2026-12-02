@@ -31,6 +31,7 @@ _modules = [
     "object_align",
     "object_quick_effects",
     "object_randomize_transform",
+    "particle_game_flipbook",
     "presets",
     "render",
     "rigidbody",

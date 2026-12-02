@@ -564,9 +564,12 @@ enum eParticleGameResponse {
 /** #ParticleGameSettings::flag — UPBGE */
 enum eParticleGameFlag {
   PART_GAME_SIMULATE_CULLED = (1 << 0),
+  PART_GAME_USE_FLIPBOOK = (1 << 1),
+  PART_GAME_USE_OPTICAL_FLOW = (1 << 2),
+  PART_GAME_FLIPBOOK_RANDOM_ROTATION = (1 << 3),
 };
 
-/* UPBGE: game engine particle settings. Embedded, 40 bytes. */
+/* UPBGE: game engine particle settings. Embedded, 56 bytes. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
   short emission = PART_GAME_EMIT_CONTINUOUS;
@@ -584,6 +587,12 @@ struct ParticleGameSettings {
   float cull_distance = 0.0f;
   float restitution = 0.3f;
   float friction = 0.1f;
+  /** Flipbook atlas grid dimensions and Optical Flow motion-vector blending parameters. */
+  short flipbook_cols = 5;
+  short flipbook_rows = 5;
+  float optical_flow_strength = 0.08f;
+  float flipbook_random_phase = 0.0f;
+  float flipbook_radial_mask = 0.495f;
 };
 
 struct ParticleSettings {

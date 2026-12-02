@@ -492,6 +492,11 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
         part.game.collision_mask = 0xffff;
         part.game.restitution = 0.3f;
         part.game.friction = 0.1f;
+        part.game.flipbook_cols = 5;
+        part.game.flipbook_rows = 5;
+        part.game.optical_flow_strength = 0.08f;
+        part.game.flipbook_random_phase = 0.0f;
+        part.game.flipbook_radial_mask = 0.495f;
       }
     }
   }

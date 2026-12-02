@@ -69,6 +69,25 @@ class PARTICLE_PT_game_settings(Panel):
             layout.separator()
             layout.prop(mat, "game_particle_sort", text="Sort Back-to-Front")
 
+        layout.separator()
+        col = layout.column()
+        col.prop(game, "use_flipbook")
+        if game.use_flipbook:
+            row = col.row(align=True)
+            row.prop(game, "flipbook_cols")
+            row.prop(game, "flipbook_rows")
+            col.prop(game, "flipbook_random_rotation")
+            col.prop(game, "flipbook_random_phase")
+            col.prop(game, "flipbook_radial_mask")
+            col.separator()
+            col.prop(game, "use_optical_flow")
+            sub = col.column()
+            sub.active = game.use_optical_flow
+            sub.prop(game, "optical_flow_strength")
+            col.separator()
+            col.operator("particle.game_bake_optical_flow", icon='RENDER_ANIMATION')
+            col.operator("particle.game_setup_flipbook_material", icon='NODETREE')
+
 
 classes = (
     PARTICLE_PT_game_settings,

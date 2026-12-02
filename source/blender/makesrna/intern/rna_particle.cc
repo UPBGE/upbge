@@ -3547,6 +3547,69 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop, "Friction", "Tangential damping applied on collision");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "use_flipbook", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_USE_FLIPBOOK);
+  RNA_def_property_ui_text(
+      prop,
+      "Use Flipbook",
+      "Enable animated flipbook sprite sheet settings and shader setup for this emitter");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "flipbook_cols", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 1, 32);
+  RNA_def_property_ui_range(prop, 1, 16, 1, 0);
+  RNA_def_property_ui_text(
+      prop, "Columns", "Number of horizontal tiles in the flipbook atlas");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "flipbook_rows", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 1, 32);
+  RNA_def_property_ui_range(prop, 1, 16, 1, 0);
+  RNA_def_property_ui_text(
+      prop, "Rows", "Number of vertical tiles in the flipbook atlas");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "use_optical_flow", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_USE_OPTICAL_FLOW);
+  RNA_def_property_ui_text(
+      prop,
+      "Optical Flow Blending",
+      "Use a motion-vector flow map to warp UVs between flipbook frames for smooth interpolation");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "optical_flow_strength", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 0.5f);
+  RNA_def_property_ui_range(prop, 0.0f, 0.25f, 0.5f, 3);
+  RNA_def_property_ui_text(
+      prop,
+      "Flow Strength",
+      "Maximum per-tile UV displacement encoded in the optical flow map");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "flipbook_random_rotation", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PART_GAME_FLIPBOOK_RANDOM_ROTATION);
+  RNA_def_property_ui_text(
+      prop,
+      "Random Rotation",
+      "Randomly rotate each particle's flipbook UVs around the tile center");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "flipbook_random_phase", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(
+      prop,
+      "Random Phase",
+      "Random starting frame offset per particle (useful for continuous flames/smoke)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "flipbook_radial_mask", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.1f, 0.75f);
+  RNA_def_property_ui_text(
+      prop,
+      "Radial Mask",
+      "Outer radius of the smooth circular mask that prevents square tile edge artifacts");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)
