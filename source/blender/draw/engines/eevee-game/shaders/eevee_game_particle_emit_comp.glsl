@@ -26,8 +26,9 @@ void main()
   int next_idx = 1 - cur_idx;
   int emit_mode = emit_params.misc.y;
 
-  /* Thread 0 resets the next-frame alive counter, sub-event counter, and indirect draw command
-   * during normal/mixed emit (mode 0 or 1). Sub-emit mode (2) appends directly to child alive. */
+  /* Thread 0 resets the next-frame alive counter, sub-event counter, indirect draw command,
+   * and updates the indirect dispatch command for ParticleSim (so empty/sparse emitters
+   * launch only the workgroups needed for currently alive particles). */
   if (emit_mode != 2 && tid == 0u) {
     counters_buf[1 + next_idx] = 0;
     counters_buf[3] = 0;
@@ -36,6 +37,13 @@ void main()
     indirect_buf[2] = uint(emit_params.misc.w);
     indirect_buf[3] = 0u;
     indirect_buf[4] = 0u;
+
+    uint cur_alive = uint(max(0, counters_buf[1 + cur_idx]));
+    uint upper_alive = min(uint(max(0, emit_params.misc.z)),
+                           cur_alive + uint(max(0, emit_params.counts_seed.x)));
+    sim_dispatch_buf[0] = (upper_alive + 63u) >> 6u;
+    sim_dispatch_buf[1] = 1u;
+    sim_dispatch_buf[2] = 1u;
   }
 
   int spawn_count = emit_params.counts_seed.x;

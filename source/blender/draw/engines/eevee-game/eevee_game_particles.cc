@@ -258,6 +258,11 @@ void ParticleModule::init_gpu_emitter(EmitterEntry &entry,
   arr._pad3 = 0u;
   entry.indirect_buf.push_update();
 
+  entry.sim_dispatch_buf.num_groups_x = 0u;
+  entry.sim_dispatch_buf.num_groups_y = 1u;
+  entry.sim_dispatch_buf.num_groups_z = 1u;
+  entry.sim_dispatch_buf.push_update();
+
   if (!req.emit_table.empty() && req.emit_table_count > 0) {
     const int n_vec4 = int(req.emit_table_count) * 3;
     entry.emit_table_buf.resize(n_vec4);
@@ -870,6 +875,11 @@ void ParticleModule::sync_object(Object *ob,
       arr._pad2 = 0u;
       arr._pad3 = 0u;
       entry.indirect_buf.push_update();
+
+  entry.sim_dispatch_buf.num_groups_x = 0u;
+  entry.sim_dispatch_buf.num_groups_y = 1u;
+  entry.sim_dispatch_buf.num_groups_z = 1u;
+  entry.sim_dispatch_buf.push_update();
       GPU_storagebuf_sync_as_indirect_buffer(entry.indirect_buf);
     }
 
@@ -1030,8 +1040,9 @@ void ParticleModule::compute_step()
           es.bind_ssbo("trail_buf",
                        (entry.trail_stride >= 3) ? &entry.trail_buf : &dummy_trail_buf_);
           es.bind_ssbo("sub_event_count_buf", &dummy_counters_buf_);
+          es.bind_ssbo("sim_dispatch_buf", &entry.sim_dispatch_buf);
           es.dispatch(int3(std::max(1, (step.prewarm_spawns_per_step + 63) / 64), 1, 1));
-          es.barrier(GPU_BARRIER_SHADER_STORAGE);
+          es.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
         }
         {
           PassSimple::Sub &ss = pw_pass.sub("PrewarmSim");
@@ -1060,7 +1071,7 @@ void ParticleModule::compute_step()
                        (entry.collider_count > 0) ? &entry.colliders_buf : &dummy_collider_buf_);
           ss.bind_ssbo("morph_table_buf",
                        (entry.morph_table_count > 0) ? &entry.morph_table_buf : &dummy_trail_buf_);
-          ss.dispatch(int3(std::max(1, (step.capacity + 63) / 64), 1, 1));
+          ss.dispatch(entry.sim_dispatch_buf);
           ss.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
         }
         inst_.manager->submit(pw_pass);
@@ -1095,10 +1106,11 @@ void ParticleModule::compute_step()
         emit_sub.bind_ssbo("trail_buf", &dummy_trail_buf_);
       }
       emit_sub.bind_ssbo("sub_event_count_buf", &dummy_counters_buf_);
+      emit_sub.bind_ssbo("sim_dispatch_buf", &entry.sim_dispatch_buf);
       const int emit_groups = std::max(1, (step.spawn_count + 63) / 64);
       emit_sub.dispatch(int3(emit_groups, 1, 1));
     }
-    emit_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+    emit_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
   }
 
   /* 2. Batched Simulate stage across all emitters -> 1 single storage+command barrier. */
@@ -1150,8 +1162,7 @@ void ParticleModule::compute_step()
       else {
         sim_sub.bind_ssbo("morph_table_buf", &dummy_trail_buf_);
       }
-      const int sim_groups = std::max(1, (step.capacity + 63) / 64);
-      sim_sub.dispatch(int3(sim_groups, 1, 1));
+      sim_sub.dispatch(entry.sim_dispatch_buf);
     }
     sim_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
   }
@@ -1197,6 +1208,7 @@ void ParticleModule::compute_step()
           sub_emit_pass->bind_ssbo("trail_buf", &dummy_trail_buf_);
         }
         sub_emit_pass->bind_ssbo("sub_event_count_buf", &parent.entry->counters_buf);
+        sub_emit_pass->bind_ssbo("sim_dispatch_buf", &child.entry->sim_dispatch_buf);
         const int max_spawns = 256 * parent.sub_emitter_count;
         const int sub_groups = std::max(1, (max_spawns + 63) / 64);
         sub_emit_pass->dispatch(int3(sub_groups, 1, 1));

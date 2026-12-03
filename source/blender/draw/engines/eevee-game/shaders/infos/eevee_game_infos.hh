@@ -771,6 +771,7 @@ STORAGE_BUF(5, read_write, uint, indirect_buf[])
 STORAGE_BUF(6, read, float4, emit_table_buf[])
 STORAGE_BUF(7, write, float4, trail_buf[])
 STORAGE_BUF(8, read, int, sub_event_count_buf[])
+STORAGE_BUF(9, read_write, uint, sim_dispatch_buf[])
 COMPUTE_SOURCE("eevee_game_particle_emit_comp.glsl")
 GPU_SHADER_CREATE_END()
 

@@ -67,6 +67,7 @@ class ParticleModule {
   struct EmitterEntry {
     StorageArrayBuffer<bke::GameParticle> particle_buf = {"GameParticleBuf"};
     StorageBuffer<DrawCommand, true> indirect_buf = {"GameParticleIndirectBuf"};
+    StorageBuffer<DispatchCommand> sim_dispatch_buf = {"GameParticleSimDispatch"};
     /* GPU/Mixed simulation buffers (allocated lazily on first GPU/Mixed use). */
     StorageArrayBuffer<float> inv_life_buf = {"GameParticleInvLifeBuf"};
     StorageArrayBuffer<int32_t> dead_list_buf = {"GameParticleDeadListBuf"};
