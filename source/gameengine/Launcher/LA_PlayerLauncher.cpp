@@ -84,11 +84,13 @@ bool LA_PlayerLauncher::GetPythonMainLoopCode(std::string &pythonCode, std::stri
 #  ifndef WITH_GAMEENGINE_SECURITY
   if (!m_pythonMainLoop.empty()) {
     if (BLI_is_file(m_pythonMainLoop.c_str())) {
-      size_t filesize = 0;
-      char *filecontent = (char *)BLI_file_read_text_as_mem(
-          m_pythonMainLoop.c_str(), 0, &filesize);
-      pythonCode = std::string(filecontent, filesize);
-      MEM_delete(filecontent);
+      const std::optional<Vector<char>> filecontent = BLI_file_read_text_as_mem(
+          m_pythonMainLoop.c_str());
+      if (!filecontent) {
+        CM_Error("cannot yield control to Python: failed to read '" << m_pythonMainLoop << "'");
+        return false;
+      }
+      pythonCode = std::string(filecontent->data(), filecontent->size());
       pythonFileName = m_pythonMainLoop;
       return true;
     }

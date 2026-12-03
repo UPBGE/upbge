@@ -692,8 +692,6 @@ static PythonProxy *BKE_python_class_create_file(char *import,
   char *modulename;
   char filename[FILE_MAX];
   char respath[FILE_MAX];
-  size_t filesize = 0;
-  unsigned char *orgfilecontent;
   char *filecontent;
   Main *maggie = CTX_data_main(context);
   struct Text *text;
@@ -722,18 +720,25 @@ static PythonProxy *BKE_python_class_create_file(char *import,
     return nullptr;
   }
 
-  text = BKE_text_add(maggie, filename);
-
   const std::optional<std::string> template_path = BKE_appdir_folder_id(BLENDER_SYSTEM_SCRIPTS,
                                                                         template_dir);
+  if (!template_path) {
+    BKE_reportf(reports, RPT_ERROR_INVALID_INPUT, "Could not find template directory %s.", template_dir);
+    return nullptr;
+  }
   BLI_strncpy(respath, template_path->c_str(), sizeof(respath));
   BLI_path_append(respath, template_name);
 
-  orgfilecontent = (unsigned char *)BLI_file_read_text_as_mem(respath, 0, &filesize);
-  orgfilecontent[filesize] = '\0';
+  std::optional<Vector<char>> orgfilecontent = BLI_file_read_text_as_mem(respath, 1);
+  if (!orgfilecontent) {
+    BKE_reportf(reports, RPT_ERROR_INVALID_INPUT, "Could not read template file %s.", respath);
+    return nullptr;
+  }
+  orgfilecontent->append('\0');
 
-  filecontent = BLI_string_replaceN((char *)orgfilecontent, "%Name%", classname);
+  filecontent = BLI_string_replaceN(orgfilecontent->data(), "%Name%", classname);
 
+  text = BKE_text_add(maggie, filename);
   BKE_text_write(text, filecontent, strlen(filecontent));
 
   MEM_delete(filecontent);

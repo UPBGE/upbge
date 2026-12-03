@@ -1359,7 +1359,7 @@ static void object_blend_read_data(BlendDataReader *reader, ID *id)
     BLO_read_pointer_array_and_validate_size(reader, &sens->links, &sens->totlinks);
   }
 
-  BLO_read_glob_list(reader, &ob->controllers);
+  BLO_read_glob_list(reader, bController, &ob->controllers);
   if (ob->init_state) {
     if (!is_undo) {
       /* if a known first state is specified, set it so that the game will start ok */
@@ -1379,15 +1379,15 @@ static void object_blend_read_data(BlendDataReader *reader, ID *id)
       cont->state_mask = 1;
   }
 
-  BLO_read_glob_list(reader, &ob->actuators);
+  BLO_read_glob_list(reader, bActuator, &ob->actuators);
   for (act = ob->actuators.first(); act; act = act->next) {
     BLO_read_raw_address(reader, &act->data);
   }
 
-  BLO_read_glob_list(reader, &ob->components);
+  BLO_read_glob_list(reader, PythonProxy, &ob->components);
   pp = ob->components.first();
   while (pp) {
-    BLO_read_glob_list(reader, &pp->properties);
+    BLO_read_glob_list(reader, PythonProxyProperty, &pp->properties);
     pprop = pp->properties.first();
     while (pprop) {
       BLO_read_struct_list(reader, LinkData, &pprop->enumval);
@@ -1403,7 +1403,7 @@ static void object_blend_read_data(BlendDataReader *reader, ID *id)
   pp = ob->custom_object;
 
   if (pp) {
-    BLO_read_glob_list(reader, &pp->properties);
+    BLO_read_glob_list(reader, PythonProxyProperty, &pp->properties);
     pprop = pp->properties.first();
     while (pprop) {
       BLO_read_struct_list(reader, LinkData, &pprop->enumval);
