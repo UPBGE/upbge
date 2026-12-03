@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <sstream>
 
 #include "BKE_collection.hh"
 #include "BKE_mesh.hh"
@@ -109,6 +111,14 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_morphStrength(std::max(0.0f, part->game.morph_strength)),
       m_morphDamping(std::max(0.0f, part->game.morph_damping)),
       m_morphTargetMatrix(float4x4::identity()),
+      m_vfType(part->game.vector_field_type),
+      m_vfResParam(short(std::clamp(int(part->game.vector_field_res), 8, 32))),
+      m_vfStrength(std::max(0.0f, part->game.vector_field_strength)),
+      m_vfTightness(std::max(0.0f, part->game.vector_field_tightness)),
+      m_vfBounds(std::max(0.1f, part->game.vector_field_bounds[0]),
+                 std::max(0.1f, part->game.vector_field_bounds[1]),
+                 std::max(0.1f, part->game.vector_field_bounds[2])),
+      m_vfRes(0),
       m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
@@ -159,6 +169,7 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
 
   BakeEmissionTable(eval_mesh);
   BakeMorphTable();
+  BuildVectorField();
 
   if (m_mode == PART_GAME_MODE_CPU) {
     m_soa.Allocate(m_capacity);
@@ -375,6 +386,162 @@ void KX_ParticleEmitter::BakeMorphTable()
     const float w = 1.0f - u - v;
     m_morphTable[i] = float4(v0 * w + v1 * u + v2 * v, 1.0f);
   }
+}
+
+void KX_ParticleEmitter::BuildVectorField()
+{
+  m_vfGrid.clear();
+  m_vfRes = int3(0);
+  if (m_vfType == PART_GAME_VFIELD_NONE) {
+    return;
+  }
+
+  if (m_vfType == PART_GAME_VFIELD_FGA_FILE && m_part != nullptr &&
+      m_part->game.vector_field_filepath[0] != '\0')
+  {
+    std::ifstream in(m_part->game.vector_field_filepath);
+    if (in.is_open()) {
+      std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      for (char &ch : content) {
+        if (ch == ',') {
+          ch = ' ';
+        }
+      }
+      std::istringstream ss(content);
+      int rx = 0, ry = 0, rz = 0;
+      float minx = -1, miny = -1, minz = -1, maxx = 1, maxy = 1, maxz = 1;
+      if (ss >> rx >> ry >> rz >> minx >> miny >> minz >> maxx >> maxy >> maxz && rx > 0 &&
+          ry > 0 && rz > 0 && rx <= 64 && ry <= 64 && rz <= 64)
+      {
+        const size_t total = size_t(rx) * size_t(ry) * size_t(rz);
+        m_vfGrid.resize(total, float4(0.0f));
+        for (size_t i = 0; i < total; i++) {
+          float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+          if (!(ss >> vx >> vy >> vz)) {
+            break;
+          }
+          m_vfGrid[i] = float4(vx, vy, vz, 0.0f);
+        }
+        m_vfRes = int3(rx, ry, rz);
+        m_vfBounds = float3(std::max(0.1f, 0.5f * fabsf(maxx - minx)),
+                            std::max(0.1f, 0.5f * fabsf(maxy - miny)),
+                            std::max(0.1f, 0.5f * fabsf(maxz - minz)));
+        return;
+      }
+    }
+  }
+
+  const int res = std::clamp(int(m_vfResParam), 8, 32);
+  m_vfRes = int3(res, res, res);
+  m_vfGrid.resize(size_t(res) * size_t(res) * size_t(res), float4(0.0f));
+  const float inv_r = 1.0f / float(std::max(1, res - 1));
+
+  auto potential = [](float x, float y, float z) -> float3 {
+    const float f1 = 3.14159265f;
+    return float3(sinf(y * f1) * cosf(z * f1 * 1.3f) + 0.5f * cosf(x * f1 * 2.1f + z * f1),
+                  sinf(z * f1) * cosf(x * f1 * 1.3f) + 0.5f * cosf(y * f1 * 2.1f + x * f1),
+                  sinf(x * f1) * cosf(y * f1 * 1.3f) + 0.5f * cosf(z * f1 * 2.1f + y * f1));
+  };
+
+  for (int iz = 0; iz < res; iz++) {
+    const float nz = float(iz) * inv_r * 2.0f - 1.0f;
+    for (int iy = 0; iy < res; iy++) {
+      const float ny = float(iy) * inv_r * 2.0f - 1.0f;
+      for (int ix = 0; ix < res; ix++) {
+        const float nx = float(ix) * inv_r * 2.0f - 1.0f;
+        float3 v(0.0f);
+        if (m_vfType == PART_GAME_VFIELD_CURL) {
+          const float eps = 0.04f;
+          const float3 px1 = potential(nx + eps, ny, nz);
+          const float3 px0 = potential(nx - eps, ny, nz);
+          const float3 py1 = potential(nx, ny + eps, nz);
+          const float3 py0 = potential(nx, ny - eps, nz);
+          const float3 pz1 = potential(nx, ny, nz + eps);
+          const float3 pz0 = potential(nx, ny, nz - eps);
+          const float inv2e = 0.5f / eps;
+          v = float3((py1.z - py0.z - pz1.y + pz0.y) * inv2e,
+                     (pz1.x - pz0.x - px1.z + px0.z) * inv2e,
+                     (px1.y - px0.y - py1.x + py0.x) * inv2e) *
+              0.35f;
+        }
+        else if (m_vfType == PART_GAME_VFIELD_TORNADO) {
+          const float r = sqrtf(nx * nx + ny * ny);
+          const float target_r = 0.18f + 0.45f * (nz * 0.5f + 0.5f);
+          if (r > 1e-4f) {
+            const float inv_r_xy = 1.0f / r;
+            const float3 tang(-ny * inv_r_xy, nx * inv_r_xy, 0.0f);
+            const float3 rad(nx * inv_r_xy, ny * inv_r_xy, 0.0f);
+            const float spin = 1.6f / (0.25f + r);
+            const float pull = (target_r - r) * 2.2f;
+            v = tang * spin + rad * pull + float3(0.0f, 0.0f, 1.15f);
+          }
+          else {
+            v = float3(0.0f, 0.0f, 1.4f);
+          }
+        }
+        else if (m_vfType == PART_GAME_VFIELD_TORUS_FLOW) {
+          const float r_maj = 0.55f;
+          const float r_xy = sqrtf(nx * nx + ny * ny);
+          if (r_xy > 1e-4f) {
+            const float3 rad_xy(nx / r_xy, ny / r_xy, 0.0f);
+            const float3 tang_xy(-ny / r_xy, nx / r_xy, 0.0f);
+            const float dr = r_xy - r_maj;
+            const float3 poloidal = rad_xy * (-nz) + float3(0.0f, 0.0f, dr);
+            const float3 attract = rad_xy * (-dr * 1.4f) + float3(0.0f, 0.0f, -nz * 1.4f);
+            v = tang_xy * 1.2f + poloidal * 1.8f + attract;
+          }
+          else {
+            v = float3(0.0f, 0.0f, 1.0f);
+          }
+        }
+        else if (m_vfType == PART_GAME_VFIELD_RADIAL_WAVE) {
+          const float k = 3.14159265f * 2.0f;
+          v = float3(sinf(ny * k) * cosf(nz * k),
+                     sinf(nz * k) * cosf(nx * k),
+                     sinf(nx * k) * cosf(ny * k));
+        }
+        const size_t idx = (size_t(iz) * size_t(res) + size_t(iy)) * size_t(res) + size_t(ix);
+        m_vfGrid[idx] = float4(v, 0.0f);
+      }
+    }
+  }
+}
+
+float3 KX_ParticleEmitter::SampleVectorField(const float3 &pos_ws, const float3 &center) const
+{
+  if (m_vfGrid.empty() || m_vfRes.x <= 0 || m_vfRes.y <= 0 || m_vfRes.z <= 0) {
+    return float3(0.0f);
+  }
+  const float3 uvw((pos_ws.x - center.x) / (2.0f * m_vfBounds.x) + 0.5f,
+                   (pos_ws.y - center.y) / (2.0f * m_vfBounds.y) + 0.5f,
+                   (pos_ws.z - center.z) / (2.0f * m_vfBounds.z) + 0.5f);
+  if (uvw.x < 0.0f || uvw.x > 1.0f || uvw.y < 0.0f || uvw.y > 1.0f || uvw.z < 0.0f || uvw.z > 1.0f)
+  {
+    return float3(0.0f);
+  }
+  const float fx = uvw.x * float(m_vfRes.x - 1);
+  const float fy = uvw.y * float(m_vfRes.y - 1);
+  const float fz = uvw.z * float(m_vfRes.z - 1);
+  const int x0 = std::clamp(int(floorf(fx)), 0, m_vfRes.x - 1);
+  const int y0 = std::clamp(int(floorf(fy)), 0, m_vfRes.y - 1);
+  const int z0 = std::clamp(int(floorf(fz)), 0, m_vfRes.z - 1);
+  const int x1 = std::min(x0 + 1, m_vfRes.x - 1);
+  const int y1 = std::min(y0 + 1, m_vfRes.y - 1);
+  const int z1 = std::min(z0 + 1, m_vfRes.z - 1);
+  const float tx = fx - float(x0);
+  const float ty = fy - float(y0);
+  const float tz = fz - float(z0);
+  auto at = [&](int x, int y, int z) -> float3 {
+    return m_vfGrid[(size_t(z) * size_t(m_vfRes.y) + size_t(y)) * size_t(m_vfRes.x) + size_t(x)]
+        .xyz();
+  };
+  const float3 c00 = at(x0, y0, z0) * (1.0f - tx) + at(x1, y0, z0) * tx;
+  const float3 c10 = at(x0, y1, z0) * (1.0f - tx) + at(x1, y1, z0) * tx;
+  const float3 c01 = at(x0, y0, z1) * (1.0f - tx) + at(x1, y0, z1) * tx;
+  const float3 c11 = at(x0, y1, z1) * (1.0f - tx) + at(x1, y1, z1) * tx;
+  const float3 c0 = c00 * (1.0f - ty) + c10 * ty;
+  const float3 c1 = c01 * (1.0f - ty) + c11 * ty;
+  return c0 * (1.0f - tz) + c1 * tz;
 }
 
 void KX_ParticleEmitter::UpdateOwnerTransform(float dt)
@@ -1008,6 +1175,8 @@ void KX_ParticleEmitter::Step(float dt,
   if (m_part != nullptr) {
     m_morphStrength = std::max(0.0f, m_part->game.morph_strength);
     m_morphDamping = std::max(0.0f, m_part->game.morph_damping);
+    m_vfStrength = std::max(0.0f, m_part->game.vector_field_strength);
+    m_vfTightness = std::max(0.0f, m_part->game.vector_field_tightness);
   }
 
   m_activeForceFields.clear();
@@ -1186,6 +1355,24 @@ void KX_ParticleEmitter::Step(float dt,
             m_soa.vx[i] *= decay;
             m_soa.vy[i] *= decay;
             m_soa.vz[i] *= decay;
+          }
+        }
+      }
+      if (m_vfStrength > 1e-4f && !m_vfGrid.empty()) {
+        const float3 vf_center = m_localSpace ? float3(0.0f) : GetWorldCenter();
+        const float blend = std::clamp(m_vfTightness * dt, 0.0f, 1.0f);
+        for (int i = 0; i < m_soa.count; i++) {
+          const float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+          const float3 f_vel = SampleVectorField(p, vf_center) * m_vfStrength;
+          if (m_vfTightness > 1e-4f) {
+            m_soa.vx[i] = m_soa.vx[i] * (1.0f - blend) + f_vel.x * blend;
+            m_soa.vy[i] = m_soa.vy[i] * (1.0f - blend) + f_vel.y * blend;
+            m_soa.vz[i] = m_soa.vz[i] * (1.0f - blend) + f_vel.z * blend;
+          }
+          else {
+            m_soa.vx[i] += f_vel.x * dt;
+            m_soa.vy[i] += f_vel.y * dt;
+            m_soa.vz[i] += f_vel.z * dt;
           }
         }
       }
@@ -1496,6 +1683,14 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     req.morph_target_to_world = m_morphTargetMatrix;
     req.morph_strength = m_morphStrength;
     req.morph_damping = m_morphDamping;
+    if (req.vf_grid.empty() && !m_vfGrid.empty()) {
+      req.vf_grid = m_vfGrid;
+      req.vf_res = m_vfRes;
+    }
+    req.vf_center = m_localSpace ? float3(0.0f) : GetWorldCenter();
+    req.vf_bounds = m_vfBounds;
+    req.vf_strength = m_vfStrength;
+    req.vf_tightness = m_vfTightness;
     req.local_space = m_localSpace;
     req.emitter_prev_delta = (m_rateOverDistance > 0.0f && !m_localSpace) ? m_lastStepDelta :
                                                                             float3(0.0f);

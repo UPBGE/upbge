@@ -153,6 +153,23 @@ void main()
     /* Exact exponential drag decay: stable for arbitrary accumulated dt. */
     vel *= sim_params.drag_brown.x;
 
+    if (sim_params.vf_center_str.w > 1e-4f) {
+      float3 uvw = (pos_size.xyz - sim_params.vf_center_str.xyz) * sim_params.vf_bounds_tight.xyz +
+                   0.5f;
+      if (uvw.x >= 0.0f && uvw.x <= 1.0f && uvw.y >= 0.0f && uvw.y <= 1.0f && uvw.z >= 0.0f &&
+          uvw.z <= 1.0f)
+      {
+        float3 f_vel = textureLod(vector_field_tx, uvw, 0.0f).xyz * sim_params.vf_center_str.w;
+        float tight = sim_params.vf_bounds_tight.w;
+        if (tight > 1e-4f) {
+          vel = mix(vel, f_vel, clamp(tight * dt, 0.0f, 1.0f));
+        }
+        else {
+          vel += f_vel * dt;
+        }
+      }
+    }
+
     if (sim_params.morph_params.w > 0.5f) {
       uint mp_mask = uint(sim_params.morph_params.z + 0.5f);
       uint mp_idx = pcg_hash(slot * 747796405u + 2891336453u) & mp_mask;

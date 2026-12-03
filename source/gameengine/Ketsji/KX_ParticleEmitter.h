@@ -104,6 +104,13 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_morphDamping;
   blender::float4x4 m_morphTargetMatrix;
   std::vector<blender::float4> m_morphTable;
+  short m_vfType;
+  short m_vfResParam;
+  float m_vfStrength;
+  float m_vfTightness;
+  blender::float3 m_vfBounds;
+  blender::int3 m_vfRes;
+  std::vector<blender::float4> m_vfGrid;
   float m_simTime;
 
   float m_rate;
@@ -192,6 +199,9 @@ class KX_ParticleEmitter : public EXP_Value {
 
   void BakeEmissionTable(const blender::Mesh *eval_mesh);
   void BakeMorphTable();
+  void BuildVectorField();
+  blender::float3 SampleVectorField(const blender::float3 &pos_ws,
+                                    const blender::float3 &center) const;
   const blender::Object *GetMorphTargetObject() const { return m_morphTargetOb; }
   void SetMorphTargetMatrix(const blender::float4x4 &mat) { m_morphTargetMatrix = mat; }
   void Step(float dt,

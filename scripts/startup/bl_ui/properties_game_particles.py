@@ -99,6 +99,16 @@ class PARTICLE_PT_game_settings(Panel):
         sub_mp.prop(game, "morph_strength")
         sub_mp.prop(game, "morph_damping")
         col.separator()
+        col.prop(game, "vector_field_type")
+        if game.vector_field_type != 'NONE':
+            col.prop(game, "vector_field_strength")
+            col.prop(game, "vector_field_tightness")
+            col.prop(game, "vector_field_bounds")
+            if game.vector_field_type == 'FGA_FILE':
+                col.prop(game, "vector_field_filepath")
+            else:
+                col.prop(game, "vector_field_resolution")
+        col.separator()
         col.prop(game, "capacity")
         col.prop(game, "seed")
         col.prop(game, "cull_distance")

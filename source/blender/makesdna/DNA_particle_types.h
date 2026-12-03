@@ -595,6 +595,16 @@ enum eParticleGameEmissionShape {
   PART_GAME_SHAPE_BOX = 5,
 };
 
+/** #ParticleGameSettings::vector_field_type — UPBGE */
+enum eParticleGameVectorField {
+  PART_GAME_VFIELD_NONE = 0,
+  PART_GAME_VFIELD_CURL = 1,
+  PART_GAME_VFIELD_TORNADO = 2,
+  PART_GAME_VFIELD_TORUS_FLOW = 3,
+  PART_GAME_VFIELD_RADIAL_WAVE = 4,
+  PART_GAME_VFIELD_FGA_FILE = 5,
+};
+
 /* UPBGE: game engine particle settings. Embedded, 120 bytes. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
@@ -676,6 +686,18 @@ struct ParticleGameSettings {
   float morph_strength = 0.0f;
   /** Velocity damping applied during morph convergence. */
   float morph_damping = 4.0f;
+  /** 3D Vector Field preset or FGA file (eParticleGameVectorField). */
+  short vector_field_type = PART_GAME_VFIELD_NONE;
+  /** Resolution per axis for procedural 3D vector field grids (8..32). */
+  short vector_field_res = 16;
+  /** Velocity / force strength of the 3D vector field (0 = disabled). */
+  float vector_field_strength = 0.0f;
+  /** Velocity relaxation tightness (0 = additive force, >0 = blend toward field velocity). */
+  float vector_field_tightness = 0.0f;
+  /** Half-extents (X, Y, Z) in meters of the 3D vector field volume. */
+  float vector_field_bounds[3] = {4.0f, 4.0f, 4.0f};
+  /** Optional filepath to an ASCII .fga 3D Vector Field grid. */
+  char vector_field_filepath[256] = "";
 };
 
 struct ParticleSettings {

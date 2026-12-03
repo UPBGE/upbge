@@ -129,6 +129,14 @@ void ParticleModule::ensure_quad_batch()
   dummy_hiz_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32, int2(1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
   const float far_val = 1.0f;
   GPU_texture_update(dummy_hiz_tx_, GPU_DATA_FLOAT, &far_val);
+
+  /* Dummy 1x1x1 3D vector field texture (zero velocity) bound when emitter has no vector field. */
+  dummy_vf_tx_.ensure_3d(
+      gpu::TextureFormat::SFLOAT_32_32_32_32, int3(1, 1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
+  const float4 zero_vf(0.0f);
+  GPU_texture_update(dummy_vf_tx_, GPU_DATA_FLOAT, &zero_vf);
+  GPU_texture_filter_mode(dummy_vf_tx_, true);
+  GPU_texture_extend_mode(dummy_vf_tx_, GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER);
 }
 
 gpu::Batch *ParticleModule::ensure_ribbon_batch(int segments)
@@ -736,6 +744,24 @@ void ParticleModule::sync_object(Object *ob,
                                  use_morph ? float(draw_req.morph_table_count - 1u) : 0.0f,
                                  use_morph ? 1.0f : 0.0f);
 
+        const bool use_vf = (draw_req.vf_strength > 1e-4f && draw_req.vf_res.x > 0 &&
+                             draw_req.vf_res.y > 0 && draw_req.vf_res.z > 0 &&
+                             !draw_req.vf_grid.empty());
+        if (use_vf && entry.vf_res != draw_req.vf_res) {
+          entry.vector_field_tx.ensure_3d(gpu::TextureFormat::SFLOAT_32_32_32_32,
+                                          draw_req.vf_res,
+                                          GPU_TEXTURE_USAGE_SHADER_READ);
+          GPU_texture_update(entry.vector_field_tx, GPU_DATA_FLOAT, draw_req.vf_grid.data());
+          GPU_texture_filter_mode(entry.vector_field_tx, true);
+          GPU_texture_extend_mode(entry.vector_field_tx, GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER);
+          entry.vf_res = draw_req.vf_res;
+        }
+        sp.vf_center_str = float4(draw_req.vf_center, use_vf ? draw_req.vf_strength : 0.0f);
+        sp.vf_bounds_tight = float4(0.5f / std::max(0.05f, draw_req.vf_bounds.x),
+                                    0.5f / std::max(0.05f, draw_req.vf_bounds.y),
+                                    0.5f / std::max(0.05f, draw_req.vf_bounds.z),
+                                    draw_req.vf_tightness);
+
         const bool want_sub_events = (draw_req.sub_emitter_trigger != 0 &&
                                       draw_req.sub_emitter_ob != nullptr &&
                                       draw_req.sub_emitter_ob != ob_orig);
@@ -1011,6 +1037,10 @@ void ParticleModule::compute_step()
           PassSimple::Sub &ss = pw_pass.sub("PrewarmSim");
           ss.shader_set(sim_sh);
           ss.bind_texture("hiz_tx", hiz_tex);
+          gpu::Texture *vf_tex = (entry.vf_res.x > 0) ?
+                                     static_cast<gpu::Texture *>(entry.vector_field_tx) :
+                                     static_cast<gpu::Texture *>(dummy_vf_tx_);
+          ss.bind_texture("vector_field_tx", vf_tex);
           ss.bind_ubo("sim_params", &entry.prewarm_sim_buf);
           ss.bind_ssbo("particles_buf", &entry.particle_buf);
           ss.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
@@ -1078,6 +1108,10 @@ void ParticleModule::compute_step()
     sim_sub.bind_texture("hiz_tx", hiz_tex);
     for (const PendingGPUStep &step : pending_gpu_steps_) {
       EmitterEntry &entry = *step.entry;
+      gpu::Texture *vf_tex = (entry.vf_res.x > 0) ?
+                                 static_cast<gpu::Texture *>(entry.vector_field_tx) :
+                                 static_cast<gpu::Texture *>(dummy_vf_tx_);
+      sim_sub.bind_texture("vector_field_tx", vf_tex);
       sim_sub.bind_ubo("sim_params", &entry.sim_params_buf);
       sim_sub.bind_ssbo("particles_buf", &entry.particle_buf);
       sim_sub.bind_ssbo("inv_life_buf", &entry.inv_life_buf);

@@ -4010,6 +4010,78 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop, "Morph Damping", "Velocity damping applied as particles converge onto the morph target");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  static const EnumPropertyItem vector_field_items[] = {
+      {PART_GAME_VFIELD_NONE, "NONE", 0, "None", "Disable 3D vector field"},
+      {PART_GAME_VFIELD_CURL,
+       "CURL",
+       0,
+       "3D Curl Noise",
+       "Divergence-free 3D curl turbulence velocity grid"},
+      {PART_GAME_VFIELD_TORNADO,
+       "TORNADO",
+       0,
+       "Tornado Vortex",
+       "Rising helical funnel velocity grid"},
+      {PART_GAME_VFIELD_TORUS_FLOW,
+       "TORUS_FLOW",
+       0,
+       "Torus Flow",
+       "Toroidal ring circulation velocity grid"},
+      {PART_GAME_VFIELD_RADIAL_WAVE,
+       "RADIAL_WAVE",
+       0,
+       "3D Wave Lattice",
+       "Sinusoidal 3D standing-wave velocity grid"},
+      {PART_GAME_VFIELD_FGA_FILE,
+       "FGA_FILE",
+       0,
+       "FGA File",
+       "Load custom 3D velocity grid from an ASCII .fga Vector Field file"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "vector_field_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, vector_field_items);
+  RNA_def_property_ui_text(
+      prop, "3D Vector Field", "3D velocity grid sampled with trilinear filtering in GPU/CPU sim");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "vector_field_resolution", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "vector_field_res");
+  RNA_def_property_range(prop, 8, 32);
+  RNA_def_property_ui_text(
+      prop, "Grid Resolution", "Resolution per axis for procedural 3D vector field textures");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "vector_field_strength", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 500.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 30.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Field Strength", "Velocity or force multiplier of the 3D vector field");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "vector_field_tightness", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 50.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 5.0f, 2);
+  RNA_def_property_ui_text(
+      prop,
+      "Tightness",
+      "0 applies the field as additive acceleration; >0 smoothly pulls particle velocity toward the field");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "vector_field_bounds", PROP_FLOAT, PROP_XYZ);
+  RNA_def_property_array(prop, 3);
+  RNA_def_property_range(prop, 0.1f, 1000.0f);
+  RNA_def_property_ui_range(prop, 0.5f, 50.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Field Half-Bounds", "Half-extents (X, Y, Z) in meters of the 3D vector field volume");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "vector_field_filepath", PROP_STRING, PROP_FILEPATH);
+  RNA_def_property_ui_text(
+      prop, "FGA Filepath", "Path to an ASCII .fga 3D Vector Field file (Unreal/EmberGen/Blender)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)

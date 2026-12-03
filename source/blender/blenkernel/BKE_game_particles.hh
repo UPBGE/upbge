@@ -144,6 +144,13 @@ struct GameParticleEmitterState {
   float4x4 morph_target_to_world = float4x4::identity();
   float morph_strength = 0.0f;
   float morph_damping = 4.0f;
+  /* 3D Vector Field velocity grid (res_x * res_y * res_z float4 entries). */
+  std::vector<float4> vf_grid;
+  int3 vf_res = int3(0);
+  float3 vf_center = float3(0.0f);
+  float3 vf_bounds = float3(4.0f);
+  float vf_strength = 0.0f;
+  float vf_tightness = 0.0f;
   short collision = 0;          /* eParticleGameCollision */
   short collision_response = 0; /* eParticleGameResponse */
   float restitution = 0.3f;
