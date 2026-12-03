@@ -6,11 +6,18 @@
 
 COMPUTE_SHADER_CREATE_INFO(eevee_game_particle_sim)
 
-/* Workgroup-level compaction counters (64x fewer global atomics on alive/dead lists). */
+/* Workgroup-level compaction counters & SoA LDS cache for Force Fields (16) and 3D Colliders (32). */
 shared int wg_alive_count;
 shared int wg_dead_count;
 shared int wg_alive_base;
 shared int wg_dead_base;
+shared float4 wg_ff_pos[16];
+shared float4 wg_ff_dir[16];
+shared float4 wg_ff_par[16];
+shared float4 wg_col_x[32];
+shared float4 wg_col_y[32];
+shared float4 wg_col_z[32];
+shared float4 wg_col_ext[32];
 
 uint pcg_hash(uint v)
 {
@@ -56,9 +63,22 @@ float3 eval_curl_noise(float3 p, float sc, float t_off)
 void main()
 {
   uint lid = gl_LocalInvocationID.x;
+  int ff_count = min(sim_params.counts_ping_seed.w, GAME_PARTICLE_FORCE_FIELD_MAX);
+  int col_count = min(int(sim_params.sub_emit_params.w + 0.5f), GAME_PARTICLE_COLLIDER_MAX);
   if (lid == 0u) {
     wg_alive_count = 0;
     wg_dead_count = 0;
+  }
+  if (int(lid) < ff_count) {
+    wg_ff_pos[lid] = force_fields_buf[lid].pos_strength;
+    wg_ff_dir[lid] = force_fields_buf[lid].dir_type;
+    wg_ff_par[lid] = force_fields_buf[lid].params;
+  }
+  if (int(lid) < col_count) {
+    wg_col_x[lid] = colliders_buf[lid].inv_mat_x;
+    wg_col_y[lid] = colliders_buf[lid].inv_mat_y;
+    wg_col_z[lid] = colliders_buf[lid].inv_mat_z;
+    wg_col_ext[lid] = colliders_buf[lid].extents_type;
   }
   barrier();
 
@@ -88,14 +108,13 @@ void main()
       vel += curl * (turb_str * dt);
     }
 
-    int ff_count = sim_params.counts_ping_seed.w;
     if (ff_count > 0 && dt > 0.0f) {
       float3 acc = float3(0.0f);
       float extra_drag = 0.0f;
       for (int i = 0; i < ff_count; i++) {
-        float4 pos_str = force_fields_buf[i].pos_strength;
-        float4 dir_type = force_fields_buf[i].dir_type;
-        float4 fparams = force_fields_buf[i].params;
+        float4 pos_str = wg_ff_pos[i];
+        float4 dir_type = wg_ff_dir[i];
+        float4 fparams = wg_ff_par[i];
         int ftype = int(dir_type.w + 0.5f);
         float3 rel = pos_size.xyz - pos_str.xyz;
         float dist = length(rel);
@@ -185,20 +204,22 @@ void main()
     bool died = (age_norm >= 1.0f);
     bool collided = false;
 
-    /* 3D analytical scene colliders (Box OBB, Sphere, Plane, Cylinder) — works off-screen. */
-    int col_count = min(int(sim_params.sub_emit_params.w + 0.5f), GAME_PARTICLE_COLLIDER_MAX);
+    /* 3D analytical scene colliders (Box OBB, Sphere, Plane, Cylinder) — preloaded in LDS. */
     if (!died && col_count > 0) {
       float p_rad = max(pos_size.w * 0.5f, 0.01f);
       int resp = sim_params.collision_flags.y;
       float restitution = sim_params.collision_params.x;
       float tang_keep = max(0.0f, 1.0f - sim_params.collision_params.y);
       for (int ci = 0; ci < col_count; ci++) {
-        GameParticleCollider c = colliders_buf[ci];
-        int ctype = int(c.extents_type.w + 0.5f);
-        float3 ext = c.extents_type.xyz;
-        float3 pl = float3(dot(c.inv_mat_x.xyz, pos) + c.inv_mat_x.w,
-                           dot(c.inv_mat_y.xyz, pos) + c.inv_mat_y.w,
-                           dot(c.inv_mat_z.xyz, pos) + c.inv_mat_z.w);
+        float4 c_inv_x = wg_col_x[ci];
+        float4 c_inv_y = wg_col_y[ci];
+        float4 c_inv_z = wg_col_z[ci];
+        float4 c_ext = wg_col_ext[ci];
+        int ctype = int(c_ext.w + 0.5f);
+        float3 ext = c_ext.xyz;
+        float3 pl = float3(dot(c_inv_x.xyz, pos) + c_inv_x.w,
+                           dot(c_inv_y.xyz, pos) + c_inv_y.w,
+                           dot(c_inv_z.xyz, pos) + c_inv_z.w);
 
         bool hit = false;
         float3 n_loc = float3(0.0f, 0.0f, 1.0f);
@@ -273,8 +294,8 @@ void main()
         }
 
         if (hit) {
-          float3 n_ws = normalize(c.inv_mat_x.xyz * n_loc.x + c.inv_mat_y.xyz * n_loc.y +
-                                  c.inv_mat_z.xyz * n_loc.z);
+          float3 n_ws = normalize(c_inv_x.xyz * n_loc.x + c_inv_y.xyz * n_loc.y +
+                                  c_inv_z.xyz * n_loc.z);
           pos += n_ws * pen;
           collided = true;
           if (resp == 1) {

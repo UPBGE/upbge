@@ -750,19 +750,24 @@ void ParticleModule::sync_object(Object *ob,
 
         const bool use_3d_col = (draw_req.collision == PART_GAME_COLLISION_SCENE_3D ||
                                  draw_req.collision == PART_GAME_COLLISION_DEPTH_AND_3D);
-        const int col_count = use_3d_col ? int(draw_req.colliders.size()) : 0;
+        const int col_count = use_3d_col ?
+                                  std::min(int(draw_req.colliders.size()),
+                                           GAME_PARTICLE_COLLIDER_MAX) :
+                                  0;
         entry.collider_count = col_count;
-        if (col_count > 0) {
-          if (entry.colliders_buf.size() < col_count) {
-            entry.colliders_buf.resize(col_count);
+        if (col_count > 0 && scene_colliders_frame_ != frame_index_) {
+          if (scene_colliders_buf_.size() < col_count) {
+            scene_colliders_buf_.resize(col_count);
           }
           for (int ci = 0; ci < col_count; ci++) {
-            entry.colliders_buf[ci].inv_mat_x = draw_req.colliders[ci].inv_mat_x;
-            entry.colliders_buf[ci].inv_mat_y = draw_req.colliders[ci].inv_mat_y;
-            entry.colliders_buf[ci].inv_mat_z = draw_req.colliders[ci].inv_mat_z;
-            entry.colliders_buf[ci].extents_type = draw_req.colliders[ci].extents_type;
+            scene_colliders_buf_[ci].inv_mat_x = draw_req.colliders[ci].inv_mat_x;
+            scene_colliders_buf_[ci].inv_mat_y = draw_req.colliders[ci].inv_mat_y;
+            scene_colliders_buf_[ci].inv_mat_z = draw_req.colliders[ci].inv_mat_z;
+            scene_colliders_buf_[ci].extents_type = draw_req.colliders[ci].extents_type;
           }
-          entry.colliders_buf.push_update();
+          scene_colliders_buf_.push_update();
+          scene_collider_count_ = col_count;
+          scene_colliders_frame_ = frame_index_;
         }
 
         const bool use_morph = (draw_req.morph_strength > 1e-4f &&
@@ -1100,7 +1105,9 @@ void ParticleModule::compute_step()
           ss.bind_ssbo("sub_events_buf",
                        entry.has_sub_events ? &entry.sub_events_buf : &dummy_trail_buf_);
           ss.bind_ssbo("colliders_buf",
-                       (entry.collider_count > 0) ? &entry.colliders_buf : &dummy_collider_buf_);
+                       (entry.collider_count > 0 && scene_collider_count_ > 0) ?
+                           &scene_colliders_buf_ :
+                           &dummy_collider_buf_);
           ss.bind_ssbo("morph_table_buf",
                        (entry.morph_table_count > 0) ? &entry.morph_table_buf : &dummy_trail_buf_);
           ss.dispatch(entry.sim_dispatch_buf);
@@ -1182,8 +1189,8 @@ void ParticleModule::compute_step()
       else {
         sim_sub.bind_ssbo("sub_events_buf", &dummy_trail_buf_);
       }
-      if (entry.collider_count > 0) {
-        sim_sub.bind_ssbo("colliders_buf", &entry.colliders_buf);
+      if (entry.collider_count > 0 && scene_collider_count_ > 0) {
+        sim_sub.bind_ssbo("colliders_buf", &scene_colliders_buf_);
       }
       else {
         sim_sub.bind_ssbo("colliders_buf", &dummy_collider_buf_);

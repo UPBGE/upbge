@@ -77,7 +77,6 @@ class ParticleModule {
     StorageArrayBuffer<float4> emit_table_buf = {"GameParticleEmitTableBuf"};
     StorageArrayBuffer<float4> mixed_spawns_buf = {"GameParticleMixedSpawnsBuf"};
     StorageArrayBuffer<GameParticleForceField> force_fields_buf = {"GameParticleForceFields"};
-    StorageArrayBuffer<GameParticleCollider> colliders_buf = {"GameParticleColliders"};
     StorageArrayBuffer<float4> trail_buf = {"GameParticleTrailBuf"};
     StorageArrayBuffer<float4> sub_events_buf = {"GameParticleSubEvents"};
     StorageArrayBuffer<float4> morph_table_buf = {"GameParticleMorphTable"};
@@ -160,7 +159,10 @@ class ParticleModule {
   StorageArrayBuffer<uint32_t> dummy_alive_buf_ = {"GameParticleDummyAlive"};
   StorageArrayBuffer<GameParticleForceField> dummy_force_field_buf_ = {
       "GameParticleDummyForceField"};
+  StorageArrayBuffer<GameParticleCollider> scene_colliders_buf_ = {"GameParticleSceneColliders"};
   StorageArrayBuffer<GameParticleCollider> dummy_collider_buf_ = {"GameParticleDummyCollider"};
+  int scene_collider_count_ = 0;
+  uint64_t scene_colliders_frame_ = 0;
   StorageArrayBuffer<float4> dummy_trail_buf_ = {"GameParticleDummyTrail"};
   StorageArrayBuffer<float4> dummy_lut_buf_ = {"GameParticleDummyLUT"};
   StorageArrayBuffer<int32_t> dummy_counters_buf_ = {"GameParticleDummyCounters"};
