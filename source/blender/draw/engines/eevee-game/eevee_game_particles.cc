@@ -132,7 +132,7 @@ void ParticleModule::ensure_quad_batch()
 
   /* Dummy 1x1x1 3D vector field texture (zero velocity) bound when emitter has no vector field. */
   dummy_vf_tx_.ensure_3d(
-      gpu::TextureFormat::SFLOAT_32_32_32_32, int3(1, 1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
+      gpu::TextureFormat::SFLOAT_16_16_16_16, int3(1, 1, 1), GPU_TEXTURE_USAGE_SHADER_READ);
   const float4 zero_vf(0.0f);
   GPU_texture_update(dummy_vf_tx_, GPU_DATA_FLOAT, &zero_vf);
   GPU_texture_filter_mode(dummy_vf_tx_, true);
@@ -790,7 +790,7 @@ void ParticleModule::sync_object(Object *ob,
                              draw_req.vf_res.y > 0 && draw_req.vf_res.z > 0 &&
                              !draw_req.vf_grid.empty());
         if (use_vf && entry.vf_res != draw_req.vf_res) {
-          entry.vector_field_tx.ensure_3d(gpu::TextureFormat::SFLOAT_32_32_32_32,
+          entry.vector_field_tx.ensure_3d(gpu::TextureFormat::SFLOAT_16_16_16_16,
                                           draw_req.vf_res,
                                           GPU_TEXTURE_USAGE_SHADER_READ);
           GPU_texture_update(entry.vector_field_tx, GPU_DATA_FLOAT, draw_req.vf_grid.data());
