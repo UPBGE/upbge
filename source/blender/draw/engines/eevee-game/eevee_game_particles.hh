@@ -164,6 +164,7 @@ class ParticleModule {
   int scene_collider_count_ = 0;
   uint64_t scene_colliders_frame_ = 0;
   StorageArrayBuffer<float4> dummy_trail_buf_ = {"GameParticleDummyTrail"};
+  StorageArrayBuffer<float4> dummy_emit_table_buf_ = {"GameParticleDummyEmitTable"};
   StorageArrayBuffer<float4> dummy_lut_buf_ = {"GameParticleDummyLUT"};
   StorageArrayBuffer<int32_t> dummy_counters_buf_ = {"GameParticleDummyCounters"};
   draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};

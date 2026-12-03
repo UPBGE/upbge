@@ -115,6 +115,12 @@ void ParticleModule::ensure_quad_batch()
   dummy_trail_buf_[0] = float4(0.0f);
   dummy_trail_buf_.push_update();
 
+  dummy_emit_table_buf_.resize(3);
+  dummy_emit_table_buf_[0] = float4(0.0f);
+  dummy_emit_table_buf_[1] = float4(0.0f, 0.0f, 1.0f, 0.0f);
+  dummy_emit_table_buf_[2] = float4(1.0f, 0.0f, 0.0f, 0.0f);
+  dummy_emit_table_buf_.push_update();
+
   dummy_lut_buf_.resize(1);
   dummy_lut_buf_[0] = float4(1.0f);
   dummy_lut_buf_.push_update();
@@ -272,12 +278,7 @@ void ParticleModule::init_gpu_emitter(EmitterEntry &entry,
     entry.emit_table_count = req.emit_table_count;
   }
   else {
-    entry.emit_table_buf.resize(3);
-    entry.emit_table_buf[0] = float4(0.0f);
-    entry.emit_table_buf[1] = float4(0.0f, 0.0f, 1.0f, 0.0f);
-    entry.emit_table_buf[2] = float4(1.0f, 0.0f, 0.0f, 0.0f);
-    entry.emit_table_buf.push_update();
-    entry.emit_table_count = 1;
+    entry.emit_table_count = 0;
   }
 
   if (req.trail_segments >= 2) {
@@ -1073,7 +1074,9 @@ void ParticleModule::compute_step()
           es.bind_ssbo("alive_cur_buf", &entry.alive_buf[p_cur]);
           es.bind_ssbo("counters_buf", &entry.counters_buf);
           es.bind_ssbo("indirect_buf", &entry.indirect_buf);
-          es.bind_ssbo("emit_table_buf", &entry.emit_table_buf);
+          es.bind_ssbo("emit_table_buf",
+                       (entry.emit_table_count > 0) ? &entry.emit_table_buf :
+                                                      &dummy_emit_table_buf_);
           es.bind_ssbo("trail_buf",
                        (entry.trail_stride >= 3) ? &entry.trail_buf : &dummy_trail_buf_);
           es.bind_ssbo("sub_event_count_buf", &dummy_counters_buf_);
@@ -1135,8 +1138,11 @@ void ParticleModule::compute_step()
       if (step.use_mixed_spawns) {
         emit_sub.bind_ssbo("emit_table_buf", &entry.mixed_spawns_buf);
       }
-      else {
+      else if (entry.emit_table_count > 0) {
         emit_sub.bind_ssbo("emit_table_buf", &entry.emit_table_buf);
+      }
+      else {
+        emit_sub.bind_ssbo("emit_table_buf", &dummy_emit_table_buf_);
       }
       if (entry.trail_stride >= 3) {
         emit_sub.bind_ssbo("trail_buf", &entry.trail_buf);

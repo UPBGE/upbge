@@ -167,7 +167,9 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
   m_boundRadius = max_speed * max_life + 0.5f * max_g * max_life * max_life + m_size +
                   shape_extent + 2.0f;
 
-  BakeEmissionTable(eval_mesh);
+  if (m_emissionShape == PART_GAME_SHAPE_MESH) {
+    BakeEmissionTable(eval_mesh);
+  }
   BakeMorphTable();
   BuildVectorField();
 

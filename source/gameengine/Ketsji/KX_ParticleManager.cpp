@@ -5,6 +5,7 @@
 #include "KX_ParticleManager.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 #include "BKE_game_particles.hh"
 #include "BKE_material.hh"
@@ -75,6 +76,13 @@ void KX_ParticleManager::Step(float dt)
                      bscene->physics_settings.gravity[2]);
   }
 
+  std::unordered_map<const Object *, KX_GameObject *> morph_targets;
+  for (KX_ParticleEmitter *em : m_emitters) {
+    if (const Object *mt_ob = em->GetMorphTargetObject()) {
+      morph_targets.emplace(mt_ob, nullptr);
+    }
+  }
+
   m_sceneFields.clear();
   m_sceneColliders.clear();
   if (m_scene) {
@@ -86,7 +94,16 @@ void KX_ParticleManager::Step(float dt)
           continue;
         }
         const Object *bob = go->GetBlenderObject();
-        if (bob == nullptr || bob->pd == nullptr) {
+        if (bob == nullptr) {
+          continue;
+        }
+        if (!morph_targets.empty()) {
+          auto mt_it = morph_targets.find(bob);
+          if (mt_it != morph_targets.end() && mt_it->second == nullptr) {
+            mt_it->second = go;
+          }
+        }
+        if (bob->pd == nullptr) {
           continue;
         }
 
@@ -210,29 +227,22 @@ void KX_ParticleManager::Step(float dt)
   PHY_IPhysicsEnvironment *phys_env = m_scene ? m_scene->GetPhysicsEnvironment() : nullptr;
 
   for (KX_ParticleEmitter *em : m_emitters) {
-    /* Sync live world transform of optional Morph Target object each step. */
+    /* Sync live world transform of optional Morph Target object in O(1) from the scene pass. */
     if (const Object *mt_ob = em->GetMorphTargetObject()) {
-      if (m_scene) {
-        if (EXP_ListValue<KX_GameObject> *obj_list = m_scene->GetObjectList()) {
-          const int obj_count = obj_list->GetCount();
-          for (int i = 0; i < obj_count; i++) {
-            KX_GameObject *go = obj_list->GetValue(i);
-            if (go != nullptr && go->GetBlenderObject() == mt_ob) {
-              const MT_Vector3 p = go->NodeGetWorldPosition();
-              const MT_Matrix3x3 r = go->NodeGetWorldOrientation();
-              const MT_Vector3 s = go->NodeGetWorldScaling();
-              float4x4 mat = float4x4::identity();
-              for (int row = 0; row < 3; row++) {
-                mat[0][row] = float(r[row][0] * s[0]);
-                mat[1][row] = float(r[row][1] * s[1]);
-                mat[2][row] = float(r[row][2] * s[2]);
-                mat[3][row] = float(p[row]);
-              }
-              em->SetMorphTargetMatrix(mat);
-              break;
-            }
-          }
+      auto mt_it = morph_targets.find(mt_ob);
+      if (mt_it != morph_targets.end() && mt_it->second != nullptr) {
+        KX_GameObject *go = mt_it->second;
+        const MT_Vector3 p = go->NodeGetWorldPosition();
+        const MT_Matrix3x3 r = go->NodeGetWorldOrientation();
+        const MT_Vector3 s = go->NodeGetWorldScaling();
+        float4x4 mat = float4x4::identity();
+        for (int row = 0; row < 3; row++) {
+          mat[0][row] = float(r[row][0] * s[0]);
+          mat[1][row] = float(r[row][1] * s[1]);
+          mat[2][row] = float(r[row][2] * s[2]);
+          mat[3][row] = float(p[row]);
         }
+        em->SetMorphTargetMatrix(mat);
       }
     }
 
