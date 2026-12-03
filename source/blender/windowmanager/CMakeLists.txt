@@ -124,7 +124,6 @@ if(WITH_HEADLESS)
 else()
   # SVG cursors.
   list(APPEND LIB
-    PRIVATE bf::extern::nanosvg
     PRIVATE bf::editor::datafiles
   )
 endif()

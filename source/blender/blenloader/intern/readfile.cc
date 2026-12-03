@@ -2120,35 +2120,42 @@ static const void *peek_struct_undo(FileData *fd, BHead *bhead)
   return (bhead->len) ? static_cast<const void *>(bhead + 1) : nullptr;
 }
 
-static void link_glob_list(FileData *fd, ListBase *lb) /* for glob data */
+/**
+ * Generic low-level implementation of ListBase reading.
+ *
+ * \param extra_old_new_map optional, if non-null the newly read items will also be added to the
+ * given map (in addition to the FileData::datamap one). Used e.g. when reading list for GLOB data.
+ */
+static void read_list_with_size(BlendDataReader *reader,
+                                OldNewMap *extra_old_new_map,
+                                const size_t expected_elem_size,
+                                ListBase *list) /* for glob data */
 {
-  Link *ln, *prev;
-  void *poin;
-
-  if (BLI_listbase_is_empty(lb)) {
+  if (BLI_listbase_is_empty(list)) {
     /* Corrupt file may have a non-null last pointer. */
-    lb->last_ = nullptr;
+    list->last_ = nullptr;
     return;
   }
-  poin = newdataadr(fd, lb->first_);
-  if (lb->first_) {
-    oldnewmap_insert(fd->globmap, lb->first_, poin, 0);
-  }
-  lb->first_ = poin;
 
-  ln = static_cast<Link *>(lb->first_);
-  prev = nullptr;
+  void *poin = blo_read_struct_impl(reader, list->first_, expected_elem_size);
+  if (extra_old_new_map && list->first_) {
+    oldnewmap_insert(extra_old_new_map, list->first_, poin, 0);
+  }
+  list->first_ = poin;
+
+  Link *ln = static_cast<Link *>(list->first_);
+  Link *prev = nullptr;
   while (ln) {
-    poin = newdataadr(fd, ln->next);
-    if (ln->next) {
-      oldnewmap_insert(fd->globmap, ln->next, poin, 0);
+    poin = blo_read_struct_impl(reader, ln->next, expected_elem_size);
+    if (extra_old_new_map && ln->next) {
+      oldnewmap_insert(extra_old_new_map, ln->next, poin, 0);
     }
     ln->next = static_cast<Link *>(poin);
     ln->prev = prev;
     prev = ln;
     ln = ln->next;
   }
-  lb->last_ = prev;
+  list->last_ = prev;
 }
 
 /** \} */
@@ -2265,23 +2272,36 @@ static void direct_link_id_embedded_id(BlendDataReader *reader,
                                        ID *id,
                                        ID *id_old)
 {
+  /* Note: This code follows the same logic as in `BKE_idtype_id_foreach_embedded_id_pair`, but
+   * cannot use that generic API because of the way it handles missing embedded pointers from the
+   * old 'reference' owner ID vs. from the newly read one. */
+
+  const IDTypeInfo *type_info = BKE_idtype_get_info_from_id(id);
+  if (type_info == nullptr || type_info->foreach_embedded_id == nullptr) {
+    return;
+  }
+
   /* Embedded IDs of the old ID, in the same order. */
   Vector<ID *> embedded_ids_old;
   if (id_old != nullptr) {
-    BKE_idtype_id_foreach_embedded_id_p(
-        id_old,
-        [&](ID **embedded_id_p, const ID_Type /*id_type*/, StringRefNull /*rna_identifier*/) {
-          embedded_ids_old.append(*embedded_id_p);
-        });
+    type_info->foreach_embedded_id(id_old,
+                                   [&embedded_ids_old](ID **embedded_id_p,
+                                                       const ID_Type /*id_type*/,
+                                                       StringRefNull /*rna_identifier*/) -> void {
+                                     embedded_ids_old.append(embedded_id_p ? *embedded_id_p :
+                                                                             nullptr);
+                                   });
   }
 
   /* Handle 'private IDs'. */
   int index = 0;
-  BKE_idtype_id_foreach_embedded_id_p(
-      id, [&](ID **embedded_id_p, const ID_Type id_type, StringRefNull /*rna_identifier*/) {
+  type_info->foreach_embedded_id(
+      id,
+      [&reader, &current_library, &id, &embedded_ids_old, &index](
+          ID **embedded_id_p, const ID_Type id_type, StringRefNull /*rna_identifier*/) -> void {
         ID *embedded_id_old = embedded_ids_old.is_empty() ? nullptr : embedded_ids_old[index];
         index++;
-        if (*embedded_id_p == nullptr) {
+        if (embedded_id_p == nullptr || *embedded_id_p == nullptr) {
           return;
         }
 
@@ -2290,12 +2310,12 @@ static void direct_link_id_embedded_id(BlendDataReader *reader,
             blo_read_struct_impl(reader, *embedded_id_p, type_info->struct_size));
         ID *embedded_id = *embedded_id_p;
         if (embedded_id == nullptr || !BKE_idtype_idcode_is_valid(embedded_id->id_type())) {
-          BLO_reportf_wrap(reader->fd->reports,
-                           RPT_ERROR,
-                           RPT_("Data-block '%s' had an invalid embedded %s, which has not been "
-                                "read"),
-                           BKE_id_name(*id),
-                           type_info->name);
+          BLO_reportf_wrap(
+              reader->fd->reports,
+              RPT_ERROR,
+              RPT_("Data-block '%s' had an invalid embedded %s, which has not been read"),
+              BKE_id_name(*id),
+              type_info->name);
           MEM_delete_void(static_cast<void *>(*embedded_id_p));
           *embedded_id_p = nullptr;
           return;
@@ -2306,6 +2326,8 @@ static void direct_link_id_embedded_id(BlendDataReader *reader,
         type_info->blend_read_data(reader, embedded_id);
         direct_link_id_embedded_id_owner(reader, *type_info, id, embedded_id);
       });
+
+  BLI_assert(embedded_ids_old.is_empty() || embedded_ids_old.size() == index);
 }
 
 static int direct_link_id_restore_recalc_exceptions(const ID *id_current)
@@ -3541,25 +3563,54 @@ static void read_libblock_undo_restore_at_old_address(FileData *fd, Main *main, 
   BLI_remlink(old_lb, id_old);
   BLI_remlink(new_lb, id);
 
-  /* We do need remapping of internal pointers to the ID itself here.
+  /* Swap without self-remap. Most ID pointers are not lib-linked yet and still hold file
+   * addresses. No remap is needed for them: lib-linking resolves pointers to this ID to `id_old`.
    *
-   * Passing a null #Main means that not all potential runtime data (like collections' parent
-   * pointers etc.) will be up-to-date. However, this should not be a problem here, since these
-   * data are re-generated later in file-read process anyway. */
-  BKE_lib_id_swap_full(nullptr,
-                       id,
-                       id_old,
-                       true,
-                       (ID_REMAP_NO_ORIG_POINTERS_ACCESS | ID_REMAP_SKIP_NEVER_NULL_USAGE |
-                        ID_REMAP_SKIP_UPDATE_TAGGING | ID_REMAP_SKIP_USER_REFCOUNT |
-                        ID_REMAP_SKIP_USER_CLEAR));
+   * Remapping them would also be wrong: the newly read `id` may be allocated at an address that
+   * another ID had when the undo step was written. Pointers to that other ID would then be
+   * redirected to `id_old` (#167406, #165855).
+   *
+   * Only pointers resolved while reading (the ones #lib_link_cb skips) hold real addresses and
+   * must follow the swap: embedded ID owner pointers (handled by the swap) and non-owning
+   * pointers to embedded IDs (below). */
+  BKE_lib_id_swap_full(nullptr, id, id_old, false, 0);
+  BLO_readfile_id_runtime_tags_for_write(*id_old).needs_linking = true;
+
+  /* Embedded IDs were swapped too, so swap non-owning pointers to them in both IDs. E.g. the first
+   * #LayerCollection::collection pointing to the scene master collection.
+   *
+   * NOTE: Current remapping code below assumes that there are only non-owning pointers to embedded
+   * IDs in the owner ID itself (i.e. that embedded IDs of a same owner never hold references to
+   * each other). */
+  Map<ID *, ID *> embedded_swap;
+  BKE_idtype_id_foreach_embedded_id_pair(id, id_old, [&](ID **embedded_a, ID **embedded_b) {
+    if (embedded_a && embedded_b && *embedded_a && *embedded_b) {
+      embedded_swap.add(*embedded_a, *embedded_b);
+      embedded_swap.add(*embedded_b, *embedded_a);
+    }
+  });
+  if (!embedded_swap.is_empty()) {
+    for (ID *owner_id : {id, id_old}) {
+      BKE_library_foreach_ID_link(
+          nullptr,
+          owner_id,
+          [&](LibraryIDLinkCallbackData *cb_data) {
+            if (cb_data->cb_flag & IDWALK_CB_EMBEDDED_NOT_OWNING) {
+              ID *&id_ptr = *cb_data->id_pointer;
+              id_ptr = embedded_swap.lookup_default(id_ptr, id_ptr);
+            }
+            return IDWALK_RET_NOP;
+          },
+          nullptr,
+          IDWALK_NO_ORIG_POINTERS_ACCESS | IDWALK_IGNORE_EMBEDDED_ID);
+    }
+  }
 
   /* Special temporary usage of this pointer, necessary for the `undo_preserve` call after
    * lib-linking to restore some data that should never be affected by undo, e.g. the 3D cursor of
    * #Scene. */
   id_old->orig_id = id;
   id_old->tag |= ID_TAG_UNDO_OLD_ID_REREAD_IN_PLACE;
-  BLO_readfile_id_runtime_tags_for_write(*id_old).needs_linking = true;
 
   BLI_addtail(new_lb, id_old);
   BLI_addtail(old_lb, id);
@@ -3976,8 +4027,13 @@ static void link_global(FileData *fd, BlendFileData *bfd)
 {
   bfd->cur_view_layer = static_cast<ViewLayer *>(
       blo_read_get_new_globaldata_address(fd, bfd->cur_view_layer));
-  bfd->curscreen = static_cast<bScreen *>(newlibadr(fd, nullptr, false, bfd->curscreen));
-  bfd->curscene = static_cast<Scene *>(newlibadr(fd, nullptr, false, bfd->curscene));
+  /* The ID map contains all ID types, check the type. */
+  const auto lookup_id = [&](const void *old_address, const short id_code) -> ID * {
+    ID *id = static_cast<ID *>(newlibadr(fd, nullptr, false, old_address));
+    return (id && id->id_type() == id_code) ? id : nullptr;
+  };
+  bfd->curscreen = id_cast<bScreen *>(lookup_id(bfd->curscreen, ID_SCR));
+  bfd->curscene = id_cast<Scene *>(lookup_id(bfd->curscene, ID_SCE));
   /* this happens in files older than 2.35 */
   if (bfd->curscene == nullptr) {
     if (bfd->curscreen) {
@@ -3986,6 +4042,12 @@ static void link_global(FileData *fd, BlendFileData *bfd)
   }
   if (bfd->curscene == nullptr) {
     bfd->curscene = bfd->main->scenes.first();
+  }
+  /* The global data map also contains other types, ensure this is a view layer of the scene. */
+  if (bfd->cur_view_layer &&
+      !(bfd->curscene && BKE_scene_has_view_layer(bfd->curscene, bfd->cur_view_layer)))
+  {
+    bfd->cur_view_layer = nullptr;
   }
 }
 
@@ -6701,22 +6763,7 @@ void BLO_read_struct_list_with_size(BlendDataReader *reader,
                                     const size_t expected_elem_size,
                                     ListBase *list)
 {
-  if (BLI_listbase_is_empty(list)) {
-    /* Corrupt file may have a non-null last pointer. */
-    list->last_ = nullptr;
-    return;
-  }
-
-  list->first_ = blo_read_struct_impl(reader, list->first_, expected_elem_size);
-  Link *ln = static_cast<Link *>(list->first_);
-  Link *prev = nullptr;
-  while (ln) {
-    ln->next = static_cast<Link *>(blo_read_struct_impl(reader, ln->next, expected_elem_size));
-    ln->prev = prev;
-    prev = ln;
-    ln = ln->next;
-  }
-  list->last_ = prev;
+  read_list_with_size(reader, nullptr, expected_elem_size, list);
 }
 
 /**
@@ -6972,9 +7019,11 @@ void BLO_read_data_globmap_add(BlendDataReader *reader, void *oldaddr, void *new
   oldnewmap_insert(reader->fd->globmap, oldaddr, newaddr, 0);
 }
 
-void BLO_read_glob_list(BlendDataReader *reader, ListBase *list)
+void BLO_read_glob_list_with_size(BlendDataReader *reader,
+                                  const size_t expected_elem_size,
+                                  ListBase *list)
 {
-  link_glob_list(reader->fd, list);
+  read_list_with_size(reader, reader->fd->globmap, expected_elem_size, list);
 }
 
 BlendFileReadReport *BLO_read_data_reports(BlendDataReader *reader)

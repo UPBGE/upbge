@@ -87,21 +87,37 @@ static std::map<std::string, Material *> build_material_map(const Main *bmain)
   return mat_map;
 }
 
-static void assign_materials(Main *bmain,
-                             Object *ob,
-                             const std::map<std::string, int> &mat_index_map)
+/* Copy of #IPolyMeshSchema::getFaceSetNames(), to avoid ASAN false positive
+ * when the std::vector is passed from ASAN enabled Blender code to the
+ * Alembic library built without ASAN. */
+static Vector<std::string> get_face_set_names(const IObject &object)
 {
-  std::map<std::string, int>::const_iterator it;
-  if (mat_index_map.size() > MAXMAT) {
+  Vector<std::string> names;
+  for (size_t i = 0; i < object.getNumChildren(); i++) {
+    const Alembic::AbcCoreAbstract::ObjectHeader &header = object.getChildHeader(i);
+    if (IFaceSet::matches(header)) {
+      names.append(header.getName());
+    }
+  }
+
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+static void assign_materials(Main *bmain, Object *ob, const IObject &object)
+{
+  const Vector<std::string> face_sets = get_face_set_names(object);
+  if (face_sets.is_empty() || face_sets.size() > MAXMAT) {
     return;
   }
 
   std::map<std::string, Material *> matname_to_material = build_material_map(bmain);
   std::map<std::string, Material *>::iterator mat_iter;
 
-  for (it = mat_index_map.begin(); it != mat_index_map.end(); ++it) {
-    const std::string mat_name = it->first;
-    const int mat_index = it->second;
+  int current_mat = 0;
+
+  for (const std::string &mat_name : face_sets) {
+    const int mat_index = ++current_mat;
 
     Material *assigned_mat;
     mat_iter = matname_to_material.find(mat_name);
@@ -119,6 +135,77 @@ static void assign_materials(Main *bmain,
   if (ob->totcol > 0) {
     ob->actcol = 1;
   }
+}
+
+static void read_face_set_sample(Mesh *mesh,
+                                 const ISampleSelector &sample_sel,
+                                 const IObject &object,
+                                 const StringRefNull object_name,
+                                 const FunctionRef<IFaceSet(const std::string &)> get_face_set_fn)
+{
+  const size_t num_faces = mesh->faces_num;
+  if (num_faces == 0) {
+    return;
+  }
+
+  const Vector<std::string> face_sets = utils::get_face_set_names(object);
+  if (face_sets.is_empty() || face_sets.size() > MAXMAT) {
+    return;
+  }
+
+  /* Here we assume that the number of materials doesn't change, i.e. that
+   * the material slots that were created when the object was loaded from
+   * Alembic are still valid now. */
+  bke::MutableAttributeAccessor attributes = mesh->attributes_for_write();
+  bke::SpanAttributeWriter<int> material_indices_attr = attributes.ensure_for_write_span<int>(
+      "material_index", bke::AttrDomain::Face);
+
+  MutableSpan<int> material_indices = material_indices_attr.span;
+  /* Avoid preserving old assignments. */
+  material_indices.fill(0);
+
+  int current_mat = 0;
+
+  for (const std::string &grp_name : face_sets) {
+    const int assigned_mat = ++current_mat;
+
+    const IFaceSet faceset = get_face_set_fn(grp_name);
+
+    if (!faceset.valid()) {
+      std::cerr << " Face set " << grp_name << " invalid for " << object_name << "\n";
+      continue;
+    }
+
+    const IFaceSetSchema face_schem = faceset.getSchema();
+    const IFaceSetSchema::Sample face_sample = face_schem.getValue(sample_sel);
+    const Int32ArraySamplePtr group_faces = face_sample.getFaces();
+    const size_t num_group_faces = group_faces->size();
+
+    for (size_t l = 0; l < num_group_faces; l++) {
+      size_t pos = (*group_faces)[l];
+
+      if (pos >= material_indices.size()) {
+        std::cerr << "Faceset overflow on " << faceset.getName() << '\n';
+        break;
+      }
+
+      material_indices[pos] = assigned_mat - 1;
+    }
+  }
+
+  material_indices_attr.finish();
+}
+
+template<typename SchemaType> bool has_animated_face_sets(SchemaType &schema)
+{
+  for (const std::string &face_set_name : utils::get_face_set_names(schema.getObject())) {
+    const IFaceSet face_set = schema.getFaceSet(face_set_name);
+    const IFaceSetSchema &face_set_schema = face_set.getSchema();
+    if (!face_set_schema.isConstant()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 } /* namespace utils */
@@ -730,25 +817,6 @@ static bool has_animated_geom_params(const ICompoundProperty arbGeomParams)
   return false;
 }
 
-/* Copy of #IPolyMeshSchema::getFaceSetNames(), to avoid ASAN false positive
- * when the std::vector is passed from ASAN enabled Blender code to the
- * Alembic library built without ASAN. */
-static Vector<std::string> get_face_set_names(const IPolyMeshSchema &schema)
-{
-  const IObject object = schema.getObject();
-
-  Vector<std::string> names;
-  for (size_t i = 0; i < object.getNumChildren(); i++) {
-    const Alembic::AbcCoreAbstract::ObjectHeader &header = object.getChildHeader(i);
-    if (IFaceSet::matches(header)) {
-      names.append(header.getName());
-    }
-  }
-
-  std::sort(names.begin(), names.end());
-  return names;
-}
-
 /* Specialization of #has_animations() as defined in abc_reader_object.h. */
 template<> bool has_animations(Alembic::AbcGeom::IPolyMeshSchema &schema, ImportSettings *settings)
 {
@@ -756,12 +824,8 @@ template<> bool has_animations(Alembic::AbcGeom::IPolyMeshSchema &schema, Import
     return true;
   }
 
-  for (const std::string &face_set_name : get_face_set_names(schema)) {
-    const IFaceSet face_set = schema.getFaceSet(face_set_name);
-    const IFaceSetSchema &face_set_schema = face_set.getSchema();
-    if (!face_set_schema.isConstant()) {
-      return true;
-    }
+  if (utils::has_animated_face_sets(schema)) {
+    return true;
   }
 
   IV2fGeomParam uvsParam = schema.getUVsParam();
@@ -785,6 +849,10 @@ template<> bool has_animations(Alembic::AbcGeom::IPolyMeshSchema &schema, Import
 template<> bool has_animations(Alembic::AbcGeom::ISubDSchema &schema, ImportSettings *settings)
 {
   if (settings->is_sequence || !schema.isConstant()) {
+    return true;
+  }
+
+  if (utils::has_animated_face_sets(schema)) {
     return true;
   }
 
@@ -826,6 +894,8 @@ void AbcMeshReader::readObjectData(Main *bmain, const Alembic::Abc::ISampleSelec
   m_object = BKE_object_add_only_object(bmain, OB_MESH, m_object_name.c_str());
   m_object->data = id_cast<ID *>(mesh);
 
+  utils::assign_materials(bmain, m_object, m_iobject);
+
   AbcReadGeometryParams read_params{};
   read_params.read_flag = MOD_MESHSEQ_READ_ALL;
 
@@ -837,8 +907,6 @@ void AbcMeshReader::readObjectData(Main *bmain, const Alembic::Abc::ISampleSelec
   if (m_settings->validate_meshes) {
     bke::mesh_validate(*mesh, false);
   }
-
-  readFaceSetsSample(bmain, mesh, sample_sel);
 
   if (m_settings->always_add_cache_reader || has_animations(m_schema, m_settings)) {
     addCacheModifier();
@@ -934,17 +1002,11 @@ Mesh *AbcMeshReader::read_mesh(Mesh *existing_mesh,
                                     r_err_str,
                                     m_is_reading_a_file_sequence);
 
-  /* Here we assume that the number of materials doesn't change, i.e. that
-   * the material slots that were created when the object was loaded from
-   * Alembic are still valid now. */
-  size_t num_faces = new_mesh->faces_num;
-  if (num_faces > 0) {
-    std::map<std::string, int> mat_map;
-    bke::MutableAttributeAccessor attributes = new_mesh->attributes_for_write();
-    bke::SpanAttributeWriter<int> material_indices = attributes.ensure_for_write_span<int>(
-        "material_index", bke::AttrDomain::Face);
-    assign_facesets_to_material_indices(sample_sel, material_indices.span, mat_map);
-    material_indices.finish();
+  if (read_params.read_flag & MOD_MESHSEQ_READ_POLY) {
+    utils::read_face_set_sample(
+        new_mesh, sample_sel, m_iobject, m_object_name, [&](const std::string &face_set_name) {
+          return m_schema.getFaceSet(face_set_name);
+        });
   }
 
   if (new_mesh != existing_mesh) {
@@ -952,64 +1014,6 @@ Mesh *AbcMeshReader::read_mesh(Mesh *existing_mesh,
   }
 
   return existing_mesh;
-}
-
-void AbcMeshReader::assign_facesets_to_material_indices(const ISampleSelector &sample_sel,
-                                                        MutableSpan<int> material_indices,
-                                                        std::map<std::string, int> &r_mat_map)
-{
-  const Vector<std::string> face_sets = get_face_set_names(m_schema);
-
-  if (face_sets.is_empty()) {
-    return;
-  }
-
-  int current_mat = 0;
-
-  /* Avoid preserving old assignments. */
-  material_indices.fill(0);
-
-  for (const std::string &grp_name : face_sets) {
-    if (!r_mat_map.contains(grp_name)) {
-      r_mat_map[grp_name] = ++current_mat;
-    }
-
-    const int assigned_mat = r_mat_map[grp_name];
-
-    const IFaceSet faceset = m_schema.getFaceSet(grp_name);
-
-    if (!faceset.valid()) {
-      std::cerr << " Face set " << grp_name << " invalid for " << m_object_name << "\n";
-      continue;
-    }
-
-    const IFaceSetSchema face_schem = faceset.getSchema();
-    const IFaceSetSchema::Sample face_sample = face_schem.getValue(sample_sel);
-    const Int32ArraySamplePtr group_faces = face_sample.getFaces();
-    const size_t num_group_faces = group_faces->size();
-
-    for (size_t l = 0; l < num_group_faces; l++) {
-      size_t pos = (*group_faces)[l];
-
-      if (pos >= material_indices.size()) {
-        std::cerr << "Faceset overflow on " << faceset.getName() << '\n';
-        break;
-      }
-
-      material_indices[pos] = assigned_mat - 1;
-    }
-  }
-}
-
-void AbcMeshReader::readFaceSetsSample(Main *bmain, Mesh *mesh, const ISampleSelector &sample_sel)
-{
-  std::map<std::string, int> mat_map;
-  bke::MutableAttributeAccessor attributes = mesh->attributes_for_write();
-  bke::SpanAttributeWriter<int> material_indices = attributes.ensure_for_write_span<int>(
-      "material_index", bke::AttrDomain::Face);
-  assign_facesets_to_material_indices(sample_sel, material_indices.span, mat_map);
-  material_indices.finish();
-  utils::assign_materials(bmain, m_object, mat_map);
 }
 
 /* ************************************************************************** */
@@ -1173,6 +1177,8 @@ void AbcSubDReader::readObjectData(Main *bmain, const Alembic::Abc::ISampleSelec
   m_object = BKE_object_add_only_object(bmain, OB_MESH, m_object_name.c_str());
   m_object->data = id_cast<ID *>(mesh);
 
+  utils::assign_materials(bmain, m_object, m_iobject);
+
   AbcReadGeometryParams read_params{};
   read_params.read_flag = MOD_MESHSEQ_READ_ALL;
 
@@ -1253,6 +1259,15 @@ Mesh *AbcSubDReader::read_mesh(Mesh *existing_mesh,
 
   read_vertex_creases(
       mesh_to_export, sample.getCornerIndices(), sample.getCornerSharpnesses(), m_settings);
+
+  if (read_params.read_flag & MOD_MESHSEQ_READ_POLY) {
+    utils::read_face_set_sample(
+        mesh_to_export,
+        sample_sel,
+        m_iobject,
+        m_object_name,
+        [&](const std::string &face_set_name) { return m_schema.getFaceSet(face_set_name); });
+  }
 
   return mesh_to_export;
 }

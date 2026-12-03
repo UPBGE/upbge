@@ -212,6 +212,7 @@ set(SRC
   intern/mesh_sample.cc
   intern/mesh_tangent.cc
   intern/mesh_tessellate.cc
+  intern/mesh_uvselect.cc
   intern/mesh_topology_state.cc
   intern/mesh_validate.cc
   intern/mesh_wrapper.cc
@@ -484,6 +485,7 @@ set(SRC
   BKE_mesh_tangent.hh
   BKE_mesh_topology_state.hh
   BKE_mesh_types.hh
+  BKE_mesh_uvselect.hh
   BKE_mesh_wrapper.hh
   BKE_modifier.hh
   BKE_movieclip.hh
@@ -825,6 +827,7 @@ if(WITH_GTESTS)
     intern/nla_test.cc
     intern/node_socket_value_iter_test.cc
     intern/node_socket_value_test.cc
+    intern/object_test.cc
     intern/path_templates_test.cc
     intern/recents_test.cc
     intern/scene_test.cc

@@ -1881,7 +1881,7 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
     case NSEventTypeKeyUp: {
       /* Returns an empty string for dead keys. */
       GHOST_TKey keyCode;
-      char utf8_buf[6] = {'\0'};
+      char utf8_buf[sizeof(GHOST_TEventKeyData::utf8_buf)] = {'\0'};
 
       @autoreleasepool {
         NSString *charsIgnoringModifiers = event.charactersIgnoringModifiers;
@@ -1896,8 +1896,10 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
         if ([characters length] > 0) {
           NSData *convertedCharacters = [characters dataUsingEncoding:NSUTF8StringEncoding];
 
-          for (int x = 0; x < convertedCharacters.length; x++) {
-            utf8_buf[x] = ((char *)convertedCharacters.bytes)[x];
+          /* Text with multiple characters is truncated, the first character always fits. */
+          const size_t utf8_buf_len = MIN(convertedCharacters.length, sizeof(utf8_buf));
+          if (utf8_buf_len) {
+            memcpy(utf8_buf, convertedCharacters.bytes, utf8_buf_len);
           }
         }
       }
@@ -1929,11 +1931,13 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
                                                    event.isARepeat,
                                                    utf8_buf));
 #if 0
-        printf("Key down rawCode=0x%x charsIgnoringModifiers=%c keyCode=%u utf8=%s\n",
+        printf("Key down rawCode=0x%x charsIgnoringModifiers=%c keyCode=%u utf8=%.*s\n",
                event.keyCode,
-               charsIgnoringModifiers.length > 0 ? [charsIgnoringModifiers characterAtIndex:0] :
-                                                     ' ',
+               event.charactersIgnoringModifiers.length > 0 ?
+                   [event.charactersIgnoringModifiers characterAtIndex:0] :
+                   ' ',
                keyCode,
+               int(sizeof(utf8_buf)),
                utf8_buf);
 #endif
       }
@@ -1941,11 +1945,13 @@ GHOST_TSuccess GHOST_SystemCocoa::handleKeyEvent(void *eventPtr)
         pushEvent(std::make_unique<GHOST_EventKey>(
             event.timestamp * 1000, GHOST_kEventKeyUp, window, keyCode, false, nullptr));
 #if 0
-        printf("Key up rawCode=0x%x charsIgnoringModifiers=%c keyCode=%u utf8=%s\n",
+        printf("Key up rawCode=0x%x charsIgnoringModifiers=%c keyCode=%u utf8=%.*s\n",
                event.keyCode,
-               charsIgnoringModifiers.length > 0 ? [charsIgnoringModifiers characterAtIndex:0] :
-                                                     ' ',
+               event.charactersIgnoringModifiers.length > 0 ?
+                   [event.charactersIgnoringModifiers characterAtIndex:0] :
+                   ' ',
                keyCode,
+               int(sizeof(utf8_buf)),
                utf8_buf);
 #endif
       }
