@@ -720,6 +720,22 @@ void ParticleModule::sync_object(Object *ob,
           entry.colliders_buf.push_update();
         }
 
+        const bool use_morph = (draw_req.morph_strength > 1e-4f &&
+                                draw_req.morph_table_count > 0 && !draw_req.morph_table.empty());
+        if (use_morph && entry.morph_table_count != draw_req.morph_table_count) {
+          entry.morph_table_buf.resize(int(draw_req.morph_table_count));
+          std::memcpy(entry.morph_table_buf.data(),
+                      draw_req.morph_table.data(),
+                      size_t(draw_req.morph_table_count) * sizeof(float4));
+          entry.morph_table_buf.push_update();
+          entry.morph_table_count = draw_req.morph_table_count;
+        }
+        sp.morph_target_to_world = draw_req.morph_target_to_world;
+        sp.morph_params = float4(draw_req.morph_strength,
+                                 draw_req.morph_damping,
+                                 use_morph ? float(draw_req.morph_table_count - 1u) : 0.0f,
+                                 use_morph ? 1.0f : 0.0f);
+
         const bool want_sub_events = (draw_req.sub_emitter_trigger != 0 &&
                                       draw_req.sub_emitter_ob != nullptr &&
                                       draw_req.sub_emitter_ob != ob_orig);
@@ -1012,6 +1028,8 @@ void ParticleModule::compute_step()
                        entry.has_sub_events ? &entry.sub_events_buf : &dummy_trail_buf_);
           ss.bind_ssbo("colliders_buf",
                        (entry.collider_count > 0) ? &entry.colliders_buf : &dummy_collider_buf_);
+          ss.bind_ssbo("morph_table_buf",
+                       (entry.morph_table_count > 0) ? &entry.morph_table_buf : &dummy_trail_buf_);
           ss.dispatch(int3(std::max(1, (step.capacity + 63) / 64), 1, 1));
           ss.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
         }
@@ -1091,6 +1109,12 @@ void ParticleModule::compute_step()
       }
       else {
         sim_sub.bind_ssbo("colliders_buf", &dummy_collider_buf_);
+      }
+      if (entry.morph_table_count > 0) {
+        sim_sub.bind_ssbo("morph_table_buf", &entry.morph_table_buf);
+      }
+      else {
+        sim_sub.bind_ssbo("morph_table_buf", &dummy_trail_buf_);
       }
       const int sim_groups = std::max(1, (step.capacity + 63) / 64);
       sim_sub.dispatch(int3(sim_groups, 1, 1));

@@ -3984,6 +3984,32 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       "Rate over Distance",
       "Additional particles emitted per meter of emitter movement (0 = disabled)");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "morph_target_object", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "morph_target_ob");
+  RNA_def_property_struct_type(prop, "Object");
+  RNA_def_property_flag(prop, PROP_EDITABLE);
+  RNA_def_property_ui_text(
+      prop,
+      "Morph Target Object",
+      "Target mesh object whose baked point-cache attracts and morphs live particles");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "morph_strength", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 500.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 50.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop,
+      "Morph Strength",
+      "Spring attraction strength pulling particles onto the morph target mesh surface");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "morph_damping", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 50.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 15.0f, 10.0f, 2);
+  RNA_def_property_ui_text(
+      prop, "Morph Damping", "Velocity damping applied as particles converge onto the morph target");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 }
 
 static void rna_def_particle_target(BlenderRNA *brna)

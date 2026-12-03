@@ -79,6 +79,7 @@ class ParticleModule {
     StorageArrayBuffer<GameParticleCollider> colliders_buf = {"GameParticleColliders"};
     StorageArrayBuffer<float4> trail_buf = {"GameParticleTrailBuf"};
     StorageArrayBuffer<float4> sub_events_buf = {"GameParticleSubEvents"};
+    StorageArrayBuffer<float4> morph_table_buf = {"GameParticleMorphTable"};
     StorageArrayBuffer<float4> lut_buf = {"GameParticleLUTBuf"};
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
@@ -87,6 +88,7 @@ class ParticleModule {
     UniformBuffer<GameParticleSimParams> prewarm_sim_buf = {"GameParticlePrewarmSim"};
     int force_field_count = 0;
     int collider_count = 0;
+    uint32_t morph_table_count = 0;
     int trail_stride = 0;
     bool has_sub_events = false;
     int count = 0;

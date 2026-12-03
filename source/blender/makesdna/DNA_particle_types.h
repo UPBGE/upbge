@@ -670,6 +670,12 @@ struct ParticleGameSettings {
   float rate_over_distance = 0.0f;
   /** Prewarm simulation duration in seconds when PART_GAME_PREWARM is set (0 = 1x lifetime). */
   float prewarm_time = 0.0f;
+  /** Optional target mesh object for Point-Cache morphing / attraction. */
+  struct Object *morph_target_ob = nullptr;
+  /** Spring attraction strength pulling particles toward target mesh surface (0 = disabled). */
+  float morph_strength = 0.0f;
+  /** Velocity damping applied during morph convergence. */
+  float morph_damping = 4.0f;
 };
 
 struct ParticleSettings {

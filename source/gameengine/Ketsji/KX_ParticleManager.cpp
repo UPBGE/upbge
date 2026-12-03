@@ -210,6 +210,32 @@ void KX_ParticleManager::Step(float dt)
   PHY_IPhysicsEnvironment *phys_env = m_scene ? m_scene->GetPhysicsEnvironment() : nullptr;
 
   for (KX_ParticleEmitter *em : m_emitters) {
+    /* Sync live world transform of optional Morph Target object each step. */
+    if (const Object *mt_ob = em->GetMorphTargetObject()) {
+      if (m_scene) {
+        if (EXP_ListValue<KX_GameObject> *obj_list = m_scene->GetObjectList()) {
+          const int obj_count = obj_list->GetCount();
+          for (int i = 0; i < obj_count; i++) {
+            KX_GameObject *go = obj_list->GetValue(i);
+            if (go != nullptr && go->GetBlenderObject() == mt_ob) {
+              const MT_Vector3 p = go->NodeGetWorldPosition();
+              const MT_Matrix3x3 r = go->NodeGetWorldOrientation();
+              const MT_Vector3 s = go->NodeGetWorldScaling();
+              float4x4 mat = float4x4::identity();
+              for (int row = 0; row < 3; row++) {
+                mat[0][row] = float(r[row][0] * s[0]);
+                mat[1][row] = float(r[row][1] * s[1]);
+                mat[2][row] = float(r[row][2] * s[2]);
+                mat[3][row] = float(p[row]);
+              }
+              em->SetMorphTargetMatrix(mat);
+              break;
+            }
+          }
+        }
+      }
+    }
+
     bool culled = false;
     if (cam && em->GetCullDistance() > 0.0f) {
       const float dist = math::distance(em->GetWorldCenter(), cam_pos);

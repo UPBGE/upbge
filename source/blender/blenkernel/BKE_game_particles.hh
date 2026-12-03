@@ -138,6 +138,12 @@ struct GameParticleEmitterState {
   std::vector<float4> cpu_trails;
   std::vector<GameParticleForceFieldData> force_fields;
   std::vector<GameParticleColliderData> colliders;
+  /* Baked object-space point-cache for target mesh morphing (power-of-2 float4 positions). */
+  std::vector<float4> morph_table;
+  uint32_t morph_table_count = 0;
+  float4x4 morph_target_to_world = float4x4::identity();
+  float morph_strength = 0.0f;
+  float morph_damping = 4.0f;
   short collision = 0;          /* eParticleGameCollision */
   short collision_response = 0; /* eParticleGameResponse */
   float restitution = 0.3f;

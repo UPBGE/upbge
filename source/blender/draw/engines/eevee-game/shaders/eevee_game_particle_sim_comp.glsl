@@ -153,6 +153,16 @@ void main()
     /* Exact exponential drag decay: stable for arbitrary accumulated dt. */
     vel *= sim_params.drag_brown.x;
 
+    if (sim_params.morph_params.w > 0.5f) {
+      uint mp_mask = uint(sim_params.morph_params.z + 0.5f);
+      uint mp_idx = pcg_hash(slot * 747796405u + 2891336453u) & mp_mask;
+      float3 target_ws = (sim_params.morph_target_to_world *
+                          float4(morph_table_buf[mp_idx].xyz, 1.0f))
+                             .xyz;
+      float3 to_target = target_ws - pos_size.xyz;
+      vel += (to_target * sim_params.morph_params.x - vel * sim_params.morph_params.y) * dt;
+    }
+
     float3 pos = pos_size.xyz + vel * dt;
     float age_norm = vel_age.w + dt * inv_life;
     bool died = (age_norm >= 1.0f);

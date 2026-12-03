@@ -105,6 +105,10 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_rateOverDistance(std::max(0.0f, part->game.rate_over_distance)),
       m_distAccum(0.0f),
       m_lastStepDelta(0.0f),
+      m_morphTargetOb(part->game.morph_target_ob),
+      m_morphStrength(std::max(0.0f, part->game.morph_strength)),
+      m_morphDamping(std::max(0.0f, part->game.morph_damping)),
+      m_morphTargetMatrix(float4x4::identity()),
       m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
@@ -154,6 +158,7 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
                   shape_extent + 2.0f;
 
   BakeEmissionTable(eval_mesh);
+  BakeMorphTable();
 
   if (m_mode == PART_GAME_MODE_CPU) {
     m_soa.Allocate(m_capacity);
@@ -307,6 +312,68 @@ void KX_ParticleEmitter::BakeEmissionTable(const Mesh *eval_mesh)
     m_emitTable[i].pos = float4(p, 0.0f);
     m_emitTable[i].normal = float4(n, 0.0f);
     m_emitTable[i].tangent = float4(t, 0.0f);
+  }
+}
+
+void KX_ParticleEmitter::BakeMorphTable()
+{
+  m_morphTable.clear();
+  if (m_morphTargetOb == nullptr || m_morphTargetOb->type != OB_MESH ||
+      m_morphTargetOb->data == nullptr)
+  {
+    return;
+  }
+  const Mesh *me = reinterpret_cast<const Mesh *>(m_morphTargetOb->data);
+  if (me->verts_num == 0) {
+    return;
+  }
+  const int table_n = 4096;
+  m_morphTable.resize(size_t(table_n));
+  const Span<float3> verts = me->vert_positions();
+  const Span<int> corner_verts = me->corner_verts();
+  const Span<int3> corner_tris = me->corner_tris();
+
+  if (corner_tris.is_empty()) {
+    for (int i = 0; i < table_n; i++) {
+      const int vi = int(NextRng() % uint32_t(verts.size()));
+      m_morphTable[i] = float4(verts[vi], 1.0f);
+    }
+    return;
+  }
+
+  std::vector<float> cdf(corner_tris.size());
+  float total_area = 0.0f;
+  for (int i = 0; i < corner_tris.size(); i++) {
+    const int3 tri = corner_tris[i];
+    const float3 &v0 = verts[corner_verts[tri[0]]];
+    const float3 &v1 = verts[corner_verts[tri[1]]];
+    const float3 &v2 = verts[corner_verts[tri[2]]];
+    total_area += 0.5f * math::length(math::cross(v1 - v0, v2 - v0));
+    cdf[i] = total_area;
+  }
+
+  for (int i = 0; i < table_n; i++) {
+    int ti = 0;
+    if (total_area > 1e-12f) {
+      const float r = NextRand01() * total_area;
+      auto it = std::lower_bound(cdf.begin(), cdf.end(), r);
+      ti = int(std::min<ptrdiff_t>(it - cdf.begin(), ptrdiff_t(corner_tris.size()) - 1));
+    }
+    else {
+      ti = int(NextRng() % uint32_t(corner_tris.size()));
+    }
+    const int3 tri = corner_tris[ti];
+    const float3 &v0 = verts[corner_verts[tri[0]]];
+    const float3 &v1 = verts[corner_verts[tri[1]]];
+    const float3 &v2 = verts[corner_verts[tri[2]]];
+    float u = NextRand01();
+    float v = NextRand01();
+    if (u + v > 1.0f) {
+      u = 1.0f - u;
+      v = 1.0f - v;
+    }
+    const float w = 1.0f - u - v;
+    m_morphTable[i] = float4(v0 * w + v1 * u + v2 * v, 1.0f);
   }
 }
 
@@ -938,6 +1005,10 @@ void KX_ParticleEmitter::Step(float dt,
   UpdateOwnerTransform(dt);
   m_simTime += dt;
   m_activeColliders = scene_colliders;
+  if (m_part != nullptr) {
+    m_morphStrength = std::max(0.0f, m_part->game.morph_strength);
+    m_morphDamping = std::max(0.0f, m_part->game.morph_damping);
+  }
 
   m_activeForceFields.clear();
   if (!scene_fields.empty() && fabsf(m_effectorAllWeight) > 1e-6f) {
@@ -1116,6 +1187,22 @@ void KX_ParticleEmitter::Step(float dt,
             m_soa.vy[i] *= decay;
             m_soa.vz[i] *= decay;
           }
+        }
+      }
+      if (m_morphStrength > 1e-4f && !m_morphTable.empty()) {
+        const uint32_t mp_mask = uint32_t(m_morphTable.size() - 1);
+        for (int i = 0; i < m_soa.count; i++) {
+          uint32_t h = uint32_t(i) * 747796405u + 2891336453u;
+          h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+          h = (h >> 22u) ^ h;
+          const float3 target_ws = math::transform_point(m_morphTargetMatrix,
+                                                         m_morphTable[h & mp_mask].xyz());
+          const float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+          const float3 v(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
+          const float3 acc = (target_ws - p) * m_morphStrength - v * m_morphDamping;
+          m_soa.vx[i] += acc.x * dt;
+          m_soa.vy[i] += acc.y * dt;
+          m_soa.vz[i] += acc.z * dt;
         }
       }
       KX_ParticleIntegrateParams params;
@@ -1402,6 +1489,13 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     req.shape_length = m_shapeLength;
     req.shape_box_size = m_shapeBoxSize;
     req.colliders = m_activeColliders;
+    if (req.morph_table.empty() && !m_morphTable.empty()) {
+      req.morph_table = m_morphTable;
+      req.morph_table_count = uint32_t(m_morphTable.size());
+    }
+    req.morph_target_to_world = m_morphTargetMatrix;
+    req.morph_strength = m_morphStrength;
+    req.morph_damping = m_morphDamping;
     req.local_space = m_localSpace;
     req.emitter_prev_delta = (m_rateOverDistance > 0.0f && !m_localSpace) ? m_lastStepDelta :
                                                                             float3(0.0f);

@@ -507,6 +507,7 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
         part.game.shape_box_size[0] = 1.0f;
         part.game.shape_box_size[1] = 1.0f;
         part.game.shape_box_size[2] = 1.0f;
+        part.game.morph_damping = 4.0f;
       }
     }
   }

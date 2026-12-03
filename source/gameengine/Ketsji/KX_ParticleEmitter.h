@@ -99,6 +99,11 @@ class KX_ParticleEmitter : public EXP_Value {
   float m_rateOverDistance;
   float m_distAccum;
   blender::float3 m_lastStepDelta;
+  const blender::Object *m_morphTargetOb;
+  float m_morphStrength;
+  float m_morphDamping;
+  blender::float4x4 m_morphTargetMatrix;
+  std::vector<blender::float4> m_morphTable;
   float m_simTime;
 
   float m_rate;
@@ -186,6 +191,9 @@ class KX_ParticleEmitter : public EXP_Value {
   virtual std::string GetName() override;
 
   void BakeEmissionTable(const blender::Mesh *eval_mesh);
+  void BakeMorphTable();
+  const blender::Object *GetMorphTargetObject() const { return m_morphTargetOb; }
+  void SetMorphTargetMatrix(const blender::float4x4 &mat) { m_morphTargetMatrix = mat; }
   void Step(float dt,
             const blender::float3 &scene_gravity,
             const std::vector<KX_ParticleSceneForceField> &scene_fields,
