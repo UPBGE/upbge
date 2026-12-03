@@ -1039,35 +1039,43 @@ void ParticleModule::compute_step()
                               render_ext.y);
     entry.sim_params_buf.push_update();
 
-    /* Optional one-time GPU prewarm on startup (even number of Emit+Sim steps preserves ping_pong). */
+    /* Optional one-time GPU prewarm on startup (even number of Emit+Sim steps preserves ping_pong).
+     * All prewarm steps are batched into a single PassSimple submit using ping-pong UBO pairs
+     * and the prewarm_step push constant for per-step RNG seed & simulation time progression. */
     if (step.prewarm_steps > 0 && !step.use_mixed_spawns) {
       const int pw_steps = (step.prewarm_steps + 1) & ~1;
+      for (int pp = 0; pp < 2; pp++) {
+        GameParticleEmitParams &pep = entry.prewarm_emit_buf[pp];
+        pep = entry.emit_params_buf;
+        pep.counts_seed.x = step.prewarm_spawns_per_step;
+        pep.counts_seed.z = pp;
+        pep.motion_delta = float4(0.0f);
+        entry.prewarm_emit_buf[pp].push_update();
+
+        GameParticleSimParams &psp = entry.prewarm_sim_buf[pp];
+        psp = entry.sim_params_buf;
+        psp.gravity_dt.w = step.prewarm_dt;
+        psp.counts_ping_seed.y = pp;
+        psp.turb_time.y = 0.0f;
+        psp.collision_flags.x = 0; /* Depth buffer is not valid on frame 0 prewarm. */
+        entry.prewarm_sim_buf[pp].push_update();
+      }
+
+      gpu::Texture *vf_tex = (entry.vf_res.x > 0) ?
+                                 static_cast<gpu::Texture *>(entry.vector_field_tx) :
+                                 static_cast<gpu::Texture *>(dummy_vf_tx_);
+      const int emit_groups = std::max(1, (step.prewarm_spawns_per_step + 63) / 64);
+
+      PassSimple pw_pass("GameParticles.Prewarm");
+      pw_pass.init();
       int p_cur = step.cur_idx;
       for (int ps_i = 0; ps_i < pw_steps; ps_i++) {
         const int p_next = 1 - p_cur;
-        GameParticleEmitParams &pep = entry.prewarm_emit_buf;
-        pep = entry.emit_params_buf;
-        pep.counts_seed.x = step.prewarm_spawns_per_step;
-        pep.counts_seed.z = p_cur;
-        pep.counts_seed.w = entry.emit_params_buf.counts_seed.w ^ (ps_i * 747796405 + 17);
-        pep.motion_delta = float4(0.0f);
-        entry.prewarm_emit_buf.push_update();
-
-        GameParticleSimParams &psp = entry.prewarm_sim_buf;
-        psp = entry.sim_params_buf;
-        psp.gravity_dt.w = step.prewarm_dt;
-        psp.counts_ping_seed.y = p_cur;
-        psp.counts_ping_seed.z = pep.counts_seed.w;
-        psp.turb_time.y = float(ps_i) * step.prewarm_dt;
-        psp.collision_flags.x = 0; /* Depth buffer is not valid on frame 0 prewarm. */
-        entry.prewarm_sim_buf.push_update();
-
-        PassSimple pw_pass("GameParticles.Prewarm");
-        pw_pass.init();
         {
           PassSimple::Sub &es = pw_pass.sub("PrewarmEmit");
           es.shader_set(emit_sh);
-          es.bind_ubo("emit_params", &entry.prewarm_emit_buf);
+          es.push_constant("prewarm_step", ps_i);
+          es.bind_ubo("emit_params", &entry.prewarm_emit_buf[p_cur]);
           es.bind_ssbo("particles_buf", &entry.particle_buf);
           es.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
           es.bind_ssbo("dead_list_buf", &entry.dead_list_buf);
@@ -1081,18 +1089,16 @@ void ParticleModule::compute_step()
                        (entry.trail_stride >= 3) ? &entry.trail_buf : &dummy_trail_buf_);
           es.bind_ssbo("sub_event_count_buf", &dummy_counters_buf_);
           es.bind_ssbo("sim_dispatch_buf", &entry.sim_dispatch_buf);
-          es.dispatch(int3(std::max(1, (step.prewarm_spawns_per_step + 63) / 64), 1, 1));
+          es.dispatch(int3(emit_groups, 1, 1));
           es.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
         }
         {
           PassSimple::Sub &ss = pw_pass.sub("PrewarmSim");
           ss.shader_set(sim_sh);
+          ss.push_constant("prewarm_step", ps_i);
           ss.bind_texture("hiz_tx", hiz_tex);
-          gpu::Texture *vf_tex = (entry.vf_res.x > 0) ?
-                                     static_cast<gpu::Texture *>(entry.vector_field_tx) :
-                                     static_cast<gpu::Texture *>(dummy_vf_tx_);
           ss.bind_texture("vector_field_tx", vf_tex);
-          ss.bind_ubo("sim_params", &entry.prewarm_sim_buf);
+          ss.bind_ubo("sim_params", &entry.prewarm_sim_buf[p_cur]);
           ss.bind_ssbo("particles_buf", &entry.particle_buf);
           ss.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
           ss.bind_ssbo("dead_list_buf", &entry.dead_list_buf);
@@ -1116,9 +1122,9 @@ void ParticleModule::compute_step()
           ss.dispatch(entry.sim_dispatch_buf);
           ss.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
         }
-        inst_.manager->submit(pw_pass);
         p_cur = p_next;
       }
+      inst_.manager->submit(pw_pass);
     }
   }
 
@@ -1126,6 +1132,7 @@ void ParticleModule::compute_step()
   {
     PassSimple::Sub &emit_sub = compute_ps_.sub("ParticleEmit");
     emit_sub.shader_set(emit_sh);
+    emit_sub.push_constant("prewarm_step", 0);
     for (const PendingGPUStep &step : pending_gpu_steps_) {
       EmitterEntry &entry = *step.entry;
       emit_sub.bind_ubo("emit_params", &entry.emit_params_buf);
@@ -1162,6 +1169,7 @@ void ParticleModule::compute_step()
   {
     PassSimple::Sub &sim_sub = compute_ps_.sub("ParticleSim");
     sim_sub.shader_set(sim_sh);
+    sim_sub.push_constant("prewarm_step", 0);
     sim_sub.bind_texture("hiz_tx", hiz_tex);
     for (const PendingGPUStep &step : pending_gpu_steps_) {
       EmitterEntry &entry = *step.entry;
@@ -1229,6 +1237,7 @@ void ParticleModule::compute_step()
         if (sub_emit_pass == nullptr) {
           sub_emit_pass = &compute_ps_.sub("ParticleSubEmit");
           sub_emit_pass->shader_set(emit_sh);
+          sub_emit_pass->push_constant("prewarm_step", 0);
         }
         GameParticleEmitParams &sep = parent.entry->sub_emit_params_buf;
         const GameParticleEmitParams &cep = child.entry->emit_params_buf;

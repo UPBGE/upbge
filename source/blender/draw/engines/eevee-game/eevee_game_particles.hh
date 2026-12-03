@@ -87,8 +87,10 @@ class ParticleModule {
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};
-    UniformBuffer<GameParticleEmitParams> prewarm_emit_buf = {"GameParticlePrewarmEmit"};
-    UniformBuffer<GameParticleSimParams> prewarm_sim_buf = {"GameParticlePrewarmSim"};
+    UniformBuffer<GameParticleEmitParams> prewarm_emit_buf[2] = {{"GameParticlePrewarmEmit0"},
+                                                                 {"GameParticlePrewarmEmit1"}};
+    UniformBuffer<GameParticleSimParams> prewarm_sim_buf[2] = {{"GameParticlePrewarmSim0"},
+                                                               {"GameParticlePrewarmSim1"}};
     int force_field_count = 0;
     int collider_count = 0;
     uint32_t morph_table_count = 0;

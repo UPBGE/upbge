@@ -105,7 +105,8 @@ void main()
     life_sec = max(1e-3f, base_life * (1.0f - life_rand * pcg_float01(rng)));
   }
   else {
-    uint rng = pcg_hash(uint(emit_params.counts_seed.w) ^ (tid * 1664525u + 1013904223u));
+    uint rng = pcg_hash((uint(emit_params.counts_seed.w) ^ (uint(prewarm_step) * 747796405u)) ^
+                        (tid * 1664525u + 1013904223u));
 
     int shape_packed = int(emit_params.shape_box_flags.w + 0.5f);
     int shape_type = shape_packed & 15;

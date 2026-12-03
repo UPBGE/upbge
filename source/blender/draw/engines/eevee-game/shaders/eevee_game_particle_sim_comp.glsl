@@ -47,8 +47,14 @@ float eval_force_falloff(float dist, float power, float min_dist, float max_dist
   if (power <= 0.0f) {
     return 1.0f;
   }
-  float d = max(dist - min_dist, 0.0f);
-  return pow(1.0f + d, -power);
+  float d = 1.0f + max(dist - min_dist, 0.0f);
+  if (power == 1.0f) {
+    return 1.0f / d;
+  }
+  if (power == 2.0f) {
+    return 1.0f / (d * d);
+  }
+  return pow(d, -power);
 }
 
 float3 eval_curl_noise(float3 p, float sc, float t_off)
@@ -100,7 +106,7 @@ void main()
 
     float dt = sim_params.gravity_dt.w;
     float3 vel = vel_age.xyz + (sim_params.gravity_dt.xyz + sim_params.wind_turb.xyz) * dt;
-    float t_off = sim_params.turb_time.y * 0.6f;
+    float t_off = (sim_params.turb_time.y + float(prewarm_step) * dt) * 0.6f;
 
     float turb_str = sim_params.wind_turb.w;
     if (turb_str > 1e-4f && dt > 0.0f) {
@@ -161,7 +167,9 @@ void main()
 
     float brownian = sim_params.drag_brown.y;
     if (brownian > 0.0f && dt > 0.0f) {
-      uint rng = pcg_hash(uint(sim_params.counts_ping_seed.z) ^ (slot * 747796405u + 2891336453u));
+      uint rng = pcg_hash((uint(sim_params.counts_ping_seed.z) ^
+                           (uint(prewarm_step) * 747796405u)) ^
+                          (slot * 747796405u + 2891336453u));
       float3 jitter = float3(
           pcg_float01(rng) * 2.0f - 1.0f,
           pcg_float01(rng) * 2.0f - 1.0f,
