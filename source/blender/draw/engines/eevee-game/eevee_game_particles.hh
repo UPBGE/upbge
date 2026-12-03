@@ -84,6 +84,7 @@ class ParticleModule {
     StorageArrayBuffer<float4> lut_buf = {"GameParticleLUTBuf"};
     draw::Texture vector_field_tx = {"GameParticleVectorField"};
     int3 vf_res = int3(0);
+    uint64_t lut_hash = 0;
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
     UniformBuffer<GameParticleSimParams> sim_params_buf = {"GameParticleSimParams"};

@@ -390,7 +390,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
 
   const float dt_prev = inst_.uniform_data.delta_time;
 
-  /* Bake 1D over-lifetime LUT (64 RGBA color samples + 64 size-scale samples) when active. */
+  /* Bake 1D over-lifetime LUT (64 RGBA color samples + 64 size-scale samples) only when changed. */
   const bool use_size_curve = ((part->game.flag & PART_GAME_USE_SIZE_CURVE) != 0) &&
                               (part->game.size_curve != nullptr);
   const bool use_color_ramp = ((part->game.flag & PART_GAME_USE_COLOR_RAMP) != 0) &&
@@ -398,31 +398,63 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
   const int lut_flags = (use_size_curve ? 1 : 0) | (use_color_ramp ? 2 : 0) |
                         (local_space ? 4 : 0);
   if ((lut_flags & 3) != 0) {
-    if (entry.lut_buf.size() < 128) {
-      entry.lut_buf.resize(128);
-    }
-    if (use_size_curve && part->game.size_curve->cm[0].table == nullptr) {
-      BKE_curvemapping_init(part->game.size_curve);
-    }
-    for (int i = 0; i < 64; i++) {
-      const float u = float(i) * (1.0f / 63.0f);
-      if (use_color_ramp) {
-        float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        BKE_colorband_evaluate(part->game.color_ramp, u, rgba);
-        entry.lut_buf[i] = float4(rgba[0], rgba[1], rgba[2], rgba[3]);
+    uint64_t h = 14695981039346656037ULL ^ uint64_t(lut_flags & 3);
+    auto hash_bytes = [&](const void *ptr, size_t n) {
+      const uint8_t *p = static_cast<const uint8_t *>(ptr);
+      for (size_t bi = 0; bi < n; bi++) {
+        h ^= uint64_t(p[bi]);
+        h *= 1099511628211ULL;
       }
-      else {
-        entry.lut_buf[i] = float4(1.0f);
-      }
-      if (use_size_curve) {
-        const float s = std::max(0.0f, BKE_curvemapping_evaluateF(part->game.size_curve, 0, u));
-        entry.lut_buf[64 + i] = float4(s, 0.0f, 0.0f, 0.0f);
-      }
-      else {
-        entry.lut_buf[64 + i] = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    };
+    if (use_color_ramp) {
+      const ColorBand *cb = part->game.color_ramp;
+      hash_bytes(&cb->tot, sizeof(cb->tot));
+      hash_bytes(&cb->ipotype, sizeof(cb->ipotype));
+      hash_bytes(&cb->color_mode, sizeof(cb->color_mode));
+      const int n_el = std::clamp(int(cb->tot), 0, MAXCOLORBAND);
+      if (n_el > 0) {
+        hash_bytes(cb->data, size_t(n_el) * sizeof(CBData));
       }
     }
-    entry.lut_buf.push_update();
+    if (use_size_curve) {
+      const CurveMap &cm = part->game.size_curve->cm[0];
+      hash_bytes(&cm.totpoint, sizeof(cm.totpoint));
+      if (cm.curve != nullptr && cm.totpoint > 0) {
+        hash_bytes(cm.curve, size_t(cm.totpoint) * sizeof(CurveMapPoint));
+      }
+    }
+    if (h == 0ULL) {
+      h = 1ULL;
+    }
+
+    if (entry.lut_buf.size() < 128 || entry.lut_hash != h) {
+      if (entry.lut_buf.size() < 128) {
+        entry.lut_buf.resize(128);
+      }
+      if (use_size_curve && part->game.size_curve->cm[0].table == nullptr) {
+        BKE_curvemapping_init(part->game.size_curve);
+      }
+      for (int i = 0; i < 64; i++) {
+        const float u = float(i) * (1.0f / 63.0f);
+        if (use_color_ramp) {
+          float rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+          BKE_colorband_evaluate(part->game.color_ramp, u, rgba);
+          entry.lut_buf[i] = float4(rgba[0], rgba[1], rgba[2], rgba[3]);
+        }
+        else {
+          entry.lut_buf[i] = float4(1.0f);
+        }
+        if (use_size_curve) {
+          const float s = std::max(0.0f, BKE_curvemapping_evaluateF(part->game.size_curve, 0, u));
+          entry.lut_buf[64 + i] = float4(s, 0.0f, 0.0f, 0.0f);
+        }
+        else {
+          entry.lut_buf[64 + i] = float4(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+      }
+      entry.lut_buf.push_update();
+      entry.lut_hash = h;
+    }
   }
 
   auto bind_and_draw = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
