@@ -76,17 +76,22 @@ void main()
   }
 
   if (particle_trail_stride >= 3) {
-    /* Continuous camera-facing ribbon trail built from per-particle position history.
-     * pos.x = segment index [0..stride-1], pos.y = side (-1 or +1). */
+    /* Continuous camera-facing ribbon trail built from O(1) circular ring buffer.
+     * pos.x = logical segment [0=head..stride-1=tail], pos.y = side (-1 or +1).
+     * game_particle_trail_buf[tbase].w stores the current ring head index. */
     int seg = clamp(int(pos.x + 0.5f), 0, particle_trail_stride - 1);
     float side = pos.y;
     uint tbase = slot * uint(particle_trail_stride);
-    float3 p_cur = game_particle_trail_buf[tbase + uint(seg)].xyz;
+    int head = clamp(int(game_particle_trail_buf[tbase].w + 0.5f), 0, particle_trail_stride - 1);
+    int ring_cur = (head - seg + particle_trail_stride) % particle_trail_stride;
+    float3 p_cur = game_particle_trail_buf[tbase + uint(ring_cur)].xyz;
 
     int seg_prev = max(0, seg - 1);
     int seg_next = min(particle_trail_stride - 1, seg + 1);
-    float3 p_prev = game_particle_trail_buf[tbase + uint(seg_prev)].xyz;
-    float3 p_next = game_particle_trail_buf[tbase + uint(seg_next)].xyz;
+    int ring_prev = (head - seg_prev + particle_trail_stride) % particle_trail_stride;
+    int ring_next = (head - seg_next + particle_trail_stride) % particle_trail_stride;
+    float3 p_prev = game_particle_trail_buf[tbase + uint(ring_prev)].xyz;
+    float3 p_next = game_particle_trail_buf[tbase + uint(ring_next)].xyz;
     if (is_local_space) {
       p_cur = (drw_modelmat() * float4(p_cur, 1.0f)).xyz;
       p_prev = (drw_modelmat() * float4(p_prev, 1.0f)).xyz;

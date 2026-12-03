@@ -376,16 +376,27 @@ void main()
 
       int trail_stride = int(sim_params.turb_time.z + 0.5f);
       if (trail_stride >= 3) {
+        /* O(1) circular ring buffer: trail_buf[tbase].w stores the current head index [0..stride-1]. */
         uint tbase = slot * uint(trail_stride);
+        float4 slot0 = trail_buf[tbase];
+        int head = clamp(int(slot0.w + 0.5f), 0, trail_stride - 1);
+        int prev_idx = (head == 0) ? (trail_stride - 1) : (head - 1);
         float min_dist = sim_params.turb_time.w;
         bool push_new = (min_dist <= 1e-5f) ||
-                        (length(pos - trail_buf[tbase + 1u].xyz) >= min_dist);
+                        (length(pos - trail_buf[tbase + uint(prev_idx)].xyz) >= min_dist);
         if (push_new) {
-          for (int k = trail_stride - 1; k > 0; k--) {
-            trail_buf[tbase + uint(k)] = trail_buf[tbase + uint(k - 1)];
+          head = (head + 1 == trail_stride) ? 0 : (head + 1);
+          if (head == 0) {
+            trail_buf[tbase] = float4(pos, 0.0f);
+          }
+          else {
+            trail_buf[tbase] = float4(slot0.xyz, float(head));
+            trail_buf[tbase + uint(head)] = float4(pos, age_norm);
           }
         }
-        trail_buf[tbase] = float4(pos, age_norm);
+        else {
+          trail_buf[tbase + uint(head)] = float4(pos, (head == 0) ? 0.0f : age_norm);
+        }
       }
 
       is_alive = true;

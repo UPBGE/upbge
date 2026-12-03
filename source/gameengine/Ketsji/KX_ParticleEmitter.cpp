@@ -1431,15 +1431,16 @@ void KX_ParticleEmitter::Step(float dt,
           if (m_soa.age[i] < m_soa.life[i]) {
             float4 *tr = m_cpuTrails.data() + size_t(i) * size_t(stride);
             const float3 cur_p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
-            const float3 prev_p = tr[1].xyz();
+            int head = std::clamp(int(tr[0].w + 0.5f), 0, stride - 1);
+            const int prev_idx = (head == 0) ? (stride - 1) : (head - 1);
+            const float3 prev_p = tr[prev_idx].xyz();
             const float3 d = cur_p - prev_p;
             if (min_d2 <= 1e-10f || math::dot(d, d) >= min_d2) {
-              for (int k = stride - 1; k > 0; k--) {
-                tr[k] = tr[k - 1];
-              }
+              head = (head + 1 == stride) ? 0 : (head + 1);
+              tr[0].w = float(head);
             }
             const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
-            tr[0] = float4(cur_p, age_norm);
+            tr[head] = float4(cur_p, (head == 0) ? 0.0f : age_norm);
             if (write != i) {
               m_soa.px[write] = m_soa.px[i];
               m_soa.py[write] = m_soa.py[i];
