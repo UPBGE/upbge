@@ -1051,27 +1051,29 @@ void ParticleModule::sync_object(Object *ob,
     EmitterEntry &entry = *entry_ptr;
     entry.last_seen_frame = frame_index_;
 
-    if (entry.count != part->totpart) {
+    /* Preview particles sit on the emitter mesh vertices, stored in object space and drawn as
+     * local space so they follow the object transform. Rebuild when the count or the evaluated
+     * mesh changes. */
+    Span<float3> vert_positions;
+    if (ob->type == OB_MESH) {
+      const Mesh &mesh = DRW_object_get_data_for_drawing<Mesh>(*ob);
+      vert_positions = mesh.vert_positions();
+    }
+    const uint64_t preview_key = uint64_t(uintptr_t(vert_positions.data())) ^
+                                 (uint64_t(vert_positions.size()) << 32) ^
+                                 (uint64_t(part->totpart) * 0x9e3779b97f4a7c15ULL);
+    if (entry.count != part->totpart || entry.preview_key != preview_key) {
       const int count = part->totpart;
       entry.count = count;
+      entry.preview_key = preview_key;
       entry.particle_buf.resize(count);
 
-      Span<float3> vert_positions;
-      if (ob->type == OB_MESH) {
-        const Mesh &mesh = DRW_object_get_data_for_drawing<Mesh>(*ob);
-        vert_positions = mesh.vert_positions();
-      }
-      const float4x4 &ob_to_world = ob->object_to_world();
-      const float3 fallback_pos = float3(ob_to_world.location());
       const float inv_count = 1.0f / float(count);
-
       for (int i = 0; i < count; i++) {
-        float3 world_pos = fallback_pos;
-        if (!vert_positions.is_empty()) {
-          const float3 local_pos = vert_positions[i % vert_positions.size()];
-          world_pos = math::transform_point(ob_to_world, local_pos);
-        }
-        entry.particle_buf[i].pos_size = float4(world_pos, part->size);
+        const float3 local_pos = vert_positions.is_empty() ?
+                                     float3(0.0f) :
+                                     vert_positions[i % vert_positions.size()];
+        entry.particle_buf[i].pos_size = float4(local_pos, part->size);
         entry.particle_buf[i].vel_age = float4(0.0f, 0.0f, 0.0f, float(i) * inv_count);
       }
       entry.particle_buf.push_update();
@@ -1088,10 +1090,10 @@ void ParticleModule::sync_object(Object *ob,
       arr._pad3 = 0u;
       entry.indirect_buf.push_update();
 
-  entry.sim_dispatch_buf.num_groups_x = 0u;
-  entry.sim_dispatch_buf.num_groups_y = 1u;
-  entry.sim_dispatch_buf.num_groups_z = 1u;
-  entry.sim_dispatch_buf.push_update();
+      entry.sim_dispatch_buf.num_groups_x = 0u;
+      entry.sim_dispatch_buf.num_groups_y = 1u;
+      entry.sim_dispatch_buf.num_groups_z = 1u;
+      entry.sim_dispatch_buf.push_update();
       GPU_storagebuf_sync_as_indirect_buffer(entry.indirect_buf);
     }
 
@@ -1112,7 +1114,7 @@ void ParticleModule::sync_object(Object *ob,
                  0,
                  float2(1.0f, 0.0f),
                  (part->game.flag & PART_GAME_CAST_SHADOW) != 0,
-                 false,
+                 true,
                  int(ResourceIDRange(res_handle).first.index()),
                  -1);
   }
