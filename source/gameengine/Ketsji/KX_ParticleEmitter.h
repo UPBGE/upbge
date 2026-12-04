@@ -195,6 +195,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt);
   void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders);
   void CollideSDF3D();
+  void CompactCPU(const KX_ParticleSimKernels &kernels);
 
  public:
   KX_ParticleEmitter(KX_GameObject *owner,

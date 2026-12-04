@@ -1377,6 +1377,53 @@ static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
                 sinf(qx) * cosf(qy) - cosf(qx * 1.73f + 3.7f) * sinf(qy * 1.37f));
 }
 
+void KX_ParticleEmitter::CompactCPU(const KX_ParticleSimKernels &kernels)
+{
+  /* Removes dead particles. With trails, the per-particle trail ring buffers must move together
+   * with the SoA data, and the ring head of each live particle advances to its new position. */
+  if (m_trailSegments >= 2) {
+    const int stride = m_trailSegments + 1;
+    const float min_d2 = m_trailMinDistance * m_trailMinDistance;
+    int write = 0;
+    for (int i = 0; i < m_soa.count; i++) {
+      if (m_soa.age[i] < m_soa.life[i]) {
+        float4 *tr = m_cpuTrails.data() + size_t(i) * size_t(stride);
+        const float3 cur_p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+        int head = std::clamp(int(tr[0].w + 0.5f), 0, stride - 1);
+        const int prev_idx = (head == 0) ? (stride - 1) : (head - 1);
+        const float3 prev_p = tr[prev_idx].xyz();
+        const float3 d = cur_p - prev_p;
+        if (min_d2 <= 1e-10f || math::dot(d, d) >= min_d2) {
+          head = (head + 1 == stride) ? 0 : (head + 1);
+          tr[0].w = float(head);
+        }
+        const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
+        tr[head] = float4(cur_p, (head == 0) ? 0.0f : age_norm);
+        if (write != i) {
+          m_soa.px[write] = m_soa.px[i];
+          m_soa.py[write] = m_soa.py[i];
+          m_soa.pz[write] = m_soa.pz[i];
+          m_soa.vx[write] = m_soa.vx[i];
+          m_soa.vy[write] = m_soa.vy[i];
+          m_soa.vz[write] = m_soa.vz[i];
+          m_soa.age[write] = m_soa.age[i];
+          m_soa.life[write] = m_soa.life[i];
+          m_soa.size[write] = m_soa.size[i];
+          m_soa.flags[write] = m_soa.flags[i];
+          std::memcpy(m_cpuTrails.data() + size_t(write) * size_t(stride),
+                      tr,
+                      size_t(stride) * sizeof(float4));
+        }
+        write++;
+      }
+    }
+    m_soa.count = write;
+  }
+  else {
+    kernels.compact(m_soa);
+  }
+}
+
 void KX_ParticleEmitter::Step(float dt,
                               const float3 &scene_gravity,
                               const std::vector<KX_ParticleSceneForceField> &scene_fields,
@@ -1472,7 +1519,7 @@ void KX_ParticleEmitter::Step(float dt,
           CollideScene3D(m_activeColliders);
           CollideSDF3D();
         }
-        kernels.compact(m_soa);
+        CompactCPU(kernels);
       }
     }
   }
@@ -1640,47 +1687,7 @@ void KX_ParticleEmitter::Step(float dt,
           }
         }
       }
-      if (m_trailSegments >= 2) {
-        const int stride = m_trailSegments + 1;
-        const float min_d2 = m_trailMinDistance * m_trailMinDistance;
-        int write = 0;
-        for (int i = 0; i < m_soa.count; i++) {
-          if (m_soa.age[i] < m_soa.life[i]) {
-            float4 *tr = m_cpuTrails.data() + size_t(i) * size_t(stride);
-            const float3 cur_p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
-            int head = std::clamp(int(tr[0].w + 0.5f), 0, stride - 1);
-            const int prev_idx = (head == 0) ? (stride - 1) : (head - 1);
-            const float3 prev_p = tr[prev_idx].xyz();
-            const float3 d = cur_p - prev_p;
-            if (min_d2 <= 1e-10f || math::dot(d, d) >= min_d2) {
-              head = (head + 1 == stride) ? 0 : (head + 1);
-              tr[0].w = float(head);
-            }
-            const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
-            tr[head] = float4(cur_p, (head == 0) ? 0.0f : age_norm);
-            if (write != i) {
-              m_soa.px[write] = m_soa.px[i];
-              m_soa.py[write] = m_soa.py[i];
-              m_soa.pz[write] = m_soa.pz[i];
-              m_soa.vx[write] = m_soa.vx[i];
-              m_soa.vy[write] = m_soa.vy[i];
-              m_soa.vz[write] = m_soa.vz[i];
-              m_soa.age[write] = m_soa.age[i];
-              m_soa.life[write] = m_soa.life[i];
-              m_soa.size[write] = m_soa.size[i];
-              m_soa.flags[write] = m_soa.flags[i];
-              std::memcpy(m_cpuTrails.data() + size_t(write) * size_t(stride),
-                          tr,
-                          size_t(stride) * sizeof(float4));
-            }
-            write++;
-          }
-        }
-        m_soa.count = write;
-      }
-      else {
-        kernels.compact(m_soa);
-      }
+      CompactCPU(kernels);
     }
   }
   else if (m_mode == PART_GAME_MODE_GPU) {
