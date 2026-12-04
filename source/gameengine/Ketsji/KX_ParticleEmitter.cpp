@@ -15,6 +15,7 @@
 #include "BLI_index_mask.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_task.hh"
 #include "DNA_mesh_types.h"
 #include "DNA_object_force_types.h"
 #include "DNA_object_types.h"
@@ -1180,15 +1181,16 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
 }
 
 void KX_ParticleEmitter::CollideScene3D(
-    const std::vector<bke::GameParticleColliderData> &colliders)
+    const std::vector<bke::GameParticleColliderData> &colliders,
+    const IndexRange range,
+    std::vector<SubEmitEvent> *events)
 {
-  const int n = m_soa.count;
-  if (n <= 0 || colliders.empty()) {
+  if (range.is_empty() || colliders.empty()) {
     return;
   }
   const float tang_keep = std::max(0.0f, 1.0f - m_friction);
 
-  for (int i = 0; i < n; i++) {
+  for (const int64_t i : range) {
     if (m_soa.age[i] >= m_soa.life[i]) {
       continue;
     }
@@ -1294,10 +1296,8 @@ void KX_ParticleEmitter::CollideScene3D(
             vel = (-vn * m_restitution) + (vt * tang_keep);
           }
         }
-        if (impact && (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
-            m_subEmitterOb != nullptr && CanPushSubEmitEvent())
-        {
-          m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
+        if (impact && events != nullptr) {
+          events->push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
         }
         if (died) {
           break;
@@ -1314,7 +1314,7 @@ void KX_ParticleEmitter::CollideScene3D(
   }
 }
 
-void KX_ParticleEmitter::CollideSDF3D()
+void KX_ParticleEmitter::CollideSDF3D(const IndexRange range, std::vector<SubEmitEvent> *events)
 {
   if (m_sdfGrid.empty() || m_sdfRes.x <= 1 || m_sdfRes.y <= 1 || m_sdfRes.z <= 1) {
     return;
@@ -1328,7 +1328,7 @@ void KX_ParticleEmitter::CollideSDF3D()
     return m_sdfGrid[size_t(x) + size_t(rx) * (size_t(y) + size_t(ry) * size_t(z))];
   };
 
-  for (int i = 0; i < m_soa.count; i++) {
+  for (const int64_t i : range) {
     if (m_soa.age[i] >= m_soa.life[i]) {
       continue;
     }
@@ -1384,10 +1384,8 @@ void KX_ParticleEmitter::CollideSDF3D()
         vel = (-vn * m_restitution) + (vt * tang_keep);
       }
     }
-    if (impact && (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
-        m_subEmitterOb != nullptr && CanPushSubEmitEvent())
-    {
-      m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
+    if (impact && events != nullptr) {
+      events->push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
     }
     m_soa.px[i] = pos.x;
     m_soa.py[i] = pos.y;
@@ -1406,8 +1404,37 @@ static float eval_force_falloff(float dist, float power, float min_dist, float m
   if (power <= 0.0f) {
     return 1.0f;
   }
-  const float d = std::max(dist - min_dist, 0.0f);
-  return powf(1.0f + d, -power);
+  const float d = 1.0f + std::max(dist - min_dist, 0.0f);
+  if (power == 1.0f) {
+    return 1.0f / d;
+  }
+  if (power == 2.0f) {
+    return 1.0f / (d * d);
+  }
+  return powf(d, -power);
+}
+
+/* Fast sine for the procedural noise fields (abs error < 4e-6 after range reduction), several
+ * times cheaper than the CRT sinf/cosf. The GPU evaluates the same fields with hardware
+ * approximations, exact libm precision is not needed. */
+static inline float fast_sin(float x)
+{
+  x -= 6.28318531f * floorf(x * 0.159154943f + 0.5f); /* -> [-pi, pi] */
+  if (x > 1.57079633f) {
+    x = 3.14159265f - x;
+  }
+  else if (x < -1.57079633f) {
+    x = -3.14159265f - x;
+  }
+  const float x2 = x * x;
+  return x * (1.0f +
+              x2 * (-0.166666667f +
+                    x2 * (8.33333310e-3f + x2 * (-1.98408738e-4f + x2 * 2.75255616e-6f))));
+}
+
+static inline float fast_cos(float x)
+{
+  return fast_sin(x + 1.57079633f);
 }
 
 static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
@@ -1415,9 +1442,155 @@ static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
   const float qx = p.x * sc + time_off;
   const float qy = p.y * sc + time_off * 0.73f;
   const float qz = p.z * sc - time_off * 0.51f;
-  return float3(sinf(qy) * cosf(qz) - cosf(qy * 1.73f + 1.1f) * sinf(qz * 1.37f),
-                sinf(qz) * cosf(qx) - cosf(qz * 1.73f + 2.3f) * sinf(qx * 1.37f),
-                sinf(qx) * cosf(qy) - cosf(qx * 1.73f + 3.7f) * sinf(qy * 1.37f));
+  return float3(
+      fast_sin(qy) * fast_cos(qz) - fast_cos(qy * 1.73f + 1.1f) * fast_sin(qz * 1.37f),
+      fast_sin(qz) * fast_cos(qx) - fast_cos(qz * 1.73f + 2.3f) * fast_sin(qx * 1.37f),
+      fast_sin(qx) * fast_cos(qy) - fast_cos(qx * 1.73f + 3.7f) * fast_sin(qy * 1.37f));
+}
+
+void KX_ParticleEmitter::ApplyForcesCPU(const float dt, const float time_off)
+{
+  const int n = m_soa.count;
+  const bool use_turb = m_turbulenceStrength > 1e-4f;
+  const bool use_fields = !m_activeForceFields.empty();
+  const bool use_vf = m_vfStrength > 1e-4f && !m_vfGrid.empty();
+  const bool use_morph = m_morphStrength > 1e-4f && !m_morphTable.empty();
+  const bool local = m_localSpace;
+  if (n <= 0 || !(use_turb || use_fields || use_vf || use_morph || local)) {
+    return;
+  }
+
+  const float4x4 emitter_to_world = m_worldMatrix;
+  const float3x3 emitter_rot = float3x3(emitter_to_world);
+  const float turb_dt = m_turbulenceStrength * dt;
+  const float turb_scale = m_turbulenceScale;
+  const float3 vf_center = local ? float3(0.0f) : GetWorldCenter();
+  const float vf_blend = std::clamp(m_vfTightness * dt, 0.0f, 1.0f);
+  const bool vf_tight = m_vfTightness > 1e-4f;
+  const uint32_t morph_mask = use_morph ? uint32_t(m_morphTable.size() - 1) : 0u;
+
+  /* One pass per particle (emitter turbulence, scene force fields, vector field, morph target),
+   * split across threads. Each particle only touches its own SoA entries. */
+  threading::parallel_for(IndexRange(n), 2048, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+      float3 v(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
+
+      /* Emitter turbulence: sampled in the storage space so it stays attached to the emitter. */
+      if (use_turb) {
+        v += eval_curl_noise(p, turb_scale, time_off) * turb_dt;
+      }
+      const float3 p_emitter = p;
+      if (local) {
+        p = math::transform_point(emitter_to_world, p);
+        v = emitter_rot * v;
+      }
+
+      if (use_fields) {
+        float3 acc(0.0f);
+        float extra_drag = 0.0f;
+        for (const bke::GameParticleForceFieldData &ff : m_activeForceFields) {
+          const float3 rel = p - ff.pos_strength.xyz();
+          const float dist = math::length(rel);
+          const float falloff = eval_force_falloff(dist, ff.params.x, ff.params.z, ff.params.y);
+          if (falloff <= 1e-6f) {
+            continue;
+          }
+          const float str = ff.pos_strength.w * falloff;
+          const int ftype = int(ff.dir_type.w + 0.5f);
+          if (ftype == bke::GAME_PFIELD_WIND) {
+            acc += ff.dir_type.xyz() * str;
+          }
+          else if (ftype == bke::GAME_PFIELD_FORCE) {
+            const float3 radial = (dist > 1e-4f) ? (rel / dist) : float3(0.0f, 0.0f, 1.0f);
+            acc += radial * str;
+          }
+          else if (ftype == bke::GAME_PFIELD_VORTEX) {
+            const float3 axis = ff.dir_type.xyz();
+            const float3 radial_v = rel - axis * math::dot(rel, axis);
+            const float r = math::length(radial_v);
+            if (r > 1e-4f) {
+              const float3 tang = math::normalize(math::cross(axis, radial_v));
+              const float3 inflow = (-radial_v / r) * ff.params.w;
+              acc += (tang + inflow) * str;
+            }
+          }
+          else if (ftype == bke::GAME_PFIELD_TURBULENCE) {
+            const float sc = 1.0f / std::max(0.05f, ff.params.w);
+            acc += eval_curl_noise(rel, sc, time_off) * str;
+          }
+          else if (ftype == bke::GAME_PFIELD_DRAG) {
+            extra_drag += std::max(0.0f, str);
+          }
+        }
+        v += acc * dt;
+        if (extra_drag > 1e-6f) {
+          v *= expf(-extra_drag * dt);
+        }
+      }
+
+      if (use_vf) {
+        /* Vector field lives in emitter space for local-space emitters. */
+        float3 f_vel = SampleVectorField(local ? p_emitter : p, vf_center) * m_vfStrength;
+        if (local) {
+          f_vel = emitter_rot * f_vel;
+        }
+        v = vf_tight ? (v * (1.0f - vf_blend) + f_vel * vf_blend) : (v + f_vel * dt);
+      }
+
+      if (use_morph) {
+        uint32_t h = uint32_t(i) * 747796405u + 2891336453u;
+        h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+        h = (h >> 22u) ^ h;
+        const float3 target_ws = math::transform_point(m_morphTargetMatrix,
+                                                       m_morphTable[h & morph_mask].xyz());
+        v += ((target_ws - p) * m_morphStrength - v * m_morphDamping) * dt;
+      }
+
+      if (local) {
+        m_soa.px[i] = p.x;
+        m_soa.py[i] = p.y;
+        m_soa.pz[i] = p.z;
+      }
+      m_soa.vx[i] = v.x;
+      m_soa.vy[i] = v.y;
+      m_soa.vz[i] = v.z;
+    }
+  });
+}
+
+void KX_ParticleEmitter::CollideCPU()
+{
+  const int n = m_soa.count;
+  const bool has_sdf = !m_sdfGrid.empty();
+  if (n <= 0 || (m_activeColliders.empty() && !has_sdf)) {
+    return;
+  }
+  /* Particles are independent: split them in fixed chunks across threads. Collision sub-emitter
+   * events are gathered per chunk and appended in chunk order, so the result does not depend on
+   * the thread scheduling. */
+  const bool want_events = (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+                           m_subEmitterOb != nullptr;
+  constexpr int64_t chunk_size = 1024;
+  const int64_t chunk_num = (n + chunk_size - 1) / chunk_size;
+  std::vector<std::vector<SubEmitEvent>> chunk_events(want_events ? size_t(chunk_num) : 0);
+  threading::parallel_for(IndexRange(chunk_num), 1, [&](const IndexRange chunks) {
+    for (const int64_t c : chunks) {
+      const int64_t start = c * chunk_size;
+      const IndexRange range(start, std::min<int64_t>(chunk_size, n - start));
+      std::vector<SubEmitEvent> *events = want_events ? &chunk_events[size_t(c)] : nullptr;
+      CollideScene3D(m_activeColliders, range, events);
+      CollideSDF3D(range, events);
+    }
+  });
+  for (const std::vector<SubEmitEvent> &events : chunk_events) {
+    for (const SubEmitEvent &ev : events) {
+      if (!CanPushSubEmitEvent()) {
+        return;
+      }
+      m_subEmitEvents.push_back(ev);
+    }
+  }
 }
 
 bool KX_ParticleEmitter::CanPushSubEmitEvent()
@@ -1594,8 +1767,7 @@ void KX_ParticleEmitter::Step(float dt,
         if (m_collision == PART_GAME_COLLISION_SCENE_3D ||
             m_collision == PART_GAME_COLLISION_DEPTH_AND_3D)
         {
-          CollideScene3D(m_activeColliders);
-          CollideSDF3D();
+          CollideCPU();
         }
         if (m_localSpace) {
           TransformSoA(math::invert(m_worldMatrix));
@@ -1639,118 +1811,12 @@ void KX_ParticleEmitter::Step(float dt,
       }
     }
     if (m_soa.count > 0) {
-      const float time_off = m_simTime * 0.6f;
-      if (m_turbulenceStrength > 1e-4f) {
-        const float ts = m_turbulenceStrength * dt;
-        const float sc = m_turbulenceScale;
-        for (int i = 0; i < m_soa.count; i++) {
-          const float3 curl = eval_curl_noise(
-              float3(m_soa.px[i], m_soa.py[i], m_soa.pz[i]), sc, time_off);
-          m_soa.vx[i] += curl.x * ts;
-          m_soa.vy[i] += curl.y * ts;
-          m_soa.vz[i] += curl.z * ts;
-        }
-      }
       /* Local-space particles are stored in emitter space. Forces, gravity, morph targets and all
-       * colliders are world-space, so simulate in world space and convert back before compaction
-       * (trails are stored in emitter space too). The emitter turbulence above and the vector
-       * field below stay attached to the emitter. */
+       * colliders are world-space, so ApplyForcesCPU() moves them to world space and they are
+       * converted back before compaction (trails are stored in emitter space too). */
       const float4x4 world_to_emitter = m_localSpace ? math::invert(m_worldMatrix) :
                                                        float4x4::identity();
-      if (m_localSpace) {
-        TransformSoA(m_worldMatrix);
-      }
-      if (!m_activeForceFields.empty()) {
-        for (int i = 0; i < m_soa.count; i++) {
-          const float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
-          float3 acc(0.0f);
-          float extra_drag = 0.0f;
-          for (const bke::GameParticleForceFieldData &ff : m_activeForceFields) {
-            const float3 rel = p - ff.pos_strength.xyz();
-            const float dist = math::length(rel);
-            const float falloff = eval_force_falloff(
-                dist, ff.params.x, ff.params.z, ff.params.y);
-            if (falloff <= 1e-6f) {
-              continue;
-            }
-            const float str = ff.pos_strength.w * falloff;
-            const int ftype = int(ff.dir_type.w + 0.5f);
-            if (ftype == bke::GAME_PFIELD_WIND) {
-              acc += ff.dir_type.xyz() * str;
-            }
-            else if (ftype == bke::GAME_PFIELD_FORCE) {
-              const float3 radial = (dist > 1e-4f) ? (rel / dist) : float3(0.0f, 0.0f, 1.0f);
-              acc += radial * str;
-            }
-            else if (ftype == bke::GAME_PFIELD_VORTEX) {
-              const float3 axis = ff.dir_type.xyz();
-              const float3 radial_v = rel - axis * math::dot(rel, axis);
-              const float r = math::length(radial_v);
-              if (r > 1e-4f) {
-                const float3 tang = math::normalize(math::cross(axis, radial_v));
-                const float3 inflow = (-radial_v / r) * ff.params.w;
-                acc += (tang + inflow) * str;
-              }
-            }
-            else if (ftype == bke::GAME_PFIELD_TURBULENCE) {
-              const float sc = 1.0f / std::max(0.05f, ff.params.w);
-              acc += eval_curl_noise(rel, sc, time_off) * str;
-            }
-            else if (ftype == bke::GAME_PFIELD_DRAG) {
-              extra_drag += std::max(0.0f, str);
-            }
-          }
-          m_soa.vx[i] += acc.x * dt;
-          m_soa.vy[i] += acc.y * dt;
-          m_soa.vz[i] += acc.z * dt;
-          if (extra_drag > 1e-6f) {
-            const float decay = expf(-extra_drag * dt);
-            m_soa.vx[i] *= decay;
-            m_soa.vy[i] *= decay;
-            m_soa.vz[i] *= decay;
-          }
-        }
-      }
-      if (m_vfStrength > 1e-4f && !m_vfGrid.empty()) {
-        const float3 vf_center = m_localSpace ? float3(0.0f) : GetWorldCenter();
-        const float blend = std::clamp(m_vfTightness * dt, 0.0f, 1.0f);
-        for (int i = 0; i < m_soa.count; i++) {
-          float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
-          if (m_localSpace) {
-            p = math::transform_point(world_to_emitter, p);
-          }
-          float3 f_vel = SampleVectorField(p, vf_center) * m_vfStrength;
-          if (m_localSpace) {
-            f_vel = math::transform_direction(m_worldMatrix, f_vel);
-          }
-          if (m_vfTightness > 1e-4f) {
-            m_soa.vx[i] = m_soa.vx[i] * (1.0f - blend) + f_vel.x * blend;
-            m_soa.vy[i] = m_soa.vy[i] * (1.0f - blend) + f_vel.y * blend;
-            m_soa.vz[i] = m_soa.vz[i] * (1.0f - blend) + f_vel.z * blend;
-          }
-          else {
-            m_soa.vx[i] += f_vel.x * dt;
-            m_soa.vy[i] += f_vel.y * dt;
-            m_soa.vz[i] += f_vel.z * dt;
-          }
-        }
-      }
-      if (m_morphStrength > 1e-4f && !m_morphTable.empty()) {
-        const uint32_t mp_mask = uint32_t(m_morphTable.size() - 1);
-        for (int i = 0; i < m_soa.count; i++) {
-          uint32_t h = uint32_t(i) * 747796405u + 2891336453u;
-          h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-          h = (h >> 22u) ^ h;
-          const float3 target_ws = math::transform_point(m_morphTargetMatrix,
-                                                         m_morphTable[h & mp_mask].xyz());
-          const float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
-          const float3 v(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
-          const float3 acc = (target_ws - p) * m_morphStrength - v * m_morphDamping;
-          m_soa.vx[i] += acc.x * dt;
-          m_soa.vy[i] += acc.y * dt;
-          m_soa.vz[i] += acc.z * dt;
-        }
-      }
+      ApplyForcesCPU(dt, m_simTime * 0.6f);
       KX_ParticleIntegrateParams params;
       params.gx = scene_gravity.x * m_gravityWeight;
       params.gy = scene_gravity.y * m_gravityWeight;
@@ -1771,8 +1837,7 @@ void KX_ParticleEmitter::Step(float dt,
       else if (m_collision == PART_GAME_COLLISION_SCENE_3D ||
                m_collision == PART_GAME_COLLISION_DEPTH_AND_3D)
       {
-        CollideScene3D(m_activeColliders);
-        CollideSDF3D();
+        CollideCPU();
       }
       if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_DEATH) != 0 && m_subEmitterOb != nullptr) {
         for (int i = 0; i < m_soa.count; i++) {

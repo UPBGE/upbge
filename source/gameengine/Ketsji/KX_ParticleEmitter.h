@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "BKE_game_particles.hh"
+#include "BLI_index_range.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
 #include "EXP_Value.h"
@@ -200,9 +201,18 @@ class KX_ParticleEmitter : public EXP_Value {
   void SpawnCPUFromTable(int count, const blender::float3 &pos_offset = blender::float3(0.0f));
   void SpawnCPUExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
   void CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt);
-  void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders);
-  void CollideSDF3D();
+  /** Analytic 3D colliders + SDF collider for all CPU particles, multi-threaded. */
+  void CollideCPU();
+  /* Per-range collision workers used by CollideCPU(); `events` collects collision sub-emitter
+   * events (nullptr when not needed). */
+  void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders,
+                      blender::IndexRange range,
+                      std::vector<SubEmitEvent> *events);
+  void CollideSDF3D(blender::IndexRange range, std::vector<SubEmitEvent> *events);
   void CompactCPU(const KX_ParticleSimKernels &kernels);
+  /** Emitter turbulence, scene force fields, vector field and morph target for every CPU
+   * particle, in parallel. Local-space particles are left in world space (see Step()). */
+  void ApplyForcesCPU(float dt, float time_off);
   /** True if another sub-emitter event fits this step, warns once when the limit is hit. */
   bool CanPushSubEmitEvent();
   /** Transforms live CPU particle positions (as points) and velocities (as directions). */
