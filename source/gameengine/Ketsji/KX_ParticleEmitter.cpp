@@ -20,6 +20,7 @@
 #include "DNA_object_types.h"
 #include "DNA_particle_types.h"
 
+#include "CM_Message.h"
 #include "KX_GameObject.h"
 #include "KX_PyMath.h"
 #include "PHY_IPhysicsController.h"
@@ -1105,7 +1106,7 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
           if (m_collisionResponse == PART_GAME_RESPONSE_KILL) {
             /* Compaction immediately after CollideBullet removes this particle. */
             if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
-                m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+                m_subEmitterOb != nullptr && CanPushSubEmitEvent())
             {
               const float3 vel(m_soa.vx[idx], m_soa.vy[idx], m_soa.vz[idx]);
               m_subEmitEvents.push_back(
@@ -1116,7 +1117,7 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
           else if (m_collisionResponse == PART_GAME_RESPONSE_STICK) {
             const float3 p_hit = cb.hit_point + normal * 1e-3f;
             if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
-                m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+                m_subEmitterOb != nullptr && CanPushSubEmitEvent())
             {
               const float3 vel(m_soa.vx[idx], m_soa.vy[idx], m_soa.vz[idx]);
               m_subEmitEvents.push_back(
@@ -1149,7 +1150,7 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
             m_soa.vz[idx] = v_out.z;
             if (vn_mag < -m_minImpactSpeed &&
                 (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
-                m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+                m_subEmitterOb != nullptr && CanPushSubEmitEvent())
             {
               m_subEmitEvents.push_back(
                   SubEmitEvent{cb.hit_point + normal * 0.02f, v_out * m_subEmitterInheritVel});
@@ -1284,7 +1285,7 @@ void KX_ParticleEmitter::CollideScene3D(
           }
         }
         if (impact && (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
-            m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+            m_subEmitterOb != nullptr && CanPushSubEmitEvent())
         {
           m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
         }
@@ -1374,7 +1375,7 @@ void KX_ParticleEmitter::CollideSDF3D()
       }
     }
     if (impact && (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
-        m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+        m_subEmitterOb != nullptr && CanPushSubEmitEvent())
     {
       m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
     }
@@ -1407,6 +1408,19 @@ static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
   return float3(sinf(qy) * cosf(qz) - cosf(qy * 1.73f + 1.1f) * sinf(qz * 1.37f),
                 sinf(qz) * cosf(qx) - cosf(qz * 1.73f + 2.3f) * sinf(qx * 1.37f),
                 sinf(qx) * cosf(qy) - cosf(qx * 1.73f + 3.7f) * sinf(qy * 1.37f));
+}
+
+bool KX_ParticleEmitter::CanPushSubEmitEvent()
+{
+  if (m_subEmitEvents.size() < SUB_EMIT_MAX_EVENTS) {
+    return true;
+  }
+  if (!m_warnedSubEmitCap) {
+    m_warnedSubEmitCap = true;
+    CM_Warning("Game particles: '" << GetName() << "' produced more than " << SUB_EMIT_MAX_EVENTS
+                                   << " sub-emitter events in one step, extra events are dropped.");
+  }
+  return false;
 }
 
 void KX_ParticleEmitter::TransformSoA(const float4x4 &mat)
@@ -1750,8 +1764,11 @@ void KX_ParticleEmitter::Step(float dt,
         CollideSDF3D();
       }
       if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_DEATH) != 0 && m_subEmitterOb != nullptr) {
-        for (int i = 0; i < m_soa.count && m_subEmitEvents.size() < 256; i++) {
+        for (int i = 0; i < m_soa.count; i++) {
           if (m_soa.age[i] >= m_soa.life[i]) {
+            if (!CanPushSubEmitEvent()) {
+              break;
+            }
             m_subEmitEvents.push_back(
                 SubEmitEvent{float3(m_soa.px[i], m_soa.py[i], m_soa.pz[i]),
                              float3(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]) *

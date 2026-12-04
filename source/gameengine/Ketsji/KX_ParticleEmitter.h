@@ -185,6 +185,9 @@ class KX_ParticleEmitter : public EXP_Value {
   int m_rayCursor;
   /* Minimum incoming normal speed counted as a collision impact (set every Step). */
   float m_minImpactSpeed = 0.5f;
+  /* CPU sub-emitter events kept per step (the GPU path has the same limit in its shaders). */
+  static constexpr size_t SUB_EMIT_MAX_EVENTS = 256;
+  bool m_warnedSubEmitCap = false;
 
   uint32_t NextRng();
   float NextRand01();
@@ -200,6 +203,8 @@ class KX_ParticleEmitter : public EXP_Value {
   void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders);
   void CollideSDF3D();
   void CompactCPU(const KX_ParticleSimKernels &kernels);
+  /** True if another sub-emitter event fits this step, warns once when the limit is hit. */
+  bool CanPushSubEmitEvent();
   /** Transforms live CPU particle positions (as points) and velocities (as directions). */
   void TransformSoA(const blender::float4x4 &mat);
 

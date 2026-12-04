@@ -18,6 +18,7 @@ class KX_ParticleManager {
   std::vector<KX_ParticleEmitter *> m_emitters;
   std::vector<KX_ParticleSceneForceField> m_sceneFields;
   std::vector<blender::bke::GameParticleColliderData> m_sceneColliders;
+  bool m_warnedColliderCap = false;
 
  public:
   explicit KX_ParticleManager(KX_Scene *scene);

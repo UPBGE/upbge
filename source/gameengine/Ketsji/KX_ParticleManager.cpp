@@ -18,6 +18,7 @@
 #include "DNA_particle_types.h"
 #include "DNA_scene_types.h"
 
+#include "CM_Message.h"
 #include "KX_Camera.h"
 #include "KX_GameObject.h"
 #include "KX_ParticleEmitter.h"
@@ -113,8 +114,17 @@ void KX_ParticleManager::Step(float dt)
 
         /* Gather 3D analytical colliders (any object with Blender Collision physics enabled). */
         if (bob->pd->deflect != 0 &&
-            int(m_sceneColliders.size()) < bke::GAME_PARTICLE_COLLIDER_MAX_COUNT)
+            int(m_sceneColliders.size()) >= bke::GAME_PARTICLE_COLLIDER_MAX_COUNT)
         {
+          if (!m_warnedColliderCap) {
+            m_warnedColliderCap = true;
+            CM_Warning("Game particles: more than " << bke::GAME_PARTICLE_COLLIDER_MAX_COUNT
+                                                    << " collision objects in the scene, '"
+                                                    << (bob->id.name + 2)
+                                                    << "' and the following ones are ignored.");
+          }
+        }
+        else if (bob->pd->deflect != 0) {
           const MT_Vector3 pos = go->NodeGetWorldPosition();
           const MT_Matrix3x3 rot = go->NodeGetWorldOrientation();
           const MT_Vector3 scl = go->NodeGetWorldScaling();
