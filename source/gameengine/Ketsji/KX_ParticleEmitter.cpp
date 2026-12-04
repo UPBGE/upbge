@@ -888,10 +888,22 @@ void KX_ParticleEmitter::SpawnCPUFromTable(int count, const float3 &pos_offset)
   m_soa.count = idx;
 }
 
-void KX_ParticleEmitter::SpawnCPUExplicit(int count, const float3 &pos, const float3 &vel)
+void KX_ParticleEmitter::SpawnCPUExplicit(int count,
+                                          const float3 &pos_world,
+                                          const float3 &vel_world)
 {
   if (count <= 0) {
     return;
+  }
+  /* Explicit bursts (Python burst(count, pos, vel) and CPU sub-emitter events) are given in world
+   * space. Local-space emitters store and simulate particles in emitter space. */
+  float3 pos = pos_world;
+  float3 vel = vel_world;
+  if (m_localSpace) {
+    UpdateOwnerMatrix();
+    const float4x4 world_to_local = math::invert(m_worldMatrix);
+    pos = math::transform_point(world_to_local, pos_world);
+    vel = math::transform_direction(world_to_local, vel_world);
   }
   if (m_mode == PART_GAME_MODE_CPU) {
     const int n = std::min(count, m_capacity - m_soa.count);
@@ -961,14 +973,25 @@ void KX_ParticleEmitter::Burst(int count)
     for (int i = 0; i < count; i++) {
       float3 lp, ln, lt;
       SampleEmissionPoint(lp, ln, lt);
-      const float3 wp = math::transform_point(m_worldMatrix, lp);
-      float3 wn = rot3 * ln;
-      const float wn_len = math::length(wn);
-      wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
-      float3 wt = rot3 * lt;
-      const float wt_len = math::length(wt);
-      wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
-      float3 vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
+      float3 wp, wn, wt, vel;
+      if (m_localSpace) {
+        /* Local-space emitters simulate in emitter space (the renderer applies the object
+         * matrix), so spawn records stay in emitter space, like SpawnCPUFromTable(). */
+        wp = lp;
+        wn = ln;
+        wt = lt;
+        vel = wn * m_normalFactor + wt * m_tangentFactor;
+      }
+      else {
+        wp = math::transform_point(m_worldMatrix, lp);
+        wn = rot3 * ln;
+        const float wn_len = math::length(wn);
+        wn = (wn_len > 1e-6f) ? (wn / wn_len) : float3(0.0f, 0.0f, 1.0f);
+        wt = rot3 * lt;
+        const float wt_len = math::length(wt);
+        wt = (wt_len > 1e-6f) ? (wt / wt_len) : float3(1.0f, 0.0f, 0.0f);
+        vel = wn * m_normalFactor + wt * m_tangentFactor + m_ownerVelocity * m_objectFactor;
+      }
       if (m_factorRandom > 0.0f) {
         vel += float3(NextRandM11(), NextRandM11(), NextRandM11()) * m_factorRandom;
       }
