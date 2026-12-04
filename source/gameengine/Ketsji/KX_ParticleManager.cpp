@@ -54,6 +54,7 @@ void KX_ParticleManager::RemoveEmittersForObject(KX_GameObject *owner)
       if (const Object *ob_orig = em->GetOrigObject()) {
         bke::game_particles_runtime_free(*const_cast<Object *>(ob_orig));
       }
+      em->DetachOwner();
       em->Release();
       return true;
     }

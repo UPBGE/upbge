@@ -236,6 +236,15 @@ class KX_ParticleEmitter : public EXP_Value {
 
   /* Accessors */
   KX_GameObject *GetOwner() const { return m_owner; }
+  /**
+   * Called when the owner game object is removed. Python may still hold a reference to this
+   * emitter, so it must stop touching the (soon freed) owner.
+   */
+  void DetachOwner()
+  {
+    m_owner = nullptr;
+    m_active = false;
+  }
   const blender::Object *GetOrigObject() const { return m_obOrig; }
   const blender::ParticleSettings *GetParticleSettings() const { return m_part; }
   short GetMode() const { return m_mode; }

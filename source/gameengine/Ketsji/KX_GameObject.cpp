@@ -150,6 +150,10 @@ KX_GameObject::~KX_GameObject()
 #endif  // WITH_PYTHON
 
   for (KX_ParticleEmitter *em : m_particleEmitters) {
+    /* A Python reference may keep the emitter alive after this object is freed. */
+    if (em->GetOwner() == this) {
+      em->DetachOwner();
+    }
     em->Release();
   }
   m_particleEmitters.clear();
