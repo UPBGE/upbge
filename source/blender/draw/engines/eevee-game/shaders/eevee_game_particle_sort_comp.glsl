@@ -2,17 +2,32 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/**
+ * Back-to-front sort of the alive list: stable LSD radix sort, 3 passes of 8 bits over 24-bit
+ * depth keys (top 24 bits of the sortable float, ~15 mantissa bits of precision).
+ *
+ * sort_mode:
+ *   0 KEYS:    vals_in = alive list -> keys_out / vals_out (depth key, slot), one thread each.
+ *   1 HIST:    per-workgroup digit histogram of RADIX_ELEMS consecutive keys -> hist_buf,
+ *              stored digit-major (hist_buf[digit * radix_groups + group]).
+ *   2 SCAN:    single workgroup, exclusive prefix sum over the whole hist_buf.
+ *   3 SCATTER: stable scatter keys_in/vals_in -> keys_out/vals_out. Each workgroup walks its
+ *              elements in order, 256 at a time; the rank among equal digits inside a batch
+ *              comes from per-digit bit masks (bitCount), so the order is preserved.
+ *
+ * Elements are [0, alive count); everything beyond is ignored.
+ * Must match GAME_PARTICLE_RADIX_* in eevee_game_particles.cc.
+ */
+
 #include "infos/eevee_game_infos.hh"
 
 COMPUTE_SHADER_CREATE_INFO(eevee_game_particle_sort)
 
-/* 512 threads x 2 elements = 1024-element local bitonic sort/merge in shared memory (LDS).
- * Must match GAME_PARTICLE_SORT_BLOCK in eevee_game_particles.cc. */
-#define SORT_BLOCK 1024u
-#define SORT_HALF 512u
+#define RADIX_THREADS 256u
+#define RADIX_BATCHES 8u /* RADIX_ELEMS = RADIX_THREADS * RADIX_BATCHES = 2048. */
 
-shared uint s_keys[1024]; /* SORT_BLOCK */
-shared uint s_vals[1024]; /* SORT_BLOCK */
+shared uint s_bins[256];   /* RADIX_THREADS: histogram / running digit offsets / scan. */
+shared uint s_masks[2048]; /* 256 digits x 8 words of 32 bits (one bit per batch thread). */
 
 uint float_to_sortable_uint(float f)
 {
@@ -20,148 +35,111 @@ uint float_to_sortable_uint(float f)
   return ((u & 0x80000000u) != 0u) ? ~u : (u ^ 0x80000000u);
 }
 
-uint ceil_pow2(uint v)
-{
-  if (v <= 1u) {
-    return 1u;
-  }
-  return 1u << uint(findMSB(v - 1u) + 1);
-}
-
-void local_compare_swap(uint a, uint b, bool ascending)
-{
-  uint ka = s_keys[a];
-  uint kb = s_keys[b];
-  bool swap = ascending ? (ka > kb) : (ka < kb);
-  if (swap) {
-    s_keys[a] = kb;
-    s_keys[b] = ka;
-    uint va = s_vals[a];
-    s_vals[a] = s_vals[b];
-    s_vals[b] = va;
-  }
-}
-
 void main()
 {
-  uint n = uint(sort_len);
-  uint alive_count = uint(max(0, counters_buf[alive_counter_idx]));
-  /* Only [0, m) has to be sorted: entries from alive_count up are sentinel keys (max value), so
-   * every compare-and-swap touching indices >= m, and every stage k > m, is a no-op. */
-  uint m = min(n, max(SORT_BLOCK, ceil_pow2(alive_count)));
+  uint lid = gl_LocalInvocationID.x;
+  uint group = gl_WorkGroupID.x;
+  uint alive = uint(max(0, counters_buf[alive_counter_idx]));
+  uint num_groups = uint(radix_groups);
+  uint shift = uint(radix_shift);
 
   if (sort_mode == 0) {
-    /* Mode 0: Build depth keys AND run complete bitonic sort for all k <= SORT_BLOCK in shared
-     * memory. For sort_len <= SORT_BLOCK this finishes the entire sort in a single dispatch. */
-    uint block_base = gl_WorkGroupID.x * SORT_BLOCK;
-    if (block_base >= m) {
-      return; /* Uniform per workgroup. */
+    uint i = gl_GlobalInvocationID.x;
+    if (i < alive) {
+      uint slot = vals_in[i];
+      float3 pos = particles_buf[slot * 2u + 0u].xyz;
+      /* Farthest first: ascending keys of -depth. Low 8 bits dropped (not sorted), which keeps
+       * the stored keys exactly monotonic for the depth-slice binary searches. */
+      keys_out[i] = float_to_sortable_uint(-(dot(pos, sort_axis) + sort_bias)) & 0xFFFFFF00u;
+      vals_out[i] = slot;
     }
-    uint lid = gl_LocalInvocationID.x;
-    uint i0 = block_base + lid;
-    uint i1 = i0 + SORT_HALF;
+    return;
+  }
 
-    if (i0 < alive_count) {
-      uint slot0 = alive_buf[i0];
-      float3 pos0 = particles_buf[slot0 * 2u + 0u].xyz;
-      s_keys[lid] = float_to_sortable_uint(-(dot(pos0, sort_axis) + sort_bias));
-      s_vals[lid] = slot0;
-    }
-    else {
-      s_keys[lid] = 0xFFFFFFFFu;
-      s_vals[lid] = 0u;
-    }
-
-    if (i1 < alive_count) {
-      uint slot1 = alive_buf[i1];
-      float3 pos1 = particles_buf[slot1 * 2u + 0u].xyz;
-      s_keys[lid + SORT_HALF] = float_to_sortable_uint(-(dot(pos1, sort_axis) + sort_bias));
-      s_vals[lid + SORT_HALF] = slot1;
-    }
-    else {
-      s_keys[lid + SORT_HALF] = 0xFFFFFFFFu;
-      s_vals[lid + SORT_HALF] = 0u;
-    }
-
-    for (uint k = 2u; k <= SORT_BLOCK; k <<= 1u) {
-      for (uint j = k >> 1u; j > 0u; j >>= 1u) {
-        barrier();
-        uint low_mask = j - 1u;
-        uint a = ((lid & ~low_mask) << 1u) | (lid & low_mask);
-        uint b = a | j;
-        bool ascending = (((block_base + a) & k) == 0u);
-        local_compare_swap(a, b, ascending);
+  if (sort_mode == 1) {
+    s_bins[lid] = 0u;
+    barrier();
+    uint base = group * RADIX_THREADS * RADIX_BATCHES;
+    for (uint k = 0u; k < RADIX_BATCHES; k++) {
+      uint i = base + k * RADIX_THREADS + lid;
+      if (i < alive) {
+        atomicAdd(s_bins[(keys_in[i] >> shift) & 255u], 1u);
       }
     }
-
     barrier();
-    if (i0 < n) {
-      sort_keys_buf[i0] = s_keys[lid];
-      alive_buf[i0] = s_vals[lid];
-    }
-    if (i1 < n) {
-      sort_keys_buf[i1] = s_keys[lid + SORT_HALF];
-      alive_buf[i1] = s_vals[lid + SORT_HALF];
-    }
+    hist_buf[lid * num_groups + group] = s_bins[lid];
     return;
   }
 
   if (sort_mode == 2) {
-    /* Mode 2: Local bitonic merge for outer stage k > SORT_BLOCK, collapsing
-     * j = SORT_HALF..1 into one pass. */
-    uint block_base = gl_WorkGroupID.x * SORT_BLOCK;
-    if (uint(sort_k) > m || block_base >= m) {
-      return; /* Uniform per workgroup. */
+    uint total = 256u * num_groups;
+    uint per = (total + RADIX_THREADS - 1u) / RADIX_THREADS;
+    uint begin = min(total, lid * per);
+    uint end = min(total, begin + per);
+    uint sum = 0u;
+    for (uint i = begin; i < end; i++) {
+      sum += hist_buf[i];
     }
-    uint lid = gl_LocalInvocationID.x;
-    uint i0 = block_base + lid;
-    uint i1 = i0 + SORT_HALF;
-
-    s_keys[lid] = (i0 < n) ? sort_keys_buf[i0] : 0xFFFFFFFFu;
-    s_vals[lid] = (i0 < n) ? alive_buf[i0] : 0u;
-    s_keys[lid + SORT_HALF] = (i1 < n) ? sort_keys_buf[i1] : 0xFFFFFFFFu;
-    s_vals[lid + SORT_HALF] = (i1 < n) ? alive_buf[i1] : 0u;
-
-    bool ascending = ((block_base & uint(sort_k)) == 0u);
-    for (uint j = SORT_HALF; j > 0u; j >>= 1u) {
-      barrier();
-      uint low_mask = j - 1u;
-      uint a = ((lid & ~low_mask) << 1u) | (lid & low_mask);
-      uint b = a | j;
-      local_compare_swap(a, b, ascending);
-    }
-
+    s_bins[lid] = sum;
     barrier();
-    if (i0 < n) {
-      sort_keys_buf[i0] = s_keys[lid];
-      alive_buf[i0] = s_vals[lid];
+    /* Inclusive Hillis-Steele scan of the 256 per-thread sums. */
+    for (uint off = 1u; off < RADIX_THREADS; off <<= 1u) {
+      uint v = (lid >= off) ? s_bins[lid - off] : 0u;
+      barrier();
+      s_bins[lid] += v;
+      barrier();
     }
-    if (i1 < n) {
-      sort_keys_buf[i1] = s_keys[lid + SORT_HALF];
-      alive_buf[i1] = s_vals[lid + SORT_HALF];
+    uint run = (lid > 0u) ? s_bins[lid - 1u] : 0u;
+    for (uint i = begin; i < end; i++) {
+      uint c = hist_buf[i];
+      hist_buf[i] = run;
+      run += c;
     }
     return;
   }
 
-  /* Mode 1: Global compare-and-swap step for k > SORT_BLOCK, j >= SORT_BLOCK. */
-  uint tid = gl_GlobalInvocationID.x;
-  uint j = uint(sort_j);
-  uint k = uint(sort_k);
-  if (k > m || tid >= (m >> 1u)) {
-    return;
-  }
-  uint low_mask = j - 1u;
-  uint a = ((tid & ~low_mask) << 1u) | (tid & low_mask);
-  uint b = a | j;
-  bool ascending = ((a & k) == 0u);
-  uint key_a = sort_keys_buf[a];
-  uint key_b = sort_keys_buf[b];
-  bool swap = ascending ? (key_a > key_b) : (key_a < key_b);
-  if (swap) {
-    sort_keys_buf[a] = key_b;
-    sort_keys_buf[b] = key_a;
-    uint val_a = alive_buf[a];
-    alive_buf[a] = alive_buf[b];
-    alive_buf[b] = val_a;
+  /* sort_mode == 3: SCATTER. s_bins[d] = next output index for digit d of this workgroup. */
+  s_bins[lid] = hist_buf[lid * num_groups + group];
+  uint base = group * RADIX_THREADS * RADIX_BATCHES;
+  uint word = lid >> 5u;
+  uint bit = lid & 31u;
+  for (uint k = 0u; k < RADIX_BATCHES; k++) {
+    for (uint w = 0u; w < 8u; w++) {
+      s_masks[lid * 8u + w] = 0u;
+    }
+    barrier();
+
+    uint i = base + k * RADIX_THREADS + lid;
+    bool valid = (i < alive);
+    uint key = 0u;
+    uint val = 0u;
+    uint d = 0u;
+    if (valid) {
+      key = keys_in[i];
+      val = vals_in[i];
+      d = (key >> shift) & 255u;
+      atomicOr(s_masks[d * 8u + word], 1u << bit);
+    }
+    barrier();
+
+    if (valid) {
+      /* Rank = number of earlier threads of this batch with the same digit. */
+      uint rank = uint(bitCount(s_masks[d * 8u + word] & ((1u << bit) - 1u)));
+      for (uint w = 0u; w < word; w++) {
+        rank += uint(bitCount(s_masks[d * 8u + w]));
+      }
+      uint dst = s_bins[d] + rank;
+      keys_out[dst] = key;
+      vals_out[dst] = val;
+    }
+    barrier();
+
+    /* Thread `lid` advances the offset of digit `lid` by its count in this batch. */
+    uint cnt = 0u;
+    for (uint w = 0u; w < 8u; w++) {
+      cnt += uint(bitCount(s_masks[lid * 8u + w]));
+    }
+    s_bins[lid] += cnt;
+    barrier();
   }
 }

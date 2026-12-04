@@ -39,9 +39,12 @@
 namespace blender::eevee_game {
 
 static constexpr uint64_t PARTICLE_EMITTER_TTL_FRAMES = 60;
-/* Elements sorted per workgroup in shared memory by eevee_game_particle_sort_comp.glsl
- * (SORT_BLOCK there, 512 threads x 2). */
-static constexpr int GAME_PARTICLE_SORT_BLOCK = 1024;
+/* Radix sort layout, must match eevee_game_particle_sort_comp.glsl. */
+static constexpr int GAME_PARTICLE_RADIX_THREADS = 256;
+static constexpr int GAME_PARTICLE_RADIX_ELEMS = 2048; /* Per workgroup in HIST / SCATTER. */
+static constexpr int GAME_PARTICLE_RADIX_BINS = 256;
+/* 24-bit keys (low 8 bits dropped): 3 passes of 8 bits. */
+static constexpr int GAME_PARTICLE_RADIX_SHIFTS[3] = {8, 16, 24};
 
 static uint32_t float_to_sortable_uint_cpu(float f)
 {
@@ -1604,81 +1607,81 @@ void ParticleModule::compute_step()
     }
   }
 
-  /* 3. Optional GPU shared-memory bitonic sort (back-to-front by view-space depth).
-   *    Mode 0 builds keys AND finishes all stages k <= GAME_PARTICLE_SORT_BLOCK in shared memory.
-   *    Outer stages use Mode 1 (global compare-and-swap, j >= block) + Mode 2 (shared-memory
-   *    merge of j < block). Each outer stage is dispatched for every sorted emitter before one
-   *    barrier, and the shader skips work above pow2(alive count). */
+  /* 3. Optional back-to-front sort of the alive list by view depth: stable LSD radix sort,
+   *    3 passes of 8 bits (KEYS, then HIST + SCAN + SCATTER per pass). Keys and slots go to the
+   *    scratch buffers first so the third pass ends in sort_keys_buf / alive_buf[next], which
+   *    the draw and the depth slices read. Each stage is dispatched for every sorted emitter
+   *    before a single barrier. */
   if (sort_sh != nullptr) {
     Vector<const PendingGPUStep *> sorted_steps;
-    int max_sort_len = 0;
     for (const PendingGPUStep &step : pending_gpu_steps_) {
-      if (step.sort_back_to_front && step.entry->sort_pow2 >= 2) {
+      if (step.sort_back_to_front && step.entry->gpu_capacity > 0) {
         sorted_steps.append(&step);
-        max_sort_len = std::max(max_sort_len, step.entry->sort_pow2);
+        EmitterEntry &entry = *step.entry;
+        const int cap = entry.gpu_capacity;
+        const int groups = (cap + GAME_PARTICLE_RADIX_ELEMS - 1) / GAME_PARTICLE_RADIX_ELEMS;
+        if (entry.radix_vals_tmp.size() < cap) {
+          entry.radix_keys_tmp.resize(cap);
+          entry.radix_vals_tmp.resize(cap);
+        }
+        if (entry.radix_hist.size() < groups * GAME_PARTICLE_RADIX_BINS) {
+          entry.radix_hist.resize(groups * GAME_PARTICLE_RADIX_BINS);
+        }
       }
     }
 
     if (!sorted_steps.is_empty()) {
       PassSimple::Sub &sort_sub = compute_ps_.sub("ParticleSort");
       sort_sub.shader_set(sort_sh);
-      auto bind_sort_buffers = [&](const PendingGPUStep &step) {
-        EmitterEntry &entry = *step.entry;
-        sort_sub.bind_ssbo("particles_buf", &entry.particle_buf);
-        sort_sub.bind_ssbo("alive_buf", &entry.alive_buf[step.next_idx]);
-        sort_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
-        sort_sub.bind_ssbo("counters_buf", &entry.counters_buf);
-        sort_sub.push_constant("sort_len", entry.sort_pow2);
-        sort_sub.push_constant("alive_counter_idx", 1 + step.next_idx);
+      auto radix_groups = [](const EmitterEntry &entry) {
+        return (entry.gpu_capacity + GAME_PARTICLE_RADIX_ELEMS - 1) / GAME_PARTICLE_RADIX_ELEMS;
       };
-      auto block_groups = [](int sort_len) {
-        return std::max(1, (sort_len + GAME_PARTICLE_SORT_BLOCK - 1) / GAME_PARTICLE_SORT_BLOCK);
+      /* `to_final`: read the scratch buffers and write the final ones (else the opposite). */
+      auto bind = [&](const PendingGPUStep &step, const bool to_final) {
+        EmitterEntry &entry = *step.entry;
+        StorageArrayBuffer<uint32_t> &final_vals = entry.alive_buf[step.next_idx];
+        sort_sub.bind_ssbo("particles_buf", &entry.particle_buf);
+        sort_sub.bind_ssbo("keys_in", to_final ? &entry.radix_keys_tmp : &entry.sort_keys_buf);
+        sort_sub.bind_ssbo("vals_in", to_final ? &entry.radix_vals_tmp : &final_vals);
+        sort_sub.bind_ssbo("keys_out", to_final ? &entry.sort_keys_buf : &entry.radix_keys_tmp);
+        sort_sub.bind_ssbo("vals_out", to_final ? &final_vals : &entry.radix_vals_tmp);
+        sort_sub.bind_ssbo("hist_buf", &entry.radix_hist);
+        sort_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+        sort_sub.push_constant("alive_counter_idx", 1 + step.next_idx);
+        sort_sub.push_constant("radix_groups", radix_groups(entry));
       };
 
-      /* 3a. Mode 0 (keys + local bitonic sort) for all sorted emitters. */
+      /* KEYS: alive list (final vals) -> scratch keys/slots. */
       sort_sub.push_constant("sort_mode", 0);
-      sort_sub.push_constant("sort_j", 0);
-      sort_sub.push_constant("sort_k", 0);
+      sort_sub.push_constant("radix_shift", 0);
       for (const PendingGPUStep *step : sorted_steps) {
         float3 sort_axis;
         float sort_bias = 0.0f;
         compute_sort_axis_bias(
             cam_pos, cam_fwd, step->local_space, step->ob_to_world, sort_axis, sort_bias);
-        bind_sort_buffers(*step);
+        bind(*step, false);
         sort_sub.push_constant("sort_axis", sort_axis);
         sort_sub.push_constant("sort_bias", sort_bias);
-        sort_sub.dispatch(int3(block_groups(step->entry->sort_pow2), 1, 1));
+        sort_sub.dispatch(int3(
+            (step->entry->gpu_capacity + GAME_PARTICLE_RADIX_THREADS - 1) /
+                GAME_PARTICLE_RADIX_THREADS,
+            1,
+            1));
       }
       sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
 
-      /* 3b. Outer stages, interleaved across emitters (one barrier per stage). */
-      for (int k = GAME_PARTICLE_SORT_BLOCK * 2; k <= max_sort_len; k <<= 1) {
-        sort_sub.push_constant("sort_k", k);
-        for (int j = k >> 1; j >= GAME_PARTICLE_SORT_BLOCK; j >>= 1) {
-          sort_sub.push_constant("sort_mode", 1);
-          sort_sub.push_constant("sort_j", j);
+      /* Passes alternate scratch -> final, final -> scratch, scratch -> final. */
+      for (int pass = 0; pass < 3; pass++) {
+        const bool to_final = (pass % 2) == 0;
+        sort_sub.push_constant("radix_shift", GAME_PARTICLE_RADIX_SHIFTS[pass]);
+        for (const int mode : {1, 2, 3}) {
+          sort_sub.push_constant("sort_mode", mode);
           for (const PendingGPUStep *step : sorted_steps) {
-            const int sort_len = step->entry->sort_pow2;
-            if (sort_len < k) {
-              continue;
-            }
-            bind_sort_buffers(*step);
-            sort_sub.dispatch(int3(std::max(1, ((sort_len >> 1) + 511) / 512), 1, 1));
+            bind(*step, to_final);
+            sort_sub.dispatch(int3((mode == 2) ? 1 : radix_groups(*step->entry), 1, 1));
           }
           sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
         }
-        /* Collapse j < GAME_PARTICLE_SORT_BLOCK into one shared-memory merge dispatch. */
-        sort_sub.push_constant("sort_mode", 2);
-        sort_sub.push_constant("sort_j", GAME_PARTICLE_SORT_BLOCK / 2);
-        for (const PendingGPUStep *step : sorted_steps) {
-          const int sort_len = step->entry->sort_pow2;
-          if (sort_len < k) {
-            continue;
-          }
-          bind_sort_buffers(*step);
-          sort_sub.dispatch(int3(block_groups(sort_len), 1, 1));
-        }
-        sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
       }
     }
   }

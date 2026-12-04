@@ -86,6 +86,10 @@ class ParticleModule {
     StorageArrayBuffer<uint32_t> alive_buf[2] = {{"GameParticleAlive0"}, {"GameParticleAlive1"}};
     StorageArrayBuffer<int32_t> counters_buf = {"GameParticleCountersBuf"};
     StorageArrayBuffer<uint32_t> sort_keys_buf = {"GameParticleSortKeysBuf"};
+    /* Radix sort scratch (allocated on first sort): ping-pong keys/slots and digit histogram. */
+    StorageArrayBuffer<uint32_t> radix_keys_tmp = {"GameParticleRadixKeysTmp"};
+    StorageArrayBuffer<uint32_t> radix_vals_tmp = {"GameParticleRadixValsTmp"};
+    StorageArrayBuffer<uint32_t> radix_hist = {"GameParticleRadixHist"};
     StorageArrayBuffer<float4> emit_table_buf = {"GameParticleEmitTableBuf"};
     StorageArrayBuffer<float4> mixed_spawns_buf = {"GameParticleMixedSpawnsBuf"};
     StorageArrayBuffer<GameParticleForceField> force_fields_buf = {"GameParticleForceFields"};
