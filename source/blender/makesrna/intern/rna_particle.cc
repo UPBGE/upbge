@@ -3602,8 +3602,8 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 
   prop = RNA_def_property(srna, "capacity", PROP_INT, PROP_NONE);
-  RNA_def_property_range(prop, 0, 10000000);
-  RNA_def_property_ui_range(prop, 0, 1000000, 10, 0);
+  RNA_def_property_range(prop, 0, PART_GAME_CAPACITY_MAX);
+  RNA_def_property_ui_range(prop, 0, 2000000, 10, 0);
   RNA_def_property_ui_text(
       prop,
       "Capacity",

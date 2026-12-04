@@ -605,7 +605,12 @@ enum eParticleGameVectorField {
   PART_GAME_VFIELD_FGA_FILE = 5,
 };
 
-/* UPBGE: game engine particle settings. Embedded, 120 bytes. */
+/* UPBGE: upper bound for ParticleGameSettings.capacity (and for the particle Count used when
+ * capacity is 0). Every buffer is sized from it: ~60 bytes per particle on the GPU (alive
+ * lists and sort keys are rounded up to a power of two), more with trails. */
+#define PART_GAME_CAPACITY_MAX (1 << 22)
+
+/* UPBGE: game engine particle settings, embedded in ParticleSettings. */
 struct ParticleGameSettings {
   short mode = PART_GAME_MODE_CPU;
   short emission = PART_GAME_EMIT_CONTINUOUS;

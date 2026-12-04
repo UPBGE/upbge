@@ -61,7 +61,9 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
       m_collision(part->game.collision),
       m_collisionResponse(part->game.collision_response),
       m_gameFlag(part->game.flag),
-      m_capacity(part->game.capacity > 0 ? part->game.capacity : std::max(1, part->totpart)),
+      m_capacity(std::clamp(part->game.capacity > 0 ? part->game.capacity : part->totpart,
+                            1,
+                            PART_GAME_CAPACITY_MAX)),
       m_seed(uint32_t(part->game.seed)),
       m_rayBudget(std::max(0, part->game.ray_budget)),
       m_collisionMask(part->game.collision_mask),
@@ -170,6 +172,14 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
 
   if (m_rngState == 0u) {
     m_rngState = 0x12345678u;
+  }
+  {
+    const int requested = part->game.capacity > 0 ? part->game.capacity : part->totpart;
+    if (requested > PART_GAME_CAPACITY_MAX) {
+      CM_Warning("Game particles: '" << GetName() << "' requests " << requested
+                                     << " particles, clamped to " << PART_GAME_CAPACITY_MAX
+                                     << ".");
+    }
   }
 
   /* Conservative emitter bounding sphere (§5.1). */
