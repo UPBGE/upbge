@@ -117,6 +117,8 @@ class ParticleModule {
     uint32_t emit_table_count = 0;
     bool gpu_initialized = false;
     uint64_t last_seen_frame = 0;
+    /* Radius of the dynamic shadow caster sphere around the emitter origin. */
+    float shadow_radius = 8.0f;
     /* Frame this entry was last uploaded/simulated (guards against per-instance re-syncs). */
     uint64_t synced_frame = 0;
   };

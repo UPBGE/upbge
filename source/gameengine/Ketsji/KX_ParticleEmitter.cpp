@@ -1847,6 +1847,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   req.restitution = m_restitution;
   req.friction = m_friction;
   req.cast_shadow = (m_gameFlag & PART_GAME_CAST_SHADOW) != 0;
+  req.bound_radius = m_boundRadius;
   req.local_space = m_localSpace;
   req.sort_back_to_front = sort_material;
   req.clear_requested = m_clearRequested;

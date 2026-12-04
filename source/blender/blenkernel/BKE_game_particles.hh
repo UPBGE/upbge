@@ -167,6 +167,8 @@ struct GameParticleEmitterState {
   float restitution = 0.3f;
   float friction = 0.1f;
   bool cast_shadow = false;
+  /* Conservative radius around the emitter origin containing its particles (shadow bounds). */
+  float bound_radius = 8.0f;
   bool clear_requested = false;
   bool sort_back_to_front = false;
   bool local_space = false;

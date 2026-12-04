@@ -604,7 +604,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     }
     if (cast_shadow && !(ob->visibility_flag & OB_HIDE_SHADOW)) {
       inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
-                                       8.0f,
+                                       entry.shadow_radius,
                                        uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));
     }
   }
@@ -635,7 +635,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
            * CSM at its own center, without pushing large shadow quads underground. */
           bind_and_draw(sh_sub, 0.05f);
           inst_.shadows.add_dynamic_caster(float3(ob->object_to_world().location()),
-                                           8.0f,
+                                           entry.shadow_radius,
                                            uint64_t(ob) ^ (frame_index_ * 0x9e3779b97f4a7c15ULL));
         }
       }
@@ -673,6 +673,7 @@ void ParticleModule::sync_object(Object *ob,
                              const int alive_buf_idx,
                              const int gpu_step_idx,
                              const int cpu_indirect_idx) -> gpu::Batch * {
+      entry.shadow_radius = std::max(0.5f, req.bound_radius);
       const float4 size_spin(req.size_over_life_start,
                              req.size_over_life_end,
                              req.angular_velocity * req.lifetime_sec,
