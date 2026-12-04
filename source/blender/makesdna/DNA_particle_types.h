@@ -698,6 +698,11 @@ struct ParticleGameSettings {
   float vector_field_bounds[3] = {4.0f, 4.0f, 4.0f};
   /** Optional filepath to an ASCII .fga 3D Vector Field grid. */
   char vector_field_filepath[256] = "";
+  /** Optional static mesh object baked into a 3D Signed Distance Field for particle collisions. */
+  struct Object *sdf_collider_ob = nullptr;
+  /** Resolution per axis for the baked 3D SDF collision grid (16..64). */
+  int sdf_resolution = 32;
+  char _pad_sdf[4] = {};
 };
 
 struct ParticleSettings {

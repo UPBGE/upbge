@@ -9,8 +9,10 @@
 #include <fstream>
 #include <sstream>
 
+#include "BKE_bvhutils.hh"
 #include "BKE_collection.hh"
 #include "BKE_mesh.hh"
+#include "BLI_index_mask.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
 #include "DNA_mesh_types.h"
@@ -119,6 +121,15 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
                  std::max(0.1f, part->game.vector_field_bounds[1]),
                  std::max(0.1f, part->game.vector_field_bounds[2])),
       m_vfRes(0),
+      m_sdfColliderOb(part->game.sdf_collider_ob),
+      m_sdfResParam(std::clamp(part->game.sdf_resolution > 0 ? part->game.sdf_resolution : 32,
+                               16,
+                               64)),
+      m_sdfRes(0),
+      m_sdfBmin(0.0f),
+      m_sdfInvSize(1.0f),
+      m_sdfLocalToWorld(part->game.sdf_collider_ob ? part->game.sdf_collider_ob->object_to_world() :
+                                                     float4x4::identity()),
       m_simTime(0.0f),
       m_rate(0.0f),
       m_lifetimeSec(1.0f),
@@ -172,6 +183,7 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
   }
   BakeMorphTable();
   BuildVectorField();
+  BakeSDFGrid();
 
   if (m_mode == PART_GAME_MODE_CPU) {
     m_soa.Allocate(m_capacity);
@@ -325,6 +337,76 @@ void KX_ParticleEmitter::BakeEmissionTable(const Mesh *eval_mesh)
     m_emitTable[i].pos = float4(p, 0.0f);
     m_emitTable[i].normal = float4(n, 0.0f);
     m_emitTable[i].tangent = float4(t, 0.0f);
+  }
+}
+
+void KX_ParticleEmitter::BakeSDFGrid()
+{
+  m_sdfGrid.clear();
+  m_sdfRes = int3(0);
+  if (m_sdfColliderOb == nullptr || m_sdfColliderOb->type != OB_MESH ||
+      m_sdfColliderOb->data == nullptr)
+  {
+    return;
+  }
+  const Mesh *mesh = reinterpret_cast<const Mesh *>(m_sdfColliderOb->data);
+  const Span<float3> verts = mesh->vert_positions();
+  if (verts.is_empty() || mesh->faces_num <= 0) {
+    return;
+  }
+
+  float3 bmin(1e30f);
+  float3 bmax(-1e30f);
+  for (const float3 &v : verts) {
+    bmin = math::min(bmin, v);
+    bmax = math::max(bmax, v);
+  }
+  const float3 ext = bmax - bmin;
+  const float max_dim = std::max({ext.x, ext.y, ext.z, 0.1f});
+  const float pad = std::max(0.15f, max_dim * 0.12f);
+  bmin -= float3(pad);
+  bmax += float3(pad);
+  const float3 size = math::max(bmax - bmin, float3(1e-3f));
+
+  bke::BVHTreeFromMesh bvh = bke::bvhtree_from_mesh_tris_init(*mesh, IndexMask(mesh->faces_num));
+  if (bvh.tree == nullptr) {
+    return;
+  }
+
+  const int res = std::clamp(m_sdfResParam, 16, 64);
+  m_sdfRes = int3(res, res, res);
+  m_sdfBmin = bmin;
+  m_sdfInvSize = float3(1.0f / size.x, 1.0f / size.y, 1.0f / size.z);
+  m_sdfGrid.resize(size_t(res) * size_t(res) * size_t(res), float4(0.0f, 0.0f, 1.0f, 100.0f));
+
+  const float inv_r = 1.0f / float(std::max(1, res - 1));
+  for (int z = 0; z < res; z++) {
+    const float fz = float(z) * inv_r;
+    for (int y = 0; y < res; y++) {
+      const float fy = float(y) * inv_r;
+      for (int x = 0; x < res; x++) {
+        const float fx = float(x) * inv_r;
+        const float3 co(bmin.x + fx * size.x, bmin.y + fy * size.y, bmin.z + fz * size.z);
+        BVHTreeNearest nearest;
+        nearest.index = -1;
+        nearest.dist_sq = 1e30f;
+        BLI_bvhtree_find_nearest(bvh.tree, &co.x, &nearest, bvh.nearest_callback, &bvh);
+        if (nearest.index < 0) {
+          continue;
+        }
+        const float3 diff = co - float3(nearest.co);
+        const float d = math::length(diff);
+        const float3 f_no = math::normalize(float3(nearest.no));
+        const bool inside = (math::dot(diff, f_no) < 0.0f);
+        float3 n = f_no;
+        if (d > 1e-5f) {
+          n = inside ? (-diff / d) : (diff / d);
+        }
+        const float sd = inside ? -d : d;
+        const size_t idx = size_t(x) + size_t(res) * (size_t(y) + size_t(res) * size_t(z));
+        m_sdfGrid[idx] = float4(n.x, n.y, n.z, sd);
+      }
+    }
   }
 }
 
@@ -1142,6 +1224,88 @@ void KX_ParticleEmitter::CollideScene3D(
   }
 }
 
+void KX_ParticleEmitter::CollideSDF3D()
+{
+  if (m_sdfGrid.empty() || m_sdfRes.x <= 1 || m_sdfRes.y <= 1 || m_sdfRes.z <= 1) {
+    return;
+  }
+  const float4x4 w2l = math::invert(m_sdfLocalToWorld);
+  const float tang_keep = std::max(0.0f, 1.0f - m_friction);
+  const int rx = m_sdfRes.x;
+  const int ry = m_sdfRes.y;
+  const int rz = m_sdfRes.z;
+  auto at = [&](int x, int y, int z) -> const float4 & {
+    return m_sdfGrid[size_t(x) + size_t(rx) * (size_t(y) + size_t(ry) * size_t(z))];
+  };
+
+  for (int i = 0; i < m_soa.count; i++) {
+    if (m_soa.age[i] >= m_soa.life[i]) {
+      continue;
+    }
+    float3 pos(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+    const float3 p_loc = math::transform_point(w2l, pos);
+    const float3 uvw = (p_loc - m_sdfBmin) * m_sdfInvSize;
+    if (uvw.x < 0.0f || uvw.y < 0.0f || uvw.z < 0.0f || uvw.x > 1.0f || uvw.y > 1.0f ||
+        uvw.z > 1.0f)
+    {
+      continue;
+    }
+    const float fx = uvw.x * float(rx - 1);
+    const float fy = uvw.y * float(ry - 1);
+    const float fz = uvw.z * float(rz - 1);
+    const int x0 = std::clamp(int(floorf(fx)), 0, rx - 1);
+    const int y0 = std::clamp(int(floorf(fy)), 0, ry - 1);
+    const int z0 = std::clamp(int(floorf(fz)), 0, rz - 1);
+    const int x1 = std::min(x0 + 1, rx - 1);
+    const int y1 = std::min(y0 + 1, ry - 1);
+    const int z1 = std::min(z0 + 1, rz - 1);
+    const float tx = fx - float(x0);
+    const float ty = fy - float(y0);
+    const float tz = fz - float(z0);
+    const float4 c00 = math::interpolate(at(x0, y0, z0), at(x1, y0, z0), tx);
+    const float4 c10 = math::interpolate(at(x0, y1, z0), at(x1, y1, z0), tx);
+    const float4 c01 = math::interpolate(at(x0, y0, z1), at(x1, y0, z1), tx);
+    const float4 c11 = math::interpolate(at(x0, y1, z1), at(x1, y1, z1), tx);
+    const float4 samp = math::interpolate(
+        math::interpolate(c00, c10, ty), math::interpolate(c01, c11, ty), tz);
+
+    const float p_rad = std::max(m_soa.size[i] * 0.5f, 0.01f);
+    if (samp.w >= p_rad) {
+      continue;
+    }
+    const float3 n_loc = math::normalize(float3(samp.x, samp.y, samp.z));
+    const float3 n_ws = math::normalize(float3x3(m_sdfLocalToWorld) * n_loc);
+    pos += n_ws * (p_rad - samp.w);
+
+    float3 vel(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
+    if (m_collisionResponse == PART_GAME_RESPONSE_KILL) {
+      m_soa.age[i] = m_soa.life[i] + 1.0f;
+    }
+    else if (m_collisionResponse == PART_GAME_RESPONSE_STICK) {
+      vel = float3(0.0f);
+    }
+    else {
+      const float vn_mag = math::dot(vel, n_ws);
+      if (vn_mag < 0.0f) {
+        const float3 vn = n_ws * vn_mag;
+        const float3 vt = vel - vn;
+        vel = (-vn * m_restitution) + (vt * tang_keep);
+      }
+    }
+    if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+        m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
+    {
+      m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
+    }
+    m_soa.px[i] = pos.x;
+    m_soa.py[i] = pos.y;
+    m_soa.pz[i] = pos.z;
+    m_soa.vx[i] = vel.x;
+    m_soa.vy[i] = vel.y;
+    m_soa.vz[i] = vel.z;
+  }
+}
+
 static float eval_force_falloff(float dist, float power, float min_dist, float max_dist)
 {
   if (max_dist > 0.0f && dist >= max_dist) {
@@ -1257,6 +1421,7 @@ void KX_ParticleEmitter::Step(float dt,
             m_collision == PART_GAME_COLLISION_DEPTH_AND_3D)
         {
           CollideScene3D(m_activeColliders);
+          CollideSDF3D();
         }
         kernels.compact(m_soa);
       }
@@ -1414,6 +1579,7 @@ void KX_ParticleEmitter::Step(float dt,
                m_collision == PART_GAME_COLLISION_DEPTH_AND_3D)
       {
         CollideScene3D(m_activeColliders);
+        CollideSDF3D();
       }
       if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_DEATH) != 0 && m_subEmitterOb != nullptr) {
         for (int i = 0; i < m_soa.count && m_subEmitEvents.size() < 256; i++) {
@@ -1694,6 +1860,20 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
     req.vf_bounds = m_vfBounds;
     req.vf_strength = m_vfStrength;
     req.vf_tightness = m_vfTightness;
+    const bool use_sdf = !m_sdfGrid.empty() && m_sdfRes.x > 0 &&
+                         (m_collision == PART_GAME_COLLISION_SCENE_3D ||
+                          m_collision == PART_GAME_COLLISION_DEPTH_AND_3D);
+    req.sdf_enabled = use_sdf;
+    if (use_sdf) {
+      if (req.sdf_grid.empty()) {
+        req.sdf_grid = m_sdfGrid;
+        req.sdf_res = m_sdfRes;
+        req.sdf_bmin = m_sdfBmin;
+        req.sdf_inv_size = m_sdfInvSize;
+      }
+      req.sdf_local_to_world = m_sdfLocalToWorld;
+      req.sdf_world_to_local = math::invert(m_sdfLocalToWorld);
+    }
     req.local_space = m_localSpace;
     req.emitter_prev_delta = (m_rateOverDistance > 0.0f && !m_localSpace) ? m_lastStepDelta :
                                                                             float3(0.0f);

@@ -89,6 +89,8 @@ class ParticleModule {
     StorageArrayBuffer<float4> lut_buf = {"GameParticleLUTBuf"};
     draw::Texture vector_field_tx = {"GameParticleVectorField"};
     int3 vf_res = int3(0);
+    draw::Texture sdf_tx = {"GameParticleSDF"};
+    int3 sdf_res = int3(0);
     uint64_t lut_hash = 0;
     UniformBuffer<GameParticleEmitParams> emit_params_buf = {"GameParticleEmitParams"};
     UniformBuffer<GameParticleEmitParams> sub_emit_params_buf = {"GameParticleSubEmitParams"};
@@ -214,6 +216,7 @@ class ParticleModule {
   bool smooth_bounds_initialized_ = false;
   draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};
   draw::Texture dummy_vf_tx_ = {"GameParticleDummyVF"};
+  draw::Texture dummy_sdf_tx_ = {"GameParticleDummySDF"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};
   Vector<PendingGPUStep> pending_gpu_steps_;
   Vector<PendingCPUIndirect> pending_cpu_indirects_;

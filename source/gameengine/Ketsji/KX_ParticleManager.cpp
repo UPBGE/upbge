@@ -81,6 +81,9 @@ void KX_ParticleManager::Step(float dt)
     if (const Object *mt_ob = em->GetMorphTargetObject()) {
       morph_targets.emplace(mt_ob, nullptr);
     }
+    if (const Object *sdf_ob = em->GetSDFColliderObject()) {
+      morph_targets.emplace(sdf_ob, nullptr);
+    }
   }
 
   m_sceneFields.clear();
@@ -243,6 +246,23 @@ void KX_ParticleManager::Step(float dt)
           mat[3][row] = float(p[row]);
         }
         em->SetMorphTargetMatrix(mat);
+      }
+    }
+    if (const Object *sdf_ob = em->GetSDFColliderObject()) {
+      auto sdf_it = morph_targets.find(sdf_ob);
+      if (sdf_it != morph_targets.end() && sdf_it->second != nullptr) {
+        KX_GameObject *go = sdf_it->second;
+        const MT_Vector3 p = go->NodeGetWorldPosition();
+        const MT_Matrix3x3 r = go->NodeGetWorldOrientation();
+        const MT_Vector3 s = go->NodeGetWorldScaling();
+        float4x4 mat = float4x4::identity();
+        for (int row = 0; row < 3; row++) {
+          for (int col = 0; col < 3; col++) {
+            mat[col][row] = float(r[row][col] * s[col]);
+          }
+          mat[3][row] = float(p[row]);
+        }
+        em->SetSDFColliderMatrix(mat);
       }
     }
 

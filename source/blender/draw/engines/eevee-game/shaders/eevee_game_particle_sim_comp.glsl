@@ -325,6 +325,38 @@ void main()
       }
     }
 
+    /* Optional 3D Mesh Signed Distance Field collision (arbitrary static mesh). */
+    if (!died && sim_params.sdf_bmin_enabled.w > 0.5f) {
+      float3 p_loc = (sim_params.sdf_world_to_local * float4(pos, 1.0f)).xyz;
+      float3 uvw = (p_loc - sim_params.sdf_bmin_enabled.xyz) * sim_params.sdf_inv_size.xyz;
+      if (all(greaterThanEqual(uvw, float3(0.0f))) && all(lessThanEqual(uvw, float3(1.0f)))) {
+        float4 sdf = texture(sdf_tx, uvw);
+        float p_rad = max(pos_size.w * 0.5f, 0.01f);
+        if (sdf.w < p_rad) {
+          collided = true;
+          float3 n_ws = normalize(float3x3(sim_params.sdf_local_to_world) * normalize(sdf.xyz));
+          pos += n_ws * (p_rad - sdf.w);
+          int resp = sim_params.collision_flags.y;
+          if (resp == 1) {
+            died = true;
+          }
+          else if (resp == 2) {
+            vel = float3(0.0f);
+          }
+          else {
+            float vn_mag = dot(vel, n_ws);
+            if (vn_mag < 0.0f) {
+              float3 vn = n_ws * vn_mag;
+              float3 vt = vel - vn;
+              float restitution = sim_params.collision_params.x;
+              float tang_keep = max(0.0f, 1.0f - sim_params.collision_params.y);
+              vel = (-vn * restitution) + (vt * tang_keep);
+            }
+          }
+        }
+      }
+    }
+
     /* Optional screen-space depth buffer collision against previous frame's opaque Hi-Z mip 0. */
     if (!died && sim_params.collision_flags.x != 0 && dt > 1e-6f) {
       float4 clip = sim_params.hiz_persmat * float4(pos, 1.0f);

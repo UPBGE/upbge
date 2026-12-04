@@ -155,6 +155,10 @@ class PARTICLE_PT_game_settings(Panel):
             sub.prop(game, "collision_mask")
         sub.prop(game, "restitution")
         sub.prop(game, "friction")
+        if game.collision in {'SCENE_3D', 'DEPTH_AND_3D'}:
+            sub.prop(game, "sdf_collider_object", text="SDF Mesh")
+            if game.sdf_collider_object is not None:
+                sub.prop(game, "sdf_resolution", text="SDF Resolution")
 
 
 classes = (

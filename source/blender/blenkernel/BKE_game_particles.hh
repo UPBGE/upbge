@@ -151,6 +151,14 @@ struct GameParticleEmitterState {
   float3 vf_bounds = float3(4.0f);
   float vf_strength = 0.0f;
   float vf_tightness = 0.0f;
+  /* 3D Mesh Signed Distance Field (xyz = local outward normal, w = signed distance). */
+  std::vector<float4> sdf_grid;
+  int3 sdf_res = int3(0);
+  float3 sdf_bmin = float3(0.0f);
+  float3 sdf_inv_size = float3(1.0f);
+  float4x4 sdf_world_to_local = float4x4::identity();
+  float4x4 sdf_local_to_world = float4x4::identity();
+  bool sdf_enabled = false;
   short collision = 0;          /* eParticleGameCollision */
   short collision_response = 0; /* eParticleGameResponse */
   float restitution = 0.3f;

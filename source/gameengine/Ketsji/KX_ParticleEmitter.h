@@ -111,6 +111,13 @@ class KX_ParticleEmitter : public EXP_Value {
   blender::float3 m_vfBounds;
   blender::int3 m_vfRes;
   std::vector<blender::float4> m_vfGrid;
+  const blender::Object *m_sdfColliderOb;
+  int m_sdfResParam;
+  blender::int3 m_sdfRes;
+  blender::float3 m_sdfBmin;
+  blender::float3 m_sdfInvSize;
+  blender::float4x4 m_sdfLocalToWorld;
+  std::vector<blender::float4> m_sdfGrid;
   float m_simTime;
 
   float m_rate;
@@ -186,6 +193,7 @@ class KX_ParticleEmitter : public EXP_Value {
   void SpawnCPUExplicit(int count, const blender::float3 &pos, const blender::float3 &vel);
   void CollideBullet(PHY_IPhysicsEnvironment *phys_env, float dt);
   void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders);
+  void CollideSDF3D();
 
  public:
   KX_ParticleEmitter(KX_GameObject *owner,
@@ -200,9 +208,12 @@ class KX_ParticleEmitter : public EXP_Value {
   void BakeEmissionTable(const blender::Mesh *eval_mesh);
   void BakeMorphTable();
   void BuildVectorField();
+  void BakeSDFGrid();
   blender::float3 SampleVectorField(const blender::float3 &pos_ws,
                                     const blender::float3 &center) const;
   const blender::Object *GetMorphTargetObject() const { return m_morphTargetOb; }
+  const blender::Object *GetSDFColliderObject() const { return m_sdfColliderOb; }
+  void SetSDFColliderMatrix(const blender::float4x4 &mat) { m_sdfLocalToWorld = mat; }
   void SetMorphTargetMatrix(const blender::float4x4 &mat) { m_morphTargetMatrix = mat; }
   void Step(float dt,
             const blender::float3 &scene_gravity,

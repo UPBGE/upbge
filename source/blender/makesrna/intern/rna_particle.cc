@@ -3995,6 +3995,27 @@ static void rna_def_particle_game_settings(BlenderRNA *brna)
       "Target mesh object whose baked point-cache attracts and morphs live particles");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 
+  prop = RNA_def_property(srna, "sdf_collider_object", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "sdf_collider_ob");
+  RNA_def_property_struct_type(prop, "Object");
+  RNA_def_property_flag(prop, PROP_EDITABLE);
+  RNA_def_property_ui_text(
+      prop,
+      "SDF Collider Mesh",
+      "Static mesh object baked into a 3D Signed Distance Field for particle collisions");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "sdf_resolution", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "sdf_resolution");
+  RNA_def_property_range(prop, 16, 64);
+  RNA_def_property_ui_range(prop, 16, 64, 8, -1);
+  RNA_def_property_int_default(prop, 32);
+  RNA_def_property_ui_text(
+      prop,
+      "SDF Resolution",
+      "Voxel resolution per axis for the baked 3D Signed Distance Field grid");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
   prop = RNA_def_property(srna, "morph_strength", PROP_FLOAT, PROP_NONE);
   RNA_def_property_range(prop, 0.0f, 500.0f);
   RNA_def_property_ui_range(prop, 0.0f, 50.0f, 10.0f, 2);

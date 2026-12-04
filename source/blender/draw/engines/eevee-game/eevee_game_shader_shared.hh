@@ -196,6 +196,8 @@ struct [[host_shared]] GameParticleSimParams {
   float4x4 hiz_persmat;
   float4x4 hiz_persmat_inv;
   float4x4 morph_target_to_world;
+  float4x4 sdf_world_to_local;
+  float4x4 sdf_local_to_world;
   float4 gravity_dt;       /* xyz gravity, w dt */
   float4 drag_brown;       /* x exp(-drag * dt), y brownian, z damping, w unused */
   float4 wind_turb;        /* xyz extra wind, w emitter turbulence_strength */
@@ -205,6 +207,8 @@ struct [[host_shared]] GameParticleSimParams {
   float4 morph_params;     /* x strength, y damping, z table_mask, w active */
   float4 vf_center_str;    /* xyz world center, w strength */
   float4 vf_bounds_tight;  /* xyz inv_2_bounds (0.5 / half_ext), w tightness */
+  float4 sdf_bmin_enabled; /* xyz local AABB min, w 1.0 if active else 0.0 */
+  float4 sdf_inv_size;     /* xyz 1 / (bmax - bmin), w unused */
   int4 counts_ping_seed;   /* x capacity, y ping_pong, z frame_seed, w force_field_count */
   int4 collision_flags;    /* x use_depth_col, y response, z render_w, w render_h */
 };
