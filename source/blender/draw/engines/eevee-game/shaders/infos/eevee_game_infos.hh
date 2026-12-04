@@ -729,11 +729,12 @@ DEFINE("UPBGE_GAME_PARTICLE")
 VERTEX_IN(0, float3, pos)
 VERTEX_IN(1, float3, nor)
 /* SSBO slots 8-11 belong to the draw manager (`drw_attrs`, `drw_infos`, `drw_matrix_buf`,
- * `resource_id_buf`) which this info also pulls in through `draw_modelmat`, and 14-15 are the
- * debug-draw buffers. Keep particle buffers out of those ranges. */
+ * `resource_id_buf`) which this info also pulls in through `draw_modelmat`. Slots above 15 are
+ * not available on many GL drivers (limit of 16). Slot 14 is only used by the debug-draw buffer,
+ * which is injected in debug builds into shaders that call `drw_debug_*` (never these). */
 STORAGE_BUF(13, read, float4, game_particle_buf[])
 STORAGE_BUF(12, read, uint, game_particle_alive_buf[])
-STORAGE_BUF(16, read, float4, game_particle_trail_buf[])
+STORAGE_BUF(14, read, float4, game_particle_trail_buf[])
 /* 64 RGBA color samples + 64 size samples. UBO slot 8 is unused by the draw manager and EEVEE. */
 UNIFORM_BUF(8, float4, game_particle_lut_buf[128])
 PUSH_CONSTANT(int, particle_seed)
