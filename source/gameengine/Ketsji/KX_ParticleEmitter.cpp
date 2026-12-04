@@ -1785,10 +1785,20 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
        * fed into a 2-pass 8-bit LSD radix sort without a separate min/max pre-pass. */
       uint32_t counts0[256] = {};
       uint32_t counts1[256] = {};
+      /* View depth = dot(p_world - cam_pos, cam_fwd). Local-space particles store emitter-local
+       * positions, so fold the emitter matrix into the axis/bias:
+       * dot(M * p - cam_pos, fwd) = dot(p, M3^T * fwd) + dot(T - cam_pos, fwd). */
+      float3 sort_axis = cam_fwd;
+      float sort_bias = -math::dot(cam_pos, cam_fwd);
+      if (m_localSpace) {
+        sort_axis = float3(math::dot(float3(m_worldMatrix[0].xyz()), cam_fwd),
+                           math::dot(float3(m_worldMatrix[1].xyz()), cam_fwd),
+                           math::dot(float3(m_worldMatrix[2].xyz()), cam_fwd));
+        sort_bias = math::dot(float3(m_worldMatrix[3].xyz()) - cam_pos, cam_fwd);
+      }
       for (int i = 0; i < n; i++) {
-        const float neg_d = -((m_soa.px[i] - cam_pos.x) * cam_fwd.x +
-                              (m_soa.py[i] - cam_pos.y) * cam_fwd.y +
-                              (m_soa.pz[i] - cam_pos.z) * cam_fwd.z);
+        const float neg_d = -(m_soa.px[i] * sort_axis.x + m_soa.py[i] * sort_axis.y +
+                              m_soa.pz[i] * sort_axis.z + sort_bias);
         uint32_t u;
         std::memcpy(&u, &neg_d, sizeof(u));
         const uint32_t sortable = (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
