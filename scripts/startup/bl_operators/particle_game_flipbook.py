@@ -176,6 +176,25 @@ def _compute_pyramidal_flow(img0, img1, levels=4, hs_iters=24, alpha_hs=0.14):
     return u, v
 
 
+def _compute_tile_flow(img0, img1, max_res=256):
+    """Optical flow (pixels, at the tile resolution) between two flipbook tiles.
+
+    The flow field is smooth and only used as small normalized UV offsets, so it is computed on
+    tiles reduced to at most `max_res` pixels and upsampled. Horn-Schunck cost grows with the
+    pixel count, this makes large atlases bake many times faster.
+    """
+    h, w = img0.shape
+    a, b = img0, img1
+    while max(a.shape) > max_res and min(a.shape) >= 32:
+        a = _downsample2(a)
+        b = _downsample2(b)
+    u, v = _compute_pyramidal_flow(a, b)
+    if a.shape != img0.shape:
+        u = _upsample_to(u, h, w) * (w / float(a.shape[1]))
+        v = _upsample_to(v, h, w) * (h / float(a.shape[0]))
+    return u, v
+
+
 def _build_tile_uv(nt, base_uv_socket, frame_socket, cols, rows):
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(base_uv_socket, sep.inputs["Vector"])
@@ -269,7 +288,11 @@ class PARTICLE_OT_game_bake_optical_flow(Operator):
             self.report({'ERROR'}, f"Flipbook image '{flip_img.name}' has no pixel data")
             return {'CANCELLED'}
 
-        px = np.array(flip_img.pixels[:], dtype=np.float32).reshape((h, w, 4))
+        # foreach_get copies straight into the numpy buffer; pixels[:] would first build a
+        # Python list of w * h * 4 floats (hundreds of MB and seconds for a 2K atlas).
+        px = np.empty(w * h * 4, dtype=np.float32)
+        flip_img.pixels.foreach_get(px)
+        px = px.reshape((h, w, 4))
         total_frames = cols * rows
 
         tiles_sig = []
@@ -310,7 +333,7 @@ class PARTICLE_OT_game_bake_optical_flow(Operator):
                 sig1 = tiles_sig[idx + 1]
                 mh = min(sig0.shape[0], sig1.shape[0])
                 mw = min(sig0.shape[1], sig1.shape[1])
-                u, v = _compute_pyramidal_flow(sig0[:mh, :mw], sig1[:mh, :mw])
+                u, v = _compute_tile_flow(sig0[:mh, :mw], sig1[:mh, :mw])
                 if mh < th or mw < tw:
                     u_full = np.zeros((th, tw), dtype=np.float32)
                     v_full = np.zeros((th, tw), dtype=np.float32)
