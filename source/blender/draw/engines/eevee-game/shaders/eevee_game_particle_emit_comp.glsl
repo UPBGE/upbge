@@ -88,6 +88,9 @@ void main()
     uint ev_idx = tid / per_ev;
     pos_ws = emit_table_buf[ev_idx * 2u + 0u].xyz;
     vel_ws = emit_table_buf[ev_idx * 2u + 1u].xyz;
+    /* World -> child storage space (world_to_emitter for local-space children, else identity). */
+    pos_ws = (emit_params.emitter_to_world * float4(pos_ws, 1.0f)).xyz;
+    vel_ws = float3x3(emit_params.emitter_to_world) * vel_ws;
 
     uint rng = pcg_hash(uint(emit_params.counts_seed.w) ^ (tid * 1664525u + 1013904223u));
     float spread = max(emit_params.vel_factors.y, abs(emit_params.emitter_vel_normal.w));

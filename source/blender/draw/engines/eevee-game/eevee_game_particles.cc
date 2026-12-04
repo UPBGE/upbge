@@ -1581,6 +1581,10 @@ void ParticleModule::compute_step()
         sep.counts_seed.x = parent.sub_emitter_count;
         sep.counts_seed.z = child.next_idx;
         sep.misc.y = 2; /* GPU sub-emit mode */
+        /* Sub-emitter events are world space. In mode 2 emitter_to_world maps them into the
+         * child's storage space: emitter space for local-space children, identity otherwise. */
+        sep.emitter_to_world = child.local_space ? math::invert(child.ob_to_world) :
+                                                   float4x4::identity();
         parent.entry->sub_emit_params_buf.push_update();
 
         sub_emit_pass->bind_ubo("emit_params", &parent.entry->sub_emit_params_buf);
