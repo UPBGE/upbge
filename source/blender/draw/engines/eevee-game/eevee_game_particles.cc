@@ -148,8 +148,9 @@ void ParticleModule::ensure_quad_batch()
   dummy_emit_table_buf_[2] = float4(1.0f, 0.0f, 0.0f, 0.0f);
   dummy_emit_table_buf_.push_update();
 
-  dummy_lut_buf_.resize(1);
-  dummy_lut_buf_[0] = float4(1.0f);
+  for (int i = 0; i < GAME_PARTICLE_LUT_SIZE; i++) {
+    dummy_lut_buf_[i] = float4(1.0f);
+  }
   dummy_lut_buf_.push_update();
 
   dummy_counters_buf_.resize(4);
@@ -486,10 +487,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
       h = 1ULL;
     }
 
-    if (entry.lut_buf.size() < 128 || entry.lut_hash != h) {
-      if (entry.lut_buf.size() < 128) {
-        entry.lut_buf.resize(128);
-      }
+    if (entry.lut_hash != h) {
       if (use_size_curve && part->game.size_curve->cm[0].table == nullptr) {
         BKE_curvemapping_init(part->game.size_curve);
       }
@@ -531,10 +529,10 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
       sub->bind_ssbo("game_particle_trail_buf", &dummy_trail_buf_);
     }
     if ((lut_flags & 3) != 0) {
-      sub->bind_ssbo("game_particle_lut_buf", &entry.lut_buf);
+      sub->bind_ubo("game_particle_lut_buf", &entry.lut_buf);
     }
     else {
-      sub->bind_ssbo("game_particle_lut_buf", &dummy_lut_buf_);
+      sub->bind_ubo("game_particle_lut_buf", &dummy_lut_buf_);
     }
     sub->push_constant("particle_seed", int(seed));
     sub->push_constant("particle_lifetime_frames", lifetime_frames);

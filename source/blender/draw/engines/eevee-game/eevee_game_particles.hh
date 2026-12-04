@@ -28,6 +28,9 @@ namespace blender::eevee_game {
 using namespace draw;
 
 class GameInstance;
+
+/* Over-lifetime LUT: 64 RGBA color samples followed by 64 size samples (UBO, see infos). */
+static constexpr int GAME_PARTICLE_LUT_SIZE = 128;
 struct ObjectHandle;
 
 /* -------------------------------------------------------------------- */
@@ -86,7 +89,7 @@ class ParticleModule {
     StorageArrayBuffer<float4> trail_buf = {"GameParticleTrailBuf"};
     StorageArrayBuffer<float4> sub_events_buf = {"GameParticleSubEvents"};
     StorageArrayBuffer<float4> morph_table_buf = {"GameParticleMorphTable"};
-    StorageArrayBuffer<float4> lut_buf = {"GameParticleLUTBuf"};
+    UniformArrayBuffer<float4, GAME_PARTICLE_LUT_SIZE> lut_buf = {"GameParticleLUTBuf"};
     draw::Texture vector_field_tx = {"GameParticleVectorField"};
     int3 vf_res = int3(0);
     draw::Texture sdf_tx = {"GameParticleSDF"};
@@ -209,7 +212,7 @@ class ParticleModule {
   uint64_t scene_colliders_frame_ = 0;
   StorageArrayBuffer<float4> dummy_trail_buf_ = {"GameParticleDummyTrail"};
   StorageArrayBuffer<float4> dummy_emit_table_buf_ = {"GameParticleDummyEmitTable"};
-  StorageArrayBuffer<float4> dummy_lut_buf_ = {"GameParticleDummyLUT"};
+  UniformArrayBuffer<float4, GAME_PARTICLE_LUT_SIZE> dummy_lut_buf_ = {"GameParticleDummyLUT"};
   StorageArrayBuffer<int32_t> dummy_counters_buf_ = {"GameParticleDummyCounters"};
   StorageArrayBuffer<uint32_t, 4, false> global_bounds_buf_ = {"GameParticleGlobalBounds"};
   StorageArrayBuffer<float, 4, false> smooth_bounds_buf_ = {"GameParticleSmoothBounds"};
