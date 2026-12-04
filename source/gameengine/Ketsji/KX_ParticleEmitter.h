@@ -189,6 +189,12 @@ class KX_ParticleEmitter : public EXP_Value {
   /* CPU sub-emitter events kept per step (the GPU path has the same limit in its shaders). */
   static constexpr size_t SUB_EMIT_MAX_EVENTS = 256;
   bool m_warnedSubEmitCap = false;
+  /* Running id stored in KX_ParticleSoA::flags bits 1..31 of each spawned CPU particle. */
+  uint32_t m_spawnId = 0;
+  uint32_t NextSpawnId()
+  {
+    return (m_spawnId++ & 0x7FFFFFFFu) << 1u;
+  }
 
   uint32_t NextRng();
   float NextRand01();

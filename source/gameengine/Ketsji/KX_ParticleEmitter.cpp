@@ -889,7 +889,7 @@ void KX_ParticleEmitter::SpawnCPUFromTable(int count, const float3 &pos_offset)
     m_soa.age[idx] = 0.0f;
     m_soa.life[idx] = std::max(1e-4f, life);
     m_soa.size[idx] = std::max(1e-4f, sz);
-    m_soa.flags[idx] = 0u;
+    m_soa.flags[idx] = NextSpawnId();
     if (m_trailSegments >= 2) {
       const size_t stride = size_t(m_trailSegments + 1);
       float4 *dst = m_cpuTrails.data() + size_t(idx) * stride;
@@ -939,7 +939,7 @@ void KX_ParticleEmitter::SpawnCPUExplicit(int count,
       m_soa.age[idx] = 0.0f;
       m_soa.life[idx] = std::max(1e-4f, life);
       m_soa.size[idx] = std::max(1e-4f, sz);
-      m_soa.flags[idx] = 0u;
+      m_soa.flags[idx] = NextSpawnId();
       if (m_trailSegments >= 2) {
         const size_t stride = size_t(m_trailSegments + 1);
         float4 *dst = m_cpuTrails.data() + size_t(idx) * stride;
@@ -1529,7 +1529,8 @@ void KX_ParticleEmitter::ApplyForcesCPU(const float dt, const float time_off)
       }
 
       if (use_morph) {
-        uint32_t h = uint32_t(i) * 747796405u + 2891336453u;
+        /* Stable per-particle id (flags bits 1..31): the array index changes on compaction. */
+        uint32_t h = (m_soa.flags[i] >> 1u) * 747796405u + 2891336453u;
         h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
         h = (h >> 22u) ^ h;
         const float3 target_ws = math::transform_point(m_morphTargetMatrix,

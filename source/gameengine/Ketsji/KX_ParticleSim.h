@@ -20,7 +20,8 @@ struct KX_ParticleSoA {
   float *age = nullptr;
   float *life = nullptr;
   float *size = nullptr;
-  /* Bit 0: stuck (skip integration). */
+  /* Bit 0: stuck (skip integration). Bits 1..31: per-particle spawn id (stable across
+   * compaction, used to pick a fixed morph target point). */
   uint32_t *flags = nullptr;
   int capacity = 0;
   int count = 0;
