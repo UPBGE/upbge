@@ -198,9 +198,13 @@ struct [[host_shared]] GameParticleSimParams {
   float4x4 morph_target_to_world;
   float4x4 sdf_world_to_local;
   float4x4 sdf_local_to_world;
-  float4 gravity_dt;       /* xyz gravity, w dt */
+  /* Local-space emitters store particles in emitter space. The simulation converts each particle
+   * to world space (forces, gravity, colliders, SDF, depth, morph) and back. Identity otherwise. */
+  float4x4 emitter_to_world;
+  float4x4 world_to_emitter;
+  float4 gravity_dt;       /* xyz world gravity, w dt */
   float4 drag_brown;       /* x velocity decay exp(-drag*dt)*(1-damping*dt), y brownian,
-                            * z damping (already folded into x), w unused */
+                            * z damping (already folded into x), w 1.0 if local space */
   float4 wind_turb;        /* xyz extra wind, w emitter turbulence_strength */
   float4 turb_time;        /* x emitter turbulence_scale, y sim_time, z trail_stride, w trail_min_dist */
   float4 collision_params; /* x restitution, y friction, z hiz_uv_scale.x, w hiz_uv_scale.y */

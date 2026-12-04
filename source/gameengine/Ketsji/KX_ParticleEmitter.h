@@ -196,6 +196,8 @@ class KX_ParticleEmitter : public EXP_Value {
   void CollideScene3D(const std::vector<blender::bke::GameParticleColliderData> &colliders);
   void CollideSDF3D();
   void CompactCPU(const KX_ParticleSimKernels &kernels);
+  /** Transforms live CPU particle positions (as points) and velocities (as directions). */
+  void TransformSoA(const blender::float4x4 &mat);
 
  public:
   KX_ParticleEmitter(KX_GameObject *owner,

@@ -857,7 +857,12 @@ void ParticleModule::sync_object(Object *ob,
             draw_req.drag, draw_req.damping, draw_req.gpu_dt);
         GameParticleSimParams &sp = entry.sim_params_buf;
         sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
-        sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
+        sp.drag_brown = float4(
+            drag_decay, draw_req.brownian, draw_req.damping, draw_req.local_space ? 1.0f : 0.0f);
+        sp.emitter_to_world = draw_req.local_space ? draw_req.emitter_to_world :
+                                                     float4x4::identity();
+        sp.world_to_emitter = draw_req.local_space ? math::invert(draw_req.emitter_to_world) :
+                                                     float4x4::identity();
         sp.wind_turb = float4(draw_req.wind, draw_req.turbulence_strength);
         sp.turb_time = float4(draw_req.turbulence_scale,
                               draw_req.sim_time,

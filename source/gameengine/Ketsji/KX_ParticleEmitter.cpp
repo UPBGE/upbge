@@ -1400,6 +1400,21 @@ static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
                 sinf(qx) * cosf(qy) - cosf(qx * 1.73f + 3.7f) * sinf(qy * 1.37f));
 }
 
+void KX_ParticleEmitter::TransformSoA(const float4x4 &mat)
+{
+  const float3x3 rot = float3x3(mat);
+  for (int i = 0; i < m_soa.count; i++) {
+    const float3 p = math::transform_point(mat, float3(m_soa.px[i], m_soa.py[i], m_soa.pz[i]));
+    const float3 v = rot * float3(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
+    m_soa.px[i] = p.x;
+    m_soa.py[i] = p.y;
+    m_soa.pz[i] = p.z;
+    m_soa.vx[i] = v.x;
+    m_soa.vy[i] = v.y;
+    m_soa.vz[i] = v.z;
+  }
+}
+
 void KX_ParticleEmitter::CompactCPU(const KX_ParticleSimKernels &kernels)
 {
   /* Removes dead particles. With trails, the per-particle trail ring buffers must move together
@@ -1527,6 +1542,10 @@ void KX_ParticleEmitter::Step(float dt,
         }
       }
       if (m_soa.count > 0) {
+        /* Local-space particles are simulated in world space (see the main step below). */
+        if (m_localSpace) {
+          TransformSoA(m_worldMatrix);
+        }
         KX_ParticleIntegrateParams p;
         p.gx = scene_gravity.x * m_gravityWeight;
         p.gy = scene_gravity.y * m_gravityWeight;
@@ -1541,6 +1560,9 @@ void KX_ParticleEmitter::Step(float dt,
         {
           CollideScene3D(m_activeColliders);
           CollideSDF3D();
+        }
+        if (m_localSpace) {
+          TransformSoA(math::invert(m_worldMatrix));
         }
         CompactCPU(kernels);
       }
@@ -1592,6 +1614,15 @@ void KX_ParticleEmitter::Step(float dt,
           m_soa.vy[i] += curl.y * ts;
           m_soa.vz[i] += curl.z * ts;
         }
+      }
+      /* Local-space particles are stored in emitter space. Forces, gravity, morph targets and all
+       * colliders are world-space, so simulate in world space and convert back before compaction
+       * (trails are stored in emitter space too). The emitter turbulence above and the vector
+       * field below stay attached to the emitter. */
+      const float4x4 world_to_emitter = m_localSpace ? math::invert(m_worldMatrix) :
+                                                       float4x4::identity();
+      if (m_localSpace) {
+        TransformSoA(m_worldMatrix);
       }
       if (!m_activeForceFields.empty()) {
         for (int i = 0; i < m_soa.count; i++) {
@@ -1648,8 +1679,14 @@ void KX_ParticleEmitter::Step(float dt,
         const float3 vf_center = m_localSpace ? float3(0.0f) : GetWorldCenter();
         const float blend = std::clamp(m_vfTightness * dt, 0.0f, 1.0f);
         for (int i = 0; i < m_soa.count; i++) {
-          const float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
-          const float3 f_vel = SampleVectorField(p, vf_center) * m_vfStrength;
+          float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
+          if (m_localSpace) {
+            p = math::transform_point(world_to_emitter, p);
+          }
+          float3 f_vel = SampleVectorField(p, vf_center) * m_vfStrength;
+          if (m_localSpace) {
+            f_vel = math::transform_direction(m_worldMatrix, f_vel);
+          }
           if (m_vfTightness > 1e-4f) {
             m_soa.vx[i] = m_soa.vx[i] * (1.0f - blend) + f_vel.x * blend;
             m_soa.vy[i] = m_soa.vy[i] * (1.0f - blend) + f_vel.y * blend;
@@ -1709,6 +1746,9 @@ void KX_ParticleEmitter::Step(float dt,
                                  m_subEmitterInheritVel});
           }
         }
+      }
+      if (m_localSpace) {
+        TransformSoA(world_to_emitter);
       }
       CompactCPU(kernels);
     }

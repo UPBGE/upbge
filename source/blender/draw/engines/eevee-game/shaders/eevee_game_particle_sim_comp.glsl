@@ -105,13 +105,22 @@ void main()
     float inv_life = inv_life_buf[slot];
 
     float dt = sim_params.gravity_dt.w;
-    float3 vel = vel_age.xyz + (sim_params.gravity_dt.xyz + sim_params.wind_turb.xyz) * dt;
+    /* Simulate in world space. Local-space particles are stored in emitter space: convert here
+     * and back before writing. The emitter turbulence and vector field stay attached to the
+     * emitter, so they are sampled at the emitter-space position and rotated to world. */
+    bool local_space = sim_params.drag_brown.w > 0.5f;
+    float3 pos_emitter = pos_size.xyz;
+    float3x3 emitter_rot = float3x3(sim_params.emitter_to_world);
+    float3 pos_w = local_space ? (sim_params.emitter_to_world * float4(pos_emitter, 1.0f)).xyz :
+                                 pos_emitter;
+    float3 vel = local_space ? (emitter_rot * vel_age.xyz) : vel_age.xyz;
+    vel += (sim_params.gravity_dt.xyz + sim_params.wind_turb.xyz) * dt;
     float t_off = (sim_params.turb_time.y + float(prewarm_step) * dt) * 0.6f;
 
     float turb_str = sim_params.wind_turb.w;
     if (turb_str > 1e-4f && dt > 0.0f) {
-      float3 curl = eval_curl_noise(pos_size.xyz, sim_params.turb_time.x, t_off);
-      vel += curl * (turb_str * dt);
+      float3 curl = eval_curl_noise(pos_emitter, sim_params.turb_time.x, t_off);
+      vel += (local_space ? (emitter_rot * curl) : curl) * (turb_str * dt);
     }
 
     if (ff_count > 0 && dt > 0.0f) {
@@ -122,7 +131,7 @@ void main()
         float4 dir_type = wg_ff_dir[i];
         float4 fparams = wg_ff_par[i];
         int ftype = int(dir_type.w + 0.5f);
-        float3 rel = pos_size.xyz - pos_str.xyz;
+        float3 rel = pos_w - pos_str.xyz;
         float dist = length(rel);
         float falloff = eval_force_falloff(dist, fparams.x, fparams.z, fparams.y);
         if (falloff <= 1e-6f) {
@@ -181,12 +190,15 @@ void main()
     vel *= sim_params.drag_brown.x;
 
     if (sim_params.vf_center_str.w > 1e-4f) {
-      float3 uvw = (pos_size.xyz - sim_params.vf_center_str.xyz) * sim_params.vf_bounds_tight.xyz +
+      float3 uvw = (pos_emitter - sim_params.vf_center_str.xyz) * sim_params.vf_bounds_tight.xyz +
                    0.5f;
       if (uvw.x >= 0.0f && uvw.x <= 1.0f && uvw.y >= 0.0f && uvw.y <= 1.0f && uvw.z >= 0.0f &&
           uvw.z <= 1.0f)
       {
         float3 f_vel = textureLod(vector_field_tx, uvw, 0.0f).xyz * sim_params.vf_center_str.w;
+        if (local_space) {
+          f_vel = emitter_rot * f_vel;
+        }
         float tight = sim_params.vf_bounds_tight.w;
         if (tight > 1e-4f) {
           vel = mix(vel, f_vel, clamp(tight * dt, 0.0f, 1.0f));
@@ -203,11 +215,11 @@ void main()
       float3 target_ws = (sim_params.morph_target_to_world *
                           float4(morph_table_buf[mp_idx].xyz, 1.0f))
                              .xyz;
-      float3 to_target = target_ws - pos_size.xyz;
+      float3 to_target = target_ws - pos_w;
       vel += (to_target * sim_params.morph_params.x - vel * sim_params.morph_params.y) * dt;
     }
 
-    float3 pos = pos_size.xyz + vel * dt;
+    float3 pos = pos_w + vel * dt;
     float age_norm = vel_age.w + dt * inv_life;
     bool died = (age_norm >= 1.0f);
     bool collided = false;
@@ -432,8 +444,16 @@ void main()
       local_idx = atomicAdd(wg_dead_count, 1);
     }
     else {
-      particles_buf[slot * 2u + 0u] = float4(pos, pos_size.w);
-      particles_buf[slot * 2u + 1u] = float4(vel, age_norm);
+      /* Back to the storage space (emitter space for local-space emitters). Sub-emitter events
+       * above intentionally keep world-space position/velocity. */
+      float3 pos_store = pos;
+      float3 vel_store = vel;
+      if (local_space) {
+        pos_store = (sim_params.world_to_emitter * float4(pos, 1.0f)).xyz;
+        vel_store = float3x3(sim_params.world_to_emitter) * vel;
+      }
+      particles_buf[slot * 2u + 0u] = float4(pos_store, pos_size.w);
+      particles_buf[slot * 2u + 1u] = float4(vel_store, age_norm);
 
       int trail_stride = int(sim_params.turb_time.z + 0.5f);
       if (trail_stride >= 3) {
@@ -444,19 +464,19 @@ void main()
         int prev_idx = (head == 0) ? (trail_stride - 1) : (head - 1);
         float min_dist = sim_params.turb_time.w;
         bool push_new = (min_dist <= 1e-5f) ||
-                        (length(pos - trail_buf[tbase + uint(prev_idx)].xyz) >= min_dist);
+                        (length(pos_store - trail_buf[tbase + uint(prev_idx)].xyz) >= min_dist);
         if (push_new) {
           head = (head + 1 == trail_stride) ? 0 : (head + 1);
           if (head == 0) {
-            trail_buf[tbase] = float4(pos, 0.0f);
+            trail_buf[tbase] = float4(pos_store, 0.0f);
           }
           else {
             trail_buf[tbase] = float4(slot0.xyz, float(head));
-            trail_buf[tbase + uint(head)] = float4(pos, age_norm);
+            trail_buf[tbase + uint(head)] = float4(pos_store, age_norm);
           }
         }
         else {
-          trail_buf[tbase + uint(head)] = float4(pos, (head == 0) ? 0.0f : age_norm);
+          trail_buf[tbase + uint(head)] = float4(pos_store, (head == 0) ? 0.0f : age_norm);
         }
       }
 
