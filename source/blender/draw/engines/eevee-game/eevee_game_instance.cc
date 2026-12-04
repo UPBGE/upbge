@@ -311,6 +311,9 @@ void GameInstance::end_sync()
    * the shadow index writeback loop.  Calling end_sync() twice per frame wastes
    * one full SSBO DMA transfer (~MAX_LIGHTS * sizeof(GameLightData) bytes). */
   world_sun_sync();
+  /* Flushes the deferred (depth-sorted) particle emitters. Must run before shadows.end_sync():
+   * those draws register dynamic shadow casters, which decide which cascades are re-rendered. */
+  sync.end_sync();
   /* Routes the shadowed lights to their atlas faces and writes
    * GameLightData::shadow_index, which the upload below packs. */
   shadows.end_sync();
@@ -319,7 +322,6 @@ void GameInstance::end_sync()
 
   velocity.geometry_steps_fill();
   velocity.end_sync();
-  sync.end_sync();
   temporal.end_sync();
   materials.end_sync();
 
