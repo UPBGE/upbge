@@ -247,6 +247,8 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_particle_sim";
     case SH_PARTICLE_SORT:
       return "eevee_game_particle_sort";
+    case SH_PARTICLE_SLICE:
+      return "eevee_game_particle_slice";
 
     default:
       BLI_assert_unreachable();

@@ -475,6 +475,13 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_batch_cell_size = 32.0f;
     }
   }
+  if (!DNA_struct_member_exists(
+          fd->filesdna, "SceneEEVEE", "int", "game_particle_sort_slices"))
+  {
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_particle_sort_slices = 64;
+    }
+  }
   if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "char", "game_aa_method")) {
     const SceneEEVEE default_eevee;
     for (Scene &scene : bmain->scenes) {

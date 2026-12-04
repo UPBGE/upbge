@@ -40,6 +40,33 @@ namespace blender::eevee_game {
 
 static constexpr uint64_t PARTICLE_EMITTER_TTL_FRAMES = 60;
 
+static uint32_t float_to_sortable_uint_cpu(float f)
+{
+  uint32_t u = 0;
+  std::memcpy(&u, &f, sizeof(uint32_t));
+  return ((u & 0x80000000u) != 0u) ? ~u : (u ^ 0x80000000u);
+}
+
+static void compute_sort_axis_bias(const float3 &cam_pos,
+                                   const float3 &cam_fwd,
+                                   bool local_space,
+                                   const float4x4 &ob_to_world,
+                                   float3 &r_axis,
+                                   float &r_bias)
+{
+  if (local_space) {
+    /* dot(M * p_local - cam_pos, cam_fwd) = dot(p_local, M3^T * cam_fwd) + dot(T - cam_pos, cam_fwd) */
+    r_axis = float3(math::dot(float3(ob_to_world[0].xyz()), cam_fwd),
+                    math::dot(float3(ob_to_world[1].xyz()), cam_fwd),
+                    math::dot(float3(ob_to_world[2].xyz()), cam_fwd));
+    r_bias = math::dot(float3(ob_to_world[3].xyz()) - cam_pos, cam_fwd);
+  }
+  else {
+    r_axis = cam_fwd;
+    r_bias = -math::dot(cam_pos, cam_fwd);
+  }
+}
+
 ParticleModule::ParticleModule(GameInstance &inst) : inst_(inst) {}
 
 ParticleModule::~ParticleModule()
@@ -317,6 +344,26 @@ Object *ParticleModule::resolve_instance_mesh(const ParticleSettings *part)
   return nullptr;
 }
 
+int ParticleModule::global_sort_slices_get() const
+{
+  const int raw = (inst_.scene != nullptr) ? inst_.scene->eevee.game_particle_sort_slices : 64;
+  const int val = (raw > 0) ? raw : 64;
+  return std::clamp((val + 3) & ~3, 16, 512);
+}
+
+bool ParticleModule::is_opaque_mesh_emitter(const ParticleSettings *part)
+{
+  Object *inst_ob = resolve_instance_mesh(part);
+  if (inst_ob == nullptr) {
+    return false;
+  }
+  blender::Material *bmat = BKE_object_material_get_eval(inst_ob, 1);
+  if (bmat == nullptr) {
+    bmat = inst_.materials.default_surface;
+  }
+  return (bmat->surface_render_method != MA_SURFACE_METHOD_FORWARD);
+}
+
 gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                                          const ParticleSettings *part,
                                          EmitterEntry &entry,
@@ -331,7 +378,10 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
                                          bool cast_shadow,
                                          bool local_space,
                                          int resource_id,
-                                         int alive_buf_idx)
+                                         int alive_buf_idx,
+                                         int global_slice_count,
+                                         float global_est_far,
+                                         float global_est_near)
 {
   Object *inst_ob = resolve_instance_mesh(part);
   const bool is_mesh = (inst_ob != nullptr);
@@ -458,10 +508,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     }
   }
 
-  auto bind_and_draw = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
-    if (sub == nullptr) {
-      return;
-    }
+  auto bind_common = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
     sub->bind_ssbo("game_particle_buf", &entry.particle_buf);
     if (alive_buf_idx >= 0) {
       sub->bind_ssbo("game_particle_alive_buf", &entry.alive_buf[alive_buf_idx]);
@@ -495,10 +542,25 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     sub->push_constant("particle_trail_stride", is_trail ? entry.trail_stride : 0);
     sub->push_constant("particle_trail_params", trail_params);
     sub->push_constant("particle_lut_flags", lut_flags);
+  };
+
+  auto bind_and_draw = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
+    if (sub == nullptr) {
+      return;
+    }
+    bind_common(sub, shadow_offset);
     /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
      * per-object ResourceID is passed explicitly via particle_resource_id to avoid
      * out-of-bounds reads in resource_id_buf[gl_InstanceID]. */
     sub->draw_indirect(batch, entry.indirect_buf, ResourceID{0});
+  };
+
+  auto bind_and_draw_slice = [&](PassMain::Sub *sub, int slice_idx) {
+    if (sub == nullptr || !entry.slice_indirects) {
+      return;
+    }
+    bind_common(sub, 0.0f);
+    sub->draw_indirect(batch, entry.slice_indirects->cmds[slice_idx], ResourceID{0});
   };
 
   inst_.manager->register_layer_attributes(main_gpumat);
@@ -532,7 +594,20 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     }
   }
   else {
-    bind_and_draw(inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat));
+    if (global_slice_count > 0) {
+      const float cam_z_origin = math::dot(float3(inst_.uniform_data.viewinv[3].xyz()),
+                                           float3(inst_.uniform_data.viewinv[2].xyz()));
+      for (int s = 0; s < global_slice_count; s++) {
+        const float t = (float(s) + 0.5f) / float(global_slice_count);
+        const float slice_sort_val = cam_z_origin +
+                                     math::interpolate(global_est_far, global_est_near, t);
+        bind_and_draw_slice(
+            inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat, slice_sort_val), s);
+      }
+    }
+    else {
+      bind_and_draw(inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat));
+    }
     if (cast_shadow && !(ob->visibility_flag & OB_HIDE_SHADOW)) {
       GPUMaterial *shadow_gpumat = get_particle_gpumat(eevee::MAT_PIPE_PREPASS_DEFERRED);
       if (shadow_gpumat != nullptr) {
@@ -559,6 +634,7 @@ void ParticleModule::begin_sync()
   frame_index_++;
   pending_gpu_steps_.clear();
   pending_cpu_indirects_.clear();
+  pending_sorted_draws_.clear();
 }
 
 void ParticleModule::sync_object(Object *ob,
@@ -619,22 +695,55 @@ void ParticleModule::sync_object(Object *ob,
                                draw_req.angular_velocity * draw_req.lifetime_sec,
                                draw_req.angular_velocity_random * draw_req.lifetime_sec);
         const float2 trail_params(draw_req.trail_width, draw_req.trail_taper);
-        gpu::Batch *batch = draw_emitter(ob,
-                                         draw_req.part,
-                                         entry,
-                                         draw_req.seed,
-                                         draw_req.lifetime_frames,
-                                         int(draw_req.billboard_align),
-                                         draw_req.soft_fade,
-                                         draw_req.spherical_normals,
-                                         size_spin,
-                                         draw_req.trail_segments,
-                                         trail_params,
-                                         draw_req.cast_shadow,
-                                         draw_req.local_space,
-                                         res_id,
-                                         -1);
-        pending_cpu_indirects_.append(PendingCPUIndirect{&entry, batch, draw_req.count});
+        const bool defer_sorted = draw_req.sort_back_to_front &&
+                                  !is_opaque_mesh_emitter(draw_req.part);
+        const int cpu_idx = int(pending_cpu_indirects_.size());
+        gpu::Batch *batch = nullptr;
+        if (!defer_sorted) {
+          batch = draw_emitter(ob,
+                               draw_req.part,
+                               entry,
+                               draw_req.seed,
+                               draw_req.lifetime_frames,
+                               int(draw_req.billboard_align),
+                               draw_req.soft_fade,
+                               draw_req.spherical_normals,
+                               size_spin,
+                               draw_req.trail_segments,
+                               trail_params,
+                               draw_req.cast_shadow,
+                               draw_req.local_space,
+                               res_id,
+                               -1);
+        }
+        pending_cpu_indirects_.append(PendingCPUIndirect{
+            &entry, batch, draw_req.count, ob->object_to_world(), draw_req.local_space, false});
+        if (defer_sorted) {
+          const float3 cam_pos_sync = float3(inst_.uniform_data.viewinv[3].xyz());
+          const float3 cam_fwd_sync = -float3(inst_.uniform_data.viewinv[2].xyz());
+          const float center_z = -math::dot(float3(ob->object_to_world().location()) - cam_pos_sync,
+                                            cam_fwd_sync);
+          const float pad = std::max(2.0f, draw_req.shape_radius);
+          pending_sorted_draws_.append(PendingSortedDraw{ob,
+                                                         draw_req.part,
+                                                         &entry,
+                                                         draw_req.seed,
+                                                         draw_req.lifetime_frames,
+                                                         int(draw_req.billboard_align),
+                                                         draw_req.soft_fade,
+                                                         draw_req.spherical_normals,
+                                                         size_spin,
+                                                         draw_req.trail_segments,
+                                                         trail_params,
+                                                         draw_req.cast_shadow,
+                                                         draw_req.local_space,
+                                                         res_id,
+                                                         -1,
+                                                         -1,
+                                                         cpu_idx,
+                                                         center_z - pad,
+                                                         center_z + pad});
+        }
       }
       else if (draw_req.mode == PART_GAME_MODE_GPU || draw_req.mode == PART_GAME_MODE_MIXED) {
         if (draw_req.capacity == 0) {
@@ -681,21 +790,26 @@ void ParticleModule::sync_object(Object *ob,
                                draw_req.angular_velocity * draw_req.lifetime_sec,
                                draw_req.angular_velocity_random * draw_req.lifetime_sec);
         const float2 trail_params(draw_req.trail_width, draw_req.trail_taper);
-        gpu::Batch *batch = draw_emitter(ob,
-                                         draw_req.part,
-                                         entry,
-                                         draw_req.seed,
-                                         draw_req.lifetime_frames,
-                                         int(draw_req.billboard_align),
-                                         draw_req.soft_fade,
-                                         draw_req.spherical_normals,
-                                         size_spin,
-                                         draw_req.trail_segments,
-                                         trail_params,
-                                         draw_req.cast_shadow,
-                                         draw_req.local_space,
-                                         res_id,
-                                         next_idx);
+        const bool defer_sorted = draw_req.sort_back_to_front &&
+                                  !is_opaque_mesh_emitter(draw_req.part);
+        gpu::Batch *batch = nullptr;
+        if (!defer_sorted) {
+          batch = draw_emitter(ob,
+                               draw_req.part,
+                               entry,
+                               draw_req.seed,
+                               draw_req.lifetime_frames,
+                               int(draw_req.billboard_align),
+                               draw_req.soft_fade,
+                               draw_req.spherical_normals,
+                               size_spin,
+                               draw_req.trail_segments,
+                               trail_params,
+                               draw_req.cast_shadow,
+                               draw_req.local_space,
+                               res_id,
+                               next_idx);
+        }
 
         GameParticleEmitParams &ep = entry.emit_params_buf;
         ep.emitter_to_world = draw_req.local_space ? float4x4::identity() :
@@ -814,6 +928,7 @@ void ParticleModule::sync_object(Object *ob,
           entry.has_sub_events = true;
         }
 
+        const int gpu_idx = int(pending_gpu_steps_.size());
         pending_gpu_steps_.append(PendingGPUStep{&entry,
                                                  batch,
                                                  ob_orig,
@@ -837,7 +952,36 @@ void ParticleModule::sync_object(Object *ob,
                                                  draw_req.sub_emitter_inherit_vel,
                                                  draw_req.prewarm_steps,
                                                  draw_req.prewarm_dt,
-                                                 draw_req.prewarm_spawns_per_step});
+                                                 draw_req.prewarm_spawns_per_step,
+                                                 ob->object_to_world(),
+                                                 draw_req.local_space,
+                                                 false});
+        if (defer_sorted) {
+          const float3 cam_pos_sync = float3(inst_.uniform_data.viewinv[3].xyz());
+          const float3 cam_fwd_sync = -float3(inst_.uniform_data.viewinv[2].xyz());
+          const float center_z = -math::dot(float3(ob->object_to_world().location()) - cam_pos_sync,
+                                            cam_fwd_sync);
+          const float pad = std::max(2.0f, draw_req.shape_radius);
+          pending_sorted_draws_.append(PendingSortedDraw{ob,
+                                                         draw_req.part,
+                                                         &entry,
+                                                         draw_req.seed,
+                                                         draw_req.lifetime_frames,
+                                                         int(draw_req.billboard_align),
+                                                         draw_req.soft_fade,
+                                                         draw_req.spherical_normals,
+                                                         size_spin,
+                                                         draw_req.trail_segments,
+                                                         trail_params,
+                                                         draw_req.cast_shadow,
+                                                         draw_req.local_space,
+                                                         res_id,
+                                                         next_idx,
+                                                         gpu_idx,
+                                                         -1,
+                                                         center_z - pad,
+                                                         center_z + pad});
+        }
         entry.ping_pong = next_idx;
       }
     }
@@ -946,6 +1090,77 @@ void ParticleModule::sync_object(Object *ob,
 
 void ParticleModule::end_sync()
 {
+  /* Flush deferred sorted transparent particle emitters. When 2+ sorted transparent emitters
+   * coexist in the scene, enable global depth-sliced interleaving across all of them. */
+  if (!pending_sorted_draws_.is_empty()) {
+    const bool use_global_slices = (pending_sorted_draws_.size() >= 2);
+    const int slice_count = use_global_slices ? global_sort_slices_get() : 0;
+    float global_est_far = 1e30f;
+    float global_est_near = -1e30f;
+    if (use_global_slices) {
+      for (const PendingSortedDraw &d : pending_sorted_draws_) {
+        global_est_far = std::min(global_est_far, d.est_z_far);
+        global_est_near = std::max(global_est_near, d.est_z_near);
+      }
+      if (global_est_near - global_est_far < 1.0f) {
+        const float mid = 0.5f * (global_est_far + global_est_near);
+        global_est_far = mid - 0.5f;
+        global_est_near = mid + 0.5f;
+      }
+    }
+
+    for (const PendingSortedDraw &d : pending_sorted_draws_) {
+      if (use_global_slices &&
+          (!d.entry->slice_indirects || d.entry->slice_indirects->count != slice_count))
+      {
+        d.entry->slice_indirects = std::make_unique<SliceIndirectSet>();
+        d.entry->slice_indirects->cmds = std::make_unique<StorageBuffer<DrawCommand, true>[]>(
+            slice_count);
+        d.entry->slice_indirects->count = slice_count;
+        for (int s = 0; s < slice_count; s++) {
+          DrawCommandArray &arr = d.entry->slice_indirects->cmds[s].array();
+          arr.vertex_len = 6u;
+          arr.instance_len = 0u;
+          arr.vertex_first = 0u;
+          arr.instance_first = 0u;
+          arr._pad0 = 0u;
+          arr._pad1 = 0u;
+          arr._pad2 = 0u;
+          arr._pad3 = 0u;
+          d.entry->slice_indirects->cmds[s].push_update();
+        }
+      }
+
+      gpu::Batch *batch = draw_emitter(d.ob,
+                                       d.part,
+                                       *d.entry,
+                                       d.seed,
+                                       d.lifetime_frames,
+                                       d.billboard_align,
+                                       d.soft_fade,
+                                       d.spherical_normals,
+                                       d.size_spin,
+                                       d.trail_segments,
+                                       d.trail_params,
+                                       d.cast_shadow,
+                                       d.local_space,
+                                       d.resource_id,
+                                       d.alive_buf_idx,
+                                       slice_count,
+                                       global_est_far,
+                                       global_est_near);
+      if (d.gpu_step_idx >= 0 && d.gpu_step_idx < pending_gpu_steps_.size()) {
+        pending_gpu_steps_[d.gpu_step_idx].batch = batch;
+        pending_gpu_steps_[d.gpu_step_idx].use_global_slices = use_global_slices;
+      }
+      else if (d.cpu_indirect_idx >= 0 && d.cpu_indirect_idx < pending_cpu_indirects_.size()) {
+        pending_cpu_indirects_[d.cpu_indirect_idx].batch = batch;
+        pending_cpu_indirects_[d.cpu_indirect_idx].use_global_slices = use_global_slices;
+      }
+    }
+    pending_sorted_draws_.clear();
+  }
+
   /* Release buffers for emitters that are no longer submitted. */
   emitters_.remove_if([&](const auto &item) {
     return (frame_index_ - item.value->last_seen_frame) > PARTICLE_EMITTER_TTL_FRAMES;
@@ -954,55 +1169,107 @@ void ParticleModule::end_sync()
 
 void ParticleModule::compute_step()
 {
-  auto batch_vertex_range = [&](gpu::Batch *batch, uint32_t &r_len, uint32_t &r_first) {
-    r_len = 6u;
-    r_first = 0u;
-    if (batch != nullptr && batch != quad_batch_) {
-      if (batch->elem != nullptr) {
-        r_len = batch->elem->index_len_get();
-        r_first = batch->elem->index_start_get();
-      }
-      else if (batch->verts[0] != nullptr) {
-        r_len = uint32_t(batch->verts[0]->vertex_len);
+  auto batch_vertex_range =
+      [&](gpu::Batch *batch, uint32_t &r_len, uint32_t &r_first, bool &r_is_indexed) {
+        r_len = 6u;
         r_first = 0u;
-      }
-    }
-  };
+        r_is_indexed = false;
+        if (batch != nullptr && batch != quad_batch_) {
+          if (batch->elem != nullptr) {
+            r_len = batch->elem->index_len_get();
+            r_first = batch->elem->index_start_get();
+            r_is_indexed = true;
+          }
+          else if (batch->verts[0] != nullptr) {
+            r_len = uint32_t(batch->verts[0]->vertex_len);
+            r_first = 0u;
+          }
+        }
+      };
+
+  const float3 cam_pos = float3(inst_.uniform_data.viewinv[3].xyz());
+  const float3 cam_fwd = -float3(inst_.uniform_data.viewinv[2].xyz());
 
   /* Resolve CPU indirect draw commands now that mesh batch caches are populated. */
+  bool any_cpu_global_slices = false;
+  uint32_t cpu_global_min_key = 0xFFFFFFFFu;
+  uint32_t cpu_global_max_key = 0u;
   for (const PendingCPUIndirect &cpu : pending_cpu_indirects_) {
     uint32_t vlen = 6u;
     uint32_t vfirst = 0u;
-    batch_vertex_range(cpu.batch, vlen, vfirst);
+    bool is_indexed = false;
+    batch_vertex_range(cpu.batch, vlen, vfirst, is_indexed);
     DrawCommand &cmd = cpu.entry->indirect_buf;
-    DrawCommandArray &arr = cmd.array();
-    arr.vertex_len = vlen;
-    arr.instance_len = cpu.instance_count;
-    arr.vertex_first = vfirst;
-    arr.instance_first = 0u;
-    arr._pad0 = 0u;
-    arr._pad1 = 0u;
-    arr._pad2 = 0u;
-    arr._pad3 = 0u;
+    if (is_indexed) {
+      DrawCommandIndexed &idx = cmd.indexed();
+      idx.vertex_len = vlen;
+      idx.instance_len = cpu.instance_count;
+      idx.vertex_first = vfirst;
+      idx.base_index = 0u;
+      idx.instance_first = 0u;
+      idx._pad0 = 0u;
+      idx._pad1 = 0u;
+      idx._pad2 = 0u;
+    }
+    else {
+      DrawCommandArray &arr = cmd.array();
+      arr.vertex_len = vlen;
+      arr.instance_len = cpu.instance_count;
+      arr.vertex_first = vfirst;
+      arr.instance_first = 0u;
+      arr._pad0 = 0u;
+      arr._pad1 = 0u;
+      arr._pad2 = 0u;
+      arr._pad3 = 0u;
+    }
     cpu.entry->indirect_buf.push_update();
     GPU_storagebuf_sync_as_indirect_buffer(cpu.entry->indirect_buf);
-  }
-  pending_cpu_indirects_.clear();
 
-  if (pending_gpu_steps_.is_empty()) {
+    if (cpu.use_global_slices) {
+      any_cpu_global_slices = true;
+      const int n = int(cpu.instance_count);
+      if (cpu.entry->sort_keys_buf.size() < std::max(1, n)) {
+        cpu.entry->sort_keys_buf.resize(std::max(1, n));
+      }
+      if (n > 0) {
+        float3 sort_axis;
+        float sort_bias = 0.0f;
+        compute_sort_axis_bias(
+            cam_pos, cam_fwd, cpu.local_space, cpu.ob_to_world, sort_axis, sort_bias);
+        const bke::GameParticle *parts = cpu.entry->particle_buf.data();
+        uint32_t prev_key = 0u;
+        for (int i = 0; i < n; i++) {
+          const float3 p = float3(parts[i].pos_size.xyz());
+          uint32_t key = float_to_sortable_uint_cpu(-(math::dot(p, sort_axis) + sort_bias));
+          /* Enforce monotonic order for GPU binary search despite 16-bit CPU radix ties. */
+          if (i > 0 && key < prev_key) {
+            key = prev_key;
+          }
+          prev_key = key;
+          cpu.entry->sort_keys_buf[i] = key;
+        }
+        cpu_global_min_key = std::min(cpu_global_min_key, cpu.entry->sort_keys_buf[0]);
+        cpu_global_max_key = std::max(cpu_global_max_key, cpu.entry->sort_keys_buf[n - 1]);
+      }
+      cpu.entry->sort_keys_buf.push_update();
+    }
+  }
+
+  if (pending_gpu_steps_.is_empty() && !any_cpu_global_slices) {
+    pending_cpu_indirects_.clear();
     return;
   }
 
   gpu::Shader *emit_sh = inst_.shaders.static_shader_get(SH_PARTICLE_EMIT);
   gpu::Shader *sim_sh = inst_.shaders.static_shader_get(SH_PARTICLE_SIM);
   gpu::Shader *sort_sh = inst_.shaders.static_shader_get(SH_PARTICLE_SORT);
-  if (emit_sh == nullptr || sim_sh == nullptr) {
+  gpu::Shader *slice_sh = inst_.shaders.static_shader_get(SH_PARTICLE_SLICE);
+  if (!pending_gpu_steps_.is_empty() && (emit_sh == nullptr || sim_sh == nullptr)) {
     pending_gpu_steps_.clear();
+    pending_cpu_indirects_.clear();
     return;
   }
 
-  const float3 cam_pos = float3(inst_.uniform_data.viewinv[3].xyz());
-  const float3 cam_fwd = -float3(inst_.uniform_data.viewinv[2].xyz());
   const bool hiz_valid = inst_.hiz_buffer.valid && (inst_.hiz_buffer.front.ref_tx_ != nullptr);
   const float4x4 hiz_persmat = hiz_valid ? inst_.hiz_buffer.persmat : float4x4::identity();
   const float4x4 hiz_persmat_inv = hiz_valid ? math::invert(hiz_persmat) : float4x4::identity();
@@ -1019,7 +1286,8 @@ void ParticleModule::compute_step()
 
     uint32_t vlen = 6u;
     uint32_t vfirst = 0u;
-    batch_vertex_range(step.batch, vlen, vfirst);
+    bool is_indexed = false;
+    batch_vertex_range(step.batch, vlen, vfirst, is_indexed);
     GameParticleEmitParams &ep = entry.emit_params_buf;
     ep.misc.x = int(vlen);
     ep.misc.w = int(vfirst);
@@ -1129,7 +1397,7 @@ void ParticleModule::compute_step()
   }
 
   /* 1. Batched Emit stage across all emitters -> 1 single storage barrier. */
-  {
+  if (!pending_gpu_steps_.is_empty()) {
     PassSimple::Sub &emit_sub = compute_ps_.sub("ParticleEmit");
     emit_sub.shader_set(emit_sh);
     emit_sub.push_constant("prewarm_step", 0);
@@ -1166,7 +1434,7 @@ void ParticleModule::compute_step()
   }
 
   /* 2. Batched Simulate stage across all emitters -> 1 single storage+command barrier. */
-  {
+  if (!pending_gpu_steps_.is_empty()) {
     PassSimple::Sub &sim_sub = compute_ps_.sub("ParticleSim");
     sim_sub.shader_set(sim_sh);
     sim_sub.push_constant("prewarm_step", 0);
@@ -1293,8 +1561,6 @@ void ParticleModule::compute_step()
       /* 3a. Batched Mode 0 (keys + local bitonic sort k <= 256) across all sorted emitters. */
       PassSimple::Sub &sort_sub = compute_ps_.sub("ParticleSort");
       sort_sub.shader_set(sort_sh);
-      sort_sub.push_constant("cam_pos", cam_pos);
-      sort_sub.push_constant("cam_fwd", cam_fwd);
       sort_sub.push_constant("sort_mode", 0);
       sort_sub.push_constant("sort_j", 0);
       sort_sub.push_constant("sort_k", 0);
@@ -1303,12 +1569,18 @@ void ParticleModule::compute_step()
         if (!step.sort_back_to_front || entry.sort_pow2 < 2) {
           continue;
         }
+        float3 sort_axis;
+        float sort_bias = 0.0f;
+        compute_sort_axis_bias(
+            cam_pos, cam_fwd, step.local_space, step.ob_to_world, sort_axis, sort_bias);
         const int sort_len = entry.sort_pow2;
         const int local_groups = std::max(1, (sort_len + 255) / 256);
         sort_sub.bind_ssbo("particles_buf", &entry.particle_buf);
         sort_sub.bind_ssbo("alive_buf", &entry.alive_buf[step.next_idx]);
         sort_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
         sort_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+        sort_sub.push_constant("sort_axis", sort_axis);
+        sort_sub.push_constant("sort_bias", sort_bias);
         sort_sub.push_constant("sort_len", sort_len);
         sort_sub.push_constant("alive_counter_idx", 1 + step.next_idx);
         sort_sub.dispatch(int3(local_groups, 1, 1));
@@ -1351,12 +1623,157 @@ void ParticleModule::compute_step()
     }
   }
 
+  /* 4. Global multi-emitter depth slicing (zero CPU readback):
+   *    Mode 0 reduces exact global [min_key, max_key] across all sorted emitters.
+   *    Mode 1 binary-searches each emitter's sorted keys to emit GLOBAL_SORT_SLICES
+   *    contiguous indirect DrawCommands so overlapping emitters interleave back-to-front. */
+  if (slice_sh != nullptr) {
+    bool any_gpu_global_slices = false;
+    for (const PendingGPUStep &step : pending_gpu_steps_) {
+      if (step.use_global_slices) {
+        any_gpu_global_slices = true;
+        break;
+      }
+    }
+    if (any_gpu_global_slices || any_cpu_global_slices) {
+      if (!smooth_bounds_initialized_) {
+        smooth_bounds_buf_[0] = 1e30f;
+        smooth_bounds_buf_[1] = -1e30f;
+        smooth_bounds_buf_[2] = 0.0f;
+        smooth_bounds_buf_[3] = 0.0f;
+        smooth_bounds_buf_.push_update();
+        smooth_bounds_initialized_ = true;
+      }
+
+      global_bounds_buf_[0] = cpu_global_min_key;
+      global_bounds_buf_[1] = cpu_global_max_key;
+      global_bounds_buf_.push_update();
+
+      const int slice_count = global_sort_slices_get();
+      PassSimple::Sub &slice_sub = compute_ps_.sub("ParticleGlobalSlice");
+      slice_sub.shader_set(slice_sh);
+      slice_sub.bind_ssbo("global_bounds_buf", &global_bounds_buf_);
+      slice_sub.bind_ssbo("smooth_bounds_buf", &smooth_bounds_buf_);
+      slice_sub.push_constant("slice_count", slice_count);
+
+      EmitterEntry *bounds_ref_entry = nullptr;
+      if (any_gpu_global_slices) {
+        slice_sub.push_constant("slice_mode", 0);
+        slice_sub.push_constant("slice_base", 0);
+        slice_sub.push_constant("cpu_alive_count", 0);
+        slice_sub.push_constant("vertex_len", 6);
+        slice_sub.push_constant("vertex_first", 0);
+        slice_sub.push_constant("is_indexed", 0);
+        for (const PendingGPUStep &step : pending_gpu_steps_) {
+          if (!step.use_global_slices || !step.entry->slice_indirects) {
+            continue;
+          }
+          EmitterEntry &entry = *step.entry;
+          bounds_ref_entry = &entry;
+          slice_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
+          slice_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+          slice_sub.bind_ssbo("slice_cmd_0", &entry.slice_indirects->cmds[0]);
+          slice_sub.bind_ssbo("slice_cmd_1", &entry.slice_indirects->cmds[1]);
+          slice_sub.bind_ssbo("slice_cmd_2", &entry.slice_indirects->cmds[2]);
+          slice_sub.bind_ssbo("slice_cmd_3", &entry.slice_indirects->cmds[3]);
+          slice_sub.push_constant("alive_counter_idx", 1 + step.next_idx);
+          slice_sub.dispatch(int3(1, 1, 1));
+        }
+        slice_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+      }
+      else {
+        for (const PendingCPUIndirect &cpu : pending_cpu_indirects_) {
+          if (cpu.use_global_slices && cpu.entry->slice_indirects) {
+            bounds_ref_entry = cpu.entry;
+            slice_sub.bind_ssbo("sort_keys_buf", &cpu.entry->sort_keys_buf);
+            slice_sub.bind_ssbo("counters_buf", &dummy_counters_buf_);
+            slice_sub.bind_ssbo("slice_cmd_0", &cpu.entry->slice_indirects->cmds[0]);
+            slice_sub.bind_ssbo("slice_cmd_1", &cpu.entry->slice_indirects->cmds[1]);
+            slice_sub.bind_ssbo("slice_cmd_2", &cpu.entry->slice_indirects->cmds[2]);
+            slice_sub.bind_ssbo("slice_cmd_3", &cpu.entry->slice_indirects->cmds[3]);
+            slice_sub.push_constant("alive_counter_idx", -1);
+            slice_sub.push_constant("cpu_alive_count", 0);
+            slice_sub.push_constant("slice_base", 0);
+            slice_sub.push_constant("vertex_len", 6);
+            slice_sub.push_constant("vertex_first", 0);
+            slice_sub.push_constant("is_indexed", 0);
+            break;
+          }
+        }
+      }
+
+      if (bounds_ref_entry != nullptr) {
+        slice_sub.push_constant("slice_mode", 2);
+        slice_sub.dispatch(int3(1, 1, 1));
+        slice_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+      }
+
+      auto dispatch_emitter_slices = [&](EmitterEntry &entry,
+                                         gpu::Batch *batch,
+                                         int alive_counter_idx,
+                                         int cpu_alive_count) {
+        if (!entry.slice_indirects) {
+          return;
+        }
+        uint32_t vlen = 6u;
+        uint32_t vfirst = 0u;
+        bool is_indexed = false;
+        batch_vertex_range(batch, vlen, vfirst, is_indexed);
+        slice_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
+        slice_sub.bind_ssbo(
+            "counters_buf",
+            (alive_counter_idx >= 0) ? &entry.counters_buf : &dummy_counters_buf_);
+        slice_sub.push_constant("alive_counter_idx", alive_counter_idx);
+        slice_sub.push_constant("cpu_alive_count", cpu_alive_count);
+        slice_sub.push_constant("vertex_len", int(vlen));
+        slice_sub.push_constant("vertex_first", int(vfirst));
+        slice_sub.push_constant("is_indexed", is_indexed ? 1 : 0);
+        for (int sb = 0; sb < entry.slice_indirects->count; sb += 4) {
+          slice_sub.bind_ssbo("slice_cmd_0", &entry.slice_indirects->cmds[sb + 0]);
+          slice_sub.bind_ssbo("slice_cmd_1", &entry.slice_indirects->cmds[sb + 1]);
+          slice_sub.bind_ssbo("slice_cmd_2", &entry.slice_indirects->cmds[sb + 2]);
+          slice_sub.bind_ssbo("slice_cmd_3", &entry.slice_indirects->cmds[sb + 3]);
+          slice_sub.push_constant("slice_base", sb);
+          slice_sub.dispatch(int3(1, 1, 1));
+        }
+      };
+
+      slice_sub.push_constant("slice_mode", 1);
+      for (const PendingGPUStep &step : pending_gpu_steps_) {
+        if (!step.use_global_slices) {
+          continue;
+        }
+        dispatch_emitter_slices(*step.entry, step.batch, 1 + step.next_idx, 0);
+      }
+      for (const PendingCPUIndirect &cpu : pending_cpu_indirects_) {
+        if (!cpu.use_global_slices) {
+          continue;
+        }
+        dispatch_emitter_slices(*cpu.entry, cpu.batch, -1, int(cpu.instance_count));
+      }
+      slice_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
+    }
+  }
+
   inst_.manager->submit(compute_ps_);
 
   for (const PendingGPUStep &step : pending_gpu_steps_) {
     GPU_storagebuf_sync_as_indirect_buffer(step.entry->indirect_buf);
+    if (step.use_global_slices && step.entry->slice_indirects) {
+      for (int s = 0; s < step.entry->slice_indirects->count; s++) {
+        GPU_storagebuf_sync_as_indirect_buffer(step.entry->slice_indirects->cmds[s]);
+      }
+    }
+  }
+  for (const PendingCPUIndirect &cpu : pending_cpu_indirects_) {
+    if (cpu.use_global_slices && cpu.entry->slice_indirects) {
+      for (int s = 0; s < cpu.entry->slice_indirects->count; s++) {
+        GPU_storagebuf_sync_as_indirect_buffer(cpu.entry->slice_indirects->cmds[s]);
+      }
+    }
   }
   pending_gpu_steps_.clear();
+  pending_cpu_indirects_.clear();
 }
 
 }  // namespace blender::eevee_game

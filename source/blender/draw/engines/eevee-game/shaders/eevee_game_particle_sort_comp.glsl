@@ -46,7 +46,7 @@ void main()
     if (i0 < alive_count) {
       uint slot0 = alive_buf[i0];
       float3 pos0 = particles_buf[slot0 * 2u + 0u].xyz;
-      s_keys[lid] = float_to_sortable_uint(-dot(pos0 - cam_pos, cam_fwd));
+      s_keys[lid] = float_to_sortable_uint(-(dot(pos0, sort_axis) + sort_bias));
       s_vals[lid] = slot0;
     }
     else {
@@ -57,7 +57,7 @@ void main()
     if (i1 < alive_count) {
       uint slot1 = alive_buf[i1];
       float3 pos1 = particles_buf[slot1 * 2u + 0u].xyz;
-      s_keys[lid + 128u] = float_to_sortable_uint(-dot(pos1 - cam_pos, cam_fwd));
+      s_keys[lid + 128u] = float_to_sortable_uint(-(dot(pos1, sort_axis) + sort_bias));
       s_vals[lid + 128u] = slot1;
     }
     else {

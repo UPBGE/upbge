@@ -41,8 +41,8 @@ void main()
   /* GameParticle is packed as two float4 records:
    *   [0] pos_size: xyz world position, w radius
    *   [1] vel_age:  xyz world velocity, w normalized age/life in [0, 1] */
-  uint slot = (particle_use_alive_list != 0) ? game_particle_alive_buf[uint(gl_InstanceID)] :
-                                               uint(gl_InstanceID);
+  uint inst_idx = uint(gpu_BaseInstance + gl_InstanceID);
+  uint slot = (particle_use_alive_list != 0) ? game_particle_alive_buf[inst_idx] : inst_idx;
   uint base = slot * 2u;
   float4 pos_size = game_particle_buf[base];
   float4 vel_age = game_particle_buf[base + 1u];

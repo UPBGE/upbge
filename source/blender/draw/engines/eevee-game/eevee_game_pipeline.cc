@@ -814,6 +814,15 @@ PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
                                                         blender::Material *blender_mat,
                                                         GPUMaterial *gpumat)
 {
+  return material_transparent_add(
+      ob, blender_mat, gpumat, transparent_sorting_value(ob, inst_->uniform_data.viewinv));
+}
+
+PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
+                                                        blender::Material *blender_mat,
+                                                        GPUMaterial *gpumat,
+                                                        float sorting_value)
+{
   /* Premultiplied: dst = radiance + dst * transmittance. Depth tested, not
    * written: what is behind stays visible through the next layers. */
   DRWState state = DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_GREATER_EQUAL |
@@ -821,8 +830,8 @@ PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
   if (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) {
     state |= DRW_STATE_CULL_BACK;
   }
-  PassMain::Sub &sub = forward_layer_.transparent_ps.sub(
-      GPU_material_get_name(gpumat), transparent_sorting_value(ob, inst_->uniform_data.viewinv));
+  PassMain::Sub &sub = forward_layer_.transparent_ps.sub(GPU_material_get_name(gpumat),
+                                                         sorting_value);
   sub.state_set(state);
   sub.material_set(*inst_->manager, gpumat, true, inst_->anisotropic_filtering);
   return &sub;

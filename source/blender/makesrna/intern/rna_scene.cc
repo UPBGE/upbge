@@ -9542,6 +9542,27 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
+  static const EnumPropertyItem eevee_game_particle_sort_slices_items[] = {
+      {16, "16", 0, "16 (Fastest)", "Lowest draw-call overhead, coarser depth interleaving"},
+      {32, "32", 0, "32 (Fast)", "Low draw-call overhead"},
+      {64, "64", 0, "64 (Balanced)", "Balanced depth interleaving and FPS"},
+      {128, "128", 0, "128 (High)", "Finer depth interleaving (higher FPS cost)"},
+      {256, "256", 0, "256 (Very High)", "Very fine depth interleaving (high FPS cost)"},
+      {512, "512", 0, "512 (Ultra)", "Maximum precision (very high FPS cost)"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "game_particle_sort_slices", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_particle_sort_slices_items);
+  RNA_def_property_enum_default(prop, 64);
+  RNA_def_property_ui_text(
+      prop,
+      "Particle Sort Slices",
+      "Depth slices used to interleave overlapping sorted transparent particle emitters "
+      "(higher values reduce overlap popping at significant FPS cost)");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
   prop = RNA_def_property(srna, "use_bloom", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", SCE_EEVEE_BLOOM_ENABLED);
   RNA_def_property_ui_text(prop, "Bloom", "High brightness pixels generate a glowing effect");

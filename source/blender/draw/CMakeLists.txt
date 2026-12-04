@@ -688,6 +688,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_particle_emit_comp.glsl
   engines/eevee-game/shaders/eevee_game_particle_sim_comp.glsl
   engines/eevee-game/shaders/eevee_game_particle_sort_comp.glsl
+  engines/eevee-game/shaders/eevee_game_particle_slice_comp.glsl
   engines/eevee-game/shaders/eevee_game_gtao_main_comp.glsl
   engines/eevee-game/shaders/eevee_game_gtao_upsample_comp.glsl
   engines/eevee-game/shaders/eevee_game_light_lib.glsl

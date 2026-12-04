@@ -61,6 +61,35 @@ class PARTICLE_PT_game_settings(Panel):
         col.prop(game, "spherical_normals")
         col.prop(game, "cast_shadow")
         col.separator()
+        col.prop(game, "use_flipbook")
+        if game.use_flipbook:
+            row = col.row(align=True)
+            row.prop(game, "flipbook_cols")
+            row.prop(game, "flipbook_rows")
+            col.prop(game, "flipbook_random_rotation")
+            col.prop(game, "flipbook_random_phase")
+            col.prop(game, "flipbook_radial_mask")
+            col.separator()
+            col.prop(game, "use_optical_flow")
+            sub = col.column()
+            sub.active = game.use_optical_flow
+            sub.prop(game, "optical_flow_strength")
+            col.separator()
+            col.operator("particle.game_bake_optical_flow", icon='RENDER_ANIMATION')
+            col.operator("particle.game_setup_flipbook_material", icon='NODETREE')
+
+        ob = context.object
+        slot_index = part.material - 1
+        mat = None
+        if ob is not None and 0 <= slot_index < len(ob.material_slots):
+            mat = ob.material_slots[slot_index].material
+
+        if mat is not None:
+            col.separator()
+            col.prop(mat, "game_particle_sort", text="Sort Back-to-Front")
+            if mat.game_particle_sort:
+                col.prop(context.scene.eevee, "game_particle_sort_slices", text="Global Sort Slices")
+        col.separator()
         col.prop(game, "use_size_curve")
         if game.use_size_curve and game.size_curve is not None:
             col.template_curve_mapping(game, "size_curve")
@@ -126,35 +155,6 @@ class PARTICLE_PT_game_settings(Panel):
             sub.prop(game, "collision_mask")
         sub.prop(game, "restitution")
         sub.prop(game, "friction")
-
-        ob = context.object
-        slot_index = part.material - 1
-        mat = None
-        if ob is not None and 0 <= slot_index < len(ob.material_slots):
-            mat = ob.material_slots[slot_index].material
-
-        if mat is not None:
-            layout.separator()
-            layout.prop(mat, "game_particle_sort", text="Sort Back-to-Front")
-
-        layout.separator()
-        col = layout.column()
-        col.prop(game, "use_flipbook")
-        if game.use_flipbook:
-            row = col.row(align=True)
-            row.prop(game, "flipbook_cols")
-            row.prop(game, "flipbook_rows")
-            col.prop(game, "flipbook_random_rotation")
-            col.prop(game, "flipbook_random_phase")
-            col.prop(game, "flipbook_radial_mask")
-            col.separator()
-            col.prop(game, "use_optical_flow")
-            sub = col.column()
-            sub.active = game.use_optical_flow
-            sub.prop(game, "optical_flow_strength")
-            col.separator()
-            col.operator("particle.game_bake_optical_flow", icon='RENDER_ANIMATION')
-            col.operator("particle.game_setup_flipbook_material", icon='NODETREE')
 
 
 classes = (

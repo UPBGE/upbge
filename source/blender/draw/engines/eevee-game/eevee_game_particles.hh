@@ -64,9 +64,15 @@ class ParticleModule {
     }
   };
 
+  struct SliceIndirectSet {
+    std::unique_ptr<StorageBuffer<DrawCommand, true>[]> cmds;
+    int count = 0;
+  };
+
   struct EmitterEntry {
     StorageArrayBuffer<bke::GameParticle> particle_buf = {"GameParticleBuf"};
     StorageBuffer<DrawCommand, true> indirect_buf = {"GameParticleIndirectBuf"};
+    std::unique_ptr<SliceIndirectSet> slice_indirects;
     StorageBuffer<DispatchCommand> sim_dispatch_buf = {"GameParticleSimDispatch"};
     /* GPU/Mixed simulation buffers (allocated lazily on first GPU/Mixed use). */
     StorageArrayBuffer<float> inv_life_buf = {"GameParticleInvLifeBuf"};
@@ -126,18 +132,48 @@ class ParticleModule {
     int prewarm_steps = 0;
     float prewarm_dt = 0.0f;
     int prewarm_spawns_per_step = 0;
+    float4x4 ob_to_world = float4x4::identity();
+    bool local_space = false;
+    bool use_global_slices = false;
   };
 
   struct PendingCPUIndirect {
     EmitterEntry *entry = nullptr;
     gpu::Batch *batch = nullptr;
     uint32_t instance_count = 0;
+    float4x4 ob_to_world = float4x4::identity();
+    bool local_space = false;
+    bool use_global_slices = false;
+  };
+
+  struct PendingSortedDraw {
+    Object *ob = nullptr;
+    const ParticleSettings *part = nullptr;
+    EmitterEntry *entry = nullptr;
+    uint32_t seed = 0;
+    float lifetime_frames = 1.0f;
+    int billboard_align = 0;
+    float soft_fade = 0.0f;
+    float spherical_normals = 0.0f;
+    float4 size_spin = float4(1.0f, 1.0f, 0.0f, 0.0f);
+    int trail_segments = 0;
+    float2 trail_params = float2(1.0f, 0.0f);
+    bool cast_shadow = false;
+    bool local_space = false;
+    int resource_id = 0;
+    int alive_buf_idx = -1;
+    int gpu_step_idx = -1;
+    int cpu_indirect_idx = -1;
+    float est_z_far = 0.0f;
+    float est_z_near = 0.0f;
   };
 
   void ensure_quad_batch();
   gpu::Batch *ensure_ribbon_batch(int segments);
   void ensure_textures_loaded(GPUMaterial *gpumat);
   Object *resolve_instance_mesh(const ParticleSettings *part);
+  bool is_opaque_mesh_emitter(const ParticleSettings *part);
+  int global_sort_slices_get() const;
   void init_gpu_emitter(EmitterEntry &entry, const bke::GameParticleEmitterState &req);
   gpu::Batch *draw_emitter(Object *ob,
                            const ParticleSettings *part,
@@ -153,7 +189,10 @@ class ParticleModule {
                            bool cast_shadow,
                            bool local_space,
                            int resource_id,
-                           int alive_buf_idx);
+                           int alive_buf_idx,
+                           int global_slice_count = 0,
+                           float global_est_far = 0.0f,
+                           float global_est_near = 0.0f);
 
   GameInstance &inst_;
   gpu::Batch *quad_batch_ = nullptr;
@@ -169,11 +208,15 @@ class ParticleModule {
   StorageArrayBuffer<float4> dummy_emit_table_buf_ = {"GameParticleDummyEmitTable"};
   StorageArrayBuffer<float4> dummy_lut_buf_ = {"GameParticleDummyLUT"};
   StorageArrayBuffer<int32_t> dummy_counters_buf_ = {"GameParticleDummyCounters"};
+  StorageArrayBuffer<uint32_t, 4, false> global_bounds_buf_ = {"GameParticleGlobalBounds"};
+  StorageArrayBuffer<float, 4, false> smooth_bounds_buf_ = {"GameParticleSmoothBounds"};
+  bool smooth_bounds_initialized_ = false;
   draw::Texture dummy_hiz_tx_ = {"GameParticleDummyHiZ"};
   draw::Texture dummy_vf_tx_ = {"GameParticleDummyVF"};
   PassSimple compute_ps_ = {"GameParticles.Compute"};
   Vector<PendingGPUStep> pending_gpu_steps_;
   Vector<PendingCPUIndirect> pending_cpu_indirects_;
+  Vector<PendingSortedDraw> pending_sorted_draws_;
   Map<EmitterKey, std::unique_ptr<EmitterEntry>> emitters_;
   uint64_t frame_index_ = 0;
 };

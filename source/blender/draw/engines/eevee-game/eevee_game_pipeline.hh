@@ -97,6 +97,10 @@ class PipelineModule {
   PassMain::Sub *material_transparent_add(Object *ob,
                                           blender::Material *blender_mat,
                                           GPUMaterial *gpumat);
+  PassMain::Sub *material_transparent_add(Object *ob,
+                                          blender::Material *blender_mat,
+                                          GPUMaterial *gpumat,
+                                          float sorting_value);
 
   /* Called from GameInstance::begin_sync(), before any object is synced:
    * materials add their sub-passes to these passes during object sync. */

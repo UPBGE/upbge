@@ -2878,7 +2878,8 @@ struct SceneEEVEE {
   float game_upscale_sharpness = 0.0f;
   /** Static batching: world grid cell size, 0 for one batch per material set. */
   float game_batch_cell_size = 32.0f;
-  char _pad4[4] = {};
+  /** Depth slices for global sorting across multiple transparent particle emitters. */
+  int game_particle_sort_slices = 64;
 };
 
 struct SceneGpencil {
