@@ -479,6 +479,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
       const ColorBand *cb = part->game.color_ramp;
       hash_bytes(&cb->tot, sizeof(cb->tot));
       hash_bytes(&cb->ipotype, sizeof(cb->ipotype));
+      hash_bytes(&cb->ipotype_hue, sizeof(cb->ipotype_hue));
       hash_bytes(&cb->color_mode, sizeof(cb->color_mode));
       const int n_el = std::clamp(int(cb->tot), 0, MAXCOLORBAND);
       if (n_el > 0) {
@@ -486,7 +487,15 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
       }
     }
     if (use_size_curve) {
-      const CurveMap &cm = part->game.size_curve->cm[0];
+      /* Settings that change the evaluated curve without moving points: extend/clipping flags,
+       * clip rect and the change counter bumped by BKE_curvemapping_changed(). */
+      const CurveMapping *cumap = part->game.size_curve;
+      hash_bytes(&cumap->flag, sizeof(cumap->flag));
+      hash_bytes(&cumap->changed_timestamp, sizeof(cumap->changed_timestamp));
+      hash_bytes(&cumap->clipr, sizeof(cumap->clipr));
+      const CurveMap &cm = cumap->cm[0];
+      hash_bytes(cm.ext_in, sizeof(cm.ext_in));
+      hash_bytes(cm.ext_out, sizeof(cm.ext_out));
       hash_bytes(&cm.totpoint, sizeof(cm.totpoint));
       if (cm.curve != nullptr && cm.totpoint > 0) {
         hash_bytes(cm.curve, size_t(cm.totpoint) * sizeof(CurveMapPoint));
