@@ -47,6 +47,10 @@ struct KX_ParticleIntegrateParams {
   float drag_decay;
   float brownian_scale;
   uint32_t rng_state;
+  /* Particle range [begin, end) to integrate; end < 0 means soa.count. `begin` must be a
+   * multiple of 8 (SIMD lanes); the last block may run past `end` into the padded capacity. */
+  int begin = 0;
+  int end = -1;
 };
 
 struct KX_ParticleSimKernels {
@@ -78,13 +82,28 @@ inline float KX_FastCos(float x)
   return KX_FastSin(x + 1.57079633f);
 }
 
+/* Curl-noise velocity contribution evaluated by KX_ParticleCurlNoiseAdd(). */
+struct KX_ParticleCurlNoiseParams {
+  /* Noise is sampled at (p - center) * scale, phases (t, 0.73 t, -0.51 t) with t = time_off. */
+  float center[3] = {0.0f, 0.0f, 0.0f};
+  float scale = 1.0f;
+  float time_off = 0.0f;
+  /* v += curl * amount. */
+  float amount = 0.0f;
+  /* Particles at distance >= max_dist from center are skipped (<= 0: unlimited). */
+  float max_dist = 0.0f;
+};
+
 /**
- * Adds emitter curl-noise turbulence to the velocity of particles [begin, end):
- * v += curl(p * scale, time_off) * amount. `begin` must be a multiple of 4; up to 3 particles
- * past `end` may be processed (the SoA capacity is padded to a multiple of 8).
+ * Adds curl-noise turbulence to the velocity of particles [begin, end). Used for the emitter
+ * turbulence and for scene Turbulence fields without distance falloff. `begin` must be a
+ * multiple of 4; up to 3 particles past `end` may be processed (the SoA capacity is padded to a
+ * multiple of 8).
  */
-void KX_ParticleCurlNoiseAdd(
-    KX_ParticleSoA &soa, int begin, int end, float scale, float time_off, float amount);
+void KX_ParticleCurlNoiseAdd(KX_ParticleSoA &soa,
+                             int begin,
+                             int end,
+                             const KX_ParticleCurlNoiseParams &params);
 
 /* Returns the runtime-selected kernel table (AVX2+FMA if supported, else SSE4.2/NEON). */
 const KX_ParticleSimKernels &KX_ParticleSimGetKernels();

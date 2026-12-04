@@ -219,6 +219,8 @@ class KX_ParticleEmitter : public EXP_Value {
   /** Emitter turbulence, scene force fields, vector field and morph target for every CPU
    * particle, in parallel. Local-space particles are left in world space (see Step()). */
   void ApplyForcesCPU(float dt, float time_off);
+  /** Multi-threaded KX_ParticleSimKernels::integrate over the live CPU particles. */
+  void IntegrateCPU(const KX_ParticleSimKernels &kernels, const KX_ParticleIntegrateParams &params);
   /** True if another sub-emitter event fits this step, warns once when the limit is hit. */
   bool CanPushSubEmitEvent();
   /** Transforms live CPU particle positions (as points) and velocities (as directions). */

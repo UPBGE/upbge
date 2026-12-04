@@ -155,8 +155,8 @@ static inline __m128 simd_rand_m11(__m128i &state)
 
 void KX_ParticleIntegrateSSE(KX_ParticleSoA &soa, const KX_ParticleIntegrateParams &params)
 {
-  const int n = soa.count;
-  if (n <= 0) {
+  const int n = (params.end >= 0) ? params.end : soa.count;
+  if (n <= params.begin) {
     return;
   }
   const int n4 = (n + 3) & ~3;
@@ -177,7 +177,7 @@ void KX_ParticleIntegrateSSE(KX_ParticleSoA &soa, const KX_ParticleIntegratePara
                               int(s ^ 0x27d4eb2fu),
                               int(s ^ 0x165667b1u));
 
-  for (int i = 0; i < n4; i += 4) {
+  for (int i = params.begin; i < n4; i += 4) {
     __m128 px = _mm_load_ps(soa.px + i);
     __m128 py = _mm_load_ps(soa.py + i);
     __m128 pz = _mm_load_ps(soa.pz + i);
@@ -292,7 +292,8 @@ void KX_ParticleIntegrateSSE(KX_ParticleSoA &soa, const KX_ParticleIntegratePara
   const float gxdt = params.gx * params.dt;
   const float gydt = params.gy * params.dt;
   const float gzdt = params.gz * params.dt;
-  for (int i = 0; i < soa.count; i++) {
+  const int n = (params.end >= 0) ? params.end : soa.count;
+  for (int i = params.begin; i < n; i++) {
     if ((soa.flags[i] & 1u) == 0u) {
       float vx = soa.vx[i] + gxdt;
       float vy = soa.vy[i] + gydt;
@@ -366,20 +367,36 @@ static inline __m128 fast_cos4(__m128 x)
   return fast_sin4(_mm_add_ps(x, _mm_set1_ps(1.57079633f)));
 }
 
-void KX_ParticleCurlNoiseAdd(
-    KX_ParticleSoA &soa, int begin, int end, float scale, float time_off, float amount)
+void KX_ParticleCurlNoiseAdd(KX_ParticleSoA &soa,
+                             const int begin,
+                             const int end,
+                             const KX_ParticleCurlNoiseParams &params)
 {
-  const __m128 sc = _mm_set1_ps(scale);
-  const __m128 ox = _mm_set1_ps(time_off);
-  const __m128 oy = _mm_set1_ps(time_off * 0.73f);
-  const __m128 oz = _mm_set1_ps(-time_off * 0.51f);
-  const __m128 amt = _mm_set1_ps(amount);
+  const float t = params.time_off;
+  const __m128 sc = _mm_set1_ps(params.scale);
+  const __m128 cx_v = _mm_set1_ps(params.center[0]);
+  const __m128 cy_v = _mm_set1_ps(params.center[1]);
+  const __m128 cz_v = _mm_set1_ps(params.center[2]);
+  const __m128 ox = _mm_set1_ps(t);
+  const __m128 oy = _mm_set1_ps(t * 0.73f);
+  const __m128 oz = _mm_set1_ps(-t * 0.51f);
   const __m128 f173 = _mm_set1_ps(1.73f);
   const __m128 f137 = _mm_set1_ps(1.37f);
+  const bool use_max = params.max_dist > 0.0f;
+  const __m128 max_sq = _mm_set1_ps(params.max_dist * params.max_dist);
   for (int i = begin; i < end; i += 4) {
-    const __m128 qx = _mm_add_ps(_mm_mul_ps(_mm_load_ps(soa.px + i), sc), ox);
-    const __m128 qy = _mm_add_ps(_mm_mul_ps(_mm_load_ps(soa.py + i), sc), oy);
-    const __m128 qz = _mm_add_ps(_mm_mul_ps(_mm_load_ps(soa.pz + i), sc), oz);
+    const __m128 rx = _mm_sub_ps(_mm_load_ps(soa.px + i), cx_v);
+    const __m128 ry = _mm_sub_ps(_mm_load_ps(soa.py + i), cy_v);
+    const __m128 rz = _mm_sub_ps(_mm_load_ps(soa.pz + i), cz_v);
+    __m128 amt = _mm_set1_ps(params.amount);
+    if (use_max) {
+      const __m128 d2 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(rx, rx), _mm_mul_ps(ry, ry)),
+                                   _mm_mul_ps(rz, rz));
+      amt = _mm_and_ps(amt, _mm_cmplt_ps(d2, max_sq));
+    }
+    const __m128 qx = _mm_add_ps(_mm_mul_ps(rx, sc), ox);
+    const __m128 qy = _mm_add_ps(_mm_mul_ps(ry, sc), oy);
+    const __m128 qz = _mm_add_ps(_mm_mul_ps(rz, sc), oz);
     const __m128 sx = fast_sin4(qx), cx = fast_cos4(qx);
     const __m128 sy = fast_sin4(qy), cy = fast_cos4(qy);
     const __m128 sz = fast_sin4(qz), cz = fast_cos4(qz);
@@ -401,13 +418,24 @@ void KX_ParticleCurlNoiseAdd(
   }
 }
 #else
-void KX_ParticleCurlNoiseAdd(
-    KX_ParticleSoA &soa, int begin, int end, float scale, float time_off, float amount)
+void KX_ParticleCurlNoiseAdd(KX_ParticleSoA &soa,
+                             const int begin,
+                             const int end,
+                             const KX_ParticleCurlNoiseParams &params)
 {
+  const float scale = params.scale;
+  const float time_off = params.time_off;
+  const float max_sq = params.max_dist * params.max_dist;
   for (int i = begin; i < end; i++) {
-    const float qx = soa.px[i] * scale + time_off;
-    const float qy = soa.py[i] * scale + time_off * 0.73f;
-    const float qz = soa.pz[i] * scale - time_off * 0.51f;
+    const float rx = soa.px[i] - params.center[0];
+    const float ry = soa.py[i] - params.center[1];
+    const float rz = soa.pz[i] - params.center[2];
+    const float amount = (params.max_dist > 0.0f && rx * rx + ry * ry + rz * rz >= max_sq) ?
+                             0.0f :
+                             params.amount;
+    const float qx = rx * scale + time_off;
+    const float qy = ry * scale + time_off * 0.73f;
+    const float qz = rz * scale - time_off * 0.51f;
     soa.vx[i] += (KX_FastSin(qy) * KX_FastCos(qz) -
                   KX_FastCos(qy * 1.73f + 1.1f) * KX_FastSin(qz * 1.37f)) *
                  amount;

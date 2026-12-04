@@ -45,8 +45,8 @@ static inline __m256 simd256_rand_m11(__m256i &state)
 
 void KX_ParticleIntegrateAVX2(KX_ParticleSoA &soa, const KX_ParticleIntegrateParams &params)
 {
-  const int n = soa.count;
-  if (n <= 0) {
+  const int n = (params.end >= 0) ? params.end : soa.count;
+  if (n <= params.begin) {
     return;
   }
   const int n8 = (n + 7) & ~7;
@@ -71,7 +71,7 @@ void KX_ParticleIntegrateAVX2(KX_ParticleSoA &soa, const KX_ParticleIntegratePar
                                  int(s ^ 0x517cc1b7u),
                                  int(s ^ 0x2545f491u));
 
-  for (int i = 0; i < n8; i += 8) {
+  for (int i = params.begin; i < n8; i += 8) {
     __m256 px = _mm256_load_ps(soa.px + i);
     __m256 py = _mm256_load_ps(soa.py + i);
     __m256 pz = _mm256_load_ps(soa.pz + i);

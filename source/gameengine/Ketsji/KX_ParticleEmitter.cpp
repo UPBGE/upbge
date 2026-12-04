@@ -16,6 +16,7 @@
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_task.hh"
+#include "BLI_vector.hh"
 #include "DNA_mesh_types.h"
 #include "DNA_object_force_types.h"
 #include "DNA_object_types.h"
@@ -1446,20 +1447,54 @@ void KX_ParticleEmitter::ApplyForcesCPU(const float dt, const float time_off)
   const bool vf_tight = m_vfTightness > 1e-4f;
   const uint32_t morph_mask = use_morph ? uint32_t(m_morphTable.size() - 1) : 0u;
 
-  /* Emitter turbulence first, SIMD over aligned chunks (sampled in the storage space so it
-   * stays attached to the emitter). */
+  /* SIMD curl-noise passes over aligned chunks, before the per-particle pass:
+   * - the emitter turbulence, sampled in the storage space so it stays attached to the emitter;
+   * - scene Turbulence fields without distance falloff (power 0), when particles are in world
+   *   space. Adding them to the velocity before the per-particle pass is equivalent: that pass
+   *   only adds the other accelerations and then applies the Drag fields decay. */
+  Vector<KX_ParticleCurlNoiseParams, 4> curl_passes;
   if (use_turb) {
+    KX_ParticleCurlNoiseParams cp;
+    cp.scale = turb_scale;
+    cp.time_off = time_off;
+    cp.amount = turb_dt;
+    curl_passes.append(cp);
+  }
+  Vector<bool, 16> field_done(m_activeForceFields.size(), false);
+  if (!local) {
+    for (const int64_t fi : IndexRange(int64_t(m_activeForceFields.size()))) {
+      const bke::GameParticleForceFieldData &ff = m_activeForceFields[fi];
+      if (int(ff.dir_type.w + 0.5f) != bke::GAME_PFIELD_TURBULENCE || ff.params.x > 0.0f) {
+        continue;
+      }
+      KX_ParticleCurlNoiseParams cp;
+      cp.center[0] = ff.pos_strength.x;
+      cp.center[1] = ff.pos_strength.y;
+      cp.center[2] = ff.pos_strength.z;
+      cp.scale = 1.0f / std::max(0.05f, ff.params.w);
+      cp.time_off = time_off;
+      cp.amount = ff.pos_strength.w * dt;
+      cp.max_dist = ff.params.y;
+      curl_passes.append(cp);
+      field_done[fi] = true;
+    }
+  }
+  if (!curl_passes.is_empty()) {
     constexpr int chunk_size = 1024; /* Multiple of 4 for the SIMD kernel. */
     const int chunk_num = (n + chunk_size - 1) / chunk_size;
     threading::parallel_for(IndexRange(chunk_num), 1, [&](const IndexRange chunks) {
       for (const int64_t c : chunks) {
         const int begin = int(c) * chunk_size;
-        KX_ParticleCurlNoiseAdd(
-            m_soa, begin, std::min(n, begin + chunk_size), turb_scale, time_off, turb_dt);
+        const int end = std::min(n, begin + chunk_size);
+        for (const KX_ParticleCurlNoiseParams &cp : curl_passes) {
+          KX_ParticleCurlNoiseAdd(m_soa, begin, end, cp);
+        }
       }
     });
   }
-  if (!(use_fields || use_vf || use_morph || local)) {
+  const bool use_scalar_fields = std::find(field_done.begin(), field_done.end(), false) !=
+                                 field_done.end();
+  if (!(use_scalar_fields || use_vf || use_morph || local)) {
     return;
   }
 
@@ -1476,10 +1511,14 @@ void KX_ParticleEmitter::ApplyForcesCPU(const float dt, const float time_off)
         v = emitter_rot * v;
       }
 
-      if (use_fields) {
+      if (use_scalar_fields) {
         float3 acc(0.0f);
         float extra_drag = 0.0f;
-        for (const bke::GameParticleForceFieldData &ff : m_activeForceFields) {
+        for (const int64_t fi : IndexRange(int64_t(m_activeForceFields.size()))) {
+          if (field_done[fi]) {
+            continue;
+          }
+          const bke::GameParticleForceFieldData &ff = m_activeForceFields[fi];
           const float3 rel = p - ff.pos_strength.xyz();
           const float dist = math::length(rel);
           const float falloff = eval_force_falloff(dist, ff.params.x, ff.params.z, ff.params.y);
@@ -1582,6 +1621,28 @@ void KX_ParticleEmitter::CollideCPU()
       m_subEmitEvents.push_back(ev);
     }
   }
+}
+
+void KX_ParticleEmitter::IntegrateCPU(const KX_ParticleSimKernels &kernels,
+                                      const KX_ParticleIntegrateParams &params)
+{
+  const int n = m_soa.count;
+  constexpr int chunk_size = 4096; /* Multiple of 8 (AVX2 lanes). */
+  if (n <= chunk_size) {
+    kernels.integrate(m_soa, params);
+    return;
+  }
+  /* Independent chunks; each one gets its own Brownian RNG stream. */
+  const int chunk_num = (n + chunk_size - 1) / chunk_size;
+  threading::parallel_for(IndexRange(chunk_num), 1, [&](const IndexRange chunks) {
+    for (const int64_t c : chunks) {
+      KX_ParticleIntegrateParams p = params;
+      p.begin = int(c) * chunk_size;
+      p.end = std::min(n, p.begin + chunk_size);
+      p.rng_state = params.rng_state ^ (uint32_t(c + 1) * 0x9e3779b9u);
+      kernels.integrate(m_soa, p);
+    }
+  });
 }
 
 bool KX_ParticleEmitter::CanPushSubEmitEvent()
@@ -1821,7 +1882,7 @@ void KX_ParticleEmitter::Step(float dt,
       params.rng_state = NextRng();
 
       const KX_ParticleSimKernels &kernels = KX_ParticleSimGetKernels();
-      kernels.integrate(m_soa, params);
+      IntegrateCPU(kernels, params);
       if (m_collision == PART_GAME_COLLISION_BULLET && phys_env != nullptr && m_rayBudget > 0) {
         CollideBullet(phys_env, dt);
       }
@@ -1956,14 +2017,18 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
                            math::dot(float3(m_worldMatrix[2].xyz()), cam_fwd));
         sort_bias = math::dot(float3(m_worldMatrix[3].xyz()) - cam_pos, cam_fwd);
       }
+      threading::parallel_for(IndexRange(n), 8192, [&](const IndexRange range) {
+        for (const int64_t i : range) {
+          const float neg_d = -(m_soa.px[i] * sort_axis.x + m_soa.py[i] * sort_axis.y +
+                                m_soa.pz[i] * sort_axis.z + sort_bias);
+          uint32_t u;
+          std::memcpy(&u, &neg_d, sizeof(u));
+          const uint32_t sortable = (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
+          m_sortA[i] = SortEntry{uint16_t(sortable >> 16), uint32_t(i)};
+        }
+      });
       for (int i = 0; i < n; i++) {
-        const float neg_d = -(m_soa.px[i] * sort_axis.x + m_soa.py[i] * sort_axis.y +
-                              m_soa.pz[i] * sort_axis.z + sort_bias);
-        uint32_t u;
-        std::memcpy(&u, &neg_d, sizeof(u));
-        const uint32_t sortable = (u & 0x80000000u) ? ~u : (u ^ 0x80000000u);
-        const uint16_t key = uint16_t(sortable >> 16);
-        m_sortA[i] = SortEntry{key, uint32_t(i)};
+        const uint16_t key = m_sortA[i].key;
         counts0[key & 0xFFu]++;
         counts1[(key >> 8) & 0xFFu]++;
       }

@@ -16,6 +16,7 @@
 #include "BKE_object_types.hh"
 #include "BLI_listbase.h"
 #include "BLI_math_matrix.hh"
+#include "BLI_task.hh"
 #include "BLI_vector.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_collection_types.h"
@@ -1275,16 +1276,16 @@ void ParticleModule::compute_step()
         compute_sort_axis_bias(
             cam_pos, cam_fwd, cpu.local_space, cpu.ob_to_world, sort_axis, sort_bias);
         const bke::GameParticle *parts = cpu.entry->particle_buf.data();
-        uint32_t prev_key = 0u;
-        for (int i = 0; i < n; i++) {
-          const float3 p = float3(parts[i].pos_size.xyz());
-          uint32_t key = float_to_sortable_uint_cpu(-(math::dot(p, sort_axis) + sort_bias));
-          /* Enforce monotonic order for GPU binary search despite 16-bit CPU radix ties. */
-          if (i > 0 && key < prev_key) {
-            key = prev_key;
+        uint32_t *keys = cpu.entry->sort_keys_buf.data();
+        threading::parallel_for(IndexRange(n), 8192, [&](const IndexRange range) {
+          for (const int64_t i : range) {
+            const float3 p = float3(parts[i].pos_size.xyz());
+            keys[i] = float_to_sortable_uint_cpu(-(math::dot(p, sort_axis) + sort_bias));
           }
-          prev_key = key;
-          cpu.entry->sort_keys_buf[i] = key;
+        });
+        /* Enforce monotonic order for GPU binary search despite 16-bit CPU radix ties. */
+        for (int i = 1; i < n; i++) {
+          keys[i] = std::max(keys[i], keys[i - 1]);
         }
         cpu_global_min_key = std::min(cpu_global_min_key, cpu.entry->sort_keys_buf[0]);
         cpu_global_max_key = std::max(cpu_global_max_key, cpu.entry->sort_keys_buf[n - 1]);
