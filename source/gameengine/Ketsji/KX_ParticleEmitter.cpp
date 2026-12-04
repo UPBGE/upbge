@@ -1578,7 +1578,7 @@ void KX_ParticleEmitter::Step(float dt,
         p.gz = scene_gravity.z * m_gravityWeight;
         p.dt = pw_dt;
         p.drag_decay = expf(-m_dragFactor * pw_dt) * std::max(0.0f, 1.0f - m_damping * pw_dt);
-        p.brownian_scale = m_brownianFactor * sqrtf(pw_dt);
+        p.brownian_scale = m_brownianFactor * pw_dt;
         p.rng_state = NextRng();
         kernels.integrate(m_soa, p);
         if (m_collision == PART_GAME_COLLISION_SCENE_3D ||
@@ -1749,7 +1749,8 @@ void KX_ParticleEmitter::Step(float dt,
       /* Exact exponential drag decay stays stable at large dt (§5.1). */
       const float damp_factor = std::max(0.0f, 1.0f - m_damping * dt);
       params.drag_decay = expf(-m_dragFactor * dt) * damp_factor;
-      params.brownian_scale = m_brownianFactor * sqrtf(std::max(0.0f, dt));
+      /* Brownian is a random force like in Blender (and the GPU backend): dv = rand * f * dt. */
+      params.brownian_scale = m_brownianFactor * std::max(0.0f, dt);
       params.rng_state = NextRng();
 
       const KX_ParticleSimKernels &kernels = KX_ParticleSimGetKernels();
