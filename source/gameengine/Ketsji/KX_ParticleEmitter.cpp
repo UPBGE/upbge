@@ -1145,7 +1145,8 @@ void KX_ParticleEmitter::CollideBullet(PHY_IPhysicsEnvironment *phys_env, float 
             m_soa.vx[idx] = v_out.x;
             m_soa.vy[idx] = v_out.y;
             m_soa.vz[idx] = v_out.z;
-            if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+            if (vn_mag < -m_minImpactSpeed &&
+                (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
                 m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
             {
               m_subEmitEvents.push_back(
@@ -1263,6 +1264,8 @@ void KX_ParticleEmitter::CollideScene3D(
                                             c.inv_mat_y.xyz() * n_loc.y +
                                             c.inv_mat_z.xyz() * n_loc.z);
         pos += n_ws * pen;
+        const bool impact = (m_collisionResponse == PART_GAME_RESPONSE_KILL) ||
+                            (math::dot(vel, n_ws) < -m_minImpactSpeed);
         if (m_collisionResponse == PART_GAME_RESPONSE_KILL) {
           m_soa.age[i] = m_soa.life[i] + 1.0f;
           died = true;
@@ -1278,7 +1281,7 @@ void KX_ParticleEmitter::CollideScene3D(
             vel = (-vn * m_restitution) + (vt * tang_keep);
           }
         }
-        if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+        if (impact && (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
             m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
         {
           m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
@@ -1352,6 +1355,8 @@ void KX_ParticleEmitter::CollideSDF3D()
     pos += n_ws * (p_rad - samp.w);
 
     float3 vel(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
+    const bool impact = (m_collisionResponse == PART_GAME_RESPONSE_KILL) ||
+                        (math::dot(vel, n_ws) < -m_minImpactSpeed);
     if (m_collisionResponse == PART_GAME_RESPONSE_KILL) {
       m_soa.age[i] = m_soa.life[i] + 1.0f;
     }
@@ -1366,7 +1371,7 @@ void KX_ParticleEmitter::CollideSDF3D()
         vel = (-vn * m_restitution) + (vt * tang_keep);
       }
     }
-    if ((m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
+    if (impact && (m_subEmitterTrigger & PART_GAME_SUBEMIT_COLLISION) != 0 &&
         m_subEmitterOb != nullptr && m_subEmitEvents.size() < 256)
     {
       m_subEmitEvents.push_back(SubEmitEvent{pos, vel * m_subEmitterInheritVel});
@@ -1473,6 +1478,9 @@ void KX_ParticleEmitter::Step(float dt,
 {
   UpdateOwnerTransform(dt);
   m_simTime += dt;
+  /* Collision sub-emitter events only fire above this normal speed, so particles resting on or
+   * stuck to a surface (re-colliding with one step of gravity) don't emit every step. */
+  m_minImpactSpeed = std::max(0.5f, 2.5f * math::length(scene_gravity * m_gravityWeight) * dt);
   m_activeColliders = scene_colliders;
   if (m_part != nullptr) {
     m_morphStrength = std::max(0.0f, m_part->game.morph_strength);

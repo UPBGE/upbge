@@ -181,6 +181,8 @@ class KX_ParticleEmitter : public EXP_Value {
 
   /* Bullet collision round-robin cursor (used in Phase 7). */
   int m_rayCursor;
+  /* Minimum incoming normal speed counted as a collision impact (set every Step). */
+  float m_minImpactSpeed = 0.5f;
 
   uint32_t NextRng();
   float NextRand01();

@@ -222,7 +222,11 @@ void main()
     float3 pos = pos_w + vel * dt;
     float age_norm = vel_age.w + dt * inv_life;
     bool died = (age_norm >= 1.0f);
+    /* True only for real impacts (drives "On Collision" sub-emitters). A particle resting on or
+     * stuck to a surface re-collides every step with the velocity gravity added during that
+     * step, which must not fire events. */
     bool collided = false;
+    float min_impact_speed = max(0.5f, 2.5f * length(sim_params.gravity_dt.xyz) * dt);
 
     /* 3D analytical scene colliders (Box OBB, Sphere, Plane, Cylinder) — preloaded in LDS. */
     if (!died && col_count > 0) {
@@ -317,7 +321,9 @@ void main()
           float3 n_ws = normalize(c_inv_x.xyz * n_loc.x + c_inv_y.xyz * n_loc.y +
                                   c_inv_z.xyz * n_loc.z);
           pos += n_ws * pen;
-          collided = true;
+          if (resp == 1 || dot(vel, n_ws) < -min_impact_speed) {
+            collided = true;
+          }
           if (resp == 1) {
             died = true;
             break;
@@ -345,10 +351,12 @@ void main()
         float4 sdf = texture(sdf_tx, uvw);
         float p_rad = max(pos_size.w * 0.5f, 0.01f);
         if (sdf.w < p_rad) {
-          collided = true;
           float3 n_ws = normalize(float3x3(sim_params.sdf_local_to_world) * normalize(sdf.xyz));
           pos += n_ws * (p_rad - sdf.w);
           int resp = sim_params.collision_flags.y;
+          if (resp == 1 || dot(vel, n_ws) < -min_impact_speed) {
+            collided = true;
+          }
           if (resp == 1) {
             died = true;
           }
@@ -386,14 +394,17 @@ void main()
             float pen_dist = length(pos - scene_pos);
             float max_thick = max(pos_size.w * 2.5f, length(vel) * dt * 2.5f + 0.25f);
             if (pen_dist < max_thick) {
-              collided = true;
               int resp = sim_params.collision_flags.y;
               if (resp == 1) {
                 /* KILL */
                 died = true;
+                collided = true;
               }
               else if (resp == 2) {
-                /* STICK */
+                /* STICK (no surface normal here: use the speed). */
+                if (length(vel) > min_impact_speed) {
+                  collided = true;
+                }
                 pos = scene_pos;
                 vel = float3(0.0f);
               }
@@ -410,6 +421,9 @@ void main()
                 n = (nlen > 1e-6f) ? (n / nlen) : float3(0.0f, 0.0f, 1.0f);
                 if (dot(n, vel) > 0.0f) {
                   n = -n;
+                }
+                if (dot(vel, n) < -min_impact_speed) {
+                  collided = true;
                 }
                 float restitution = sim_params.collision_params.x;
                 float tang_keep = max(0.0f, 1.0f - sim_params.collision_params.y);
