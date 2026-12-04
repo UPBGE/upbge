@@ -28,25 +28,36 @@ def _get_active_game_particle(context):
 
 
 def _find_flipbook_and_flow_images(mat):
+    """Return (flipbook_image, flow_image) used by a game particle material.
+
+    Images are identified by the node names the Setup operator creates
+    ("UPBGE_Flipbook_Tex0" / "UPBGE_Flipbook_FlowTex"), then by name ("*_flow*").
+    The color space is not used: normal, roughness or mask maps are also Non-Color.
+    """
     if mat is None or not mat.use_nodes or mat.node_tree is None:
         return None, None
-    flip_img = None
-    flow_img = None
-    for node in mat.node_tree.nodes:
-        if node.type != 'TEX_IMAGE' or node.image is None:
-            continue
-        img = node.image
-        if node.name == "UPBGE_Flipbook_FlowTex" or img.colorspace_settings.name == 'Non-Color' or "_flow" in img.name.lower():
-            if flow_img is None:
-                flow_img = img
-        else:
-            if flip_img is None:
-                flip_img = img
+    image_nodes = [n for n in mat.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image is not None]
+
+    def by_node_name(name):
+        node = mat.node_tree.nodes.get(name)
+        return node.image if node is not None and node.type == 'TEX_IMAGE' else None
+
+    flow_img = by_node_name("UPBGE_Flipbook_FlowTex")
+    if flow_img is None:
+        flow_img = next((n.image for n in image_nodes if "_flow" in n.image.name.lower()), None)
+
+    flip_img = by_node_name("UPBGE_Flipbook_Tex0")
+    if flip_img is None:
+        flip_img = next(
+            (n.image for n in image_nodes
+             if n.image != flow_img and n.image.colorspace_settings.name != 'Non-Color'),
+            None)
+
     if flow_img is None and flip_img is not None:
         stem = os.path.splitext(flip_img.name)[0]
-        cand = bpy.data.images.get(f"{stem}_flow.png")
-        if cand is not None:
-            flow_img = cand
+        flow_img = bpy.data.images.get(f"{stem}_flow.png")
+    if flow_img is not None and flow_img == flip_img:
+        flow_img = None
     return flip_img, flow_img
 
 
