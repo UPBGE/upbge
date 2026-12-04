@@ -64,6 +64,7 @@
 #include "KX_NetworkMessageScene.h"  //Needed for sendMessage()
 #include "KX_NodeRelationships.h"
 #include "KX_ParticleEmitter.h"
+#include "KX_ParticleManager.h"
 #include "KX_PolyProxy.h"
 #include "KX_PyMath.h"
 #include "KX_PythonComponent.h"
@@ -989,6 +990,20 @@ void KX_GameObject::ProcessReplica()
   KX_PythonProxy::ProcessReplica();
 
   ReplicateBlenderObject();
+
+  /* The copy constructor copied the source object's emitter pointers without taking references.
+   * Give the replica its own emitters, bound to its own (possibly new) Blender object. */
+  if (!m_particleEmitters.empty()) {
+    std::vector<KX_ParticleEmitter *> source_emitters;
+    source_emitters.swap(m_particleEmitters);
+    KX_ParticleManager *particle_manager = GetScene()->GetParticleManager();
+    for (KX_ParticleEmitter *source : source_emitters) {
+      /* The replica keeps the reference returned by GetReplicaFor(). */
+      KX_ParticleEmitter *emitter = source->GetReplicaFor(this, m_pBlenderObject);
+      m_particleEmitters.push_back(emitter);
+      particle_manager->AddEmitter(emitter);
+    }
+  }
 
   m_is_dupli_instance = false;
   /* The replica registers in the culling gate on its first render pass. */

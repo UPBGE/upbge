@@ -203,6 +203,13 @@ class KX_ParticleEmitter : public EXP_Value {
                      float scene_fps);
   virtual ~KX_ParticleEmitter();
 
+  /**
+   * Create an independent emitter for a replicated game object (addObject / dupli groups).
+   * Baked tables are shared by copy, runtime state starts empty. The returned emitter holds
+   * one reference owned by the caller.
+   */
+  KX_ParticleEmitter *GetReplicaFor(KX_GameObject *owner, const blender::Object *ob_orig);
+
   virtual std::string GetName() override;
 
   void BakeEmissionTable(const blender::Mesh *eval_mesh);

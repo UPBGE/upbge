@@ -202,6 +202,44 @@ KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
 
 KX_ParticleEmitter::~KX_ParticleEmitter() = default;
 
+KX_ParticleEmitter *KX_ParticleEmitter::GetReplicaFor(KX_GameObject *owner, const Object *ob_orig)
+{
+  /* Member-wise copy keeps settings and baked tables; KX_ParticleSoA copies as an empty buffer
+   * of the same capacity and CM_RefCount restarts at 1. */
+  KX_ParticleEmitter *replica = new KX_ParticleEmitter(*this);
+  replica->ProcessReplica();
+
+  replica->m_owner = owner;
+  replica->m_obOrig = ob_orig;
+
+  /* Decorrelate random streams so replicas don't emit identical particles. */
+  const uint32_t owner_hash = uint32_t(reinterpret_cast<uintptr_t>(owner) >> 4) * 2654435761u;
+  replica->m_seed = m_seed ^ owner_hash;
+  replica->m_rngState = replica->m_seed ^ 0x9e3779b9u;
+  if (replica->m_rngState == 0u) {
+    replica->m_rngState = 0x12345678u;
+  }
+
+  /* Reset per-instance runtime state. The owner's scene graph node is not attached yet during
+   * replication, so the world transform is picked up on the first Step(). */
+  replica->m_soa.count = 0;
+  replica->m_subEmitEvents.clear();
+  replica->m_mixedSpawnRing.clear();
+  replica->m_gpuPendingSpawns = 0;
+  replica->m_gpuAccumDt = 0.0f;
+  replica->m_spawnAccum = 0.0f;
+  replica->m_distAccum = 0.0f;
+  replica->m_simTime = 0.0f;
+  replica->m_burstDone = false;
+  replica->m_prewarmDone = false;
+  replica->m_clearRequested = true;
+  replica->m_hasPrevPos = false;
+  replica->m_lastStepDelta = float3(0.0f);
+  replica->m_ownerVelocity = float3(0.0f);
+  replica->m_rayCursor = 0;
+  return replica;
+}
+
 std::string KX_ParticleEmitter::GetName()
 {
   return m_part ? std::string(m_part->id.name + 2) : "KX_ParticleEmitter";

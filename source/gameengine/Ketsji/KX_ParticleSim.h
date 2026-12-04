@@ -29,7 +29,12 @@ struct KX_ParticleSoA {
 
   KX_ParticleSoA() = default;
   ~KX_ParticleSoA();
-  KX_ParticleSoA(const KX_ParticleSoA &) = delete;
+  /* Copying yields an *empty* buffer with the same capacity: live particles are never shared,
+   * this only exists so replicated emitters get their own storage. */
+  KX_ParticleSoA(const KX_ParticleSoA &other)
+  {
+    Allocate(other.capacity);
+  }
   KX_ParticleSoA &operator=(const KX_ParticleSoA &) = delete;
 };
 
