@@ -117,6 +117,8 @@ class ParticleModule {
     uint32_t emit_table_count = 0;
     bool gpu_initialized = false;
     uint64_t last_seen_frame = 0;
+    /* Frame this entry was last uploaded/simulated (guards against per-instance re-syncs). */
+    uint64_t synced_frame = 0;
   };
 
   struct PendingGPUStep {

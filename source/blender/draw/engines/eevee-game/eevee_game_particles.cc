@@ -665,6 +665,63 @@ void ParticleModule::sync_object(Object *ob,
     ensure_quad_batch();
     const int res_id = int(ResourceIDRange(res_handle).first.index());
 
+    /* Draws the emitter now, or defers it to end_sync() for depth-sorted transparent emitters.
+     * `gpu_step_idx` / `cpu_indirect_idx` are the indices the pending compute work of this
+     * emitter has (or is about to get) this frame, -1 when there is none. */
+    auto draw_or_defer = [&](const bke::GameParticleEmitterState &req,
+                             EmitterEntry &entry,
+                             const int alive_buf_idx,
+                             const int gpu_step_idx,
+                             const int cpu_indirect_idx) -> gpu::Batch * {
+      const float4 size_spin(req.size_over_life_start,
+                             req.size_over_life_end,
+                             req.angular_velocity * req.lifetime_sec,
+                             req.angular_velocity_random * req.lifetime_sec);
+      const float2 trail_params(req.trail_width, req.trail_taper);
+      if (!req.sort_back_to_front || is_opaque_mesh_emitter(req.part)) {
+        return draw_emitter(ob,
+                            req.part,
+                            entry,
+                            req.seed,
+                            req.lifetime_frames,
+                            int(req.billboard_align),
+                            req.soft_fade,
+                            req.spherical_normals,
+                            size_spin,
+                            req.trail_segments,
+                            trail_params,
+                            req.cast_shadow,
+                            req.local_space,
+                            res_id,
+                            alive_buf_idx);
+      }
+      const float3 cam_pos_sync = float3(inst_.uniform_data.viewinv[3].xyz());
+      const float3 cam_fwd_sync = -float3(inst_.uniform_data.viewinv[2].xyz());
+      const float center_z = -math::dot(float3(ob->object_to_world().location()) - cam_pos_sync,
+                                        cam_fwd_sync);
+      const float pad = std::max(2.0f, req.shape_radius);
+      pending_sorted_draws_.append(PendingSortedDraw{ob,
+                                                     req.part,
+                                                     &entry,
+                                                     req.seed,
+                                                     req.lifetime_frames,
+                                                     int(req.billboard_align),
+                                                     req.soft_fade,
+                                                     req.spherical_normals,
+                                                     size_spin,
+                                                     req.trail_segments,
+                                                     trail_params,
+                                                     req.cast_shadow,
+                                                     req.local_space,
+                                                     res_id,
+                                                     alive_buf_idx,
+                                                     gpu_step_idx,
+                                                     cpu_indirect_idx,
+                                                     center_z - pad,
+                                                     center_z + pad});
+      return nullptr;
+    };
+
     for (const bke::GameParticleEmitterState &draw_req : rt->emitters) {
       if (!draw_req.submitted || draw_req.part == nullptr) {
         continue;
@@ -679,6 +736,14 @@ void ParticleModule::sync_object(Object *ob,
             key, []() { return std::make_unique<EmitterEntry>(); });
         EmitterEntry &entry = *entry_ptr;
         entry.last_seen_frame = frame_index_;
+
+        /* The same emitter can be synced several times per frame (dupli instances of the
+         * emitter object): upload its particles once, then only draw it again. */
+        if (entry.synced_frame == frame_index_) {
+          draw_or_defer(draw_req, entry, -1, -1, -1);
+          continue;
+        }
+        entry.synced_frame = frame_index_;
 
         const int cap = int(draw_req.capacity > 0 ? draw_req.capacity : draw_req.count);
         if (entry.particle_buf.size() < cap) {
@@ -705,60 +770,10 @@ void ParticleModule::sync_object(Object *ob,
           entry.trail_stride = 0;
         }
 
-        const float4 size_spin(draw_req.size_over_life_start,
-                               draw_req.size_over_life_end,
-                               draw_req.angular_velocity * draw_req.lifetime_sec,
-                               draw_req.angular_velocity_random * draw_req.lifetime_sec);
-        const float2 trail_params(draw_req.trail_width, draw_req.trail_taper);
-        const bool defer_sorted = draw_req.sort_back_to_front &&
-                                  !is_opaque_mesh_emitter(draw_req.part);
         const int cpu_idx = int(pending_cpu_indirects_.size());
-        gpu::Batch *batch = nullptr;
-        if (!defer_sorted) {
-          batch = draw_emitter(ob,
-                               draw_req.part,
-                               entry,
-                               draw_req.seed,
-                               draw_req.lifetime_frames,
-                               int(draw_req.billboard_align),
-                               draw_req.soft_fade,
-                               draw_req.spherical_normals,
-                               size_spin,
-                               draw_req.trail_segments,
-                               trail_params,
-                               draw_req.cast_shadow,
-                               draw_req.local_space,
-                               res_id,
-                               -1);
-        }
+        gpu::Batch *batch = draw_or_defer(draw_req, entry, -1, -1, cpu_idx);
         pending_cpu_indirects_.append(PendingCPUIndirect{
             &entry, batch, draw_req.count, ob->object_to_world(), draw_req.local_space, false});
-        if (defer_sorted) {
-          const float3 cam_pos_sync = float3(inst_.uniform_data.viewinv[3].xyz());
-          const float3 cam_fwd_sync = -float3(inst_.uniform_data.viewinv[2].xyz());
-          const float center_z = -math::dot(float3(ob->object_to_world().location()) - cam_pos_sync,
-                                            cam_fwd_sync);
-          const float pad = std::max(2.0f, draw_req.shape_radius);
-          pending_sorted_draws_.append(PendingSortedDraw{ob,
-                                                         draw_req.part,
-                                                         &entry,
-                                                         draw_req.seed,
-                                                         draw_req.lifetime_frames,
-                                                         int(draw_req.billboard_align),
-                                                         draw_req.soft_fade,
-                                                         draw_req.spherical_normals,
-                                                         size_spin,
-                                                         draw_req.trail_segments,
-                                                         trail_params,
-                                                         draw_req.cast_shadow,
-                                                         draw_req.local_space,
-                                                         res_id,
-                                                         -1,
-                                                         -1,
-                                                         cpu_idx,
-                                                         center_z - pad,
-                                                         center_z + pad});
-        }
       }
       else if (draw_req.mode == PART_GAME_MODE_GPU || draw_req.mode == PART_GAME_MODE_MIXED) {
         if (draw_req.capacity == 0) {
@@ -768,6 +783,14 @@ void ParticleModule::sync_object(Object *ob,
             key, []() { return std::make_unique<EmitterEntry>(); });
         EmitterEntry &entry = *entry_ptr;
         entry.last_seen_frame = frame_index_;
+
+        /* The same emitter can be synced several times per frame (dupli instances of the
+         * emitter object): simulate it once, then only draw the alive list it produced. */
+        if (entry.synced_frame == frame_index_) {
+          draw_or_defer(draw_req, entry, entry.ping_pong, -1, -1);
+          continue;
+        }
+        entry.synced_frame = frame_index_;
 
         const int wanted_trail_stride = (draw_req.trail_segments >= 2) ?
                                             (std::clamp(draw_req.trail_segments, 2, 32) + 1) :
@@ -806,31 +829,8 @@ void ParticleModule::sync_object(Object *ob,
                                                                    0u;
         const int frame_seed = int(draw_req.seed ^ uint32_t(frame_index_ * 2654435761u));
 
-        const float4 size_spin(draw_req.size_over_life_start,
-                               draw_req.size_over_life_end,
-                               draw_req.angular_velocity * draw_req.lifetime_sec,
-                               draw_req.angular_velocity_random * draw_req.lifetime_sec);
-        const float2 trail_params(draw_req.trail_width, draw_req.trail_taper);
-        const bool defer_sorted = draw_req.sort_back_to_front &&
-                                  !is_opaque_mesh_emitter(draw_req.part);
-        gpu::Batch *batch = nullptr;
-        if (!defer_sorted) {
-          batch = draw_emitter(ob,
-                               draw_req.part,
-                               entry,
-                               draw_req.seed,
-                               draw_req.lifetime_frames,
-                               int(draw_req.billboard_align),
-                               draw_req.soft_fade,
-                               draw_req.spherical_normals,
-                               size_spin,
-                               draw_req.trail_segments,
-                               trail_params,
-                               draw_req.cast_shadow,
-                               draw_req.local_space,
-                               res_id,
-                               next_idx);
-        }
+        gpu::Batch *batch = draw_or_defer(
+            draw_req, entry, next_idx, int(pending_gpu_steps_.size()), -1);
 
         GameParticleEmitParams &ep = entry.emit_params_buf;
         ep.emitter_to_world = draw_req.local_space ? float4x4::identity() :
@@ -971,7 +971,6 @@ void ParticleModule::sync_object(Object *ob,
           entry.has_sub_events = true;
         }
 
-        const int gpu_idx = int(pending_gpu_steps_.size());
         pending_gpu_steps_.append(PendingGPUStep{&entry,
                                                  batch,
                                                  ob_orig,
@@ -1001,32 +1000,6 @@ void ParticleModule::sync_object(Object *ob,
                                                  draw_req.local_space,
                                                  false});
         pending_gpu_steps_.last().explicit_spawn_count = explicit_spawn_count;
-        if (defer_sorted) {
-          const float3 cam_pos_sync = float3(inst_.uniform_data.viewinv[3].xyz());
-          const float3 cam_fwd_sync = -float3(inst_.uniform_data.viewinv[2].xyz());
-          const float center_z = -math::dot(float3(ob->object_to_world().location()) - cam_pos_sync,
-                                            cam_fwd_sync);
-          const float pad = std::max(2.0f, draw_req.shape_radius);
-          pending_sorted_draws_.append(PendingSortedDraw{ob,
-                                                         draw_req.part,
-                                                         &entry,
-                                                         draw_req.seed,
-                                                         draw_req.lifetime_frames,
-                                                         int(draw_req.billboard_align),
-                                                         draw_req.soft_fade,
-                                                         draw_req.spherical_normals,
-                                                         size_spin,
-                                                         draw_req.trail_segments,
-                                                         trail_params,
-                                                         draw_req.cast_shadow,
-                                                         draw_req.local_space,
-                                                         res_id,
-                                                         next_idx,
-                                                         gpu_idx,
-                                                         -1,
-                                                         center_z - pad,
-                                                         center_z + pad});
-        }
         entry.ping_pong = next_idx;
       }
     }
