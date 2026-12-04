@@ -49,9 +49,13 @@ void main()
 
   float3 center = pos_size.xyz;
   bool is_local_space = ((particle_lut_flags & 4) != 0);
+  /* Do not use drw_modelmat(): in the vertex stage it indexes resource_id_buf with
+   * gl_InstanceID, which is meaningless (out of bounds) for these indirect instanced draws.
+   * The emitter object's resource index is passed explicitly instead. */
+  float4x4 emitter_to_world = drw_matrix_buf[res_id >> DRW_VIEW_SHIFT].model;
   if (is_local_space) {
-    center = (drw_modelmat() * float4(center, 1.0f)).xyz;
-    vel_age.xyz = float3x3(drw_modelmat()) * vel_age.xyz;
+    center = (emitter_to_world * float4(center, 1.0f)).xyz;
+    vel_age.xyz = to_float3x3(emitter_to_world) * vel_age.xyz;
   }
   float age_clamped = clamp(vel_age.w, 0.0f, 1.0f);
   float size_scale = mix(particle_size_spin.x, particle_size_spin.y, age_clamped);
@@ -93,9 +97,9 @@ void main()
     float3 p_prev = game_particle_trail_buf[tbase + uint(ring_prev)].xyz;
     float3 p_next = game_particle_trail_buf[tbase + uint(ring_next)].xyz;
     if (is_local_space) {
-      p_cur = (drw_modelmat() * float4(p_cur, 1.0f)).xyz;
-      p_prev = (drw_modelmat() * float4(p_prev, 1.0f)).xyz;
-      p_next = (drw_modelmat() * float4(p_next, 1.0f)).xyz;
+      p_cur = (emitter_to_world * float4(p_cur, 1.0f)).xyz;
+      p_prev = (emitter_to_world * float4(p_prev, 1.0f)).xyz;
+      p_next = (emitter_to_world * float4(p_next, 1.0f)).xyz;
     }
     float3 tangent = p_prev - p_next;
     float t_len = length(tangent);
