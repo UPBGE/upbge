@@ -67,6 +67,15 @@ static void compute_sort_axis_bias(const float3 &cam_pos,
   }
 }
 
+/* Per-step velocity decay. Must match the CPU backend (KX_ParticleEmitter::Step):
+ * exact exponential drag times Blender's linear damping factor. */
+static float particle_velocity_decay(float drag, float damping, float dt)
+{
+  dt = std::max(0.0f, dt);
+  const float damp_factor = std::max(0.0f, 1.0f - std::clamp(damping, 0.0f, 1.0f) * dt);
+  return std::exp(-std::max(0.0f, drag) * dt) * damp_factor;
+}
+
 ParticleModule::ParticleModule(GameInstance &inst) : inst_(inst) {}
 
 ParticleModule::~ParticleModule()
@@ -844,8 +853,8 @@ void ParticleModule::sync_object(Object *ob,
         ep.counts_seed = int4(spawn_count, int(table_mask), cur_idx, frame_seed);
         ep.misc = int4(6, is_mixed ? 1 : 0, entry.gpu_capacity, 0);
 
-        const float drag_decay = std::exp(-std::max(0.0f, draw_req.drag) *
-                                          std::max(0.0f, draw_req.gpu_dt));
+        const float drag_decay = particle_velocity_decay(
+            draw_req.drag, draw_req.damping, draw_req.gpu_dt);
         GameParticleSimParams &sp = entry.sim_params_buf;
         sp.gravity_dt = float4(draw_req.gravity, draw_req.gpu_dt);
         sp.drag_brown = float4(drag_decay, draw_req.brownian, draw_req.damping, 0.0f);
@@ -1347,7 +1356,8 @@ void ParticleModule::compute_step()
         GameParticleSimParams &psp = entry.prewarm_sim_buf[pp];
         psp = entry.sim_params_buf;
         psp.gravity_dt.w = step.prewarm_dt;
-        psp.drag_brown.x = std::exp(-std::max(0.0f, step.drag) * std::max(0.0f, step.prewarm_dt));
+        /* drag_brown.z holds the emitter damping (copied from sim_params_buf). */
+        psp.drag_brown.x = particle_velocity_decay(step.drag, psp.drag_brown.z, step.prewarm_dt);
         psp.counts_ping_seed.y = pp;
         psp.turb_time.y = 0.0f;
         psp.collision_flags.x = 0; /* Depth buffer is not valid on frame 0 prewarm. */

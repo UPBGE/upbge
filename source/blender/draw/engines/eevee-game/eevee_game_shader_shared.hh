@@ -199,7 +199,8 @@ struct [[host_shared]] GameParticleSimParams {
   float4x4 sdf_world_to_local;
   float4x4 sdf_local_to_world;
   float4 gravity_dt;       /* xyz gravity, w dt */
-  float4 drag_brown;       /* x exp(-drag * dt), y brownian, z damping, w unused */
+  float4 drag_brown;       /* x velocity decay exp(-drag*dt)*(1-damping*dt), y brownian,
+                            * z damping (already folded into x), w unused */
   float4 wind_turb;        /* xyz extra wind, w emitter turbulence_strength */
   float4 turb_time;        /* x emitter turbulence_scale, y sim_time, z trail_stride, w trail_min_dist */
   float4 collision_params; /* x restitution, y friction, z hiz_uv_scale.x, w hiz_uv_scale.y */
