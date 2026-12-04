@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 
 /* SoA particle storage for the CPU backend.
@@ -52,6 +53,37 @@ struct KX_ParticleSimKernels {
   void (*compact)(KX_ParticleSoA &soa);
   const char *backend_name;
 };
+
+/* Polynomial sine used by the procedural particle noise fields (abs error < 4e-6 after range
+ * reduction), several times cheaper than sinf/cosf. Must match the SIMD version in
+ * KX_ParticleSim.cpp. */
+inline float KX_FastSin(float x)
+{
+  x -= 6.28318531f * std::floor(x * 0.159154943f + 0.5f); /* -> [-pi, pi] */
+  if (x > 1.57079633f) {
+    x = 3.14159265f - x;
+  }
+  else if (x < -1.57079633f) {
+    x = -3.14159265f - x;
+  }
+  const float x2 = x * x;
+  return x * (1.0f +
+              x2 * (-0.166666667f +
+                    x2 * (8.33333310e-3f + x2 * (-1.98408738e-4f + x2 * 2.75255616e-6f))));
+}
+
+inline float KX_FastCos(float x)
+{
+  return KX_FastSin(x + 1.57079633f);
+}
+
+/**
+ * Adds emitter curl-noise turbulence to the velocity of particles [begin, end):
+ * v += curl(p * scale, time_off) * amount. `begin` must be a multiple of 4; up to 3 particles
+ * past `end` may be processed (the SoA capacity is padded to a multiple of 8).
+ */
+void KX_ParticleCurlNoiseAdd(
+    KX_ParticleSoA &soa, int begin, int end, float scale, float time_off, float amount);
 
 /* Returns the runtime-selected kernel table (AVX2+FMA if supported, else SSE4.2/NEON). */
 const KX_ParticleSimKernels &KX_ParticleSimGetKernels();

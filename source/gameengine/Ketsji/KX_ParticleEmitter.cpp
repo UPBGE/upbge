@@ -1414,38 +1414,15 @@ static float eval_force_falloff(float dist, float power, float min_dist, float m
   return powf(d, -power);
 }
 
-/* Fast sine for the procedural noise fields (abs error < 4e-6 after range reduction), several
- * times cheaper than the CRT sinf/cosf. The GPU evaluates the same fields with hardware
- * approximations, exact libm precision is not needed. */
-static inline float fast_sin(float x)
-{
-  x -= 6.28318531f * floorf(x * 0.159154943f + 0.5f); /* -> [-pi, pi] */
-  if (x > 1.57079633f) {
-    x = 3.14159265f - x;
-  }
-  else if (x < -1.57079633f) {
-    x = -3.14159265f - x;
-  }
-  const float x2 = x * x;
-  return x * (1.0f +
-              x2 * (-0.166666667f +
-                    x2 * (8.33333310e-3f + x2 * (-1.98408738e-4f + x2 * 2.75255616e-6f))));
-}
-
-static inline float fast_cos(float x)
-{
-  return fast_sin(x + 1.57079633f);
-}
-
 static float3 eval_curl_noise(const float3 &p, float sc, float time_off)
 {
   const float qx = p.x * sc + time_off;
   const float qy = p.y * sc + time_off * 0.73f;
   const float qz = p.z * sc - time_off * 0.51f;
   return float3(
-      fast_sin(qy) * fast_cos(qz) - fast_cos(qy * 1.73f + 1.1f) * fast_sin(qz * 1.37f),
-      fast_sin(qz) * fast_cos(qx) - fast_cos(qz * 1.73f + 2.3f) * fast_sin(qx * 1.37f),
-      fast_sin(qx) * fast_cos(qy) - fast_cos(qx * 1.73f + 3.7f) * fast_sin(qy * 1.37f));
+      KX_FastSin(qy) * KX_FastCos(qz) - KX_FastCos(qy * 1.73f + 1.1f) * KX_FastSin(qz * 1.37f),
+      KX_FastSin(qz) * KX_FastCos(qx) - KX_FastCos(qz * 1.73f + 2.3f) * KX_FastSin(qx * 1.37f),
+      KX_FastSin(qx) * KX_FastCos(qy) - KX_FastCos(qx * 1.73f + 3.7f) * KX_FastSin(qy * 1.37f));
 }
 
 void KX_ParticleEmitter::ApplyForcesCPU(const float dt, const float time_off)
@@ -1469,17 +1446,30 @@ void KX_ParticleEmitter::ApplyForcesCPU(const float dt, const float time_off)
   const bool vf_tight = m_vfTightness > 1e-4f;
   const uint32_t morph_mask = use_morph ? uint32_t(m_morphTable.size() - 1) : 0u;
 
-  /* One pass per particle (emitter turbulence, scene force fields, vector field, morph target),
-   * split across threads. Each particle only touches its own SoA entries. */
+  /* Emitter turbulence first, SIMD over aligned chunks (sampled in the storage space so it
+   * stays attached to the emitter). */
+  if (use_turb) {
+    constexpr int chunk_size = 1024; /* Multiple of 4 for the SIMD kernel. */
+    const int chunk_num = (n + chunk_size - 1) / chunk_size;
+    threading::parallel_for(IndexRange(chunk_num), 1, [&](const IndexRange chunks) {
+      for (const int64_t c : chunks) {
+        const int begin = int(c) * chunk_size;
+        KX_ParticleCurlNoiseAdd(
+            m_soa, begin, std::min(n, begin + chunk_size), turb_scale, time_off, turb_dt);
+      }
+    });
+  }
+  if (!(use_fields || use_vf || use_morph || local)) {
+    return;
+  }
+
+  /* One pass per particle (scene force fields, vector field, morph target), split across
+   * threads. Each particle only touches its own SoA entries. */
   threading::parallel_for(IndexRange(n), 2048, [&](const IndexRange range) {
     for (const int64_t i : range) {
       float3 p(m_soa.px[i], m_soa.py[i], m_soa.pz[i]);
       float3 v(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i]);
 
-      /* Emitter turbulence: sampled in the storage space so it stays attached to the emitter. */
-      if (use_turb) {
-        v += eval_curl_noise(p, turb_scale, time_off) * turb_dt;
-      }
       const float3 p_emitter = p;
       if (local) {
         p = math::transform_point(emitter_to_world, p);
@@ -2008,26 +1998,33 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
       else {
         req.cpu_trails.clear();
       }
-      for (int i = 0; i < n; i++) {
-        const uint32_t src = m_sortA[i].idx;
-        req.cpu_particles[i].pos_size = float4(
-            m_soa.px[src], m_soa.py[src], m_soa.pz[src], m_soa.size[src]);
-        const float age_norm = std::clamp(m_soa.age[src] / m_soa.life[src], 0.0f, 1.0f);
-        req.cpu_particles[i].vel_age = float4(m_soa.vx[src], m_soa.vy[src], m_soa.vz[src], age_norm);
-        if (trail_stride > 0) {
-          std::memcpy(req.cpu_trails.data() + size_t(i) * size_t(trail_stride),
-                      m_cpuTrails.data() + size_t(src) * size_t(trail_stride),
-                      size_t(trail_stride) * sizeof(float4));
+      threading::parallel_for(IndexRange(n), 4096, [&](const IndexRange range) {
+        for (const int64_t i : range) {
+          const uint32_t src = m_sortA[i].idx;
+          req.cpu_particles[i].pos_size = float4(
+              m_soa.px[src], m_soa.py[src], m_soa.pz[src], m_soa.size[src]);
+          const float age_norm = std::clamp(m_soa.age[src] / m_soa.life[src], 0.0f, 1.0f);
+          req.cpu_particles[i].vel_age = float4(
+              m_soa.vx[src], m_soa.vy[src], m_soa.vz[src], age_norm);
+          if (trail_stride > 0) {
+            std::memcpy(req.cpu_trails.data() + size_t(i) * size_t(trail_stride),
+                        m_cpuTrails.data() + size_t(src) * size_t(trail_stride),
+                        size_t(trail_stride) * sizeof(float4));
+          }
         }
-      }
+      });
     }
     else {
       const int trail_stride = (m_trailSegments >= 2) ? (m_trailSegments + 1) : 0;
-      for (int i = 0; i < n; i++) {
-        req.cpu_particles[i].pos_size = float4(m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
-        const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
-        req.cpu_particles[i].vel_age = float4(m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
-      }
+      threading::parallel_for(IndexRange(n), 4096, [&](const IndexRange range) {
+        for (const int64_t i : range) {
+          req.cpu_particles[i].pos_size = float4(
+              m_soa.px[i], m_soa.py[i], m_soa.pz[i], m_soa.size[i]);
+          const float age_norm = std::clamp(m_soa.age[i] / m_soa.life[i], 0.0f, 1.0f);
+          req.cpu_particles[i].vel_age = float4(
+              m_soa.vx[i], m_soa.vy[i], m_soa.vz[i], age_norm);
+        }
+      });
       if (trail_stride > 0) {
         const size_t total = size_t(n) * size_t(trail_stride);
         req.cpu_trails.resize(total);

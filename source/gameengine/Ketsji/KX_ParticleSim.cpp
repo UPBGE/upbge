@@ -341,6 +341,86 @@ void KX_ParticleCompactSSE(KX_ParticleSoA &soa)
 
 #endif
 
+#if defined(__x86_64__) || defined(_M_X64)
+/* 4-wide KX_FastSin (same range reduction and polynomial). SSE4.1 (floor/blend). */
+static inline __m128 fast_sin4(__m128 x)
+{
+  const __m128 k = _mm_floor_ps(
+      _mm_add_ps(_mm_mul_ps(x, _mm_set1_ps(0.159154943f)), _mm_set1_ps(0.5f)));
+  x = _mm_sub_ps(x, _mm_mul_ps(k, _mm_set1_ps(6.28318531f)));
+  const __m128 hi = _mm_cmpgt_ps(x, _mm_set1_ps(1.57079633f));
+  x = _mm_blendv_ps(x, _mm_sub_ps(_mm_set1_ps(3.14159265f), x), hi);
+  const __m128 lo = _mm_cmplt_ps(x, _mm_set1_ps(-1.57079633f));
+  x = _mm_blendv_ps(x, _mm_sub_ps(_mm_set1_ps(-3.14159265f), x), lo);
+  const __m128 x2 = _mm_mul_ps(x, x);
+  __m128 p = _mm_set1_ps(2.75255616e-6f);
+  p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-1.98408738e-4f));
+  p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(8.33333310e-3f));
+  p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-0.166666667f));
+  p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(1.0f));
+  return _mm_mul_ps(x, p);
+}
+
+static inline __m128 fast_cos4(__m128 x)
+{
+  return fast_sin4(_mm_add_ps(x, _mm_set1_ps(1.57079633f)));
+}
+
+void KX_ParticleCurlNoiseAdd(
+    KX_ParticleSoA &soa, int begin, int end, float scale, float time_off, float amount)
+{
+  const __m128 sc = _mm_set1_ps(scale);
+  const __m128 ox = _mm_set1_ps(time_off);
+  const __m128 oy = _mm_set1_ps(time_off * 0.73f);
+  const __m128 oz = _mm_set1_ps(-time_off * 0.51f);
+  const __m128 amt = _mm_set1_ps(amount);
+  const __m128 f173 = _mm_set1_ps(1.73f);
+  const __m128 f137 = _mm_set1_ps(1.37f);
+  for (int i = begin; i < end; i += 4) {
+    const __m128 qx = _mm_add_ps(_mm_mul_ps(_mm_load_ps(soa.px + i), sc), ox);
+    const __m128 qy = _mm_add_ps(_mm_mul_ps(_mm_load_ps(soa.py + i), sc), oy);
+    const __m128 qz = _mm_add_ps(_mm_mul_ps(_mm_load_ps(soa.pz + i), sc), oz);
+    const __m128 sx = fast_sin4(qx), cx = fast_cos4(qx);
+    const __m128 sy = fast_sin4(qy), cy = fast_cos4(qy);
+    const __m128 sz = fast_sin4(qz), cz = fast_cos4(qz);
+    const __m128 curl_x = _mm_sub_ps(
+        _mm_mul_ps(sy, cz),
+        _mm_mul_ps(fast_cos4(_mm_add_ps(_mm_mul_ps(qy, f173), _mm_set1_ps(1.1f))),
+                   fast_sin4(_mm_mul_ps(qz, f137))));
+    const __m128 curl_y = _mm_sub_ps(
+        _mm_mul_ps(sz, cx),
+        _mm_mul_ps(fast_cos4(_mm_add_ps(_mm_mul_ps(qz, f173), _mm_set1_ps(2.3f))),
+                   fast_sin4(_mm_mul_ps(qx, f137))));
+    const __m128 curl_z = _mm_sub_ps(
+        _mm_mul_ps(sx, cy),
+        _mm_mul_ps(fast_cos4(_mm_add_ps(_mm_mul_ps(qx, f173), _mm_set1_ps(3.7f))),
+                   fast_sin4(_mm_mul_ps(qy, f137))));
+    _mm_store_ps(soa.vx + i, _mm_add_ps(_mm_load_ps(soa.vx + i), _mm_mul_ps(curl_x, amt)));
+    _mm_store_ps(soa.vy + i, _mm_add_ps(_mm_load_ps(soa.vy + i), _mm_mul_ps(curl_y, amt)));
+    _mm_store_ps(soa.vz + i, _mm_add_ps(_mm_load_ps(soa.vz + i), _mm_mul_ps(curl_z, amt)));
+  }
+}
+#else
+void KX_ParticleCurlNoiseAdd(
+    KX_ParticleSoA &soa, int begin, int end, float scale, float time_off, float amount)
+{
+  for (int i = begin; i < end; i++) {
+    const float qx = soa.px[i] * scale + time_off;
+    const float qy = soa.py[i] * scale + time_off * 0.73f;
+    const float qz = soa.pz[i] * scale - time_off * 0.51f;
+    soa.vx[i] += (KX_FastSin(qy) * KX_FastCos(qz) -
+                  KX_FastCos(qy * 1.73f + 1.1f) * KX_FastSin(qz * 1.37f)) *
+                 amount;
+    soa.vy[i] += (KX_FastSin(qz) * KX_FastCos(qx) -
+                  KX_FastCos(qz * 1.73f + 2.3f) * KX_FastSin(qx * 1.37f)) *
+                 amount;
+    soa.vz[i] += (KX_FastSin(qx) * KX_FastCos(qy) -
+                  KX_FastCos(qx * 1.73f + 3.7f) * KX_FastSin(qy * 1.37f)) *
+                 amount;
+  }
+}
+#endif
+
 const KX_ParticleSimKernels &KX_ParticleSimGetKernels()
 {
   static const KX_ParticleSimKernels kernels = []() -> KX_ParticleSimKernels {
