@@ -141,6 +141,9 @@ class ParticleModule {
     float4x4 ob_to_world = float4x4::identity();
     bool local_space = false;
     bool use_global_slices = false;
+    /* GPU mode: explicit world/emitter-space spawn records (Python burst(pos, vel), CPU
+     * sub-emitter events) appended by an extra emit pass from mixed_spawns_buf. */
+    int explicit_spawn_count = 0;
   };
 
   struct PendingCPUIndirect {

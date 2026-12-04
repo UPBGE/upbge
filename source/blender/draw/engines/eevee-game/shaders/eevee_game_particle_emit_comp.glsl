@@ -24,12 +24,14 @@ void main()
   uint tid = gl_GlobalInvocationID.x;
   int cur_idx = emit_params.counts_seed.z;
   int next_idx = 1 - cur_idx;
-  int emit_mode = emit_params.misc.y;
+  /* Emit modes: 0 table/shape spawns, 1 Mixed CPU-authored records, 2 GPU sub-emitter events,
+   * 3 explicit records appended after the main pass of a GPU emitter (no per-frame reset). */
+  int emit_mode = (explicit_pass != 0) ? 3 : emit_params.misc.y;
 
   /* Thread 0 resets the next-frame alive counter, sub-event counter, indirect draw command,
    * and updates the indirect dispatch command for ParticleSim (so empty/sparse emitters
    * launch only the workgroups needed for currently alive particles). */
-  if (emit_mode != 2 && tid == 0u) {
+  if (emit_mode != 2 && emit_mode != 3 && tid == 0u) {
     counters_buf[1 + next_idx] = 0;
     counters_buf[3] = 0;
     indirect_buf[0] = uint(emit_params.misc.x);
@@ -40,13 +42,14 @@ void main()
 
     uint cur_alive = uint(max(0, counters_buf[1 + cur_idx]));
     uint upper_alive = min(uint(max(0, emit_params.misc.z)),
-                           cur_alive + uint(max(0, emit_params.counts_seed.x)));
+                           cur_alive + uint(max(0, emit_params.counts_seed.x)) +
+                               uint(max(0, extra_spawn_count)));
     sim_dispatch_buf[0] = (upper_alive + 63u) >> 6u;
     sim_dispatch_buf[1] = 1u;
     sim_dispatch_buf[2] = 1u;
   }
 
-  int spawn_count = emit_params.counts_seed.x;
+  int spawn_count = (emit_mode == 3) ? extra_spawn_count : emit_params.counts_seed.x;
   if (emit_mode == 2) {
     int ev_count = clamp(sub_event_count_buf[3], 0, 256);
     spawn_count = ev_count * max(1, emit_params.counts_seed.x);
@@ -69,7 +72,7 @@ void main()
   float age_norm = 0.0f;
   float life_sec;
 
-  if (emit_mode == 1) {
+  if (emit_mode == 1 || emit_mode == 3) {
     /* Mixed mode: CPU-authored spawn records packed as 2 x float4 in emit_table_buf[].
      * vel_life.w carries lifetime_sec; initial normalized age is 0. */
     float4 p_sz = emit_table_buf[tid * 2u + 0u];

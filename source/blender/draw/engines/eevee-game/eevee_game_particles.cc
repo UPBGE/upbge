@@ -780,16 +780,22 @@ void ParticleModule::sync_object(Object *ob,
 
         const bool is_mixed = (draw_req.mode == PART_GAME_MODE_MIXED);
         int spawn_count = int(draw_req.gpu_spawn_count);
+        /* Mixed: every spawn is a CPU-authored record. GPU: records are explicit bursts that
+         * are appended on top of the table spawns. */
+        const int record_count = int(draw_req.mixed_spawns.size());
+        const int explicit_spawn_count = is_mixed ? 0 : record_count;
         if (is_mixed) {
-          spawn_count = int(draw_req.mixed_spawns.size());
-          const int needed_vec4 = std::max(2, spawn_count * 2);
+          spawn_count = record_count;
+        }
+        if (is_mixed || record_count > 0) {
+          const int needed_vec4 = std::max(2, record_count * 2);
           if (entry.mixed_spawns_buf.size() < needed_vec4) {
             entry.mixed_spawns_buf.resize(needed_vec4);
           }
-          if (spawn_count > 0) {
+          if (record_count > 0) {
             std::memcpy(entry.mixed_spawns_buf.data(),
                         draw_req.mixed_spawns.data(),
-                        size_t(spawn_count) * sizeof(bke::GameParticle));
+                        size_t(record_count) * sizeof(bke::GameParticle));
           }
           entry.mixed_spawns_buf.push_update();
         }
@@ -994,6 +1000,7 @@ void ParticleModule::sync_object(Object *ob,
                                                  ob->object_to_world(),
                                                  draw_req.local_space,
                                                  false});
+        pending_gpu_steps_.last().explicit_spawn_count = explicit_spawn_count;
         if (defer_sorted) {
           const float3 cam_pos_sync = float3(inst_.uniform_data.viewinv[3].xyz());
           const float3 cam_fwd_sync = -float3(inst_.uniform_data.viewinv[2].xyz());
@@ -1385,6 +1392,8 @@ void ParticleModule::compute_step()
           PassSimple::Sub &es = pw_pass.sub("PrewarmEmit");
           es.shader_set(emit_sh);
           es.push_constant("prewarm_step", ps_i);
+          es.push_constant("extra_spawn_count", 0);
+          es.push_constant("explicit_pass", 0);
           es.bind_ubo("emit_params", &entry.prewarm_emit_buf[p_cur]);
           es.bind_ssbo("particles_buf", &entry.particle_buf);
           es.bind_ssbo("inv_life_buf", &entry.inv_life_buf);
@@ -1470,8 +1479,19 @@ void ParticleModule::compute_step()
       }
       emit_sub.bind_ssbo("sub_event_count_buf", &dummy_counters_buf_);
       emit_sub.bind_ssbo("sim_dispatch_buf", &entry.sim_dispatch_buf);
+      /* The main pass sizes the simulation dispatch, so it must know about the explicit records
+       * appended by the second pass below. */
+      emit_sub.push_constant("extra_spawn_count", step.explicit_spawn_count);
+      emit_sub.push_constant("explicit_pass", 0);
       const int emit_groups = std::max(1, (step.spawn_count + 63) / 64);
       emit_sub.dispatch(int3(emit_groups, 1, 1));
+      if (step.explicit_spawn_count > 0) {
+        /* GPU mode explicit bursts: append the records without resetting the per-frame state
+         * (counters, indirect command) already handled by the main pass. */
+        emit_sub.bind_ssbo("emit_table_buf", &entry.mixed_spawns_buf);
+        emit_sub.push_constant("explicit_pass", 1);
+        emit_sub.dispatch(int3((step.explicit_spawn_count + 63) / 64, 1, 1));
+      }
     }
     emit_sub.barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND);
   }
@@ -1552,6 +1572,8 @@ void ParticleModule::compute_step()
           sub_emit_pass = &compute_ps_.sub("ParticleSubEmit");
           sub_emit_pass->shader_set(emit_sh);
           sub_emit_pass->push_constant("prewarm_step", 0);
+          sub_emit_pass->push_constant("extra_spawn_count", 0);
+          sub_emit_pass->push_constant("explicit_pass", 0);
         }
         GameParticleEmitParams &sep = parent.entry->sub_emit_params_buf;
         const GameParticleEmitParams &cep = child.entry->emit_params_buf;

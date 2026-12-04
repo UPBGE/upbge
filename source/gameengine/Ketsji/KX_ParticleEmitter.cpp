@@ -937,7 +937,9 @@ void KX_ParticleEmitter::SpawnCPUExplicit(int count,
     }
     m_soa.count = idx;
   }
-  else if (m_mode == PART_GAME_MODE_MIXED) {
+  else if (m_mode == PART_GAME_MODE_MIXED || m_mode == PART_GAME_MODE_GPU) {
+    /* GPU emitters queue explicit bursts as spawn records too; the renderer appends them with
+     * an extra emit pass (eevee_game_particle_emit_comp.glsl, emit mode 3). */
     for (int i = 0; i < count; i++) {
       float3 v = vel;
       if (m_factorRandom > 0.0f) {
@@ -1946,14 +1948,10 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
       std::memcpy(req.emit_table.data(), m_emitTable.data(), n_vec4 * sizeof(float4));
       req.emit_table_count = uint32_t(m_emitTable.size());
     }
-    if (m_mode == PART_GAME_MODE_MIXED) {
-      /* Transfer pending spawns directly into the BKE runtime state (zero copy). */
-      req.mixed_spawns.swap(m_mixedSpawnRing);
-      m_mixedSpawnRing.clear();
-    }
-    else {
-      req.mixed_spawns.clear();
-    }
+    /* Transfer pending spawn records directly into the BKE runtime state (zero copy).
+     * Mixed: all spawns. GPU: explicit bursts only (table spawns use gpu_spawn_count). */
+    req.mixed_spawns.swap(m_mixedSpawnRing);
+    m_mixedSpawnRing.clear();
     req.drag = m_dragFactor;
     req.gravity = m_lastGravity;
     req.brownian = m_brownianFactor;
