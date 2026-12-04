@@ -666,7 +666,7 @@ float3 KX_ParticleEmitter::SampleVectorField(const float3 &pos_ws, const float3 
   return c0 * (1.0f - tz) + c1 * tz;
 }
 
-void KX_ParticleEmitter::UpdateOwnerTransform(float dt)
+void KX_ParticleEmitter::UpdateOwnerMatrix()
 {
   if (m_owner == nullptr) {
     return;
@@ -683,8 +683,16 @@ void KX_ParticleEmitter::UpdateOwnerTransform(float dt)
     mat[3][r] = float(pos[r]);
   }
   m_worldMatrix = mat;
+}
 
-  const float3 curr_pos{float(pos[0]), float(pos[1]), float(pos[2])};
+void KX_ParticleEmitter::UpdateOwnerTransform(float dt)
+{
+  if (m_owner == nullptr) {
+    return;
+  }
+  UpdateOwnerMatrix();
+
+  const float3 curr_pos = float3(m_worldMatrix.location());
   if (m_hasPrevPos && dt > 1e-6f) {
     m_lastStepDelta = m_prevOwnerPos - curr_pos;
     m_ownerVelocity = (curr_pos - m_prevOwnerPos) / dt;
@@ -938,7 +946,10 @@ void KX_ParticleEmitter::Burst(int count)
   if (count <= 0) {
     return;
   }
-  UpdateOwnerTransform(0.0f);
+  /* Only refresh the spawn matrix: UpdateOwnerTransform(0) would reset the owner velocity and
+   * the last-step delta, breaking velocity inheritance and rate-over-distance interpolation
+   * for MIXED emitters (Step() calls Burst()) and for any burst() issued from Python. */
+  UpdateOwnerMatrix();
   if (m_mode == PART_GAME_MODE_CPU) {
     SpawnCPUFromTable(count);
   }

@@ -185,6 +185,7 @@ class KX_ParticleEmitter : public EXP_Value {
   uint32_t NextRng();
   float NextRand01();
   float NextRandM11();
+  void UpdateOwnerMatrix();
   void UpdateOwnerTransform(float dt);
   void SampleEmissionPoint(blender::float3 &out_pos,
                            blender::float3 &out_nor,
