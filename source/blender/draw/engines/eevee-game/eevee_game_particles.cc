@@ -953,6 +953,7 @@ void ParticleModule::sync_object(Object *ob,
                                                  draw_req.prewarm_steps,
                                                  draw_req.prewarm_dt,
                                                  draw_req.prewarm_spawns_per_step,
+                                                 draw_req.drag,
                                                  ob->object_to_world(),
                                                  draw_req.local_space,
                                                  false});
@@ -1323,6 +1324,7 @@ void ParticleModule::compute_step()
         GameParticleSimParams &psp = entry.prewarm_sim_buf[pp];
         psp = entry.sim_params_buf;
         psp.gravity_dt.w = step.prewarm_dt;
+        psp.drag_brown.x = std::exp(-std::max(0.0f, step.drag) * std::max(0.0f, step.prewarm_dt));
         psp.counts_ping_seed.y = pp;
         psp.turb_time.y = 0.0f;
         psp.collision_flags.x = 0; /* Depth buffer is not valid on frame 0 prewarm. */

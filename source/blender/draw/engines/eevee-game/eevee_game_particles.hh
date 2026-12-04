@@ -132,6 +132,7 @@ class ParticleModule {
     int prewarm_steps = 0;
     float prewarm_dt = 0.0f;
     int prewarm_spawns_per_step = 0;
+    float drag = 0.0f;
     float4x4 ob_to_world = float4x4::identity();
     bool local_space = false;
     bool use_global_slices = false;
