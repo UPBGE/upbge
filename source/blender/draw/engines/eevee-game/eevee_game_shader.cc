@@ -249,6 +249,10 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_particle_sort";
     case SH_PARTICLE_SLICE:
       return "eevee_game_particle_slice";
+    case SH_PARTICLE_HALF_DEPTH:
+      return "eevee_game_particle_half_depth";
+    case SH_PARTICLE_HALF_COMPOSITE:
+      return "eevee_game_particle_half_composite";
 
     default:
       BLI_assert_unreachable();

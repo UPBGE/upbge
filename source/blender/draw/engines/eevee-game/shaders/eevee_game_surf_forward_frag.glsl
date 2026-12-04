@@ -36,6 +36,14 @@ Thickness g_game_thickness;
 
 /* Radiance leaving the surface toward the viewer: game lights and world on
  * the closures of the node tree, emission. */
+/* Pixel coordinates at full render resolution: the half-resolution particle pass rasterizes at
+ * half size, but light tiles, screen-space lookups and the fog grid are full resolution. */
+#ifdef UPBGE_GAME_PARTICLE
+#  define GAME_FRAG_COORD (gl_FragCoord.xy * particle_frag_scale)
+#else
+#  define GAME_FRAG_COORD gl_FragCoord.xy
+#endif
+
 float3 game_forward_radiance()
 {
   float3 radiance = g_emission;
@@ -56,7 +64,7 @@ float3 game_forward_radiance()
   /* Lights outside, shadows inside: one shadow lookup per light, shared by
    * every closure. The geometric normal offsets the shadow lookup, it does
    * not flip with normal maps. */
-  int tile_base = light_tile_mask_base(gl_FragCoord.xy);
+  int tile_base = light_tile_mask_base(GAME_FRAG_COORD);
   for (int w = 0; w < game_lighting_buf.word_count; w++) {
     uint mask = light_tile_mask_buf[tile_base + w];
     while (mask != 0u) {
@@ -135,7 +143,7 @@ float3 game_forward_radiance()
            * this camera: no reprojection. */
           const float4x4 viewproj = drw_view().winmat * drw_view().viewmat;
           const float4x4 viewprojinv = drw_view().viewinv * drw_view().wininv;
-          float noise = fract(52.9829189f * fract(dot(gl_FragCoord.xy,
+          float noise = fract(52.9829189f * fract(dot(GAME_FRAG_COORD,
                                                       float2(0.06711056f, 0.00583715f))));
           float4 reflection = ssr_trace(P,
                                         cl[i].N,
@@ -185,7 +193,7 @@ float4 closure_to_rgba(Closure /*cl_unused*/)
                             clamp(1.0f - average(g_transmittance), 0.0f, 1.0f));
 
   /* Reset for the next closure tree. */
-  float noise = utility_tx_fetch(utility_tx, gl_FragCoord.xy, UTIL_BLUE_NOISE_LAYER).r;
+  float noise = utility_tx_fetch(utility_tx, GAME_FRAG_COORD, UTIL_BLUE_NOISE_LAYER).r;
   float closure_rand = fract(noise + sampling_rng_1D_get(SAMPLING_CLOSURE));
   closure_weights_reset(closure_rand);
 
@@ -196,7 +204,7 @@ void main()
 {
   init_globals();
 
-  float noise = utility_tx_fetch(utility_tx, gl_FragCoord.xy, UTIL_BLUE_NOISE_LAYER).r;
+  float noise = utility_tx_fetch(utility_tx, GAME_FRAG_COORD, UTIL_BLUE_NOISE_LAYER).r;
   float closure_rand = fract(noise + sampling_rng_1D_get(SAMPLING_CLOSURE));
 
   fragment_displacement();
@@ -220,7 +228,7 @@ void main()
   radiance *= game_particle_info.color.rgb * game_particle_info.color.a;
   coverage *= game_particle_info.color.a;
   if (particle_soft_fade > 1e-4f) {
-    float2 screen_uv = gl_FragCoord.xy / float2(game_lighting_buf.render_extent);
+    float2 screen_uv = GAME_FRAG_COORD / float2(game_lighting_buf.render_extent);
     float scene_depth_ndc = textureLod(hiz_tx, screen_uv * uniform_buf.hiz.uv_scale, 0.0f).r;
     if (scene_depth_ndc < 0.99999f) {
       float scene_z = -drw_depth_screen_to_view(scene_depth_ndc);
@@ -245,7 +253,7 @@ void main()
                         game_lighting_buf.volume_log_inv,
                     0.0f,
                     1.0f);
-    float2 uv = gl_FragCoord.xy / float2(game_lighting_buf.render_extent);
+    float2 uv = GAME_FRAG_COORD / float2(game_lighting_buf.render_extent);
     float3 uvw = float3(uv, w);
     radiance = radiance * texture(volume_transmittance_tx, uvw).rgb +
                texture(volume_tx, uvw).rgb * coverage;

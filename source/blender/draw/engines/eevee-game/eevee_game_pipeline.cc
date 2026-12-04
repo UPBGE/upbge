@@ -236,6 +236,14 @@ void PipelineModule::begin_sync()
     /* A PassSortable binds through a sub-pass sorted before all the others. */
     PassMain::Sub &bind_sub = forward_layer_.transparent_ps.sub("ResourceBind", -FLT_MAX);
     forward_resources_bind(bind_sub);
+
+    particle_half_res_ = (inst_->scene != nullptr) &&
+                         (inst_->scene->eevee.game_particle_half_res != 0);
+    particle_half_used_ = false;
+    forward_layer_.particle_half_ps.init();
+    PassMain::Sub &particle_bind_sub = forward_layer_.particle_half_ps.sub("ResourceBind",
+                                                                           -FLT_MAX);
+    forward_resources_bind(particle_bind_sub);
   }
 }
 
@@ -631,6 +639,9 @@ void PipelineModule::render(View &view, Framebuffer &combined_fb)
   inst_->temporal.transparency_begin(rbufs.combined_tx);
   combined_fb.bind();
   inst_->manager->submit(forward_layer_.transparent_ps, view);
+  if (particle_half_used_) {
+    render_particles_half_res(view, combined_fb, extent);
+  }
   inst_->temporal.transparency_end(rbufs.combined_tx);
 
   if (use_fsr) {
@@ -818,10 +829,9 @@ PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
       ob, blender_mat, gpumat, transparent_sorting_value(ob, inst_->uniform_data.viewinv));
 }
 
-PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
-                                                        blender::Material *blender_mat,
-                                                        GPUMaterial *gpumat,
-                                                        float sorting_value)
+void PipelineModule::particle_transparent_state_set(PassMain::Sub &sub,
+                                                    blender::Material *blender_mat,
+                                                    GPUMaterial *gpumat)
 {
   /* Premultiplied: dst = radiance + dst * transmittance. Depth tested, not
    * written: what is behind stays visible through the next layers. */
@@ -830,11 +840,85 @@ PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
   if (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) {
     state |= DRW_STATE_CULL_BACK;
   }
-  PassMain::Sub &sub = forward_layer_.transparent_ps.sub(GPU_material_get_name(gpumat),
-                                                         sorting_value);
   sub.state_set(state);
   sub.material_set(*inst_->manager, gpumat, true, inst_->anisotropic_filtering);
+}
+
+PassMain::Sub *PipelineModule::material_transparent_add(Object * /*ob*/,
+                                                        blender::Material *blender_mat,
+                                                        GPUMaterial *gpumat,
+                                                        float sorting_value)
+{
+  PassMain::Sub &sub = forward_layer_.transparent_ps.sub(GPU_material_get_name(gpumat),
+                                                         sorting_value);
+  particle_transparent_state_set(sub, blender_mat, gpumat);
   return &sub;
+}
+
+PassMain::Sub *PipelineModule::particle_transparent_add(Object *ob,
+                                                        blender::Material *blender_mat,
+                                                        GPUMaterial *gpumat,
+                                                        float sorting_value)
+{
+  if (!particle_half_res_) {
+    return material_transparent_add(ob, blender_mat, gpumat, sorting_value);
+  }
+  particle_half_used_ = true;
+  PassMain::Sub &sub = forward_layer_.particle_half_ps.sub(GPU_material_get_name(gpumat),
+                                                           sorting_value);
+  particle_transparent_state_set(sub, blender_mat, gpumat);
+  return &sub;
+}
+
+PassMain::Sub *PipelineModule::particle_transparent_add(Object *ob,
+                                                        blender::Material *blender_mat,
+                                                        GPUMaterial *gpumat)
+{
+  return particle_transparent_add(
+      ob, blender_mat, gpumat, transparent_sorting_value(ob, inst_->uniform_data.viewinv));
+}
+
+void PipelineModule::render_particles_half_res(View &view, Framebuffer &combined_fb, int2 extent)
+{
+  RenderBuffers &rbufs = inst_->render_buffers;
+  const int2 half_extent = math::max(int2(1), (extent + 1) / 2);
+  GPU_debug_group_begin("Particles.HalfRes");
+
+  particle_half_depth_tx_.acquire(half_extent, gpu::TextureFormat::SFLOAT_32_DEPTH);
+  particle_half_color_tx_.acquire(half_extent, gpu::TextureFormat::SFLOAT_16_16_16_16);
+
+  /* 1. Half-resolution depth: nearest of each 2x2 block of the opaque depth. */
+  particle_half_depth_fb_.ensure(GPU_ATTACHMENT_TEXTURE(particle_half_depth_tx_));
+  particle_half_depth_fb_.bind();
+  particle_half_depth_ps_.init();
+  particle_half_depth_ps_.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_ALWAYS);
+  particle_half_depth_ps_.shader_set(inst_->shaders.static_shader_get(SH_PARTICLE_HALF_DEPTH));
+  particle_half_depth_ps_.bind_texture("depth_tx", &rbufs.depth_tx);
+  particle_half_depth_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+  inst_->manager->submit(particle_half_depth_ps_);
+
+  /* 2. Particles over a cleared premultiplied layer (rgb radiance, a coverage). */
+  particle_half_fb_.ensure(GPU_ATTACHMENT_TEXTURE(particle_half_depth_tx_),
+                           GPU_ATTACHMENT_TEXTURE(particle_half_color_tx_));
+  particle_half_fb_.bind();
+  GPU_framebuffer_clear_color(particle_half_fb_, double4(0.0));
+  inst_->manager->submit(forward_layer_.particle_half_ps, view);
+
+  /* 3. Depth-aware upsample over the full-resolution color. */
+  combined_fb.bind();
+  particle_half_composite_ps_.init();
+  particle_half_composite_ps_.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ALPHA_PREMUL);
+  particle_half_composite_ps_.shader_set(
+      inst_->shaders.static_shader_get(SH_PARTICLE_HALF_COMPOSITE));
+  particle_half_composite_ps_.bind_texture("half_color_tx", &particle_half_color_tx_);
+  particle_half_composite_ps_.bind_texture("half_depth_tx", &particle_half_depth_tx_);
+  particle_half_composite_ps_.bind_texture("depth_tx", &rbufs.depth_tx);
+  particle_half_composite_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+  inst_->manager->submit(particle_half_composite_ps_);
+
+  particle_half_color_tx_.release();
+  particle_half_depth_tx_.release();
+  GPU_debug_group_end();
 }
 
 }  // namespace blender::eevee_game

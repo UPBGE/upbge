@@ -9563,6 +9563,17 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
+  prop = RNA_def_property(srna, "use_game_particle_half_res", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "game_particle_half_res", 1);
+  RNA_def_property_ui_text(
+      prop,
+      "Half Resolution Particles",
+      "Render transparent game particles at half resolution and composite them with a "
+      "depth-aware upscale. Much cheaper for dense particle effects; particles are then drawn "
+      "after the other transparent objects instead of being sorted with them");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
   prop = RNA_def_property(srna, "use_bloom", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", SCE_EEVEE_BLOOM_ENABLED);
   RNA_def_property_ui_text(prop, "Bloom", "High brightness pixels generate a glowing effect");

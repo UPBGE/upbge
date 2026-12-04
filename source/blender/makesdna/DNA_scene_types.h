@@ -2880,6 +2880,9 @@ struct SceneEEVEE {
   float game_batch_cell_size = 32.0f;
   /** Depth slices for global sorting across multiple transparent particle emitters. */
   int game_particle_sort_slices = 64;
+  /** Render transparent game particles at half resolution (non-zero = on). */
+  int game_particle_half_res = 0;
+  char _pad_game_particles[4] = {};
 };
 
 struct SceneGpencil {

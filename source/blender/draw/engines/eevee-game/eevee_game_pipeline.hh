@@ -101,6 +101,19 @@ class PipelineModule {
                                           blender::Material *blender_mat,
                                           GPUMaterial *gpumat,
                                           float sorting_value);
+  /* Transparent game particle sub-pass: the regular transparent pass, or the half-resolution
+   * particle pass when Scene > Half Resolution Particles is enabled. */
+  PassMain::Sub *particle_transparent_add(Object *ob,
+                                          blender::Material *blender_mat,
+                                          GPUMaterial *gpumat,
+                                          float sorting_value);
+  PassMain::Sub *particle_transparent_add(Object *ob,
+                                          blender::Material *blender_mat,
+                                          GPUMaterial *gpumat);
+  bool particle_half_res() const
+  {
+    return particle_half_res_;
+  }
 
   /* Called from GameInstance::begin_sync(), before any object is synced:
    * materials add their sub-passes to these passes during object sync. */
@@ -217,7 +230,23 @@ class PipelineModule {
   struct ForwardLayer {
     PassMain opaque_ps{"Forward.Opaque"};
     PassSortable transparent_ps{"Forward.Transparent"};
+    /* Transparent game particles rendered at half resolution, after transparent_ps. */
+    PassSortable particle_half_ps{"Forward.ParticlesHalfRes"};
   } forward_layer_;
+
+  /* ---- Half-resolution transparent particles ---- */
+  bool particle_half_res_ = false;
+  bool particle_half_used_ = false;
+  PassSimple particle_half_depth_ps_ = {"Particles.HalfDepth"};
+  PassSimple particle_half_composite_ps_ = {"Particles.HalfComposite"};
+  TextureFromPool particle_half_color_tx_ = {"particle_half_color"};
+  TextureFromPool particle_half_depth_tx_ = {"particle_half_depth"};
+  Framebuffer particle_half_depth_fb_ = {"particle_half_depth_fb"};
+  Framebuffer particle_half_fb_ = {"particle_half_fb"};
+  void particle_transparent_state_set(PassMain::Sub &sub,
+                                      blender::Material *blender_mat,
+                                      GPUMaterial *gpumat);
+  void render_particles_half_res(View &view, Framebuffer &combined_fb, int2 extent);
 
   /* Binds the fixed part of the forward surface interface on a pass. */
   template<typename PassT> void forward_resources_bind(PassT &pass);

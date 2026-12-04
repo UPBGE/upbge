@@ -89,6 +89,7 @@ class PARTICLE_PT_game_settings(Panel):
             col.prop(mat, "game_particle_sort", text="Sort Back-to-Front")
             if mat.game_particle_sort:
                 col.prop(context.scene.eevee, "game_particle_sort_slices", text="Global Sort Slices")
+        col.prop(context.scene.eevee, "use_game_particle_half_res")
         col.separator()
         col.prop(game, "use_size_curve")
         if game.use_size_curve and game.size_curve is not None:

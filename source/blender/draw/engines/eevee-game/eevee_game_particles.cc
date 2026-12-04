@@ -539,7 +539,7 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     }
   }
 
-  auto bind_common = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
+  auto bind_common = [&](PassMain::Sub *sub, float shadow_offset = 0.0f, float frag_scale = 1.0f) {
     sub->bind_ssbo("game_particle_buf", &entry.particle_buf);
     if (alive_buf_idx >= 0) {
       sub->bind_ssbo("game_particle_alive_buf", &entry.alive_buf[alive_buf_idx]);
@@ -573,24 +573,29 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
     sub->push_constant("particle_trail_stride", is_trail ? entry.trail_stride : 0);
     sub->push_constant("particle_trail_params", trail_params);
     sub->push_constant("particle_lut_flags", lut_flags);
+    sub->push_constant("particle_frag_scale", frag_scale);
   };
 
-  auto bind_and_draw = [&](PassMain::Sub *sub, float shadow_offset = 0.0f) {
+  auto bind_and_draw = [&](PassMain::Sub *sub,
+                           float shadow_offset = 0.0f,
+                           float frag_scale = 1.0f) {
     if (sub == nullptr) {
       return;
     }
-    bind_common(sub, shadow_offset);
+    bind_common(sub, shadow_offset, frag_scale);
     /* ResourceID{0}: DrawIndirect::execute only uses res_id for front_facing_set();
      * per-object ResourceID is passed explicitly via particle_resource_id to avoid
      * out-of-bounds reads in resource_id_buf[gl_InstanceID]. */
     sub->draw_indirect(batch, entry.indirect_buf, ResourceID{0});
   };
 
+  /* Transparent particle draws go to the half-resolution pass when it is enabled. */
+  const float transparent_frag_scale = inst_.pipelines.particle_half_res() ? 2.0f : 1.0f;
   auto bind_and_draw_slice = [&](PassMain::Sub *sub, int slice_idx) {
     if (sub == nullptr || !entry.slice_indirects) {
       return;
     }
-    bind_common(sub, 0.0f);
+    bind_common(sub, 0.0f, transparent_frag_scale);
     sub->draw_indirect(batch, entry.slice_indirects->cmds[slice_idx], ResourceID{0});
   };
 
@@ -633,11 +638,13 @@ gpu::Batch *ParticleModule::draw_emitter(Object *ob,
         const float slice_sort_val = cam_z_origin +
                                      math::interpolate(global_est_far, global_est_near, t);
         bind_and_draw_slice(
-            inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat, slice_sort_val), s);
+            inst_.pipelines.particle_transparent_add(ob, bmat, main_gpumat, slice_sort_val), s);
       }
     }
     else {
-      bind_and_draw(inst_.pipelines.material_transparent_add(ob, bmat, main_gpumat));
+      bind_and_draw(inst_.pipelines.particle_transparent_add(ob, bmat, main_gpumat),
+                    0.0f,
+                    transparent_frag_scale);
     }
     if (cast_shadow && !(ob->visibility_flag & OB_HIDE_SHADOW)) {
       GPUMaterial *shadow_gpumat = get_particle_gpumat(eevee::MAT_PIPE_PREPASS_DEFERRED);
