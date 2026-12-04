@@ -669,7 +669,7 @@ void ParticleModule::sync_object(Object *ob,
       if (!draw_req.submitted || draw_req.part == nullptr) {
         continue;
       }
-      EmitterKey key{uint64_t(ob_orig), uint64_t(draw_req.part)};
+      EmitterKey key{uint64_t(ob_orig), uint64_t(draw_req.part), uint64_t(draw_req.psys_index)};
 
       if (draw_req.mode == PART_GAME_MODE_CPU) {
         if (draw_req.count == 0 || draw_req.cpu_particles.size() < draw_req.count) {
@@ -1038,10 +1038,12 @@ void ParticleModule::sync_object(Object *ob,
     return;
   }
 
+  int psys_index = -1;
   for (ModifierData &md : ob->modifiers) {
     if (md.type != eModifierType_ParticleSystem) {
       continue;
     }
+    psys_index++;
     ParticleSystem *psys = reinterpret_cast<ParticleSystemModifierData *>(&md)->psys;
     if (psys == nullptr || psys->part == nullptr) {
       continue;
@@ -1060,7 +1062,7 @@ void ParticleModule::sync_object(Object *ob,
     ensure_quad_batch();
 
     const ID *part_orig = DEG_get_original(&part->id);
-    EmitterKey key{handle.object_key.hash(), uint64_t(part_orig)};
+    EmitterKey key{handle.object_key.hash(), uint64_t(part_orig), uint64_t(psys_index)};
     std::unique_ptr<EmitterEntry> &entry_ptr = emitters_.lookup_or_add_cb(
         key, []() { return std::make_unique<EmitterEntry>(); });
     EmitterEntry &entry = *entry_ptr;

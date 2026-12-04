@@ -78,6 +78,9 @@ struct GameParticleColliderData {
 /* Per-emitter runtime snapshot owned by `GameParticleObjectRuntime`. */
 struct GameParticleEmitterState {
   const ParticleSettings *part = nullptr;
+  /* Index of the particle system on its object: the same ParticleSettings can be used by several
+   * particle systems of one object, each one is a separate emitter. */
+  int psys_index = 0;
 
   /* CPU mode: packed live particles for the current frame. */
   std::vector<GameParticle> cpu_particles;
@@ -179,15 +182,16 @@ struct GameParticleObjectRuntime {
   std::vector<GameParticleEmitterState> emitters;
   bool active = false;
 
-  GameParticleEmitterState &find_or_add(const ParticleSettings *part)
+  GameParticleEmitterState &find_or_add(const ParticleSettings *part, const int psys_index)
   {
     for (GameParticleEmitterState &st : emitters) {
-      if (st.part == part) {
+      if (st.part == part && st.psys_index == psys_index) {
         return st;
       }
     }
     emitters.emplace_back();
     emitters.back().part = part;
+    emitters.back().psys_index = psys_index;
     return emitters.back();
   }
 };

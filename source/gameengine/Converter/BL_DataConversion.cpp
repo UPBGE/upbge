@@ -1399,10 +1399,12 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
                                   float(blenderscene->r.frs_sec) / blenderscene->r.frs_sec_base :
                                   60.0f;
       int skipped_emitters = 0;
+      int psys_index = -1;
       for (ModifierData &md : blenderobject->modifiers) {
         if (md.type != eModifierType_ParticleSystem) {
           continue;
         }
+        psys_index++;
         ParticleSystem *psys = reinterpret_cast<ParticleSystemModifierData *>(&md)->psys;
         if (psys == nullptr || psys->part == nullptr) {
           continue;
@@ -1440,7 +1442,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
         }
 
         KX_ParticleEmitter *emitter = new KX_ParticleEmitter(
-            gameobj, blenderobject, part, eval_mesh, scene_fps);
+            gameobj, blenderobject, part, psys_index, eval_mesh, scene_fps);
         gameobj->AddParticleEmitter(emitter);
         kxscene->GetParticleManager()->AddEmitter(emitter);
         emitter->Release();

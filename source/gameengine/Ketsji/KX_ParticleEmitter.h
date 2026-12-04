@@ -47,6 +47,8 @@ class KX_ParticleEmitter : public EXP_Value {
   KX_GameObject *m_owner;
   const blender::Object *m_obOrig;
   const blender::ParticleSettings *m_part;
+  /* Index of the particle system on the object (runtime/render key together with m_part). */
+  int m_psysIndex;
 
   /* Runtime settings copied at conversion (zero DNA chase per frame). */
   short m_mode;
@@ -205,6 +207,7 @@ class KX_ParticleEmitter : public EXP_Value {
   KX_ParticleEmitter(KX_GameObject *owner,
                      const blender::Object *ob_orig,
                      const blender::ParticleSettings *part,
+                     int psys_index,
                      const blender::Mesh *eval_mesh,
                      float scene_fps);
   virtual ~KX_ParticleEmitter();

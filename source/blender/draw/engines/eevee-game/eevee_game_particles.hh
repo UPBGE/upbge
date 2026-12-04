@@ -55,15 +55,18 @@ class ParticleModule {
   struct EmitterKey {
     uint64_t ob_hash = 0;
     uint64_t part_id = 0;
+    /* Particle system index on the object: one ParticleSettings may be shared by several. */
+    uint64_t psys_index = 0;
 
     uint64_t hash() const
     {
-      return ob_hash ^ (part_id * 0x9e3779b97f4a7c15ULL);
+      return ob_hash ^ (part_id * 0x9e3779b97f4a7c15ULL) ^ (psys_index * 0xc2b2ae3d27d4eb4fULL);
     }
 
     bool operator==(const EmitterKey &other) const
     {
-      return ob_hash == other.ob_hash && part_id == other.part_id;
+      return ob_hash == other.ob_hash && part_id == other.part_id &&
+             psys_index == other.psys_index;
     }
   };
 

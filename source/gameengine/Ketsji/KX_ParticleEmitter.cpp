@@ -47,11 +47,13 @@ static float3 orthogonal_tangent(const float3 &n)
 KX_ParticleEmitter::KX_ParticleEmitter(KX_GameObject *owner,
                                        const Object *ob_orig,
                                        const ParticleSettings *part,
+                                       int psys_index,
                                        const Mesh *eval_mesh,
                                        float scene_fps)
     : m_owner(owner),
       m_obOrig(ob_orig),
       m_part(part),
+      m_psysIndex(psys_index),
       m_mode(part->game.mode),
       m_emission(part->game.emission),
       m_billboardAlign(part->game.billboard_align),
@@ -1813,7 +1815,7 @@ void KX_ParticleEmitter::PackAndSubmit(const float3 &cam_pos,
   bke::GameParticleObjectRuntime &rt = bke::game_particles_runtime_ensure(
       *const_cast<Object *>(m_obOrig));
   rt.active = true;
-  bke::GameParticleEmitterState &req = rt.find_or_add(m_part);
+  bke::GameParticleEmitterState &req = rt.find_or_add(m_part, m_psysIndex);
   req.part = m_part;
   req.capacity = uint32_t(m_capacity);
   req.seed = m_seed;
