@@ -39,6 +39,9 @@
 namespace blender::eevee_game {
 
 static constexpr uint64_t PARTICLE_EMITTER_TTL_FRAMES = 60;
+/* Elements sorted per workgroup in shared memory by eevee_game_particle_sort_comp.glsl
+ * (SORT_BLOCK there, 512 threads x 2). */
+static constexpr int GAME_PARTICLE_SORT_BLOCK = 1024;
 
 static uint32_t float_to_sortable_uint_cpu(float f)
 {
@@ -1602,82 +1605,80 @@ void ParticleModule::compute_step()
   }
 
   /* 3. Optional GPU shared-memory bitonic sort (back-to-front by view-space depth).
-   *    Mode 0 builds keys AND finishes all stages k <= 256 in 1 workgroup dispatch per 256 items.
-   *    Outer stages k >= 512 use Mode 1 (j >= 256, 100% active threads) + Mode 2 (j = 128..1). */
+   *    Mode 0 builds keys AND finishes all stages k <= GAME_PARTICLE_SORT_BLOCK in shared memory.
+   *    Outer stages use Mode 1 (global compare-and-swap, j >= block) + Mode 2 (shared-memory
+   *    merge of j < block). Each outer stage is dispatched for every sorted emitter before one
+   *    barrier, and the shader skips work above pow2(alive count). */
   if (sort_sh != nullptr) {
-    bool any_sorted = false;
-    bool any_large = false;
+    Vector<const PendingGPUStep *> sorted_steps;
+    int max_sort_len = 0;
     for (const PendingGPUStep &step : pending_gpu_steps_) {
       if (step.sort_back_to_front && step.entry->sort_pow2 >= 2) {
-        any_sorted = true;
-        if (step.entry->sort_pow2 > 256) {
-          any_large = true;
-        }
+        sorted_steps.append(&step);
+        max_sort_len = std::max(max_sort_len, step.entry->sort_pow2);
       }
     }
 
-    if (any_sorted) {
-      /* 3a. Batched Mode 0 (keys + local bitonic sort k <= 256) across all sorted emitters. */
+    if (!sorted_steps.is_empty()) {
       PassSimple::Sub &sort_sub = compute_ps_.sub("ParticleSort");
       sort_sub.shader_set(sort_sh);
-      sort_sub.push_constant("sort_mode", 0);
-      sort_sub.push_constant("sort_j", 0);
-      sort_sub.push_constant("sort_k", 0);
-      for (const PendingGPUStep &step : pending_gpu_steps_) {
+      auto bind_sort_buffers = [&](const PendingGPUStep &step) {
         EmitterEntry &entry = *step.entry;
-        if (!step.sort_back_to_front || entry.sort_pow2 < 2) {
-          continue;
-        }
-        float3 sort_axis;
-        float sort_bias = 0.0f;
-        compute_sort_axis_bias(
-            cam_pos, cam_fwd, step.local_space, step.ob_to_world, sort_axis, sort_bias);
-        const int sort_len = entry.sort_pow2;
-        const int local_groups = std::max(1, (sort_len + 255) / 256);
         sort_sub.bind_ssbo("particles_buf", &entry.particle_buf);
         sort_sub.bind_ssbo("alive_buf", &entry.alive_buf[step.next_idx]);
         sort_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
         sort_sub.bind_ssbo("counters_buf", &entry.counters_buf);
+        sort_sub.push_constant("sort_len", entry.sort_pow2);
+        sort_sub.push_constant("alive_counter_idx", 1 + step.next_idx);
+      };
+      auto block_groups = [](int sort_len) {
+        return std::max(1, (sort_len + GAME_PARTICLE_SORT_BLOCK - 1) / GAME_PARTICLE_SORT_BLOCK);
+      };
+
+      /* 3a. Mode 0 (keys + local bitonic sort) for all sorted emitters. */
+      sort_sub.push_constant("sort_mode", 0);
+      sort_sub.push_constant("sort_j", 0);
+      sort_sub.push_constant("sort_k", 0);
+      for (const PendingGPUStep *step : sorted_steps) {
+        float3 sort_axis;
+        float sort_bias = 0.0f;
+        compute_sort_axis_bias(
+            cam_pos, cam_fwd, step->local_space, step->ob_to_world, sort_axis, sort_bias);
+        bind_sort_buffers(*step);
         sort_sub.push_constant("sort_axis", sort_axis);
         sort_sub.push_constant("sort_bias", sort_bias);
-        sort_sub.push_constant("sort_len", sort_len);
-        sort_sub.push_constant("alive_counter_idx", 1 + step.next_idx);
-        sort_sub.dispatch(int3(local_groups, 1, 1));
+        sort_sub.dispatch(int3(block_groups(step->entry->sort_pow2), 1, 1));
       }
       sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
 
-      /* 3b. Outer global + local-merge stages only for emitters with sort_len > 256. */
-      if (any_large) {
-        for (const PendingGPUStep &step : pending_gpu_steps_) {
-          EmitterEntry &entry = *step.entry;
-          if (!step.sort_back_to_front || entry.sort_pow2 <= 256) {
+      /* 3b. Outer stages, interleaved across emitters (one barrier per stage). */
+      for (int k = GAME_PARTICLE_SORT_BLOCK * 2; k <= max_sort_len; k <<= 1) {
+        sort_sub.push_constant("sort_k", k);
+        for (int j = k >> 1; j >= GAME_PARTICLE_SORT_BLOCK; j >>= 1) {
+          sort_sub.push_constant("sort_mode", 1);
+          sort_sub.push_constant("sort_j", j);
+          for (const PendingGPUStep *step : sorted_steps) {
+            const int sort_len = step->entry->sort_pow2;
+            if (sort_len < k) {
+              continue;
+            }
+            bind_sort_buffers(*step);
+            sort_sub.dispatch(int3(std::max(1, ((sort_len >> 1) + 511) / 512), 1, 1));
+          }
+          sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
+        }
+        /* Collapse j < GAME_PARTICLE_SORT_BLOCK into one shared-memory merge dispatch. */
+        sort_sub.push_constant("sort_mode", 2);
+        sort_sub.push_constant("sort_j", GAME_PARTICLE_SORT_BLOCK / 2);
+        for (const PendingGPUStep *step : sorted_steps) {
+          const int sort_len = step->entry->sort_pow2;
+          if (sort_len < k) {
             continue;
           }
-          const int sort_len = entry.sort_pow2;
-          const int local_groups = std::max(1, (sort_len + 255) / 256);
-          const int global_groups = std::max(1, ((sort_len >> 1) + 127) / 128);
-          sort_sub.bind_ssbo("particles_buf", &entry.particle_buf);
-          sort_sub.bind_ssbo("alive_buf", &entry.alive_buf[step.next_idx]);
-          sort_sub.bind_ssbo("sort_keys_buf", &entry.sort_keys_buf);
-          sort_sub.bind_ssbo("counters_buf", &entry.counters_buf);
-          sort_sub.push_constant("sort_len", sort_len);
-          sort_sub.push_constant("alive_counter_idx", 1 + step.next_idx);
-
-          for (int k = 512; k <= sort_len; k <<= 1) {
-            sort_sub.push_constant("sort_k", k);
-            sort_sub.push_constant("sort_mode", 1);
-            for (int j = k >> 1; j >= 256; j >>= 1) {
-              sort_sub.push_constant("sort_j", j);
-              sort_sub.dispatch(int3(global_groups, 1, 1));
-              sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
-            }
-            /* Collapse j = 128..1 into a single shared-memory merge dispatch. */
-            sort_sub.push_constant("sort_mode", 2);
-            sort_sub.push_constant("sort_j", 128);
-            sort_sub.dispatch(int3(local_groups, 1, 1));
-            sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
-          }
+          bind_sort_buffers(*step);
+          sort_sub.dispatch(int3(block_groups(sort_len), 1, 1));
         }
+        sort_sub.barrier(GPU_BARRIER_SHADER_STORAGE);
       }
     }
   }

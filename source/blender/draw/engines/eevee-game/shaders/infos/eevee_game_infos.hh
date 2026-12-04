@@ -807,7 +807,7 @@ GPU_SHADER_CREATE_END()
 
 GPU_SHADER_CREATE_INFO(eevee_game_particle_sort)
 DO_STATIC_COMPILATION()
-LOCAL_GROUP_SIZE(128, 1, 1)
+LOCAL_GROUP_SIZE(512, 1, 1)
 STORAGE_BUF(0, read, float4, particles_buf[])
 STORAGE_BUF(1, read_write, uint, alive_buf[])
 STORAGE_BUF(2, read_write, uint, sort_keys_buf[])
