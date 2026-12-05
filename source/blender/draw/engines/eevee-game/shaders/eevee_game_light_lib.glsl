@@ -231,39 +231,98 @@ float2 shadow_vogel_disk(int i, int n, float phi)
 #define LOCAL_EVSM_BLEED_CUT 0.2f
 #define LOCAL_EVSM_MIN_SIGMA 1e-4f
 
-float shadow_local_evsm(sampler2D moments_tx,
-                        GameShadowTileData tile,
-                        float2 uv,
-                        float radius_texels,
-                        float d_r,
-                        float A,
-                        float B)
+/* Mean EVSM moments of a local light face over a footprint of about `radius_texels` atlas texels
+ * around `uv`, read from the mip level of that width. Returns the moments and, in zw, the
+ * footprint width in atlas UV. */
+float4 shadow_local_moments(sampler2D moments_tx, GameShadowTileData tile, float2 uv, float radius_texels)
 {
   float2 msize = float2(textureSize(moments_tx, 0));
-  float face_texels = tile.atlas_rect.z * msize.x;
-  /* The radius is in atlas texels, the moments are at half resolution. */
-  float lod = log2(max(radius_texels * 0.5f, 1.0f));
-  lod = clamp(lod, 0.0f, max(floor(log2(face_texels / 5.0f)), 0.0f));
-  float2 texel = exp2(lod) / msize;
-  float2 lo = tile.atlas_rect.xy + 2.0f * texel;
-  float2 hi = tile.atlas_rect.xy + tile.atlas_rect.zw - 2.0f * texel;
+  float2 atlas_per_moment = 1.0f / msize;
+  /* The radius is in atlas texels; the moments are at their own resolution. */
+  float atlas_res = (tile.atlas == 0) ? float(textureSize(shadow_static_atlas, 0).x) :
+                                        float(textureSize(shadow_dynamic_atlas, 0).x);
+  float radius_moments = radius_texels * msize.x / atlas_res;
+  float lod = log2(max(radius_moments, 1.0f));
+  /* Keep the footprint (taps half a texel of the level out, bilinear one more, plus the level's
+   * own texel grid, unaligned with the face) inside the face, by narrowing it near the edges
+   * rather than moving it: a moved footprint reads another part of the face. */
+  float2 to_lo = (uv - tile.atlas_rect.xy) * msize;
+  float2 to_hi = (tile.atlas_rect.xy + tile.atlas_rect.zw - uv) * msize;
+  float edge = min(min(to_lo.x, to_lo.y), min(to_hi.x, to_hi.y));
+  lod = clamp(lod, 0.0f, max(log2(max(edge, 1.0f) / 2.5f), 0.0f));
+  float2 texel = exp2(lod) * atlas_per_moment;
+  float2 lo = tile.atlas_rect.xy + 0.5f * atlas_per_moment;
+  float2 hi = tile.atlas_rect.xy + tile.atlas_rect.zw - 0.5f * atlas_per_moment;
   float2 m = float2(0.0f);
   for (int i = 0; i < 4; i++) {
     float2 offset = float2((i & 1) != 0 ? 0.5f : -0.5f, (i & 2) != 0 ? 0.5f : -0.5f) * texel;
     m += textureLod(moments_tx, clamp(uv + offset, lo, hi), lod).rg;
   }
-  m *= 0.25f;
+  return float4(m * 0.25f, 2.0f * texel);
+}
 
-  float c = game_lighting_buf.shadow_evsm_exponent;
-  float inv_far = (A + 1.0f) / B;
-  float w_r = exp(c * clamp(d_r * inv_far, 0.0f, 1.0f));
+/* Chebyshev upper bound of the lit fraction for the warped receiver depth `w_r`, given the mean
+ * moments `m`. `receiver_var` is the variance the receiver's own slope adds over the footprint:
+ * the receiver is in the moments too, and that spread is not an occluder (it is what leaks
+ * light next to a contact, where the occluder is barely in front of the receiver). */
+float shadow_local_chebyshev(float2 m, float w_r, float receiver_var, float c)
+{
   if (w_r <= m.x) {
     return 1.0f;
   }
   float sigma = c * w_r * LOCAL_EVSM_MIN_SIGMA;
-  float variance = max(m.y - m.x * m.x, sigma * sigma);
+  float variance = max(m.y - m.x * m.x - receiver_var, sigma * sigma);
   float delta = w_r - m.x;
-  float p = variance / (variance + delta * delta);
+  return variance / (variance + delta * delta);
+}
+
+/* Variance of the receiver plane over a box footprint `width` (atlas UV), in warped units:
+ * g^2 W^2 / 12 per axis, dw = c w dd. */
+float shadow_local_receiver_var(float2 dt_duv, float2 width, float w_r, float c, float inv_far)
+{
+  float2 dw = c * w_r * inv_far * dt_duv * width;
+  return dot(dw, dw) * (1.0f / 12.0f);
+}
+
+/* Variance filter of a local light face: Chebyshev over the penumbra footprint, minus the
+ * receiver plane's own spread. (Tried: the blocker search from the moments too, as in VSSM; it
+ * misreads thin occluders as near blockers over the search footprint, their penumbra blows up
+ * and they vanish.) */
+float shadow_local_evsm(sampler2D moments_tx,
+                        GameShadowTileData tile,
+                        float2 uv,
+                        float2 ndc_xy,
+                        float2 ndc_per_uv,
+                        float2 texel,
+                        float3 ray_x,
+                        float3 ray_y,
+                        float3 F,
+                        float3 N,
+                        float plane_d,
+                        float d_r,
+                        float radius_texels,
+                        float A,
+                        float B)
+{
+  float c = game_lighting_buf.shadow_evsm_exponent;
+  float inv_far = (A + 1.0f) / B;
+  float w_r = exp(c * clamp(d_r * inv_far, 0.0f, 1.0f));
+
+  /* Receiver plane slope: its distance along F through the rays one atlas texel away. */
+  float2 dt_duv = float2(0.0f);
+  for (int a = 0; a < 2; a++) {
+    float2 step_ndc = ndc_xy +
+                      ((a == 0) ? float2(ndc_per_uv.x, 0.0f) : float2(0.0f, ndc_per_uv.y)) * texel;
+    float3 dir = step_ndc.x * ray_x + step_ndc.y * ray_y + F;
+    float denom = dot(dir, N);
+    float t = (abs(denom) > 1e-4f) ? plane_d / denom : d_r;
+    t = clamp(t, d_r * 0.5f, d_r * 2.0f);
+    dt_duv[a] = (t - d_r) / ((a == 0) ? texel.x : texel.y);
+  }
+
+  float4 m = shadow_local_moments(moments_tx, tile, uv, radius_texels);
+  float p = shadow_local_chebyshev(
+      m.xy, w_r, shadow_local_receiver_var(dt_duv, m.zw, w_r, c, inv_far), c);
   return clamp((p - LOCAL_EVSM_BLEED_CUT) / (1.0f - LOCAL_EVSM_BLEED_CUT), 0.0f, 1.0f);
 }
 
@@ -344,18 +403,23 @@ float shadow_tile_sample_soft(
       blocker_count += 1.0f;
     }
   }
-  if (blocker_count == 0.0f) {
+  const bool variance = game_lighting_buf.shadow_soft_variance;
+  if (blocker_count == 0.0f && !variance) {
     return 1.0f;
   }
-  float d_b = max(blocker_sum / blocker_count, near);
+  /* No blocker among the taps: the variance filter still looks at the texels around, at the
+   * smallest penumbra (thin occluders slip between the search taps, mostly near a contact). */
+  float d_b = (blocker_count > 0.0f) ? max(blocker_sum / blocker_count, near) : d_r;
   float radius_texels = clamp(emitter_radius * max(d_r - d_b, 0.0f) / (d_b * texel_unit * d_r),
                               1.0f,
                               PUNCTUAL_PCSS_MAX_RADIUS);
 
-  if (game_lighting_buf.shadow_soft_variance) {
+  if (variance) {
     return (tile.atlas == 0) ?
-               shadow_local_evsm(shadow_static_moments_tx, tile, uv, radius_texels, d_r, A, B) :
-               shadow_local_evsm(shadow_dynamic_moments_tx, tile, uv, radius_texels, d_r, A, B);
+               shadow_local_evsm(shadow_static_moments_tx, tile, uv, ndc.xy, ndc_per_uv, texel,
+                                 ray_x, ray_y, F, N, plane_d, d_r, radius_texels, A, B) :
+               shadow_local_evsm(shadow_dynamic_moments_tx, tile, uv, ndc.xy, ndc_per_uv, texel,
+                                 ray_x, ray_y, F, N, plane_d, d_r, radius_texels, A, B);
   }
 
   float occluded = 0.0f;
