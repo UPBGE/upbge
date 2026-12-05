@@ -41,16 +41,27 @@ private:
     SSGISettings settings_;
     /* Just turned on: the radiance of the previous frame is out of date, skip one frame. */
     bool radiance_stale_ = false;
-    /* Camera of the frame whose radiance is traced. */
+    /* Camera of the frame whose radiance is traced, and of the history. */
     float4x4 viewproj_prev_ = float4x4::identity();
+    /* Rotates the noise of the trace. */
+    int frame_ = 0;
+    /* The history holds the previous frame's result. */
+    bool history_valid_ = false;
+    int history_index_ = 0;
     
     // Low-res buffer for the diffuse bounce (SFLOAT_16 for color)
     Texture ssgi_lowres_tx_ = {"ssgi_lowres_tx_"};
-    // Final filtered buffer
+    // Spatially filtered buffer
+    Texture ssgi_blur_tx_ = {"ssgi_blur_tx_"};
+    // Final buffer, temporally accumulated, read by the lighting pass
     Texture ssgi_final_tx_ = {"ssgi_final_tx_"};
+    /* Ping-pong: the result of the previous frame, and its linear depth and frame count. */
+    Texture history_tx_[2] = {{"ssgi_history_a"}, {"ssgi_history_b"}};
+    Texture history_meta_tx_[2] = {{"ssgi_history_meta_a"}, {"ssgi_history_meta_b"}};
 
     PassSimple ssgi_main_ps_{"SSGI.Compute"};
     PassSimple ssgi_blur_ps_{"SSGI.BilateralBlur"};
+    PassSimple ssgi_temporal_ps_{"SSGI.Temporal"};
 };
 
 } // namespace blender::eevee_game

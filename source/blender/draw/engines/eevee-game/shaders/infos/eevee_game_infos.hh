@@ -325,6 +325,8 @@ PUSH_CONSTANT(float, ssgi_radius)
 PUSH_CONSTANT(float, ssgi_color_saturation)
 PUSH_CONSTANT(int, ssgi_quality_steps)
 PUSH_CONSTANT(int, ssgi_ray_count)
+/* Rotates the noise: the temporal pass averages successive frames. */
+PUSH_CONSTANT(int, ssgi_frame)
 PUSH_CONSTANT(float4x4, viewprojinv)
 PUSH_CONSTANT(float4x4, viewproj)
 /* Of the frame scene_color_tx was rendered with. */
@@ -369,6 +371,30 @@ SAMPLER(1, sampler2D, hiz_tx)
 IMAGE(0, SFLOAT_16_16_16_16, write, image2D, out_ssgi_img)
 PUSH_CONSTANT(float2, z_planes)
 COMPUTE_SOURCE("eevee_game_ssgi_blur_comp.glsl")
+GPU_SHADER_CREATE_END()
+
+/* Temporal accumulation of the filtered bounce at half resolution. */
+GPU_SHADER_CREATE_INFO(eevee_game_ssgi_temporal)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(8, 8)
+SAMPLER(0, sampler2D, ssgi_cur_tx)
+SAMPLER(1, sampler2D, history_tx)
+/* Linear depth and frame count of the history. */
+SAMPLER(2, sampler2D, history_meta_tx)
+/* Mip 1: depth of the half resolution texels. */
+SAMPLER(3, sampler2D, hiz_tx)
+IMAGE(0, SFLOAT_16_16_16_16, write, image2D, out_ssgi_img)
+IMAGE(1, SFLOAT_16_16_16_16, write, image2D, out_history_img)
+IMAGE(2, SFLOAT_16_16, write, image2D, out_meta_img)
+PUSH_CONSTANT(float4x4, viewprojinv)
+/* Of the frame the history was made with. */
+PUSH_CONSTANT(float4x4, viewproj_prev)
+PUSH_CONSTANT(float2, z_planes)
+PUSH_CONSTANT(int, use_history)
+PUSH_CONSTANT(float, max_count)
+/* Spread of the neighbourhood the history is clamped to, in standard deviations; 0 = off. */
+PUSH_CONSTANT(float, clamp_sigma)
+COMPUTE_SOURCE("eevee_game_ssgi_temporal_comp.glsl")
 GPU_SHADER_CREATE_END()
 
 /** \} */

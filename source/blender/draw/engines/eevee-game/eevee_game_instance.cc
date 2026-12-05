@@ -415,6 +415,12 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
     radiosity.settle();
     render_sample();
   }
+  /* SSGI: its noise turns at every sample and its temporal pass averages them. */
+  if (ssgi.enabled()) {
+    for (int i = 0; i < 31; i++) {
+      render_sample();
+    }
+  }
 
   RenderPass *rp = RE_pass_find_by_name(layer, RE_PASSNAME_COMBINED, "");
   if (rp == nullptr) {
