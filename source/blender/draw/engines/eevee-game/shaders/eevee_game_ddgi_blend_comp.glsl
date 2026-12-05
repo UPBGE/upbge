@@ -67,17 +67,20 @@ int2 border_source(int2 t)
  * - away from the closest surface when it is nearer than a voxel.
  * It traces from there the next time, so it settles over a few updates.
  */
-void probe_relocate(int3 storage, bool reset, int ray_count)
+void probe_relocate(int c, int3 storage, bool reset, int ray_count)
 {
-  int2 texel = ddgi_offset_texel(storage);
+  int2 texel = ddgi_offset_texel(c, storage);
   float3 offset = reset ? float3(0.0f) : imageLoad(atlas_img, texel).xyz;
-  float3 grid_P = ddgi_probe_position(ddgi_probe_world_from_storage(storage));
-  float voxel_size = ddgi_buf.voxel_size;
+  float3 grid_P = ddgi_probe_position(c, ddgi_probe_world_from_storage(c, storage));
+  /* The voxels of the probe's cascade. */
+  float voxel_size = ddgi_voxel_size(c);
+  float3 voxel_origin = ddgi_voxel_origin(c);
+  int3 voxel_res = ddgi_buf.voxel_res;
 
-  int3 voxel = int3(floor((grid_P + offset - ddgi_buf.voxel_origin) / voxel_size));
-  bool in_volume = all(greaterThanEqual(voxel, int3(0))) &&
-                   all(lessThan(voxel, ddgi_buf.voxel_res));
-  uint faces = in_volume ? texelFetch(voxel_faces_tx, voxel, 0).r : 0u;
+  int3 voxel = int3(floor((grid_P + offset - voxel_origin) / voxel_size));
+  bool in_volume = all(greaterThanEqual(voxel, int3(0))) && all(lessThan(voxel, voxel_res));
+  uint faces = in_volume ? texelFetch(voxel_faces_tx, voxel_texel(c, voxel, voxel_res), 0).r :
+                           0u;
 
   /* Of the neighbors on the sides the surfaces face, the nearest: a wall thinner than a voxel
    * faces both ways, and the probe belongs to the side it already is on. */
@@ -91,12 +94,11 @@ void probe_relocate(int3 storage, bool reset, int ray_count)
         continue;
       }
       int3 neighbor = voxel + int3(voxel_face_normal(f));
-      if (any(lessThan(neighbor, int3(0))) || any(greaterThanEqual(neighbor, ddgi_buf.voxel_res)))
-      {
+      if (any(lessThan(neighbor, int3(0))) || any(greaterThanEqual(neighbor, voxel_res))) {
         continue;
       }
-      if (texelFetch(voxel_faces_tx, neighbor, 0).r == 0u) {
-        float3 center = ddgi_buf.voxel_origin + (float3(neighbor) + 0.5f) * voxel_size;
+      if (texelFetch(voxel_faces_tx, voxel_texel(c, neighbor, voxel_res), 0).r == 0u) {
+        float3 center = voxel_origin + (float3(neighbor) + 0.5f) * voxel_size;
         float dist = distance(center, P);
         if (dist < best_distance) {
           best_distance = dist;
@@ -138,7 +140,7 @@ void probe_relocate(int3 storage, bool reset, int ray_count)
     }
   }
 
-  float limit = 0.45f * ddgi_buf.probe_spacing;
+  float limit = 0.45f * ddgi_spacing(c);
   offset = clamp(offset, float3(-limit), float3(limit));
   imageStore(atlas_img, texel, float4(offset, 0.0f));
 }
@@ -152,8 +154,17 @@ void main()
   }
   uint update = ddgi_update_buf[entry];
   bool reset = (update & DDGI_UPDATE_RESET_FLAG) != 0u;
-  int3 storage = ddgi_probe_storage_from_linear(int(update & ~DDGI_UPDATE_RESET_FLAG));
+  int c;
+  int probe_index = int(update & ~DDGI_UPDATE_RESET_FLAG);
+  int3 storage = ddgi_probe_storage_from_linear(probe_index, c);
   int ray_count = ddgi_buf.ray_count;
+#ifdef DDGI_BLEND_VISIBILITY
+  if (!reset && ddgi_buf.visibility_phase >= 0 &&
+      (probe_index & 1) != ddgi_buf.visibility_phase)
+  {
+    return;
+  }
+#endif
 
   int local_index = int(gl_LocalInvocationIndex);
   for (int r = local_index; r < ray_count; r += TILE_SIZE * TILE_SIZE) {
@@ -164,12 +175,12 @@ void main()
 
 #ifndef DDGI_BLEND_VISIBILITY
   if (local_index == 0) {
-    probe_relocate(storage, reset, ray_count);
+    probe_relocate(c, storage, reset, ray_count);
   }
 #endif
 
   int2 t = int2(gl_LocalInvocationID.xy);
-  int2 texel = ddgi_tile_origin(storage, TILE_RES) + t;
+  int2 texel = ddgi_tile_origin(c, storage, TILE_RES) + t;
   bool interior = all(greaterThanEqual(t, int2(1))) && all(lessThanEqual(t, int2(TILE_RES)));
 
   if (interior) {
@@ -182,11 +193,14 @@ void main()
     float2 sum = float2(0.0f);
     float weight_sum = 0.0f;
     for (int r = 0; r < ray_count; r++) {
-      float w = pow(max(0.0f, dot(dir, ray_dirs[r])), 50.0f);
-      if (w <= 0.0f) {
+      /* The lobe is sharp: beyond 26 degrees (cos 0.9) a ray weighs under 0.5% of one along
+       * the texel direction. Most rays stop here, before the power and the ray read. */
+      float cos_theta = dot(dir, ray_dirs[r]);
+      if (cos_theta < 0.9f) {
         continue;
       }
-      float d = min(abs(rays[r].w), ddgi_buf.max_distance);
+      float w = pow(cos_theta, 50.0f);
+      float d = min(abs(rays[r].w), ddgi_buf.cascade_params[c].z);
       sum += w * float2(d, d * d);
       weight_sum += w;
     }

@@ -175,6 +175,10 @@ struct [[host_shared]] VolumeBoxData {
 #define DDGI_GRID_SIZE_XY 32
 #define DDGI_GRID_SIZE_Z 16
 #define DDGI_PROBE_COUNT (DDGI_GRID_SIZE_XY * DDGI_GRID_SIZE_XY * DDGI_GRID_SIZE_Z)
+/* Nested grids around the camera, each with twice the spacing of the previous one: the
+ * finest gives the detail of rooms near the camera, the coarsest reaches the GI distance. A
+ * probe's linear index is cascade * DDGI_PROBE_COUNT + its index in the cascade. */
+#define DDGI_CASCADE_COUNT 3
 /* Texels of the octahedral maps of a probe, without their one texel border. */
 #define DDGI_IRRADIANCE_RES 6
 #define DDGI_VISIBILITY_RES 14
@@ -190,44 +194,51 @@ struct [[host_shared]] VolumeBoxData {
 #define DDGI_FACE_COUNT 6
 
 struct [[host_shared]] GameDDGIData {
-  /** World grid index of the probe at the lowest corner of the grid. A probe of world index w
-   * sits at w * probe_spacing and is stored at w modulo the grid size. */
-  packed_int3 grid_offset;
-  float probe_spacing;
+  /** Per cascade (DDGI_CASCADE_COUNT, finest first): xyz the world grid index of the probe at
+   * the lowest corner of the grid. A probe of world index w sits at w * probe_spacing and is
+   * stored at w modulo the grid size. */
+  int4 grid_offset[DDGI_CASCADE_COUNT];
+  /** Per cascade: x probe spacing, y voxel size, z max distance of the visibility maps (two
+   * spacings), w unused. */
+  float4 cascade_params[DDGI_CASCADE_COUNT];
+  /** Per cascade: xyz world position of the lowest corner of its voxel (0, 0, 0). Its voxels
+   * cover its probes with half a probe spacing of margin on every side. */
+  float4 voxel_origin[DDGI_CASCADE_COUNT];
+  /** Probes of one cascade per axis. */
   packed_int3 grid_size;
   /** False: nothing reads the probes, the light probes and the world light the surfaces. */
   bool32_t enabled;
-  /** Voxels of the scene, covering the probe grid with half a probe spacing of margin. */
+  /** Voxels of one cascade per axis. The voxel textures stack the cascades along Z. */
   packed_int3 voxel_res;
-  float voxel_size;
-  /** World position of the lowest corner of voxel (0, 0, 0). */
-  packed_float3 voxel_origin;
   /** Rays traced per probe update. */
   int ray_count;
   /** Offsets of the sampling point, in units of the probe spacing: along the normal and
    * toward the viewer, so that it does not sit on the surface the probes see. */
   float normal_bias;
   float view_bias;
-  /** Distances the visibility maps hold are clamped to it. */
-  float max_distance;
   /** Entries of the update list this frame. */
   int update_count;
-  /** Rotation of the ray directions, a new one every frame. */
-  float4x4 ray_rotation;
   /** Fraction of the history a probe keeps per update. */
   float hysteresis;
+  /** Rotation of the ray directions, a new one every frame. */
+  float4x4 ray_rotation;
   /** Rays leaving the voxels read the world at this roughness. */
   float sky_roughness;
   /** One atlas holds both maps: the irradiance tiles from row 0, the visibility tiles from this
    * row. */
   int visibility_atlas_row;
-  /** And the offsets of the probes from their grid position, one texel per probe (x + z *
-   * grid_size.x, y) from this row: they move out of the geometry (relocation). */
+  /** And the offsets of the probes from their grid position, one texel per probe from this
+   * row: they move out of the geometry (relocation). */
   int offset_atlas_row;
   /** EEVEE_GAME_DDGI_DEBUG: the opaque surfaces show 1: the weight of the probes, 2: their
-   * irradiance alone, 3: the offset of the nearest probe. 0: off. */
+   * irradiance alone, 3: the offset of the nearest probe, 4: the cascade. 0: off. */
   int debug_mode;
-  int _pad0;
+  /** Cascade the voxelization pass is filling. */
+  int voxelize_cascade;
+  /** The visibility maps change with the geometry only, slower than the light: in game the
+   * regular updates blend them for the probes of index parity `visibility_phase` only (it flips
+   * every round of the round robin), -1 for all of them. Reset probes always. */
+  int visibility_phase;
   int _pad1;
   int _pad2;
 };

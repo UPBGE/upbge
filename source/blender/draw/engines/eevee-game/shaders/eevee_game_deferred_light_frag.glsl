@@ -236,11 +236,21 @@ void main()
     else if (ddgi_buf.debug_mode == 2) {
       out_radiance.rgb = irradiance;
     }
+    else if (ddgi_buf.debug_mode == 3) {
+      /* Of the finest cascade. */
+      int3 world_index = int3(round(ddgi_grid_position(0, P))) + ddgi_grid_offset(0);
+      float3 offset = ddgi_probe_offset(0, ddgi_probe_storage_from_world(world_index));
+      out_radiance.rgb = abs(offset) / (0.45f * ddgi_spacing(0));
+    }
     else {
-      float3 grid_P = P / ddgi_buf.probe_spacing - float3(ddgi_buf.grid_offset);
-      int3 world_index = int3(round(grid_P)) + ddgi_buf.grid_offset;
-      float3 offset = ddgi_probe_offset(ddgi_probe_storage_from_world(world_index));
-      out_radiance.rgb = abs(offset) / (0.45f * ddgi_buf.probe_spacing);
+      /* The finest cascade holding the point: red, green, blue. */
+      out_radiance.rgb = float3(0.0f);
+      for (int c = 0; c < DDGI_CASCADE_COUNT; c++) {
+        if (ddgi_cascade_fade(c, ddgi_grid_position(c, P)) > 0.0f) {
+          out_radiance.rgb[c % 3] = 1.0f;
+          break;
+        }
+      }
     }
   }
 }

@@ -789,11 +789,27 @@ ADDITIONAL_INFO(eevee_global_ubo)
 ADDITIONAL_INFO(eevee_utility_texture)
 GPU_SHADER_CREATE_END()
 
-/* Radiance of the voxel faces, one thread per voxel. Samplers below the light data slots. */
+/* Clear of the voxels of one cascade before it is voxelized again, one thread per voxel. */
+GPU_SHADER_CREATE_INFO(eevee_game_ddgi_clear)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(4, 4, 4)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+PUSH_CONSTANT(int, cascade)
+IMAGE(0, UNORM_8_8_8_8, write, image3D, voxel_albedo_img)
+IMAGE(1, UINT_32, write, uimage3D, voxel_emission_img)
+IMAGE(2, UINT_32, write, uimage3D, voxel_faces_img)
+IMAGE(3, UINT_32, write, uimage3D, voxel_block_img)
+COMPUTE_SOURCE("eevee_game_ddgi_clear_comp.glsl")
+ADDITIONAL_INFO(eevee_game_ddgi_uniform)
+GPU_SHADER_CREATE_END()
+
+/* Radiance of the voxel faces of one cascade, one thread per voxel. Samplers below the light
+ * data slots. */
 GPU_SHADER_CREATE_INFO(eevee_game_ddgi_inject)
 DO_STATIC_COMPILATION()
 LOCAL_GROUP_SIZE(4, 4, 4)
 TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+PUSH_CONSTANT(int, cascade)
 SAMPLER(0, sampler3D, voxel_albedo_tx)
 SAMPLER(1, usampler3D, voxel_emission_tx)
 SAMPLER(2, usampler3D, voxel_faces_tx)

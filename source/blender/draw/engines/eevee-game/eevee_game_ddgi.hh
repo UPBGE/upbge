@@ -6,7 +6,8 @@
 /**
  * Dynamic diffuse global illumination (DDGI).
  *
- * A grid of probes follows the camera. Every frame:
+ * Nested grids of probes (cascades, each with twice the spacing of the previous one) follow the
+ * camera, each with its own voxel volume. Every frame:
  *  - The scene around the camera is voxelized: the capture variant of each material is drawn
  *    along each axis with an orthographic view at the voxel resolution, and its fragments write
  *    the albedo, the emission and the direction of their surface into the voxels.
@@ -83,8 +84,9 @@ class DDGIModule {
  private:
   /* Ray rotation, update list and passes of one probe update. */
   void frame_update();
-  void update_list_build(int3 grid_offset, bool reset_all);
+  void update_list_build(const int3 grid_offset[DDGI_CASCADE_COUNT], bool reset_all);
   void voxelize();
+  void voxelize_cascade(int c);
 
   GameInstance &inst_;
 
@@ -92,12 +94,23 @@ class DDGIModule {
   int3 voxel_res_ = int3(0);
   /* False until the atlas holds anything: every probe is reset. */
   bool atlas_valid_ = false;
-  int3 grid_offset_prev_ = int3(0);
+  int3 grid_offset_prev_[DDGI_CASCADE_COUNT] = {};
   float probe_spacing_prev_ = 0.0f;
+  /* False until the voxel textures hold every cascade: all of them are voxelized. */
+  bool voxels_valid_ = false;
+  /* Grid offset of each cascade at its last voxelization. */
+  int3 voxel_grid_offset_[DDGI_CASCADE_COUNT] = {};
+  /* Cascades voxelized this frame, and the next coarse one in turn. */
+  int refresh_cascades_[DDGI_CASCADE_COUNT] = {};
+  int refresh_count_ = 0;
+  int coarse_cursor_ = 0;
+  uint32_t refresh_frame_ = 0;
   /* Probe updates since the grid moved or was reset. */
   int updates_since_change_ = 0;
   /* Next probe of the round robin of the regular updates. */
   int update_cursor_ = 0;
+  /* Parity of the probes whose visibility the regular updates blend, see GameDDGIData. */
+  int visibility_phase_ = 0;
   uint32_t rng_state_ = 0x9E3779B9u;
 
   UniformBuffer<GameDDGIData> data_ = {"DDGI.Data"};
@@ -120,9 +133,19 @@ class DDGIModule {
 
   /* No attachment: the voxelization writes images only. */
   Framebuffer voxel_fb_ = {"DDGI.Voxelize"};
-  View voxel_views_[3] = {{"DDGI.VoxelizeX"}, {"DDGI.VoxelizeY"}, {"DDGI.VoxelizeZ"}};
+  /* Per cascade, per axis. */
+  View voxel_views_[DDGI_CASCADE_COUNT * 3] = {{"DDGI.Voxelize0X"},
+                                               {"DDGI.Voxelize0Y"},
+                                               {"DDGI.Voxelize0Z"},
+                                               {"DDGI.Voxelize1X"},
+                                               {"DDGI.Voxelize1Y"},
+                                               {"DDGI.Voxelize1Z"},
+                                               {"DDGI.Voxelize2X"},
+                                               {"DDGI.Voxelize2Y"},
+                                               {"DDGI.Voxelize2Z"}};
 
   PassMain voxel_ps_ = {"DDGI.Voxelize"};
+  PassSimple clear_ps_ = {"DDGI.Clear"};
   PassSimple inject_ps_ = {"DDGI.Inject"};
   PassSimple trace_ps_ = {"DDGI.Trace"};
   PassSimple blend_irradiance_ps_ = {"DDGI.BlendIrradiance"};

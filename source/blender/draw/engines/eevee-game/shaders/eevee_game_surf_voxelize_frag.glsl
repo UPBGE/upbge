@@ -32,7 +32,10 @@ void main()
 {
   init_globals();
 
-  int3 voxel = int3(floor((g_data.P - ddgi_buf.voxel_origin) / ddgi_buf.voxel_size));
+  /* One cascade per pass. */
+  int c = ddgi_buf.voxelize_cascade;
+  int3 voxel = int3(
+      floor((g_data.P - ddgi_buf.voxel_origin[c].xyz) / ddgi_buf.cascade_params[c].y));
   if (any(lessThan(voxel, int3(0))) || any(greaterThanEqual(voxel, ddgi_buf.voxel_res))) {
     return;
   }
@@ -60,6 +63,7 @@ void main()
 
   float3 N = gl_FrontFacing ? g_data.Ng : -g_data.Ng;
 
+  voxel = voxel_texel(c, voxel, ddgi_buf.voxel_res);
   imageStore(voxel_albedo_img, voxel, float4(albedo, 1.0f));
   imageStore(voxel_emission_img, voxel, uint4(rgb9e5_encode(g_emission)));
   imageAtomicOr(voxel_faces_img, voxel, voxel_face_bits(N));
