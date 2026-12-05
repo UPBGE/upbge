@@ -247,6 +247,7 @@ RadiosityBakeJob *radiosity_bake_job_create(Depsgraph *depsgraph,
   RadiosityBakeJob *job = MEM_new<RadiosityBakeJob>(__func__);
   job->settings.patch_size = math::max(scene->eevee.game_gi_patch_size, 0.05f);
   job->settings.probe_spacing = math::max(scene->eevee.game_gi_probe_spacing, 0.1f);
+  job->settings.parallel_for = radiosity_parallel_for;
 
   Map<Material *, MaterialGI> materials;
 

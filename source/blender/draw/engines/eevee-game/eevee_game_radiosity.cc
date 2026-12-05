@@ -46,10 +46,10 @@ static uint64_t blob_hash(const uint8_t *data, size_t size)
   return h;
 }
 
-/* The threads of the solver: Blender's task scheduler. */
-static void radiosity_parallel_for(uint32_t n,
-                                   uint32_t grain,
-                                   const std::function<void(uint32_t, uint32_t)> &fn)
+/* The threads of the solver and of the bake: Blender's task scheduler. */
+void radiosity_parallel_for(uint32_t n,
+                            uint32_t grain,
+                            const std::function<void(uint32_t, uint32_t)> &fn)
 {
   threading::parallel_for(IndexRange(n), int64_t(grain), [&](const IndexRange range) {
     fn(uint32_t(range.first()), uint32_t(range.one_after_last()));

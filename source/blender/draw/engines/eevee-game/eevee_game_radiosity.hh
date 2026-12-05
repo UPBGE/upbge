@@ -30,6 +30,11 @@
 
 namespace blender::eevee_game {
 
+/** gi::ParallelFor on Blender's task scheduler: the threads of the solver and of the bake. */
+void radiosity_parallel_for(uint32_t n,
+                            uint32_t grain,
+                            const std::function<void(uint32_t, uint32_t)> &fn);
+
 using namespace draw;
 
 class GameInstance;

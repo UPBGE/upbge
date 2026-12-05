@@ -56,6 +56,14 @@ struct BakeInput {
 
 constexpr uint32_t MAX_OCCLUDER_GROUPS = 64;
 
+/**
+ * Runs fn(begin, end) over sub-ranges covering [0, n), of about `grain` items each, possibly
+ * on several threads at once. The default runs it on the calling thread in one piece.
+ */
+using ParallelFor = void (*)(uint32_t n,
+                             uint32_t grain,
+                             const std::function<void(uint32_t begin, uint32_t end)> &fn);
+
 struct BakeSettings {
   float patch_size = 1.0f;          /* Patch edge length in world units. */
   float probe_spacing = 1.0f;       /* Probe grid spacing in world units. */
@@ -66,6 +74,8 @@ struct BakeSettings {
   uint32_t max_links_per_patch = 128;
   float min_form_factor = 1e-4f;    /* Links below this are dropped. */
   float probe_invalid_backface = 0.25f; /* Backface hit ratio that marks a probe as buried. */
+  /* Threads of the ray tracing; null: the calling thread. The result does not depend on it. */
+  ParallelFor parallel_for = nullptr;
 };
 
 struct BakeStats {
@@ -177,14 +187,6 @@ struct FrameStats {
 
 struct RadiosityData;
 struct RuntimeBVH;
-
-/**
- * Runs fn(begin, end) over sub-ranges covering [0, n), of about `grain` items each, possibly
- * on several threads at once. The default runs it on the calling thread in one piece.
- */
-using ParallelFor = void (*)(uint32_t n,
-                             uint32_t grain,
-                             const std::function<void(uint32_t begin, uint32_t end)> &fn);
 
 class RadiositySystem {
  public:
