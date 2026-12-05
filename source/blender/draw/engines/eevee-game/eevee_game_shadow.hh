@@ -242,7 +242,10 @@ class ShadowModule {
   gpu::Texture *dynamic_moments_bind_ = nullptr;
   PassSimple local_moments_ps_{"Shadow.LocalMoments"};
   bool static_local_moments_dirty_ = true;
-  void build_local_moments(Texture &moments_tx, gpu::Texture *atlas, int atlas_res, int atlas_id);
+  /* The size option the static moments were built at. */
+  int static_moments_size_ = -1;
+  void build_local_moments(
+      Texture &moments_tx, gpu::Texture *atlas, int atlas_res, int atlas_id, char size_option);
 
   /* PCSS output before the denoise: shadow factor (R) and view depth (G). */
   Texture shadow_raw_tx_ = {"shadow_raw_tx"};

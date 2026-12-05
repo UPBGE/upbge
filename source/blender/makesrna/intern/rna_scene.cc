@@ -9702,7 +9702,29 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   };
   prop = RNA_def_property(srna, "game_shadow_soft_filter", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, eevee_game_shadow_soft_filter_items);
-  RNA_def_property_ui_text(prop, "Filter", "How the soft shadows of the sun filter the penumbra");
+  RNA_def_property_ui_text(prop, "Filter", "How the soft shadows filter the penumbra");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_shadow_variance_size_items[] = {
+      {SCE_EEVEE_GAME_SHADOW_VARIANCE_1024,
+       "1024",
+       0,
+       "1024",
+       "A quarter of the shadow maps: least memory and bandwidth, thin occluders fade first"},
+      {SCE_EEVEE_GAME_SHADOW_VARIANCE_2048, "2048", 0, "2048", "Half the shadow maps"},
+      {SCE_EEVEE_GAME_SHADOW_VARIANCE_4096,
+       "4096",
+       0,
+       "4096",
+       "As fine as the shadow maps: keeps thin occluders, four times the memory of 2048"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_shadow_variance_size", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_shadow_variance_size_items);
+  RNA_def_property_ui_text(prop,
+                           "Variance Size",
+                           "Resolution of the variance maps of the point, spot and area lights");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 

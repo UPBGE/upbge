@@ -317,7 +317,9 @@ static constexpr float EVSM_EXPONENT = ShadowModule::evsm_exponent;
 
 static int face_size_get(int tile_size, int face_count)
 {
-  return (face_count == 6) ? tile_size / 3 : tile_size;
+  /* A multiple of 4: the variance moments, at down to a quarter of the atlas resolution, then
+   * never average two faces into one texel. */
+  return (face_count == 6) ? (tile_size / 3) & ~3 : tile_size;
 }
 
 /* Origin of face f inside its tile: a point light packs 3x2 faces. */
@@ -647,14 +649,20 @@ void ShadowModule::set_view(View & /*view*/, int2 extent)
                                   SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
   if (local_variance) {
     if (!static_punctual_.empty() &&
-        (static_local_moments_dirty_ || !static_moments_tx_.is_valid()))
+        (static_local_moments_dirty_ || !static_moments_tx_.is_valid() ||
+         static_moments_size_ != eevee.game_shadow_variance_size))
     {
-      build_local_moments(static_moments_tx_, static_atlas_tx_, STATIC_ATLAS_RES, 0);
+      static_moments_size_ = eevee.game_shadow_variance_size;
+      build_local_moments(
+          static_moments_tx_, static_atlas_tx_, STATIC_ATLAS_RES, 0, eevee.game_shadow_variance_size);
       static_local_moments_dirty_ = false;
     }
     if (dynamic_atlas_tx_.is_valid() && !dynamic_punctual_.empty()) {
-      build_local_moments(
-          dynamic_moments_tx_, dynamic_atlas_tx_, GPU_texture_width(dynamic_atlas_tx_), 1);
+      build_local_moments(dynamic_moments_tx_,
+                          dynamic_atlas_tx_,
+                          GPU_texture_width(dynamic_atlas_tx_),
+                          1,
+                          eevee.game_shadow_variance_size);
     }
   }
   static_moments_bind_ = static_moments_tx_.is_valid() ? (gpu::Texture *)static_moments_tx_ :
@@ -966,11 +974,19 @@ void ShadowModule::build_moments()
 void ShadowModule::build_local_moments(Texture &moments_tx,
                                        gpu::Texture *atlas,
                                        int atlas_res,
-                                       int atlas_id)
+                                       int atlas_id,
+                                       char size_option)
 {
-  /* Half resolution: the filter reads the penumbra footprint, wider than a texel anyway. Mips
-   * down to 1/32: the shader reads no level coarser than a fifth of a face. */
-  const int2 res(math::max(atlas_res / 2, 1));
+  /* A fraction of the atlas: the filter reads the penumbra footprint, wider than a texel
+   * anyway, but thin occluders fade at coarse resolutions. The static atlas is 4096. */
+  const int ratio = (size_option == SCE_EEVEE_GAME_SHADOW_VARIANCE_4096) ? 1 :
+                    (size_option == SCE_EEVEE_GAME_SHADOW_VARIANCE_1024) ? 4 :
+                                                                            2;
+  const int2 res(math::max(atlas_res / ratio, 1));
+  /* A new size rebuilds the static moments. */
+  if (moments_tx.is_valid() && GPU_texture_width(moments_tx) != res.x) {
+    moments_tx.free();
+  }
   const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
                                  GPU_TEXTURE_USAGE_ATTACHMENT;
   moments_tx.ensure_2d(gpu::TextureFormat::SFLOAT_32_32, res, usage, nullptr, 6);
@@ -978,7 +994,7 @@ void ShadowModule::build_local_moments(Texture &moments_tx,
   /* One layer of groups per face; groups past a face's own size return at once. The largest
    * face is a whole tile (a spot light), plus one texel of rounding. */
   const int tile_size = (atlas_id == 0) ? STATIC_TILE_SIZE : DYNAMIC_TILE_SIZE;
-  const int face_max = tile_size / 2 + 1;
+  const int face_max = tile_size / ratio;
 
   PassSimple &ps = local_moments_ps_;
   ps.init();
