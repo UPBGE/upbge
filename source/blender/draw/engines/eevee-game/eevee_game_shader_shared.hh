@@ -121,6 +121,11 @@ struct [[host_shared]] GameLightingData {
   /** Soft shadow taps of the local lights: blocker search and filter. */
   int shadow_blocker_taps;
   int shadow_filter_taps;
+  /** Variance soft filter of the local lights: EVSM moments of the atlases, and their warp. */
+  bool32_t shadow_soft_variance;
+  float shadow_evsm_exponent;
+  int _pad0;
+  int _pad1;
 };
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */

@@ -477,6 +477,9 @@ void PipelineModule::sync()
     lighting_buf_.shadow_pcf_kernel = shadow_pcf_kernel(eevee);
     shadow_soft_taps(
         eevee, true, lighting_buf_.shadow_blocker_taps, lighting_buf_.shadow_filter_taps);
+    lighting_buf_.shadow_soft_variance = eevee.game_shadow_soft_filter ==
+                                         SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
+    lighting_buf_.shadow_evsm_exponent = ShadowModule::evsm_exponent;
 
     /* Sized for the most lights, so the buffer only grows with the extent. */
     const int mask_len = tile_count.x * tile_count.y * (MAX_LIGHTS / 32);

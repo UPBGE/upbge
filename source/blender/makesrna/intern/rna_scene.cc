@@ -9695,9 +9695,9 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "VARIANCE",
        0,
        "Variance",
-       "Exponential variance shadow maps of the sun cascades, read at the mip level of the "
-       "penumbra: smooth at any width for a constant cost, some light bleeding where occluders "
-       "overlap. Local lights stay sampled"},
+       "Exponential variance shadow maps, read at the mip level of the penumbra: smooth at any "
+       "width for a constant cost, some light bleeding where occluders overlap, thin occluders "
+       "fade in wide penumbrae. Transparent surfaces keep the fixed filter"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   prop = RNA_def_property(srna, "game_shadow_soft_filter", PROP_ENUM, PROP_NONE);

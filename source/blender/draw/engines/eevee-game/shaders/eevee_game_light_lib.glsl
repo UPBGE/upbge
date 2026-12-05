@@ -220,6 +220,53 @@ float2 shadow_vogel_disk(int i, int n, float phi)
 /* Needs the atlases without the compare: only in the shaders that define GAME_SHADOW_SOFT
  * (deferred lighting). */
 #ifdef GAME_SHADOW_SOFT
+/* Variance filter of a local light's face: the exponential variance shadow map moments of its
+ * atlas (half resolution, linear distance over the far plane, see
+ * eevee_game_shadow_local_moments_comp.glsl), read at the mip level whose bilinear footprint is
+ * the penumbra disk, four taps half a texel apart; Chebyshev bounds the lit fraction.
+ *
+ * The cube faces are packed side by side and are no power of two wide: a coarse texel straddles
+ * two faces. Only levels whose texels fit five times in the face are read, and the taps stay
+ * two texels of that level inside the face, where every texel they reach is the face's own. */
+#define LOCAL_EVSM_BLEED_CUT 0.2f
+#define LOCAL_EVSM_MIN_SIGMA 1e-4f
+
+float shadow_local_evsm(sampler2D moments_tx,
+                        GameShadowTileData tile,
+                        float2 uv,
+                        float radius_texels,
+                        float d_r,
+                        float A,
+                        float B)
+{
+  float2 msize = float2(textureSize(moments_tx, 0));
+  float face_texels = tile.atlas_rect.z * msize.x;
+  /* The radius is in atlas texels, the moments are at half resolution. */
+  float lod = log2(max(radius_texels * 0.5f, 1.0f));
+  lod = clamp(lod, 0.0f, max(floor(log2(face_texels / 5.0f)), 0.0f));
+  float2 texel = exp2(lod) / msize;
+  float2 lo = tile.atlas_rect.xy + 2.0f * texel;
+  float2 hi = tile.atlas_rect.xy + tile.atlas_rect.zw - 2.0f * texel;
+  float2 m = float2(0.0f);
+  for (int i = 0; i < 4; i++) {
+    float2 offset = float2((i & 1) != 0 ? 0.5f : -0.5f, (i & 2) != 0 ? 0.5f : -0.5f) * texel;
+    m += textureLod(moments_tx, clamp(uv + offset, lo, hi), lod).rg;
+  }
+  m *= 0.25f;
+
+  float c = game_lighting_buf.shadow_evsm_exponent;
+  float inv_far = (A + 1.0f) / B;
+  float w_r = exp(c * clamp(d_r * inv_far, 0.0f, 1.0f));
+  if (w_r <= m.x) {
+    return 1.0f;
+  }
+  float sigma = c * w_r * LOCAL_EVSM_MIN_SIGMA;
+  float variance = max(m.y - m.x * m.x, sigma * sigma);
+  float delta = w_r - m.x;
+  float p = variance / (variance + delta * delta);
+  return clamp((p - LOCAL_EVSM_BLEED_CUT) / (1.0f - LOCAL_EVSM_BLEED_CUT), 0.0f, 1.0f);
+}
+
 /* Lit fraction of P in one perspective face, with a penumbra from an emitter of the given
  * radius at `light_pos`: blocker search, then a filter as wide as the penumbra.
  *
@@ -304,6 +351,12 @@ float shadow_tile_sample_soft(
   float radius_texels = clamp(emitter_radius * max(d_r - d_b, 0.0f) / (d_b * texel_unit * d_r),
                               1.0f,
                               PUNCTUAL_PCSS_MAX_RADIUS);
+
+  if (game_lighting_buf.shadow_soft_variance) {
+    return (tile.atlas == 0) ?
+               shadow_local_evsm(shadow_static_moments_tx, tile, uv, radius_texels, d_r, A, B) :
+               shadow_local_evsm(shadow_dynamic_moments_tx, tile, uv, radius_texels, d_r, A, B);
+  }
 
   float occluded = 0.0f;
   for (int i = 0; i < game_lighting_buf.shadow_filter_taps; i++) {

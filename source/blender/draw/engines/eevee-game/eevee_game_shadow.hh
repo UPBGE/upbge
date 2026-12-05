@@ -121,6 +121,9 @@ void shadow_soft_taps(const SceneEEVEE &eevee, bool local, int &r_blocker, int &
 
 class ShadowModule {
  public:
+  /* Warp of the EVSM moments, e^(c d) with d in [0, 1]: 40 keeps e^(2 c) within float range. */
+  static constexpr float evsm_exponent = 40.0f;
+
   ShadowModule(class GameInstance &inst, ShadowData &data);
   ~ShadowModule() = default;
 
@@ -227,6 +230,19 @@ class ShadowModule {
   PassSimple moments_ps_{"Shadow.Moments"};
   bool moments_dirty_ = true;
   void build_moments();
+
+  /* EVSM moments of the local lights' faces, half the resolution of their atlas, with mips:
+   * the variance soft filter of the local lights. The static ones are rebuilt when a static
+   * face is redrawn, the dynamic ones every frame. Bound by reference through the *_bind_
+   * pointers, a 1x1 placeholder until built. */
+  Texture static_moments_tx_ = {"shadow_static_moments"};
+  Texture dynamic_moments_tx_ = {"shadow_dynamic_moments"};
+  Texture moments_dummy_tx_ = {"shadow_moments_dummy"};
+  gpu::Texture *static_moments_bind_ = nullptr;
+  gpu::Texture *dynamic_moments_bind_ = nullptr;
+  PassSimple local_moments_ps_{"Shadow.LocalMoments"};
+  bool static_local_moments_dirty_ = true;
+  void build_local_moments(Texture &moments_tx, gpu::Texture *atlas, int atlas_res, int atlas_id);
 
   /* PCSS output before the denoise: shadow factor (R) and view depth (G). */
   Texture shadow_raw_tx_ = {"shadow_raw_tx"};
