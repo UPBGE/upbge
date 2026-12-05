@@ -5,7 +5,7 @@
 /** \file
  * \ingroup eevee_game
  *
- * Single configuration point for tinybvh (MIT, thirdparty/tinybvh, v1.9.2).
+ * Single configuration point for tinybvh (MIT, extern/tinybvh, v1.9.2).
  * TINYBVH_IMPLEMENTATION is defined only in eevee_game_tinybvh.cc.
  *
  * BVH4_CPU is used instead of BVH8_CPU: BVH8 traversal needs AVX2 + FMA, which is
@@ -18,7 +18,7 @@
 #define NO_CUSTOM_GEOMETRY
 #define NO_VOXEL_SUPPORT
 
-#include "thirdparty/tinybvh/tiny_bvh.h"
+#include "tiny_bvh.h"
 
 #if !defined(BVH_USESSE) && !defined(BVH_USENEON)
 #  error "eevee_game GI needs SSE4.2 or NEON for tinybvh BVH4_CPU traversal."
