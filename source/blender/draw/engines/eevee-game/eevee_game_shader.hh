@@ -32,6 +32,8 @@ enum eShaderType {
    * from the G-Buffer and writes one shadow factor per pixel into shadow_mask_tx.
    * Runs after the shadow atlas is rendered, before the deferred lighting pass. */
   SH_SHADOW_PCF_FILTER,
+  /* 5x5 cross bilateral filter of the sun soft shadow mask. */
+  SH_SHADOW_DENOISE,
 
   /* --- Reflections (Hi-Z SSR) ---
    * Not implemented yet: static_shader_get() returns null. */

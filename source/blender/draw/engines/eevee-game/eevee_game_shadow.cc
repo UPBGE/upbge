@@ -108,6 +108,10 @@ void ShadowModule::begin_sync()
 
 void ShadowModule::update_cascades(Camera & /*camera*/, LightEntry &light)
 {
+  /* Penumbra of the soft shadows: radius holds the sine of the sun's angular radius. */
+  const float sin_r = math::clamp(light.data.radius, 0.0f, 0.999f);
+  sun_tan_radius_ = sin_r / math::sqrt(1.0f - sin_r * sin_r);
+
   /* Split distribution between linear and logarithmic, as EEVEE Legacy: the logarithmic one
    * puts the resolution near the camera where the angular density is highest.
    *   split_i = mix(near + (far - near) * i / N, near * (far / near)^(i / N), exponent)
@@ -772,12 +776,18 @@ void ShadowModule::dispatch_pcf(int2 extent)
   /* PCF reads from the static atlas (CSM cascades), the primary shadow source.
    * Dynamic atlas is not sampled here; dynamic punctual shadows are a future pass. */
   pcf_ps_.bind_texture("shadow_atlas", static_atlas_tx_);
+  /* Same texture without the compare (the default sampler is nearest, no compare). */
+  pcf_ps_.bind_texture("shadow_atlas_depth", static_atlas_tx_, GPUSamplerState::default_sampler());
 
-  /* Output: one shadow factor per pixel */
-  pcf_ps_.bind_image("shadow_mask_img", &rbufs.shadow_mask_tx);
+  /* Output: shadow factor and view depth per pixel, denoised into shadow_mask_tx below. */
+  shadow_raw_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16,
+                           extent,
+                           GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE);
+  pcf_ps_.bind_image("shadow_mask_img", &shadow_raw_tx_);
 
   /* Inverse VP for world-space position reconstruction. */
   pcf_ps_.push_constant("viewprojinv", math::invert(inst_->uniform_data.viewprojmat));
+  pcf_ps_.push_constant("viewprojmat", inst_->uniform_data.viewprojmat);
 
   /* One named constant per cascade: the pass API has no matrix array
    * overload. Unused cascades are identity with a zero split, so the shader
@@ -800,11 +810,35 @@ void ShadowModule::dispatch_pcf(int2 extent)
   pcf_ps_.push_constant("pcf_offset_scale", data_.pcf_offset_scale);
   pcf_ps_.push_constant("shadow_map_res", int(STATIC_ATLAS_RES));
 
+  const SceneEEVEE &eevee = inst_->scene->eevee;
+  const bool soft = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0;
+  const bool contact = (eevee.game_flag & SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED) == 0;
+  pcf_ps_.push_constant("soft_shadows", int(soft));
+  pcf_ps_.push_constant("sun_tan_radius", sun_tan_radius_ * math::max(eevee.game_shadow_softness, 0.0f));
+  pcf_ps_.push_constant("contact_distance",
+                        contact ? math::max(eevee.game_shadow_contact_distance, 0.0f) : 0.0f);
+  pcf_ps_.push_constant("contact_thickness", math::max(eevee.game_shadow_contact_thickness, 1e-4f));
+  /* A temporal resolve (HWTAA, FSR) averages the frames: the sample disks turn every frame.
+   * Without one a turning dither would crawl, it stays put. */
+  const bool temporal = inst_->temporal.enabled() ||
+                        inst_->upscale_settings.mode != UpscaleMode::OFF;
+  pcf_ps_.push_constant("noise_frame", temporal ? int(inst_->frame_state.frame_index & 1023u) : 0);
+
   /* One thread per pixel, 8x8 groups. */
   pcf_ps_.dispatch(math::divide_ceil(extent, int2(8)));
 
+  pcf_ps_.barrier(GPU_BARRIER_TEXTURE_FETCH);
+
+  /* The soft filter's dither, averaged on each surface. The fixed PCF is only copied. */
+  PassSimple::Sub &denoise = pcf_ps_.sub("Shadow.Denoise");
+  denoise.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_DENOISE));
+  denoise.bind_texture("shadow_raw_tx", &shadow_raw_tx_);
+  denoise.bind_image("shadow_mask_img", &rbufs.shadow_mask_tx);
+  denoise.push_constant("use_filter", int(soft));
+  denoise.dispatch(math::divide_ceil(extent, int2(8)));
+
   /* The deferred lighting pass samples the mask right after. */
-  pcf_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+  denoise.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
 
   inst_->manager->submit(pcf_ps_);
 }

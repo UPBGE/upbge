@@ -504,6 +504,14 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_gi_probe_refresh = default_eevee.game_gi_probe_refresh;
     }
   }
+  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_shadow_softness")) {
+    const SceneEEVEE default_eevee;
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_shadow_softness = default_eevee.game_shadow_softness;
+      scene.eevee.game_shadow_contact_distance = default_eevee.game_shadow_contact_distance;
+      scene.eevee.game_shadow_contact_thickness = default_eevee.game_shadow_contact_thickness;
+    }
+  }
 }
 
 }  // namespace blender

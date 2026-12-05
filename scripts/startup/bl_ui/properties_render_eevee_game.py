@@ -197,6 +197,30 @@ class RENDER_PT_eevee_game_bloom(EEVEEGameRenderPanel, Panel):
         col.prop(props, "bloom_clamp")
 
 
+class RENDER_PT_eevee_game_shadows(EEVEEGameRenderPanel, Panel):
+    bl_label = "Shadows"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        props = context.scene.eevee
+
+        col = layout.column()
+        col.prop(props, "use_game_soft_shadows")
+        sub = col.column()
+        sub.active = props.use_game_soft_shadows
+        sub.prop(props, "game_shadow_softness")
+
+        col = layout.column()
+        col.prop(props, "use_game_contact_shadows")
+        sub = col.column(align=True)
+        sub.active = props.use_game_contact_shadows
+        sub.prop(props, "game_shadow_contact_distance")
+        sub.prop(props, "game_shadow_contact_thickness")
+
+
 class RENDER_PT_eevee_game_performance(EEVEEGameRenderPanel, Panel):
     bl_label = "Performance"
     bl_options = {'DEFAULT_CLOSED'}
@@ -461,6 +485,7 @@ classes = (
     RENDER_PT_eevee_game_volumes,
     RENDER_PT_eevee_game_depth_of_field,
     RENDER_PT_eevee_game_bloom,
+    RENDER_PT_eevee_game_shadows,
     RENDER_PT_eevee_game_performance,
     WORLD_PT_eevee_game_sun,
     WORLD_PT_eevee_game_mist,

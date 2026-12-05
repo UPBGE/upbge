@@ -250,9 +250,12 @@ LOCAL_GROUP_SIZE(8, 8)
 TYPEDEF_SOURCE("eevee_game_shader_shared.hh") /* SHADOW_CASCADE_BLEND */
 SAMPLER(0, sampler2DDepth, depth_tx)
 SAMPLER(1, sampler2DShadow, shadow_atlas)
+/* The same atlas without the compare: the depths of the PCSS blocker search. */
+SAMPLER(2, sampler2DDepth, shadow_atlas_depth)
 ADDITIONAL_INFO(eevee_gbuffer_data)
-IMAGE(0, SFLOAT_16, write, image2D, shadow_mask_img)
+IMAGE(0, SFLOAT_16_16, write, image2D, shadow_mask_img)
 PUSH_CONSTANT(float4x4, viewprojinv)
+PUSH_CONSTANT(float4x4, viewprojmat)
 PUSH_CONSTANT(float4x4, cascade_viewproj_0)
 PUSH_CONSTANT(float4x4, cascade_viewproj_1)
 PUSH_CONSTANT(float4x4, cascade_viewproj_2)
@@ -263,7 +266,26 @@ PUSH_CONSTANT(float4, cascade_texel_size)
 PUSH_CONSTANT(float, shadow_bias)
 PUSH_CONSTANT(float, pcf_offset_scale)
 PUSH_CONSTANT(int, shadow_map_res)
+/* Soft shadows: on/off, tangent of the sun's angular radius times the softness. */
+PUSH_CONSTANT(int, soft_shadows)
+PUSH_CONSTANT(float, sun_tan_radius)
+/* Contact shadows: ray length (0 = off) and thickness, world units. */
+PUSH_CONSTANT(float, contact_distance)
+PUSH_CONSTANT(float, contact_thickness)
+/* Rotates the sample disks every frame under a temporal resolve, else 0. */
+PUSH_CONSTANT(int, noise_frame)
 COMPUTE_SOURCE("eevee_game_shadow_pcf_comp.glsl")
+GPU_SHADER_CREATE_END()
+
+/* 5x5 cross bilateral filter of the soft sun shadow mask (shadow, view depth). */
+GPU_SHADER_CREATE_INFO(eevee_game_shadow_denoise_compute)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(8, 8)
+SAMPLER(0, sampler2D, shadow_raw_tx)
+IMAGE(0, SFLOAT_16, write, image2D, shadow_mask_img)
+/* 0: copy (fixed PCF, nothing to denoise). */
+PUSH_CONSTANT(int, use_filter)
+COMPUTE_SOURCE("eevee_game_shadow_denoise_comp.glsl")
 GPU_SHADER_CREATE_END()
 
 /** \} */
