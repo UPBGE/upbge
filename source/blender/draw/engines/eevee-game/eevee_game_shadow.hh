@@ -202,6 +202,8 @@ class ShadowModule {
   /* Dispatch the PCF 3x3 compute shader.
    * Reads G-Buffer depth + normals, writes shadow_mask_tx. */
   void dispatch_pcf(int2 extent);
+  /** GPU refit of the deforming meshes' BVHs, when they moved. */
+  void refit_bvh();
 
   GameInstance       *inst_;
   ShadowData         &data_;
@@ -245,6 +247,7 @@ class ShadowModule {
   bool static_local_moments_dirty_ = true;
   /* Static meshes on the GPU: the ray traced soft shadow filter of the sun. */
   ShadowBVH bvh_;
+  PassSimple bvh_refit_ps_{"Shadow.BVHRefit"};
   /* The size option the static moments were built at. */
   int static_moments_size_ = -1;
   void build_local_moments(

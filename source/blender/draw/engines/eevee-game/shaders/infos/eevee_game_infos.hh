@@ -316,6 +316,27 @@ PUSH_CONSTANT(float, evsm_exponent)
 COMPUTE_SOURCE("eevee_game_shadow_moments_comp.glsl")
 GPU_SHADER_CREATE_END()
 
+/* GPU refit of the deforming meshes' BVHs (eevee_game_shadow_bvh.hh): triangles, then nodes. */
+GPU_SHADER_CREATE_INFO(eevee_game_shadow_bvh_refit_tris)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(64)
+STORAGE_BUF(0, read, float4, refit_pos_buf[])
+STORAGE_BUF(1, read, uint4, refit_index_buf[])
+STORAGE_BUF(2, write, float4, refit_tri_buf[])
+PUSH_CONSTANT(int, tri_total)
+COMPUTE_SOURCE("eevee_game_shadow_bvh_refit_tris_comp.glsl")
+GPU_SHADER_CREATE_END()
+
+GPU_SHADER_CREATE_INFO(eevee_game_shadow_bvh_refit_nodes)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(64)
+STORAGE_BUF(0, read, uint4, refit_level_buf[])
+STORAGE_BUF(1, read, float4, refit_tri_buf[])
+STORAGE_BUF(2, read_write, float4, refit_node_buf[])
+PUSH_CONSTANT(int2, level_range)
+COMPUTE_SOURCE("eevee_game_shadow_bvh_refit_nodes_comp.glsl")
+GPU_SHADER_CREATE_END()
+
 /* EVSM moments of the local lights' faces in one atlas, half resolution. */
 GPU_SHADER_CREATE_INFO(eevee_game_shadow_local_moments_compute)
 DO_STATIC_COMPILATION()

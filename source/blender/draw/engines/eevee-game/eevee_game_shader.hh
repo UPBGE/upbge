@@ -37,6 +37,8 @@ enum eShaderType {
   /* EVSM moments of the sun cascades (variance soft shadows). */
   SH_SHADOW_MOMENTS,
   SH_SHADOW_LOCAL_MOMENTS,
+  SH_SHADOW_BVH_REFIT_TRIS,
+  SH_SHADOW_BVH_REFIT_NODES,
 
   /* --- Reflections (Hi-Z SSR) ---
    * Not implemented yet: static_shader_get() returns null. */

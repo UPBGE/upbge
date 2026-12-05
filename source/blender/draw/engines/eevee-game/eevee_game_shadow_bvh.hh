@@ -19,11 +19,12 @@
  *   object, moved by logic): it stops being part of the static BLAS, which would otherwise be
  *   rebuilt every frame.
  * - Each deforming mesh (armature modifier deformed on the CPU, soft body, or a mesh seen to
- *   change shape) gets a BLAS in its own space that is refitted when its vertices move: the
- *   triangles are recomputed and the boxes grown again bottom up, same tree. A refit is linear in
- *   the triangles; the tree is rebuilt only when the topology changes. These live in their own
- *   pair of buffers, uploaded again when one of them changed, so a character playing an action
- *   does not upload the static geometry every frame.
+ *   change shape) gets a BLAS in its own space that is refitted on the GPU when its vertices
+ *   move: same tree, only the vertex positions are uploaded. One compute pass rebuilds the
+ *   triangles from them, then one pass per tree level grows the boxes again, deepest level first
+ *   (see refit_levels()). The tree is rebuilt on the CPU only when the topology changes. These
+ *   live in their own buffers, so a character playing an action does not upload the static
+ *   geometry either.
  *   Armatures deformed on the GPU (the experimental option of the modifier) are left out: their
  *   evaluated mesh stays in the rest pose on the CPU.
  * The top level is a list of instances (world box, world to object matrix, offsets) uploaded
@@ -34,13 +35,16 @@
 #pragma once
 
 #include "BLI_map.hh"
+#include "BLI_span.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_vector.hh"
 
 #include <cstdint>
+#include <utility>
 
 namespace blender {
 struct Depsgraph;
+struct Mesh;
 }
 namespace blender::gpu {
 class StorageBuf;
@@ -87,6 +91,38 @@ class ShadowBVH {
     return &deform_tri_buf_;
   }
 
+  /** GPU refit of the deforming meshes, to run before the shadow queries when pending:
+   * the triangle pass over refit_tri_count() triangles (positions, vertex indices -> triangles),
+   * then the node pass once per level range (first entry, count) of the level buffer. */
+  bool refit_pending() const
+  {
+    return refit_pending_;
+  }
+  void refit_submitted()
+  {
+    refit_pending_ = false;
+  }
+  int refit_tri_count() const
+  {
+    return int(deform_tri_size_ / 3);
+  }
+  Span<int2> refit_levels() const
+  {
+    return deform_levels_;
+  }
+  gpu::StorageBuf **deform_pos_buf()
+  {
+    return &deform_pos_buf_;
+  }
+  gpu::StorageBuf **deform_index_buf()
+  {
+    return &deform_index_buf_;
+  }
+  gpu::StorageBuf **deform_level_buf()
+  {
+    return &deform_level_buf_;
+  }
+
  private:
   struct Blas {
     /* 4 float4 per node, 3 per triangle; offsets in the shared buffers (in nodes, triangles). */
@@ -102,7 +138,14 @@ class ShadowBVH {
   /** A deforming mesh's BLAS and what it was last fitted to. */
   struct DeformBlas {
     Blas blas;
+    /* The mesh's vertex indices of each triangle, in leaf order (3 per triangle). */
+    Vector<uint32_t> tri_verts;
+    /* Depth of each node in its tree. */
+    Vector<uint16_t> node_depth;
     int tris_num = 0;
+    int verts_num = 0;
+    /* First vertex in the positions buffer. */
+    uint32_t vert_offset = 0;
     uint64_t version = 0;
   };
 
@@ -119,8 +162,11 @@ class ShadowBVH {
   void free_deform_buffers();
   /** Concatenates the BLAS into the shared buffers. */
   void upload_geometry();
-  /** Concatenates the deforming meshes' BLAS into their buffers. */
-  void upload_deform_geometry();
+  /** Lays the deforming meshes' BLAS end to end in their buffers, with the refit's vertex
+   * indices and node levels. `meshes`: each one's evaluated mesh. */
+  void upload_deform_layout(const Map<uint32_t, const Mesh *> &meshes);
+  /** Uploads the vertex positions of all deforming meshes, `changed` ones read again. */
+  void upload_deform_positions(Span<std::pair<uint32_t, const Mesh *>> changed);
 
   /* Key: the static signature (top bit set) or a moving mesh's evaluated geometry. */
   Map<uint64_t, Blas> blas_;
@@ -132,11 +178,15 @@ class ShadowBVH {
   gpu::StorageBuf *tri_buf_ = nullptr;
   gpu::StorageBuf *deform_node_buf_ = nullptr;
   gpu::StorageBuf *deform_tri_buf_ = nullptr;
-  /* The deforming meshes' BLAS laid end to end, as uploaded. */
-  Vector<float4> deform_nodes_cat_;
-  Vector<float4> deform_tris_cat_;
-  int64_t deform_node_size_ = 0;
+  gpu::StorageBuf *deform_pos_buf_ = nullptr;
+  gpu::StorageBuf *deform_index_buf_ = nullptr;
+  gpu::StorageBuf *deform_level_buf_ = nullptr;
+  /* All deforming meshes' vertex positions, as uploaded. */
+  Vector<float4> deform_pos_cat_;
+  /* Ranges of the level buffer, deepest level first. */
+  Vector<int2> deform_levels_;
   int64_t deform_tri_size_ = 0;
+  bool refit_pending_ = false;
   gpu::StorageBuf *instance_buf_ = nullptr;
   int instance_count_ = 0;
 };

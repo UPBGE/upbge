@@ -718,6 +718,8 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_shadow_denoise_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_moments_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_local_moments_comp.glsl
+  engines/eevee-game/shaders/eevee_game_shadow_bvh_refit_tris_comp.glsl
+  engines/eevee-game/shaders/eevee_game_shadow_bvh_refit_nodes_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_bvh_lib.glsl
   engines/eevee-game/shaders/eevee_game_smaa_frag.glsl
   engines/eevee-game/shaders/eevee_game_smaa_vert.glsl
