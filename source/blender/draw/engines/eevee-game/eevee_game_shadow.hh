@@ -13,6 +13,8 @@
 #include <memory>
 #include <vector>
 
+struct SceneEEVEE;
+
 namespace blender::eevee_game {
 
 struct LightEntry;
@@ -110,6 +112,12 @@ struct ShadowPunctual {
 /* -----------------------------------------------------------------------
  * ShadowModule
  * ----------------------------------------------------------------------- */
+
+/* Shadow filter settings of the scene, shared by the sun mask and the lighting pass.
+ * Half width of the fixed PCF kernel in taps (1 = 3x3 ... 4 = 9x9). */
+int shadow_pcf_kernel(const SceneEEVEE &eevee);
+/* Blocker search and filter taps of the soft shadows, for the sun (false) or local lights. */
+void shadow_soft_taps(const SceneEEVEE &eevee, bool local, int &r_blocker, int &r_filter);
 
 class ShadowModule {
  public:

@@ -116,9 +116,11 @@ struct [[host_shared]] GameLightingData {
   float shadow_contact_thickness;
   /** Turns the soft shadow sample disks every frame under a temporal resolve, else 0. */
   int shadow_noise_frame;
-  int _pad0;
-  int _pad1;
-  int _pad2;
+  /** Fixed shadow filter half width in taps: 1 = 3x3 ... 4 = 9x9. */
+  int shadow_pcf_kernel;
+  /** Soft shadow taps of the local lights: blocker search and filter. */
+  int shadow_blocker_taps;
+  int shadow_filter_taps;
 };
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */

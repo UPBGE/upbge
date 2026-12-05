@@ -278,6 +278,10 @@ PUSH_CONSTANT(float, contact_distance)
 PUSH_CONSTANT(float, contact_thickness)
 /* Rotates the sample disks every frame under a temporal resolve, else 0. */
 PUSH_CONSTANT(int, noise_frame)
+/* Fixed filter half width in taps (1 = 3x3 ... 4 = 9x9); soft filter tap counts. */
+PUSH_CONSTANT(int, pcf_kernel)
+PUSH_CONSTANT(int, pcss_blocker_taps)
+PUSH_CONSTANT(int, pcss_filter_taps)
 COMPUTE_SOURCE("eevee_game_shadow_pcf_comp.glsl")
 GPU_SHADER_CREATE_END()
 

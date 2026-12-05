@@ -2795,6 +2795,21 @@ enum eEEVEEGameGIMethod {
   SCE_EEVEE_GAME_GI_RADIOSITY = 2,
 };
 
+/** #SceneEEVEE.game_shadow_filter_size: side of the fixed PCF kernel, in taps. */
+enum eEEVEEGameShadowFilterSize {
+  SCE_EEVEE_GAME_SHADOW_FILTER_3 = 3,
+  SCE_EEVEE_GAME_SHADOW_FILTER_5 = 5,
+  SCE_EEVEE_GAME_SHADOW_FILTER_7 = 7,
+  SCE_EEVEE_GAME_SHADOW_FILTER_9 = 9,
+};
+
+/** #SceneEEVEE.game_shadow_soft_quality: taps of the soft shadows. */
+enum eEEVEEGameShadowSoftQuality {
+  SCE_EEVEE_GAME_SHADOW_SOFT_LOW = 0,
+  SCE_EEVEE_GAME_SHADOW_SOFT_MEDIUM = 1,
+  SCE_EEVEE_GAME_SHADOW_SOFT_HIGH = 2,
+};
+
 /** #SceneEEVEE.game_gi_resolution: voxels along the width of the traced volume. */
 enum eEEVEEGameGIResolution {
   SCE_EEVEE_GAME_GI_RES_LOW = 0,
@@ -2920,7 +2935,11 @@ struct SceneEEVEE {
   float game_shadow_contact_distance = 0.2f;
   /** Contact shadows: thickness assumed behind the depth buffer, world units. */
   float game_shadow_contact_thickness = 0.2f;
-  char _pad5[4] = {};
+  /** #eEEVEEGameShadowFilterSize. */
+  char game_shadow_filter_size = SCE_EEVEE_GAME_SHADOW_FILTER_3;
+  /** #eEEVEEGameShadowSoftQuality. */
+  char game_shadow_soft_quality = SCE_EEVEE_GAME_SHADOW_SOFT_MEDIUM;
+  char _pad5[2] = {};
 };
 
 struct SceneGpencil {
