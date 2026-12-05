@@ -67,6 +67,12 @@ void ShadowBVH::free_deform_buffers()
     GPU_storagebuf_free(deform_tri_buf_);
     deform_tri_buf_ = nullptr;
   }
+  for (gpu::StorageBuf **buf : {&deform_pos_buf_, &deform_index_buf_, &deform_level_buf_}) {
+    if (*buf) {
+      GPU_storagebuf_free(*buf);
+      *buf = nullptr;
+    }
+  }
 }
 
 void ShadowBVH::ensure_placeholders()
@@ -171,120 +177,134 @@ static uint32_t float_bits(float f)
   return u;
 }
 
-/* Fits `blas`, built from `mesh` with the same triangles, to `mesh`'s current vertices: the
- * triangles keep their place in the leaves (v0.w holds each one's index in the mesh's corner
- * triangles), the boxes are grown again bottom up. Child nodes follow their parent in the
- * layout, so one backward sweep suffices. */
-template<typename BlasT> static void blas_refit(BlasT &blas, const Mesh *mesh)
+/* What the GPU refit of a deforming mesh's freshly built BLAS needs: the mesh's vertex indices of
+ * each triangle in leaf order (v0.w holds each one's index in the mesh's corner triangles), and
+ * each node's depth (children follow their parent in the layout). */
+template<typename DeformT> static void deform_prepare(DeformT &d, const Mesh *mesh)
 {
-  const Span<float3> positions = mesh->vert_positions();
   const Span<int> corner_verts = mesh->corner_verts();
   const Span<int3> corner_tris = mesh->corner_tris();
-  const int64_t tri_count = blas.tris.size() / 3;
-  threading::parallel_for(IndexRange(tri_count), 4096, [&](const IndexRange range) {
-    for (const int64_t i : range) {
-      float4 *tri = &blas.tris[i * 3];
-      const int3 &ct = corner_tris[float_bits(tri[0].w)];
-      const float3 v0 = positions[corner_verts[ct[0]]];
-      const float3 v1 = positions[corner_verts[ct[1]]];
-      const float3 v2 = positions[corner_verts[ct[2]]];
-      tri[0] = float4(v0, tri[0].w);
-      tri[1] = float4(v1 - v0, 0.0f);
-      tri[2] = float4(v2 - v0, 0.0f);
-    }
-  });
-
-  const int64_t node_count = blas.nodes.size() / 4;
-  for (int64_t n = node_count - 1; n >= 0; n--) {
-    float4 *node = &blas.nodes[n * 4];
-    for (int side = 0; side < 2; side++) {
-      const uint32_t ref = float_bits(node[side].w);
-      float3 bmin(FLT_MAX), bmax(-FLT_MAX);
-      if (ref & 0x80000000u) {
-        const uint32_t count = (ref >> 24u) & 127u;
-        if (count == 0) {
-          continue; /* The empty leaf next to a lone root leaf. */
-        }
-        const uint32_t first = ref & 0xFFFFFFu;
-        for (uint32_t j = 0; j < count; j++) {
-          const float4 *tri = &blas.tris[(first + j) * 3];
-          const float3 v0 = tri[0].xyz();
-          bmin = math::min(bmin, math::min(v0, math::min(v0 + tri[1].xyz(), v0 + tri[2].xyz())));
-          bmax = math::max(bmax, math::max(v0, math::max(v0 + tri[1].xyz(), v0 + tri[2].xyz())));
-        }
-      }
-      else {
-        const float4 *child = &blas.nodes[int64_t(ref) * 4];
-        bmin = math::min(child[0].xyz(), child[2].xyz());
-        bmax = math::max(child[1].xyz(), child[3].xyz());
-      }
-      /* Left box in rows 0 / 1, right box in rows 2 / 3; w holds the references. */
-      float4 &row_min = node[side * 2];
-      float4 &row_max = node[side * 2 + 1];
-      row_min = float4(bmin, row_min.w);
-      row_max = float4(bmax, row_max.w);
+  const int64_t tri_count = d.blas.tris.size() / 3;
+  d.tri_verts.resize(tri_count * 3);
+  for (int64_t i = 0; i < tri_count; i++) {
+    const int3 &ct = corner_tris[float_bits(d.blas.tris[i * 3].w)];
+    for (int k = 0; k < 3; k++) {
+      d.tri_verts[i * 3 + k] = uint32_t(corner_verts[ct[k]]);
     }
   }
-  /* The root's two boxes hold everything. */
-  const float4 *root = blas.nodes.data();
-  blas.bounds_min = math::min(root[0].xyz(), root[2].xyz());
-  blas.bounds_max = math::max(root[1].xyz(), root[3].xyz());
+  const int64_t node_count = d.blas.nodes.size() / 4;
+  d.node_depth.resize(node_count);
+  if (node_count > 0) {
+    d.node_depth[0] = 0;
+  }
+  for (int64_t n = 0; n < node_count; n++) {
+    for (int side = 0; side < 2; side++) {
+      const uint32_t ref = float_bits(d.blas.nodes[n * 4 + side].w);
+      if ((ref & 0x80000000u) == 0) {
+        d.node_depth[ref] = uint16_t(d.node_depth[n] + 1);
+      }
+    }
+  }
 }
 
-void ShadowBVH::upload_deform_geometry()
+void ShadowBVH::upload_deform_layout(const Map<uint32_t, const Mesh *> &meshes)
 {
-  int64_t node_total = 0, tri_total = 0;
+  int64_t node_total = 0, tri_total = 0, vert_total = 0;
+  int max_depth = -1;
   for (DeformBlas &d : deform_blas_.values()) {
     d.blas.node_offset = uint32_t(node_total / 4);
     d.blas.tri_offset = uint32_t(tri_total / 3);
+    d.vert_offset = uint32_t(vert_total);
     node_total += d.blas.nodes.size();
     tri_total += d.blas.tris.size();
+    vert_total += d.verts_num;
+    for (const uint16_t depth : d.node_depth) {
+      max_depth = std::max(max_depth, int(depth));
+    }
   }
+  free_deform_buffers();
+  deform_levels_.clear();
+  deform_tri_size_ = 0;
   if (node_total == 0 || tri_total == 0) {
-    free_deform_buffers();
-    deform_node_size_ = deform_tri_size_ = 0;
     ensure_placeholders();
     return;
   }
-  /* Kept from frame to frame: no allocation for a refit. */
-  Vector<float4> &nodes = deform_nodes_cat_;
-  Vector<float4> &tris = deform_tris_cat_;
-  nodes.resize(node_total);
-  tris.resize(tri_total);
-  Vector<const DeformBlas *> list;
+  deform_tri_size_ = tri_total;
+
+  /* Trees as built (they match the current vertices), vertex indices of the triangles. */
+  Vector<float4> nodes, tris;
+  Vector<uint4> indices;
+  nodes.reserve(node_total);
+  tris.reserve(tri_total);
+  indices.reserve(tri_total / 3);
   for (const DeformBlas &d : deform_blas_.values()) {
-    list.append(&d);
+    nodes.extend(d.blas.nodes);
+    tris.extend(d.blas.tris);
+    for (int64_t i = 0; i < d.tri_verts.size(); i += 3) {
+      indices.append(uint4(d.vert_offset + d.tri_verts[i],
+                           d.vert_offset + d.tri_verts[i + 1],
+                           d.vert_offset + d.tri_verts[i + 2],
+                           0u));
+    }
   }
-  threading::parallel_for(list.index_range(), 1, [&](const IndexRange range) {
+  /* Nodes by level, deepest first: (node, its BLAS's node and triangle offsets). */
+  Vector<Vector<uint4>> by_depth(max_depth + 1);
+  for (const DeformBlas &d : deform_blas_.values()) {
+    for (const int64_t n : d.node_depth.index_range()) {
+      by_depth[d.node_depth[n]].append(
+          uint4(d.blas.node_offset + uint32_t(n), d.blas.node_offset, d.blas.tri_offset, 0u));
+    }
+  }
+  Vector<uint4> levels;
+  for (int depth = max_depth; depth >= 0; depth--) {
+    deform_levels_.append(int2(int(levels.size()), int(by_depth[depth].size())));
+    levels.extend(by_depth[depth]);
+  }
+
+  deform_node_buf_ = GPU_storagebuf_create_ex(
+      size_t(node_total) * sizeof(float4), nodes.data(), GPU_USAGE_STATIC, "ShadowBVH.DeformNodes");
+  deform_tri_buf_ = GPU_storagebuf_create_ex(
+      size_t(tri_total) * sizeof(float4), tris.data(), GPU_USAGE_STATIC, "ShadowBVH.DeformTris");
+  deform_index_buf_ = GPU_storagebuf_create_ex(size_t(indices.size()) * sizeof(uint4),
+                                               indices.data(),
+                                               GPU_USAGE_STATIC,
+                                               "ShadowBVH.DeformIndices");
+  deform_level_buf_ = GPU_storagebuf_create_ex(size_t(levels.size()) * sizeof(uint4),
+                                               levels.data(),
+                                               GPU_USAGE_STATIC,
+                                               "ShadowBVH.DeformLevels");
+  deform_pos_cat_.resize(std::max<int64_t>(vert_total, 1));
+  deform_pos_buf_ = GPU_storagebuf_create_ex(size_t(deform_pos_cat_.size()) * sizeof(float4),
+                                             nullptr,
+                                             GPU_USAGE_DYNAMIC,
+                                             "ShadowBVH.DeformPositions");
+  Vector<std::pair<uint32_t, const Mesh *>> all;
+  for (const auto item : meshes.items()) {
+    all.append({item.key, item.value});
+  }
+  upload_deform_positions(all);
+}
+
+void ShadowBVH::upload_deform_positions(Span<std::pair<uint32_t, const Mesh *>> changed)
+{
+  threading::parallel_for(changed.index_range(), 1, [&](const IndexRange range) {
     for (const int64_t i : range) {
-      const Blas &blas = list[i]->blas;
-      memcpy(&nodes[int64_t(blas.node_offset) * 4],
-             blas.nodes.data(),
-             size_t(blas.nodes.size()) * sizeof(float4));
-      memcpy(&tris[int64_t(blas.tri_offset) * 3],
-             blas.tris.data(),
-             size_t(blas.tris.size()) * sizeof(float4));
+      DeformBlas &d = deform_blas_.lookup(changed[i].first);
+      const Span<float3> positions = changed[i].second->vert_positions();
+      float4 *dst = &deform_pos_cat_[d.vert_offset];
+      float3 lo(FLT_MAX), hi(-FLT_MAX);
+      for (const int64_t v : positions.index_range()) {
+        dst[v] = float4(positions[v], 0.0f);
+        lo = math::min(lo, positions[v]);
+        hi = math::max(hi, positions[v]);
+      }
+      /* All vertices, not only the triangles': at worst a little larger. */
+      d.blas.bounds_min = lo;
+      d.blas.bounds_max = hi;
     }
   });
-  /* A refit keeps the sizes: update in place. */
-  if (deform_node_buf_ && deform_tri_buf_ && node_total == deform_node_size_ &&
-      tri_total == deform_tri_size_)
-  {
-    GPU_storagebuf_update(deform_node_buf_, nodes.data());
-    GPU_storagebuf_update(deform_tri_buf_, tris.data());
-    return;
-  }
-  free_deform_buffers();
-  deform_node_size_ = node_total;
-  deform_tri_size_ = tri_total;
-  deform_node_buf_ = GPU_storagebuf_create_ex(size_t(node_total) * sizeof(float4),
-                                              nodes.data(),
-                                              GPU_USAGE_DYNAMIC,
-                                              "ShadowBVH.DeformNodes");
-  deform_tri_buf_ = GPU_storagebuf_create_ex(size_t(tri_total) * sizeof(float4),
-                                             tris.data(),
-                                             GPU_USAGE_DYNAMIC,
-                                             "ShadowBVH.DeformTris");
+  GPU_storagebuf_update(deform_pos_buf_, deform_pos_cat_.data());
+  refit_pending_ = true;
 }
 
 void ShadowBVH::upload_geometry()
@@ -495,58 +515,53 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
         double(node_total * 64 + tri_total * 48) / (1024.0 * 1024.0));
   }
 
-  /* Deforming meshes: refitted when their vertices moved, rebuilt when their topology changed. */
-  bool deform_changed = false;
+  /* Deforming meshes: refitted on the GPU when their vertices moved, rebuilt here when their
+   * topology changed. */
+  bool layout_changed = false;
   int deform_built = 0;
   int64_t deform_tris = 0;
   const double t1 = BLI_time_now_seconds();
   for (DeformBlas &d : deform_blas_.values()) {
     d.blas.used = false;
   }
-  struct Refit {
-    uint32_t uid;
-    const Mesh *mesh;
-  };
-  Vector<Refit> refits;
+  Map<uint32_t, const Mesh *> deform_meshes;
+  Vector<std::pair<uint32_t, const Mesh *>> moved;
   for (const Deforming &df : deforming) {
     const Mesh *mesh = BKE_object_get_evaluated_mesh(df.ob);
     const uint64_t version = geometry_key(df.ob, mesh);
     const int tris_num = int(mesh->corner_tris().size());
     DeformBlas &d = deform_blas_.lookup_or_add_default(df.uid);
-    if (d.blas.tris.is_empty() || d.tris_num != tris_num) {
+    if (d.blas.tris.is_empty() || d.tris_num != tris_num || d.verts_num != mesh->verts_num) {
       Vector<tinybvh::bvhvec4> verts;
       append_triangles(df.ob, float4x4::identity(), verts);
       blas_build(d.blas, verts);
+      deform_prepare(d, mesh);
       d.tris_num = tris_num;
-      deform_changed = true;
+      d.verts_num = mesh->verts_num;
+      layout_changed = true;
       deform_built++;
     }
     else if (d.version != version) {
-      refits.append({df.uid, mesh});
-      deform_changed = true;
+      moved.append({df.uid, mesh});
     }
     d.version = version;
     d.blas.used = true;
+    deform_meshes.add(df.uid, mesh);
     deform_tris += tris_num;
   }
-  /* The objects' refits side by side (each one parallel over its triangles too). */
-  threading::parallel_for(refits.index_range(), 1, [&](const IndexRange range) {
-    for (const int64_t i : range) {
-      blas_refit(deform_blas_.lookup(refits[i].uid).blas, refits[i].mesh);
-    }
-  });
   const int64_t deform_before = deform_blas_.size();
   deform_blas_.remove_if([](const auto &item) { return !item.value.blas.used; });
-  deform_changed |= deform_blas_.size() != deform_before;
-  if (deform_changed) {
-    upload_deform_geometry();
-    if (deform_built > 0 || deform_blas_.size() != deform_before) {
-      printf("EEVEE-Game shadow BVH: %d deforming objects (%d built), %lld triangles, %.1f ms\n",
-             int(deforming.size()),
-             deform_built,
-             (long long)deform_tris,
-             (BLI_time_now_seconds() - t1) * 1000.0);
-    }
+  layout_changed |= deform_blas_.size() != deform_before;
+  if (layout_changed) {
+    upload_deform_layout(deform_meshes);
+    printf("EEVEE-Game shadow BVH: %d deforming objects (%d built), %lld triangles, %.1f ms\n",
+           int(deforming.size()),
+           deform_built,
+           (long long)deform_tris,
+           (BLI_time_now_seconds() - t1) * 1000.0);
+  }
+  else if (!moved.is_empty()) {
+    upload_deform_positions(moved);
   }
   ensure_placeholders();
 

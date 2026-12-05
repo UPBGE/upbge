@@ -827,9 +827,44 @@ void ShadowModule::render_dynamic_atlas()
  * dispatch_pcf(): PCF 3x3 compute pass
  * ========================================================================= */
 
+void ShadowModule::refit_bvh()
+{
+  if (!bvh_.refit_pending()) {
+    return;
+  }
+  bvh_.refit_submitted();
+  const int tri_count = bvh_.refit_tri_count();
+  if (tri_count == 0) {
+    return;
+  }
+  PassSimple &ps = bvh_refit_ps_;
+  ps.init();
+  ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_BVH_REFIT_TRIS));
+  ps.bind_ssbo("refit_pos_buf", bvh_.deform_pos_buf());
+  ps.bind_ssbo("refit_index_buf", bvh_.deform_index_buf());
+  ps.bind_ssbo("refit_tri_buf", bvh_.deform_tri_buf());
+  ps.push_constant("tri_total", tri_count);
+  /* The previous frame's queries read these buffers. */
+  ps.barrier(GPU_BARRIER_SHADER_STORAGE);
+  ps.dispatch(int3((tri_count + 63) / 64, 1, 1));
+  ps.barrier(GPU_BARRIER_SHADER_STORAGE);
+  ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_BVH_REFIT_NODES));
+  ps.bind_ssbo("refit_level_buf", bvh_.deform_level_buf());
+  ps.bind_ssbo("refit_tri_buf", bvh_.deform_tri_buf());
+  ps.bind_ssbo("refit_node_buf", bvh_.deform_node_buf());
+  /* Deepest level first: each one reads the boxes of the one below. */
+  for (const int2 &level : bvh_.refit_levels()) {
+    ps.push_constant("level_range", level);
+    ps.dispatch(int3((level.y + 63) / 64, 1, 1));
+    ps.barrier(GPU_BARRIER_SHADER_STORAGE);
+  }
+  inst_->manager->submit(ps);
+}
+
 void ShadowModule::dispatch_pcf(int2 extent)
 {
   RenderBuffers &rbufs = inst_->render_buffers;
+  refit_bvh();
 
   pcf_ps_.init();
   pcf_ps_.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_PCF_FILTER));
