@@ -918,6 +918,8 @@ void ShadowModule::dispatch_pcf(int2 extent)
   pcf_ps_.bind_ssbo("bvh_node_buf", bvh_.node_buf());
   pcf_ps_.bind_ssbo("bvh_tri_buf", bvh_.tri_buf());
   pcf_ps_.bind_ssbo("bvh_instance_buf", bvh_.instance_buf());
+  pcf_ps_.bind_ssbo("bvh_deform_node_buf", bvh_.deform_node_buf());
+  pcf_ps_.bind_ssbo("bvh_deform_tri_buf", bvh_.deform_tri_buf());
 
   /* One thread per pixel, 8x8 groups. */
   pcf_ps_.dispatch(math::divide_ceil(extent, int2(8)));
