@@ -15,8 +15,8 @@
  * Replacing instead of adding keeps the energy right: the bounce is what the occluder sends in
  * place of the world it hides.
  *
- * The noise is spatial only and fixed in time: without temporal accumulation a per-frame
- * rotation would only flicker. The bilateral pass after this one smooths it.
+ * The noise rotates every frame (R2 sequence): the bilateral pass after this one smooths it in
+ * space, the temporal pass after that one averages it over the frames.
  *
  * Local group 8x8.
  */
@@ -91,7 +91,8 @@ void main()
   /* Away from the surface, against self intersection on the depth quantization. */
   const float3 origin = P + N * (0.002f * view_dist + 0.01f);
 
-  const float2 noise = float2(ign(float2(out_px)), ign(float2(out_px) + float2(17.0f, 59.0f)));
+  const float2 noise = fract(float2(ign(float2(out_px)), ign(float2(out_px) + float2(17.0f, 59.0f))) +
+                             float2(0.7548777f, 0.5698403f) * float(ssgi_frame % 4096));
 
   float3 radiance = float3(0.0f);
   float hits = 0.0f;

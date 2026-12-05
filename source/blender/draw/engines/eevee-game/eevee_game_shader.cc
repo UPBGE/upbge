@@ -202,6 +202,8 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_ssgi_main";
     case SH_SSGI_BLUR:
       return "eevee_game_ssgi_blur";
+    case SH_SSGI_TEMPORAL:
+      return "eevee_game_ssgi_temporal";
 
     case SH_BLOOM_DOWNSAMPLE:
       return "eevee_game_bloom_downsample";
@@ -378,6 +380,7 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
       {SH_GTAO_UPSAMPLE, SG_REFLECT},
       {SH_SSGI_MAIN, SG_REFLECT},
       {SH_SSGI_BLUR, SG_REFLECT},
+      {SH_SSGI_TEMPORAL, SG_REFLECT},
 
       /* Infrastructure (always compile) */
       {SH_HIZ_UPDATE, SG_LIGHTING},

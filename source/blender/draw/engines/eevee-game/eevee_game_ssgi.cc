@@ -35,7 +35,18 @@ void SSGIModule::sync() {
     ssgi_lowres_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16, half_res, GPU_TEXTURE_USAGE_SHADER_WRITE | GPU_TEXTURE_USAGE_SHADER_READ);
 
     // Denoised result, half resolution too: the lighting pass upsamples it.
-    ssgi_final_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16, half_res, GPU_TEXTURE_USAGE_SHADER_WRITE | GPU_TEXTURE_USAGE_SHADER_READ);
+    const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_WRITE | GPU_TEXTURE_USAGE_SHADER_READ;
+    ssgi_blur_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16, half_res, usage);
+    ssgi_final_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16, half_res, usage);
+    for (int i = 0; i < 2; i++) {
+        /* A new size has no history. */
+        if (history_tx_[i].ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16, half_res, usage)) {
+            history_valid_ = false;
+        }
+        if (history_meta_tx_[i].ensure_2d(gpu::TextureFormat::SFLOAT_16_16, half_res, usage)) {
+            history_valid_ = false;
+        }
+    }
 
 }
 
@@ -52,6 +63,7 @@ void SSGIModule::render(View & /*view*/, gpu::Texture *scene_color_tx, gpu::Text
          * radiance rather than stale data from the previous frame or uninitialised
          * VRAM. A single compute clear is cheaper than a full render pass. */
         ssgi_final_tx_.clear(float4(0.0f));
+        history_valid_ = false;
         return;
     }
 
@@ -72,6 +84,7 @@ void SSGIModule::render(View & /*view*/, gpu::Texture *scene_color_tx, gpu::Text
     ssgi_main_ps_.push_constant("ssgi_color_saturation",  settings_.color_saturation);
     ssgi_main_ps_.push_constant("ssgi_quality_steps",     settings_.quality_steps);
     ssgi_main_ps_.push_constant("ssgi_ray_count",         settings_.ray_count);
+    ssgi_main_ps_.push_constant("ssgi_frame",             frame_++);
 
     /* Camera data for world-pos reconstruction and reprojection. */
     const float4x4 vp_inv = math::invert(
@@ -79,8 +92,10 @@ void SSGIModule::render(View & /*view*/, gpu::Texture *scene_color_tx, gpu::Text
     ssgi_main_ps_.push_constant("viewprojinv",  vp_inv);
     const float4x4 viewproj = inst_->uniform_data.projectionmat * inst_->uniform_data.viewmat;
     ssgi_main_ps_.push_constant("viewproj", viewproj);
-    /* scene_color_tx is last frame's: its hits are looked up where they were then. */
+    /* scene_color_tx is last frame's: its hits are looked up where they were then. The history
+     * too, in the temporal pass. */
     ssgi_main_ps_.push_constant("viewproj_prev", viewproj_prev_);
+    const float4x4 history_viewproj = viewproj_prev_;
     viewproj_prev_ = viewproj;
     ssgi_main_ps_.push_constant("z_planes",
         float2(inst_->uniform_data.z_near, inst_->uniform_data.z_far));
@@ -99,13 +114,41 @@ void SSGIModule::render(View & /*view*/, gpu::Texture *scene_color_tx, gpu::Text
     ssgi_blur_ps_.shader_set(inst_->shaders.static_shader_get(SH_SSGI_BLUR));
     ssgi_blur_ps_.bind_texture("ssgi_lowres_tx", ssgi_lowres_tx_);
     ssgi_blur_ps_.bind_texture("hiz_tx", &inst_->hiz_buffer.front.ref_tx_);
-    ssgi_blur_ps_.bind_image("out_ssgi_img", ssgi_final_tx_);
+    ssgi_blur_ps_.bind_image("out_ssgi_img", ssgi_blur_tx_);
     ssgi_blur_ps_.push_constant("z_planes",
         float2(inst_->uniform_data.z_near, inst_->uniform_data.z_far));
     ssgi_blur_ps_.dispatch(math::divide_ceil(half_res, int2(8)));
-    /* The lighting pass samples the result right after. */
     ssgi_blur_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
     inst_->manager->submit(ssgi_blur_ps_);
+
+    // Pass 3: Temporal accumulation at half resolution.
+    const int prev = history_index_, next = 1 - history_index_;
+    history_index_ = next;
+    /* The samples of an F12 render are the same image: a plain average of up to 64 of them. A
+     * game frame weighs at least 1/16, so the lighting follows a change within a few frames. */
+    const bool image_render = inst_->render_engine_ != nullptr;
+    const float max_count = image_render ? 64.0f : 16.0f;
+    ssgi_temporal_ps_.init();
+    ssgi_temporal_ps_.shader_set(inst_->shaders.static_shader_get(SH_SSGI_TEMPORAL));
+    ssgi_temporal_ps_.bind_texture("ssgi_cur_tx", ssgi_blur_tx_);
+    ssgi_temporal_ps_.bind_texture("history_tx", history_tx_[prev]);
+    ssgi_temporal_ps_.bind_texture("history_meta_tx", history_meta_tx_[prev]);
+    ssgi_temporal_ps_.bind_texture("hiz_tx", &inst_->hiz_buffer.front.ref_tx_);
+    ssgi_temporal_ps_.bind_image("out_ssgi_img", ssgi_final_tx_);
+    ssgi_temporal_ps_.bind_image("out_history_img", history_tx_[next]);
+    ssgi_temporal_ps_.bind_image("out_meta_img", history_meta_tx_[next]);
+    ssgi_temporal_ps_.push_constant("viewprojinv", vp_inv);
+    ssgi_temporal_ps_.push_constant("viewproj_prev", history_viewproj);
+    ssgi_temporal_ps_.push_constant("z_planes",
+        float2(inst_->uniform_data.z_near, inst_->uniform_data.z_far));
+    ssgi_temporal_ps_.push_constant("use_history", history_valid_ ? 1 : 0);
+    ssgi_temporal_ps_.push_constant("max_count", max_count);
+    ssgi_temporal_ps_.push_constant("clamp_sigma", image_render ? 0.0f : 2.5f);
+    ssgi_temporal_ps_.dispatch(math::divide_ceil(half_res, int2(8)));
+    /* The lighting pass samples the result right after. */
+    ssgi_temporal_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    inst_->manager->submit(ssgi_temporal_ps_);
+    history_valid_ = true;
 }
 
 } // namespace blender::eevee_game

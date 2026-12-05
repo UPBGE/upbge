@@ -44,6 +44,7 @@ enum eShaderType {
   /* --- Screen Space Global Illumination --- */
   SH_SSGI_MAIN,
   SH_SSGI_BLUR,
+  SH_SSGI_TEMPORAL,
 
   /* --- Bloom --- */
   SH_BLOOM_DOWNSAMPLE,
