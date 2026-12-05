@@ -40,8 +40,12 @@ void GameView::compute_visibility(draw::ObjectBoundsBuf &bounds,
 
     /* The occlusion test answers "was this box hidden from last frame's
      * camera". That only predicts this frame if the camera moved coherently,
-     * so it is skipped after a cut and while the pyramid holds no data. */
-    const bool use_occlusion = hiz.valid && inst_.frame_state.history_valid;
+     * so it is skipped after a cut and while the pyramid holds no data.
+     * Not in F12 renders either: their samples (light probes, DDGI, radiosity) are not frames
+     * of a sequence, and objects went missing at random from the image when a sample was culled
+     * with the pyramid of the one before. */
+    const bool use_occlusion = hiz.valid && inst_.frame_state.history_valid &&
+                               inst_.render_engine_ == nullptr;
 
     gpu::Shader *shader = inst_.shaders.static_shader_get(SH_CULLING_COMPUTE);
     GPU_shader_bind(shader);
