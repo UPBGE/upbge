@@ -120,8 +120,8 @@ int shadow_pcf_kernel(const SceneEEVEE &eevee)
 
 void shadow_soft_taps(const SceneEEVEE &eevee, bool local, int &r_blocker, int &r_filter)
 {
-  /* Low / medium / high. The sun's mask is denoised, the local lights are not, but they pay
-   * the taps for every light: fewer by default. */
+  /* Low / medium / high. Both are denoised; the local lights pay the taps for every light:
+   * fewer. */
   static const int sun_taps[3][2] = {{8, 12}, {12, 16}, {16, 32}};
   static const int local_taps[3][2] = {{6, 8}, {8, 12}, {12, 24}};
   const int q = math::clamp(int(eevee.game_shadow_soft_quality), 0, 2);
