@@ -716,6 +716,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_voxel_trace_lib.glsl
   engines/eevee-game/shaders/eevee_game_shadow_pcf_comp.glsl
   engines/eevee-game/shaders/eevee_game_local_shadow_comp.glsl
+  engines/eevee-game/shaders/eevee_game_local_shadow_denoise_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_denoise_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_moments_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_local_moments_comp.glsl

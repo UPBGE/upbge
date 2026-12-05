@@ -531,6 +531,12 @@ void PipelineModule::sync()
                                      (layers > 0) ? extent : int2(1),
                                      math::max(layers, 1),
                                      usage);
+    if (layers > 0) {
+      local_shadow_raw_tx_.ensure_2d_array(gpu::TextureFormat::UNORM_8, extent, layers, usage);
+    }
+    else {
+      local_shadow_raw_tx_.free();
+    }
     PassSimple &ps = local_shadow_ps_;
     ps.init();
     if (layers > 0) {
@@ -545,9 +551,20 @@ void PipelineModule::sync()
       inst_->sphere_probes.bind_radiance(ps);
       ps.bind_ubo("game_lighting_buf", &lighting_buf_);
       ps.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
-      ps.bind_image("local_shadow_img", &local_shadow_tx_);
+      ps.bind_image("local_shadow_img", &local_shadow_raw_tx_);
       ps.dispatch(int3(math::divide_ceil(extent, int2(8)), 1));
       ps.barrier(GPU_BARRIER_TEXTURE_FETCH);
+      /* The filters' and the rays' dither, averaged on each surface. */
+      PassSimple::Sub &denoise = ps.sub("Light.LocalShadow.Denoise");
+      denoise.shader_set(shaders_->static_shader_get(SH_LOCAL_SHADOW_DENOISE));
+      denoise.bind_ubo("game_lighting_buf", &lighting_buf_);
+      denoise.bind_ssbo("light_buf", &inst_->lights.light_buf_);
+      denoise.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
+      denoise.bind_texture("hiz_tx", &inst_->hiz_buffer.front.ref_tx_);
+      denoise.bind_texture("local_shadow_raw_tx", &local_shadow_raw_tx_);
+      denoise.bind_image("local_shadow_img", &local_shadow_tx_);
+      denoise.dispatch(int3(math::divide_ceil(extent, int2(8)), 1));
+      denoise.barrier(GPU_BARRIER_TEXTURE_FETCH);
     }
   }
 
