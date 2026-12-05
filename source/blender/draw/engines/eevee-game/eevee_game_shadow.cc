@@ -317,9 +317,11 @@ static constexpr float EVSM_EXPONENT = ShadowModule::evsm_exponent;
 
 static int face_size_get(int tile_size, int face_count)
 {
-  /* A multiple of 4: the variance moments, at down to a quarter of the atlas resolution, then
-   * never average two faces into one texel. */
-  return (face_count == 6) ? (tile_size / 3) & ~3 : tile_size;
+  /* A multiple of a sixteenth of the tile (64 static, 32 dynamic texels): the variance moments,
+   * at down to a quarter of the atlas resolution, then never mix two faces in one texel of the
+   * mip levels the filter reads (down to a fifth of a face). */
+  const int align = tile_size / 16;
+  return (face_count == 6) ? (tile_size / 3) / align * align : tile_size;
 }
 
 /* Origin of face f inside its tile: a point light packs 3x2 faces. */
