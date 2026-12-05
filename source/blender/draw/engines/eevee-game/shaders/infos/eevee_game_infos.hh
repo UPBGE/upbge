@@ -251,6 +251,12 @@ GPU_SHADER_CREATE_END()
 
 /* PCF 3x3 sun shadow mask. Reads depth + G-Buffer normal, writes one factor
  * per pixel. The atlas holds reversed depth (1 = near the light). */
+/* The static meshes' BVH of the ray traced shadows (see eevee_game_shadow_bvh_lib.glsl). */
+GPU_SHADER_CREATE_INFO(eevee_game_shadow_bvh_data)
+STORAGE_BUF(0, read, float4, bvh_node_buf[])
+STORAGE_BUF(1, read, float4, bvh_tri_buf[])
+GPU_SHADER_CREATE_END()
+
 GPU_SHADER_CREATE_INFO(eevee_game_shadow_pcf_compute)
 DO_STATIC_COMPILATION()
 LOCAL_GROUP_SIZE(8, 8)
@@ -290,6 +296,9 @@ PUSH_CONSTANT(int, pcss_filter_taps)
 /* Soft filter: 0 sampled (compares on a disk), 1 variance (EVSM moments, see shadow moments). */
 PUSH_CONSTANT(int, soft_filter_variance)
 PUSH_CONSTANT(float, evsm_exponent)
+/* Ray traced soft shadows: rays per penumbra pixel (0 = off) against the static BVH. */
+ADDITIONAL_INFO(eevee_game_shadow_bvh_data)
+PUSH_CONSTANT(int, rt_ray_count)
 COMPUTE_SOURCE("eevee_game_shadow_pcf_comp.glsl")
 GPU_SHADER_CREATE_END()
 

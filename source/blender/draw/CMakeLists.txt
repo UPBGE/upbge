@@ -155,6 +155,7 @@ set(SRC
   engines/eevee-game/eevee_game_renderbuffers.cc
   engines/eevee-game/eevee_game_shader.cc
   engines/eevee-game/eevee_game_shadow.cc
+  engines/eevee-game/eevee_game_shadow_bvh.cc
   engines/eevee-game/eevee_game_ssgi.cc
   engines/eevee-game/eevee_game_sync.cc
   engines/eevee-game/eevee_game_upscaling.cc
@@ -293,6 +294,7 @@ set(SRC
   engines/eevee-game/eevee_game_renderbuffers.hh
   engines/eevee-game/eevee_game_shader.hh
   engines/eevee-game/eevee_game_shadow.hh
+  engines/eevee-game/eevee_game_shadow_bvh.hh
   engines/eevee-game/eevee_game_ssgi.hh
   engines/eevee-game/eevee_game_sync.hh
   engines/eevee-game/eevee_game_upscaling.hh
@@ -716,6 +718,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_shadow_denoise_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_moments_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_local_moments_comp.glsl
+  engines/eevee-game/shaders/eevee_game_shadow_bvh_lib.glsl
   engines/eevee-game/shaders/eevee_game_smaa_frag.glsl
   engines/eevee-game/shaders/eevee_game_smaa_vert.glsl
   engines/eevee-game/shaders/eevee_game_ssgi_blur_comp.glsl

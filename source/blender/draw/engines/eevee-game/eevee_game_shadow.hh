@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "eevee_game_shadow_bvh.hh"
 #include "eevee_game_defines.hh"
 #include "GPU_texture.hh"
 #include "GPU_framebuffer.hh"
@@ -242,6 +243,8 @@ class ShadowModule {
   gpu::Texture *dynamic_moments_bind_ = nullptr;
   PassSimple local_moments_ps_{"Shadow.LocalMoments"};
   bool static_local_moments_dirty_ = true;
+  /* Static meshes on the GPU: the ray traced soft shadow filter of the sun. */
+  ShadowBVH bvh_;
   /* The size option the static moments were built at. */
   int static_moments_size_ = -1;
   void build_local_moments(
