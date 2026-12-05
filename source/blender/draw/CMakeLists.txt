@@ -713,6 +713,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_voxel_lib.glsl
   engines/eevee-game/shaders/eevee_game_voxel_trace_lib.glsl
   engines/eevee-game/shaders/eevee_game_shadow_pcf_comp.glsl
+  engines/eevee-game/shaders/eevee_game_shadow_denoise_comp.glsl
   engines/eevee-game/shaders/eevee_game_smaa_frag.glsl
   engines/eevee-game/shaders/eevee_game_smaa_vert.glsl
   engines/eevee-game/shaders/eevee_game_ssgi_blur_comp.glsl

@@ -210,6 +210,8 @@ class ShadowModule {
 
   /* PCF 3x3 compute pass → shadow_mask_tx */
   PassSimple pcf_ps_{"Shadow.PCF"};
+  /* PCSS output before the denoise: shadow factor (R) and view depth (G). */
+  Texture shadow_raw_tx_ = {"shadow_raw_tx"};
 
   /* CSM cascades — always live in the static atlas */
   std::vector<ShadowCascade> cascades_;
@@ -252,6 +254,8 @@ class ShadowModule {
     bool     valid;
   };
   CascadeCache cascade_cache_ = {};
+  /* Tangent of the angular radius of the shadowed sun (soft shadow penumbra). */
+  float sun_tan_radius_ = 0.0f;
   bool cascades_need_update_ = true;
 
   /* Faces of every shadowed punctual light, indexed by GameLightData::shadow_index. */

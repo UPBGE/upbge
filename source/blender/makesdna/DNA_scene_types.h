@@ -2762,6 +2762,9 @@ enum FastGI_Method {
 enum eEEVEEGameFlag {
   SCE_EEVEE_GAME_GI_DISABLED = (1 << 0),
   SCE_EEVEE_GAME_AO_DISABLED = (1 << 1),
+  /** Fixed 3x3 PCF instead of the percentage-closer soft shadows of the sun. */
+  SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED = (1 << 2),
+  SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED = (1 << 3),
 };
 
 /** #SceneEEVEE.game_aa_method */
@@ -2911,6 +2914,13 @@ struct SceneEEVEE {
   float game_gi_update_rate = 30.0f;
   /** Radiosity runtime: seconds to refresh every probe of the volume once. */
   float game_gi_probe_refresh = 0.25f;
+  /** Soft shadows: factor of the light's angle or radius that sizes the penumbra. */
+  float game_shadow_softness = 1.0f;
+  /** Contact shadows: length of the screen space ray toward the light, world units. */
+  float game_shadow_contact_distance = 0.2f;
+  /** Contact shadows: thickness assumed behind the depth buffer, world units. */
+  float game_shadow_contact_thickness = 0.2f;
+  char _pad5[4] = {};
 };
 
 struct SceneGpencil {

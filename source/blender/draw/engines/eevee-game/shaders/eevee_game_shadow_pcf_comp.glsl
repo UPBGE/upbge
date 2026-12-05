@@ -15,18 +15,18 @@
  *   A compute shader reconstructs position from depth per-thread, exactly like
  *   GTAO, SSGI, and SSR do in the same pipeline.
  *
- * Why PCF 3x3 (9 taps) instead of EEVEE's stochastic PCSS:
- *   EEVEE's PCSS uses random-rotated Poisson disk samples and requires TAA or
- *   a denoiser to converge. In game mode there is no TAA history — we get one
- *   sample per pixel per frame. 9 deterministic taps in a grid give stable,
- *   noise-free soft shadows with zero denoising cost.
+ * Filters:
+ *   Soft shadows (default): percentage-closer soft shadows. A blocker search gives the
+ *   distance from the occluder to the receiver, and the penumbra is that distance times the
+ *   tangent of the sun's angular radius: hard at the contact, soft far from it. 12 blocker taps
+ *   and 16 hardware compares over a Vogel disk turned per pixel; the disk also turns every
+ *   frame when a temporal resolve (HWTAA, FSR) averages the frames. The taps follow the
+ *   receiver plane (receiver plane depth bias), so the wide filter needs no wide normal offset.
+ *   Off: a fixed 3x3 PCF, 9 deterministic taps.
  *
- * Contact hardening:
- *   The filter radius grows with the blocker depth relative to the receiver.
- *   This approximates the penumbra growth of a real area light:
- *     penumbra_width ≈ light_size * (receiver_depth - blocker_depth) / blocker_depth
- *   We clamp to [1, MAX_PCF_RADIUS] texels to bound cost and avoid over-blurring
- *   on geometry that is far from any occluder.
+ * Contact shadows:
+ *   A short ray toward the sun marched in the depth buffer catches the occluders the shadow
+ *   map is too coarse for, and the ones the normal offset steps over.
  *
  * Slope-scaled bias:
  *   Normal bias is added in the normal direction before projecting to light space,
@@ -36,8 +36,9 @@
  * Layout (must match eevee_game_shadow_pcf_compute ShaderCreateInfo):
  *   sampler 0 : depth_tx       — scene depth, R32F or D32F
  *   gbuffer   : world-space normals, decoded with eevee_gbuffer_read_lib.glsl
- *   sampler 2 : shadow_atlas   — fixed 4096x4096 depth atlas, D32F
- *   image   0 : shadow_mask    — output RGBA16F (R = shadow factor, GBA unused)
+ *   sampler 1 : shadow_atlas   — fixed 4096x4096 depth atlas, D32F, compare sampler
+ *   sampler 2 : shadow_atlas_depth — same atlas, plain sampler (PCSS blocker search)
+ *   image   0 : shadow_mask    — output RG16F (R = shadow factor, G = view depth)
  *   UBO/SSBO  : shadow_data    — ShadowUniformData (cascade matrices, splits, bias)
  *   UBO/SSBO  : uniform_data   — per-frame camera matrices (viewprojinv for reconstruct)
  *
@@ -59,16 +60,41 @@ COMPUTE_SHADER_CREATE_INFO(eevee_game_shadow_pcf_compute)
 /* Constants                                                            */
 /* ------------------------------------------------------------------ */
 
-/* Maximum PCF filter radius in shadow-map texels.
- * 8 texels at 4096 resolution = 8/4096 = 0.002 of the atlas — large enough
- * for soft penumbrae without exceeding a single tile boundary (1024 texels). */
+/* Maximum PCF filter radius in shadow-map texels (fixed filter). */
 #define MAX_PCF_RADIUS 8.0
 
-/* ------------------------------------------------------------------ */
-/* World-space position reconstruction from depth
- *
- * Standard technique: unproject the NDC position using the inverse VP matrix.
- * All deferred effects (GTAO, SSR, SSGI) use the same reconstruction path. */
+/* Soft shadows: largest penumbra half width, in texels of the cascade. Past it the far
+ * cascades hand over (their texels are larger); 24 texels of the first cascade is a wide
+ * penumbra already. */
+#define PCSS_MAX_RADIUS 24.0
+#define PCSS_BLOCKER_TAPS 12
+#define PCSS_FILTER_TAPS 16
+/* Steepest receiver slope the receiver plane bias follows (tan of 79 degrees). */
+#define PCSS_MAX_SLOPE 5.0
+
+#define CONTACT_STEPS 12
+
+/* Interleaved gradient noise (Jimenez 2014). */
+float ign(float2 px)
+{
+  return fract(52.9829189 * fract(dot(px, float2(0.06711056, 0.00583715))));
+}
+
+/* Sample i of n of a Vogel disk of unit radius, rotated by phi. */
+float2 vogel_disk(int i, int n, float phi)
+{
+  float r = sqrt((float(i) + 0.5) / float(n));
+  float theta = float(i) * 2.39996323 + phi;
+  return r * float2(cos(theta), sin(theta));
+}
+
+/* Rotation of the sample disks of this pixel. Turns every frame when a temporal resolve
+ * averages the frames, else stays put: a still dither instead of a crawling one. */
+float noise_phi(int2 px, float offset)
+{
+  float2 p = float2(px) + float2(float(noise_frame) * 5.588238, float(noise_frame) * 7.0);
+  return fract(ign(p) + offset) * 6.28318530718;
+}
 
 /* ------------------------------------------------------------------ */
 /* Cascade selection
@@ -93,6 +119,22 @@ int select_cascade(float view_depth)
   return -1; /* Beyond shadow distance. */
 }
 
+float4x4 cascade_matrix(int cascade_idx)
+{
+  return (cascade_idx == 0) ? cascade_viewproj_0 :
+         (cascade_idx == 1) ? cascade_viewproj_1 :
+         (cascade_idx == 2) ? cascade_viewproj_2 :
+                              cascade_viewproj_3;
+}
+
+/* Direction toward the light, for N.L: the light's +Z axis in world space. It is the third
+ * row of the cascade matrix up to the orthographic depth scale, which is negative, hence the
+ * sign flip. */
+float3 cascade_light_dir(float4x4 lvp)
+{
+  return normalize(float3(-lvp[0][2], -lvp[1][2], -lvp[2][2]));
+}
+
 /* ------------------------------------------------------------------ */
 /* Slope-scaled normal bias: receiver offset in world units, scaled by the texel size of the cascade: one texel covers a
  * depth range that grows with the slope of the receiver as seen from the light, and the filter
@@ -109,25 +151,15 @@ float3 apply_normal_bias(float3 world_pos, float3 world_normal, float3 light_dir
 }
 
 /* ------------------------------------------------------------------ */
-/* Contact-hardening PCF 3x3
+/* Fixed PCF 3x3
  *
  * Performs a 3x3 grid of hardware shadow comparisons centred on uv.
  * The grid spacing (pcf_radius in texels) controls softness.
  *
  * Hardware shadow comparison (sampler2DShadow + texture()) performs bilinear
  * interpolation of the depth comparison result, giving smooth sub-texel
- * transitions for free. The 3x3 grid extends this over a wider area.
- *
- * contact_hardening_radius:
- *   The blocker search is a 1-tap depth read at the centre. If the blocker
- *   depth is close to the receiver depth (hard contact) the radius collapses
- *   to 1 texel (sharp shadow). If it is far away (soft penumbra) the radius
- *   grows toward MAX_PCF_RADIUS.
- *
- *   penumbra ≈ light_size * (d_receiver - d_blocker) / d_blocker
- *   We use a fixed light_size of 1.0 (normalised) and scale by pcf_offset_scale. */
-float pcf_3x3(sampler2DShadow atlas, float3 shadow_coord, float2 tile_min, float2 tile_max,
-              float pcf_radius)
+ * transitions for free. The 3x3 grid extends this over a wider area. */
+float pcf_3x3(float3 shadow_coord, float2 tile_min, float2 tile_max, float pcf_radius)
 {
   float2 texel_size = 1.0 / float2(shadow_map_res);
   float2 offset     = texel_size * pcf_radius;
@@ -145,29 +177,86 @@ float pcf_3x3(sampler2DShadow atlas, float3 shadow_coord, float2 tile_min, float
        * light, so the compare is true when something at least as near as the
        * receiver is there: that is the occluded case. The normal bias moves
        * the receiver toward the light, past its own stored depth. */
-      sum += 1.0 - texture(atlas, float3(tap_uv, shadow_coord.z));
+      sum += 1.0 - texture(shadow_atlas, float3(tap_uv, shadow_coord.z));
     }
   }
   return sum / 9.0;
 }
 
 /* ------------------------------------------------------------------ */
-/* Lit fraction of a world position in one cascade: 1 outside its tile. */
-float cascade_shadow(int cascade_idx, float3 world_pos, float3 world_normal)
+/* Percentage-closer soft shadows
+ *
+ * 1. Blocker search: the stored depths nearer to the light than the receiver, within the
+ *    largest penumbra the receiver can have, give the mean blocker depth.
+ * 2. The penumbra half width is the distance from the blocker to the receiver times the
+ *    tangent of the sun's angular radius (parallel light: no division by the blocker depth).
+ * 3. Filter: hardware compares over a Vogel disk of that radius.
+ *
+ * A filter wider than a texel reads the shadow map where the receiver plane is nearer or
+ * farther from the light than at the pixel: each tap moves its reference along the plane
+ * (receiver plane depth bias) instead of a normal offset grown to the filter width, which
+ * would detach the shadows from their casters. `ref_grad` is the reference change per atlas
+ * UV unit. */
+float pcss(float3 coord,
+           float2 ref_grad,
+           float2 tile_min,
+           float2 tile_max,
+           float texel_world,
+           float depth_range,
+           float phi)
 {
-  float4x4 lvp = (cascade_idx == 0) ? cascade_viewproj_0 :
-             (cascade_idx == 1) ? cascade_viewproj_1 :
-             (cascade_idx == 2) ? cascade_viewproj_2 : cascade_viewproj_3;
+  float texel_uv = 1.0 / float(shadow_map_res);
+  /* Largest possible blocker distance: the whole depth above the receiver. */
+  float receiver_dist = (1.0 - coord.z) * depth_range;
+  float search_texels = clamp(
+      sun_tan_radius * receiver_dist / texel_world, 1.0, PCSS_MAX_RADIUS);
+  float search_uv = search_texels * texel_uv;
 
-  /* Direction toward the light, for N.L: the light's +Z axis in world space.
-   * It is the third row of the cascade matrix up to the orthographic depth
-   * scale, which is negative, hence the sign flip. */
-  float3 light_dir = normalize(float3(-lvp[0][2], -lvp[1][2], -lvp[2][2]));
+  float blocker_sum = 0.0;
+  float blocker_count = 0.0;
+  for (int i = 0; i < PCSS_BLOCKER_TAPS; i++) {
+    float2 d = vogel_disk(i, PCSS_BLOCKER_TAPS, phi) * search_uv;
+    float2 uv = clamp(coord.xy + d, tile_min, tile_max);
+    float stored = textureLod(shadow_atlas_depth, uv, 0.0).r;
+    float ref = coord.z + dot(ref_grad, d);
+    /* Reversed depth: larger is nearer to the light. */
+    if (stored > ref) {
+      blocker_sum += stored;
+      blocker_count += 1.0;
+    }
+  }
+  if (blocker_count == 0.0) {
+    return 0.0;
+  }
+  float blocker = blocker_sum / blocker_count;
+  float blocker_dist = max(blocker - coord.z, 0.0) * depth_range;
+  float radius_texels = clamp(sun_tan_radius * blocker_dist / texel_world,
+                              max(pcf_offset_scale, 1.0),
+                              PCSS_MAX_RADIUS);
+  float radius_uv = radius_texels * texel_uv;
 
-  /* Filter radius driven by pcf_offset_scale (1.0 = 2 texels). */
+  float sum = 0.0;
+  for (int i = 0; i < PCSS_FILTER_TAPS; i++) {
+    float2 d = vogel_disk(i, PCSS_FILTER_TAPS, phi) * radius_uv;
+    float2 uv = clamp(coord.xy + d, tile_min, tile_max);
+    sum += texture(shadow_atlas, float3(uv, coord.z + dot(ref_grad, d)));
+  }
+  return sum / float(PCSS_FILTER_TAPS);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lit fraction of a world position in one cascade: 1 outside its tile. */
+float cascade_shadow(int cascade_idx, float3 world_pos, float3 world_normal, float phi)
+{
+  float4x4 lvp = cascade_matrix(cascade_idx);
+  float3 light_dir = cascade_light_dir(lvp);
+  float texel_world = cascade_texel_size[cascade_idx];
+
+  /* Filter radius driven by pcf_offset_scale (1.0 = 2 texels). The soft filter keeps the
+   * normal offset of a narrow one, its taps follow the receiver plane instead. */
   float pcf_radius = clamp(pcf_offset_scale * 2.0, 1.0, MAX_PCF_RADIUS);
   float3 biased_pos = apply_normal_bias(
-      world_pos, world_normal, light_dir, cascade_texel_size[cascade_idx], pcf_radius);
+      world_pos, world_normal, light_dir, texel_world, (soft_shadows != 0) ? 1.0 : pcf_radius);
 
   /* Project biased world position into shadow-atlas UV space. */
   float4 light_clip  = lvp * float4(biased_pos, 1.0);
@@ -190,12 +279,70 @@ float cascade_shadow(int cascade_idx, float3 world_pos, float3 world_normal)
   /* The atlas stores reversed depth (1 = near the light): reverse the
    * reference to compare in the same space. */
   atlas_coord.z = 1.0 - shadow_coord.z;
+  float2 lo = tile_min + half_texel;
+  float2 hi = tile_min + float2(0.25) - half_texel;
 
-  return pcf_3x3(shadow_atlas,
-                 atlas_coord,
-                 tile_min + half_texel,
-                 tile_min + float2(0.25) - half_texel,
-                 pcf_radius);
+  if (soft_shadows == 0) {
+    return pcf_3x3(atlas_coord, lo, hi, pcf_radius);
+  }
+
+  /* Rows of the orthographic matrix: the light axes scaled by the projection. A world step
+   * along the receiver plane that moves the atlas UV by d changes the reversed depth by
+   * 4 |r2| (N.R d.x / |r0| + N.U d.y / |r1|) / (N.F) (8 NDC units per atlas UV unit, half a
+   * depth unit per NDC unit, sign of the reversal included). */
+  float3 r0 = float3(lvp[0][0], lvp[1][0], lvp[2][0]);
+  float3 r1 = float3(lvp[0][1], lvp[1][1], lvp[2][1]);
+  float3 r2 = float3(lvp[0][2], lvp[1][2], lvp[2][2]);
+  float l0 = length(r0), l1 = length(r1), l2 = length(r2);
+  float n_f = dot(world_normal, r2) / l2;
+  float2 n_ru = float2(dot(world_normal, r0) / l0, dot(world_normal, r1) / l1);
+  /* tan of the slope, bounded: grazing receivers would get unbounded offsets. */
+  float denom = max(abs(n_f), 1.0 / PCSS_MAX_SLOPE) * ((n_f < 0.0) ? -1.0 : 1.0);
+  float2 slope = clamp(n_ru / denom, float2(-PCSS_MAX_SLOPE), float2(PCSS_MAX_SLOPE));
+  float2 ref_grad = 4.0 * l2 * slope / float2(l0, l1);
+  /* Depth range of the cascade, world units per unit of [0, 1] depth. */
+  float depth_range = 2.0 / l2;
+
+  return 1.0 - pcss(atlas_coord, ref_grad, lo, hi, texel_world, depth_range, phi);
+}
+
+/* ------------------------------------------------------------------ */
+/* Contact shadows
+ *
+ * A short ray toward the light marched in the depth buffer: it finds the occluders closer
+ * than the shadow map can resolve (and those the normal offset steps over). A sample behind
+ * the depth buffer by less than the thickness is a hit. */
+float contact_shadow(float3 world_pos, float3 world_normal, float3 light_dir, float view_depth,
+                     float jitter)
+{
+  /* Off the surface by a little more than the depth precision at that distance. */
+  float3 origin = world_pos + world_normal * (view_depth * 0.002);
+  for (int i = 0; i < CONTACT_STEPS; i++) {
+    /* Denser near the origin, where the contact is. */
+    float x = (float(i) + jitter) / float(CONTACT_STEPS);
+    float t = x * x * contact_distance;
+    float3 q = origin + light_dir * t;
+    float4 clip = viewprojmat * float4(q, 1.0);
+    if (clip.w <= 0.0) {
+      break;
+    }
+    float2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    if (any(lessThan(uv, float2(0.0))) || any(greaterThan(uv, float2(1.0)))) {
+      break;
+    }
+    float depth = reverse_z::read(textureLod(depth_tx, uv, 0.0).r);
+    if (depth >= 0.9999) {
+      continue;
+    }
+    float4 h = viewprojinv * float4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    float scene_depth = 1.0 / h.w;
+    float delta = clip.w - scene_depth;
+    if (delta > view_depth * 0.001 && delta < contact_thickness) {
+      /* Fade out toward the end of the ray: the ray length is a cut, not a feature. */
+      return x * x;
+    }
+  }
+  return 1.0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -217,7 +364,7 @@ void main()
    * They receive no shadow; write 1.0 (fully lit) and exit. */
   float depth = reverse_z::read(texture(depth_tx, uv).r);
   if (depth >= 0.9999) {
-    imageStore(shadow_mask_img, px, float4(1.0));
+    imageStore(shadow_mask_img, px, float4(1.0, 0.0, 0.0, 0.0));
     return;
   }
 
@@ -236,18 +383,19 @@ void main()
    * through the filters downstream. */
   int2 gbuf_texel = px;
   if (gbuffer::read_header(gbuf_texel).is_empty()) {
-    imageStore(shadow_mask_img, px, float4(1.0));
+    imageStore(shadow_mask_img, px, float4(1.0, 0.0, 0.0, 0.0));
     return;
   }
   float3 world_normal = gbuffer::read_normal(gbuf_texel);
 
   int cascade_idx = select_cascade(view_depth);
   if (cascade_idx < 0) {
-    imageStore(shadow_mask_img, px, float4(1.0)); /* Beyond shadow range. */
+    imageStore(shadow_mask_img, px, float4(1.0, 0.0, 0.0, 0.0)); /* Beyond shadow range. */
     return;
   }
 
-  float shadow_factor = cascade_shadow(cascade_idx, world_pos, world_normal);
+  float phi = noise_phi(px, 0.0);
+  float shadow_factor = cascade_shadow(cascade_idx, world_pos, world_normal, phi);
   /* Over the end of its range a cascade fades into the next one, the last
    * into no shadow: the texel size jumps by the split ratio there, and a seam
    * shows where a blend does not. Two lookups in the band only; each cascade
@@ -258,10 +406,20 @@ void main()
                       0.0,
                       1.0);
   if (blend > 0.0) {
-    float next = (cascade_idx < 3) ? cascade_shadow(cascade_idx + 1, world_pos, world_normal) :
+    float next = (cascade_idx < 3) ? cascade_shadow(cascade_idx + 1, world_pos, world_normal, phi) :
                                      1.0;
     shadow_factor = mix(shadow_factor, next, blend);
   }
 
-  imageStore(shadow_mask_img, px, float4(shadow_factor));
+  if (contact_distance > 0.0 && shadow_factor > 0.0) {
+    float3 light_dir = cascade_light_dir(cascade_viewproj_0);
+    if (dot(world_normal, light_dir) > 0.0) {
+      float jitter = noise_phi(px, 0.5) * (1.0 / 6.28318530718);
+      shadow_factor = min(shadow_factor,
+                          contact_shadow(world_pos, world_normal, light_dir, view_depth, jitter));
+    }
+  }
+
+  /* G: view depth, the edge stop of the denoise pass after this one. */
+  imageStore(shadow_mask_img, px, float4(shadow_factor, view_depth, 0.0, 0.0));
 }
