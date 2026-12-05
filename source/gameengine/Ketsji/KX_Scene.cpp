@@ -569,55 +569,53 @@ void KX_Scene::RequestTaaReset()
   m_taaResetRequested = true;
 }
 
-const std::vector<KX_GameObject *> *KX_Scene::GetUpbgeDupliInstances(
-    blender::Object *base_orig) const
-{
-  base_orig = DEG_get_original(base_orig);
-  auto it = m_upbgeDupliByBase.find(base_orig);
-  return it == m_upbgeDupliByBase.end() ? nullptr : &it->second;
-}
-
 namespace blender {
-void bge_get_upbge_duplis(Depsgraph *depsgraph,
-                          Object *ob,
-                          VectorList<DupliObject *> &r_out)
+std::map<Object *, std::vector<DupliObject *>> bge_get_upbge_duplis(Depsgraph *depsgraph)
 {
+  std::map<Object *, std::vector<DupliObject *>> r_duplis;
   KX_KetsjiEngine *engine = KX_GetActiveEngine();
   if (!engine) {
-    return;
+    return r_duplis;
   }
 
   EXP_ListValue<KX_Scene> *scenes = engine->CurrentScenes();
   if (!scenes || scenes->GetCount() == 0) {
-    return;
+    return r_duplis;
   }
 
   blender::Scene *input_scene = DEG_get_input_scene(depsgraph);
   if (!input_scene) {
-    return;
+    return r_duplis;
   }
 
   for (KX_Scene *kx_scene : *scenes) {
     if (DEG_get_original(kx_scene->GetBlenderScene()) != DEG_get_original(input_scene)) {
       continue;
     }
-    const std::vector<KX_GameObject *> *instances =
-        kx_scene->GetUpbgeDupliInstances(ob);
-    if (!instances) {
-      continue;
-    }
+    const std::map<blender::Object *, std::vector<KX_GameObject *>> &by_base =
+        kx_scene->GetUpbgeDupliByBase();
+    for (const auto &kvp : by_base) {
+      blender::Object *base_orig = kvp.first;
+      blender::Object *base_eval = base_orig ? DEG_get_evaluated(depsgraph, base_orig) : nullptr;
+      if (!base_eval) {
+        continue;
+      }
 
-    for (KX_GameObject *instance : *instances) {
-      if (instance && instance->GetVisible()) {
-        blender::DupliObject *dob = instance->GetUpbgeDupliObject();
-        if (dob) {
-          r_out.append(dob);
+      std::vector<blender::DupliObject *> &base_duplis = r_duplis[base_eval];
+      for (KX_GameObject *instance : kvp.second) {
+        if (instance && instance->GetVisible()) {
+          blender::DupliObject *dupli = instance->GetUpbgeDupliObject();
+          if (dupli) {
+            base_duplis.push_back(dupli);
+          }
         }
       }
     }
   }
+  return r_duplis;
 }
-}
+
+}  // namespace blender
 
 void KX_Scene::ReinitBlenderContextVariables()
 {
@@ -2066,9 +2064,8 @@ void KX_Scene::DupliGroupRecurse(KX_GameObject *groupobj, int level)
     }
 
     gameobj->SetBlenderGroupObject(blgroupobj);
-    if (m_objectlist->SearchValue(gameobj)) {
-      gameobj->SetIsUpbgeDupliBase();
-    }
+    /* Mark gameobj as base for upbge DupliObject (we use our own DupliObject, not blender ones (hidden)) */
+    gameobj->SetIsUpbgeDupliBase();
     m_groupGameObjects.insert(gameobj);
   }
   FOREACH_COLLECTION_OBJECT_RECURSIVE_END;

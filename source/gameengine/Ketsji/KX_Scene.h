@@ -374,7 +374,10 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   void RegisterUpbgeDupliInstance(blender::Object *base_orig, KX_GameObject *instance);
   void UnregisterUpbgeDupliInstance(blender::Object *base_orig, KX_GameObject *instance);
   void UpdateUpbgeDupliTransforms(blender::Depsgraph *depsgraph, bool is_last_render_pass);
-  const std::vector<KX_GameObject *> *GetUpbgeDupliInstances(blender::Object *base_orig) const;
+  const std::map<blender::Object *, std::vector<KX_GameObject *>> &GetUpbgeDupliByBase() const
+  {
+    return m_upbgeDupliByBase;
+  }
   void RequestTaaReset();
 
   void ApplyLifespan(KX_GameObject *replica, float lifespan);
