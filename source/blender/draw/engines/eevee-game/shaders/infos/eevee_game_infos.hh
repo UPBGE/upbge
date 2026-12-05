@@ -228,12 +228,9 @@ SAMPLER(10, sampler2DDepth, shadow_dynamic_atlas_depth)
 /* EVSM moments of the atlases (half resolution, mips): the variance soft filter. */
 SAMPLER(11, sampler2D, shadow_static_moments_tx)
 SAMPLER(13, sampler2D, shadow_dynamic_moments_tx)
-/* The BVH of the ray traced soft shadows, in slots no other input of this pass takes. */
-STORAGE_BUF(6, read, float4, bvh_node_buf[])
-STORAGE_BUF(8, read, float4, bvh_tri_buf[])
-STORAGE_BUF(9, read, float4, bvh_instance_buf[])
-STORAGE_BUF(10, read, float4, bvh_deform_node_buf[])
-STORAGE_BUF(11, read, float4, bvh_deform_tri_buf[])
+/* The local lights' soft shadows (eevee_game_local_shadow_compute), one layer per shadowed local
+ * light of the tile, GameLightingData::local_shadow_layers of them. */
+SAMPLER(15, sampler2DArray, local_shadow_tx)
 PUSH_CONSTANT(int, use_ao)
 PUSH_CONSTANT(int, use_ssgi)
 PUSH_CONSTANT(int, use_ssr)
@@ -247,6 +244,31 @@ ADDITIONAL_INFO(eevee_game_radiosity_data)
 ADDITIONAL_INFO(eevee_gbuffer_data)
 ADDITIONAL_INFO(draw_view)
 ADDITIONAL_INFO(gpu_fullscreen)
+GPU_SHADER_CREATE_END()
+
+/* Soft shadows of the local lights ahead of the deferred lighting, the penumbra ray traced: the
+ * deferred pass's inputs of these (same slots), and the layers it reads. */
+GPU_SHADER_CREATE_INFO(eevee_game_local_shadow_compute)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(8, 8)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+SAMPLER(0, sampler2D, hiz_tx)
+DEFINE("GAME_SHADOW_SOFT")
+SAMPLER(9, sampler2DDepth, shadow_static_atlas_depth)
+SAMPLER(10, sampler2DDepth, shadow_dynamic_atlas_depth)
+SAMPLER(11, sampler2D, shadow_static_moments_tx)
+SAMPLER(13, sampler2D, shadow_dynamic_moments_tx)
+/* The BVH of the ray traced soft shadows, in slots the light data does not take. */
+STORAGE_BUF(6, read, float4, bvh_node_buf[])
+STORAGE_BUF(8, read, float4, bvh_tri_buf[])
+STORAGE_BUF(9, read, float4, bvh_instance_buf[])
+STORAGE_BUF(10, read, float4, bvh_deform_node_buf[])
+STORAGE_BUF(11, read, float4, bvh_deform_tri_buf[])
+IMAGE(0, UNORM_8, write, image2DArray, local_shadow_img)
+COMPUTE_SOURCE("eevee_game_local_shadow_comp.glsl")
+ADDITIONAL_INFO(eevee_game_light_data)
+ADDITIONAL_INFO(eevee_gbuffer_data)
+ADDITIONAL_INFO(draw_view)
 GPU_SHADER_CREATE_END()
 
 /** \} */

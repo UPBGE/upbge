@@ -489,6 +489,18 @@ void PipelineModule::sync()
     lighting_buf_.shadow_rt_rays = (raytraced && lighting_buf_.shadow_rt_instance_count > 0) ?
                                        math::max(lighting_buf_.shadow_filter_taps / 2, 4) :
                                        0;
+    /* The local soft shadows (sampled, variance or ray traced) go to their own compute pass. In
+     * the deferred shader the BVH walk lowered its occupancy, every pixel paid for it, traced or
+     * not (24 shadowed lights: 3 ms with no ray traced); the filters weigh less, still a little.
+     * A tile with more shadowed local lights than layers filters the rest in the deferred pass. */
+    int local_shadowed = 0;
+    if (lighting_buf_.shadow_soft) {
+      for (int i = 0; i < light_count; i++) {
+        const GameLightData &light = inst_->lights.light_buf_[i];
+        local_shadowed += (light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN) ? 1 : 0;
+      }
+    }
+    lighting_buf_.local_shadow_layers = math::min(local_shadowed, local_shadow_layers_max);
 
     /* Sized for the most lights, so the buffer only grows with the extent. */
     const int mask_len = tile_count.x * tile_count.y * (MAX_LIGHTS / 32);
@@ -508,6 +520,35 @@ void PipelineModule::sync()
     cull.dispatch(int3((thread_count + 63) / 64, 1, 1));
     /* Read by the lighting and forward passes right after. */
     cull.barrier(GPU_BARRIER_SHADER_STORAGE);
+  }
+
+  /* ---- Local soft shadows, before the deferred lighting ---- */
+  {
+    const int layers = lighting_buf_.local_shadow_layers;
+    const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ |
+                                   GPU_TEXTURE_USAGE_SHADER_WRITE;
+    local_shadow_tx_.ensure_2d_array(gpu::TextureFormat::UNORM_8,
+                                     (layers > 0) ? extent : int2(1),
+                                     math::max(layers, 1),
+                                     usage);
+    PassSimple &ps = local_shadow_ps_;
+    ps.init();
+    if (layers > 0) {
+      ps.shader_set(shaders_->static_shader_get(SH_LOCAL_SHADOW));
+      rbufs.gbuffer.bind_resources(ps);
+      ps.bind_texture("hiz_tx", &inst_->hiz_buffer.front.ref_tx_);
+      inst_->lights.bind_resources(ps);
+      inst_->shadows.bind_resources(ps);
+      inst_->shadows.bind_depth_resources(ps);
+      inst_->shadows.bind_bvh_resources(ps);
+      inst_->world.bind_resources(ps);
+      inst_->sphere_probes.bind_radiance(ps);
+      ps.bind_ubo("game_lighting_buf", &lighting_buf_);
+      ps.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
+      ps.bind_image("local_shadow_img", &local_shadow_tx_);
+      ps.dispatch(int3(math::divide_ceil(extent, int2(8)), 1));
+      ps.barrier(GPU_BARRIER_TEXTURE_FETCH);
+    }
   }
 
   /* ---- Deferred Lighting pass ----
@@ -543,6 +584,7 @@ void PipelineModule::sync()
   inst_->radiosity.bind_resources(light_ps);
   light_ps.bind_ubo("game_lighting_buf", &lighting_buf_);
   light_ps.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
+  light_ps.bind_texture("local_shadow_tx", &local_shadow_tx_);
   light_ps.push_constant("use_ao", &use_ao_);
   light_ps.push_constant("use_ssgi", &use_ssgi_);
   light_ps.push_constant("use_ssr", &use_ssr_);
@@ -634,6 +676,11 @@ void PipelineModule::render(View &view, Framebuffer &combined_fb)
   /* ================================================================
    * Pass 5: Deferred Lighting
    * Adds the lit radiance of all opaque surfaces to combined_tx. */
+  if (lighting_buf_.local_shadow_layers > 0) {
+    GPU_debug_group_begin("LocalShadow");
+    inst_->manager->submit(local_shadow_ps_, view);
+    GPU_debug_group_end();
+  }
   GPU_debug_group_begin("DeferredLighting");
   combined_fb.bind();
   inst_->manager->submit(opaque_layer_.lighting_ps_, view);

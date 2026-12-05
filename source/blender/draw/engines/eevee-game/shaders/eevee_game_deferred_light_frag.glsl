@@ -20,7 +20,6 @@ FRAGMENT_SHADER_CREATE_INFO(eevee_game_deferred_light)
 #include "draw_view_lib.glsl"
 #include "eevee_game_light_lib.glsl"
 #include "eevee_game_lightprobe_lib.glsl"
-#include "eevee_game_shadow_rt_local_lib.glsl"
 #include "eevee_gbuffer_read_lib.glsl"
 #include "gpu_shader_math_base_lib.glsl"
 #include "gpu_shader_math_constants_lib.glsl"
@@ -158,12 +157,19 @@ void main()
   const float contact_jitter = shadow_ign(gl_FragCoord.xy + 0.5f);
 
   int tile_base = light_tile_mask_base(gl_FragCoord.xy);
+  int local_rank = 0;
   for (int w = 0; w < game_lighting_buf.word_count; w++) {
     uint mask = light_tile_mask_buf[tile_base + w];
     while (mask != 0u) {
       int l = w * 32 + findLSB(mask);
       mask &= mask - 1u;
       GameLightData light = light_buf[l];
+      /* Rank among the shadowed local lights of the tile, counted as the local shadow compute
+       * counts it: before skipping the lights that do not reach the pixel. */
+      int local_slot = -1;
+      if (light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN) {
+        local_slot = local_rank++;
+      }
 
       float3 L;
       float size;
@@ -182,12 +188,11 @@ void main()
           incoming *= sun_shadow;
         }
         else {
-          /* Offset and receiver plane along the first closure normal. */
-          float shadow = game_light_shadow_soft(light, P, cl[0].N, 0.0f, gl_FragCoord.xy);
-          /* Ray traced soft shadows: the penumbra the shadow map found, traced. */
-          if (game_lighting_buf.shadow_rt_rays > 0 && shadow > 0.002f && shadow < 0.998f) {
-            shadow = shadow_local_raytraced(light, P, cl[0].N, gl_FragCoord.xy);
-          }
+          /* Soft (and ray traced) by the local shadow compute, else filtered here: offset and
+           * receiver plane along the first closure normal. */
+          float shadow = (local_slot < game_lighting_buf.local_shadow_layers) ?
+                             texelFetch(local_shadow_tx, int3(texel, local_slot), 0).r :
+                             game_light_shadow_soft(light, P, cl[0].N, 0.0f, gl_FragCoord.xy);
           if (shadow > 0.0f && game_lighting_buf.shadow_contact_distance > 0.0f) {
             shadow = min(shadow,
                          contact_shadow_local(P, cl[0].N, light.position, view_depth, contact_jitter));

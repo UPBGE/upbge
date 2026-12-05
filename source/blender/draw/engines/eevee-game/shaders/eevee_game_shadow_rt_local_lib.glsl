@@ -4,7 +4,7 @@
 #pragma once
 
 /**
- * Ray traced soft shadows of the local lights (deferred lighting): where the sampled shadow map
+ * Ray traced soft shadows of the local lights (eevee_game_local_shadow_comp.glsl): where the sampled shadow map
  * filter finds a penumbra, rays from the surface toward points of the emitter, against the
  * meshes' BVH (eevee_game_shadow_bvh_lib.glsl). As many rays as the filter has taps, on the same
  * rotated Vogel disk: the same grain, exact occlusion (no light leaking past thin occluders, no
@@ -14,7 +14,7 @@
 
 #include "infos/eevee_game_infos.hh"
 
-FRAGMENT_SHADER_CREATE_INFO(eevee_game_deferred_light)
+COMPUTE_SHADER_CREATE_INFO(eevee_game_local_shadow_compute)
 
 #include "eevee_game_light_lib.glsl"
 #include "eevee_game_shadow_bvh_lib.glsl"
