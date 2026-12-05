@@ -184,6 +184,14 @@ float3 gi_patch_irradiance(uint index)
   return float3(unpackHalf2x16(rg), unpackHalf2x16(b).x);
 }
 
+/* Neighbors of a patch its light may be blended with (bit 0: +t0, 1: -t0, 2: +t1, 3: -t1,
+ * 4: (+t0, +t1), 5: (-t0, +t1), 6: (+t0, -t1), 7: (-t0, -t1), t0 and t1 the tangent axes of
+ * its key): the others are across a wall. */
+uint gi_patch_neighbors(uint index)
+{
+  return uint(unpackHalf2x16(gi_patch_buf[index * 2u + 1u]).y + 0.5f);
+}
+
 /**
  * Indirect diffuse irradiance for a static surface point.
  * N must be the geometric normal: the key uses its dominant axis, as the bake did with triangle
@@ -207,6 +215,14 @@ float3 gi_radiosity_surface(float3 P, float3 N, float rnd)
   float4 w = float4(
       (1.0f - f.x) * (1.0f - f.y), f.x * (1.0f - f.y), (1.0f - f.x) * f.y, f.x * f.y);
 
+  /* The patch under P: the taps across a wall from it are left out. */
+  float2 home = floor(float2(P[t0], P[t1]) * inv_cell);
+  uint neighbors = 0xFFu;
+  uint home_idx;
+  if (gi_patch_find_any(P, a, dir, home_idx)) {
+    neighbors = gi_patch_neighbors(home_idx);
+  }
+
   int k_begin = 0;
   int k_end = 4;
   if (rnd >= 0.0f) {
@@ -221,6 +237,20 @@ float3 gi_radiosity_surface(float3 P, float3 N, float rnd)
   float w_sum = 0.0f;
   for (int k = k_begin; k < k_end; k++) {
     float2 o = float2(float(k & 1), float(k >> 1));
+    float2 hop = i0 + o - home;
+    uint bit;
+    if (hop.x != 0.0f && hop.y != 0.0f) {
+      bit = 4u + ((hop.x < 0.0f) ? 1u : 0u) + ((hop.y < 0.0f) ? 2u : 0u);
+    }
+    else if (hop.x != 0.0f) {
+      bit = (hop.x < 0.0f) ? 1u : 0u;
+    }
+    else {
+      bit = (hop.y < 0.0f) ? 3u : 2u;
+    }
+    if ((hop.x != 0.0f || hop.y != 0.0f) && (neighbors & (1u << bit)) == 0u) {
+      continue;
+    }
     float2 tc = (i0 + o + 0.5f) * cell; /* Cell center: far from boundaries. */
     float3 Q = P;
     float d0 = tc.x - P[t0];

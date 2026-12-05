@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <unordered_map>
 
 #include "eevee_game_gi_radiosity_private.hh"
 #include "eevee_game_tinybvh.hh"
@@ -654,6 +655,93 @@ bool RadiositySystem::load(const uint8_t *blob, size_t size)
   st->probe_A.assign(size_t(d.probe_count()) * 12, 0.0f);
   st->S.assign(np, {0, 0, 0, 0});
   st->patch_gi.assign(size_t(np) * 4, 0);
+
+  /* Neighbors the shader may blend with: its bilinear lookup reads the 4 cells around a point,
+   * and a cell across a wall holds another surface, lit by other light (the ceiling strip
+   * outside a room sees the sky: a bright, tinted corner inside). Bit s of the fourth half
+   * of a patch: its neighbor at +t0, -t0, +t1, -t1, then at (+t0, +t1), (-t0, +t1),
+   * (+t0, -t1), (-t0, -t1) (t0, t1 the tangent axes of its key) is reachable along the
+   * surface, or there is none. A diagonal one is tested on its own: in a corner of two walls
+   * neither side neighbor exists, and the one beyond both walls does. Static patches only: the others keep all
+   * of their neighbors. Reachable: no static geometry on the path from one center to the
+   * other through a point lifted off the surface by a quarter cell, which clears the chord of
+   * a convex surface and none of a wall. */
+  {
+    std::unordered_map<uint64_t, uint32_t> key_index;
+    key_index.reserve(size_t(np) * 2);
+    for (uint32_t i = 0; i < np; i++) {
+      if (d.patch_group[i] == 0) {
+        key_index.emplace(d.patch_key[i], i);
+      }
+    }
+    const float cell = 1.0f / d.scalars.patch_inv_cell;
+    const float eps = 0.02f * cell;
+    const float lift = 0.25f * cell;
+    auto occluded = [&](const float a[3], const float b[3]) {
+      if (!st->has_static) {
+        return false;
+      }
+      const float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+      const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (len <= 1e-6f) {
+        return false;
+      }
+      tinybvh::Ray ray(tinybvh::bvhvec3(a[0], a[1], a[2]),
+                       tinybvh::bvhvec3(dx / len, dy / len, dz / len),
+                       len);
+      return st->bvh.IsOccluded(ray);
+    };
+    const uint64_t m20 = 0xFFFFFu;
+    for (uint32_t i = 0; i < np; i++) {
+      uint32_t bits = 0xFFu;
+      if (d.patch_group[i] == 0) {
+        const uint64_t key = d.patch_key[i];
+        const uint64_t dir = key >> 60;
+        const int a = int(dir >> 1);
+        const int tan[2] = {(a + 1) % 3, (a + 2) % 3};
+        const int64_t c[3] = {int64_t(key & m20), int64_t((key >> 20) & m20), int64_t((key >> 40) & m20)};
+        const float4 &pi = d.patch_pos_area[i];
+        const float4 &ni = d.patch_normal[i];
+        const float from[3] = {pi.x + ni.x * eps, pi.y + ni.y * eps, pi.z + ni.z * eps};
+        for (int s = 0; s < 8; s++) {
+          int64_t cc[3] = {c[0], c[1], c[2]};
+          if (s < 4) {
+            cc[tan[s >> 1]] += (s & 1) ? -1 : 1;
+          }
+          else {
+            cc[tan[0]] += (s & 1) ? -1 : 1;
+            cc[tan[1]] += (s & 2) ? -1 : 1;
+          }
+          /* Also on the next plane cells: a sloped surface crosses them. */
+          uint32_t j = UINT32_MAX;
+          for (int dp : {0, -1, 1}) {
+            int64_t q[3] = {cc[0], cc[1], cc[2]};
+            q[a] += dp;
+            const uint64_t nk = (uint64_t(q[0]) & m20) | ((uint64_t(q[1]) & m20) << 20) |
+                                ((uint64_t(q[2]) & m20) << 40) | (dir << 60);
+            auto it = key_index.find(nk);
+            if (it != key_index.end()) {
+              j = it->second;
+              break;
+            }
+          }
+          if (j == UINT32_MAX) {
+            continue;
+          }
+          const float4 &pj = d.patch_pos_area[j];
+          const float4 &nj = d.patch_normal[j];
+          const float to[3] = {pj.x + nj.x * eps, pj.y + nj.y * eps, pj.z + nj.z * eps};
+          const float mid[3] = {(pi.x + pj.x) * 0.5f + (ni.x + nj.x) * 0.5f * lift,
+                                (pi.y + pj.y) * 0.5f + (ni.y + nj.y) * 0.5f * lift,
+                                (pi.z + pj.z) * 0.5f + (ni.z + nj.z) * 0.5f * lift};
+          if (occluded(from, mid) || occluded(mid, to)) {
+            bits &= ~(1u << s);
+          }
+        }
+      }
+      st->patch_gi[size_t(i) * 4 + 3] = float_to_half(float(bits));
+    }
+  }
 
   /* Patch hash: load factor <= 0.5, linear probing. The longest run is recorded so the
    * shader loop has a hard bound and never spins on a miss. */
