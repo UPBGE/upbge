@@ -89,6 +89,20 @@ class RENDER_PT_eevee_game_gi_world(EEVEEGameRenderPanel, Panel):
         layout.prop(props, "game_gi_method")
         if props.game_gi_method == 'PROBES':
             return
+        if props.game_gi_method == 'RADIOSITY':
+            col = layout.column(align=True)
+            col.prop(props, "game_gi_patch_size")
+            col.prop(props, "game_gi_probe_spacing")
+            col = layout.column(align=True)
+            col.prop(props, "game_gi_update_rate")
+            col.prop(props, "game_gi_probe_refresh")
+            col = layout.column()
+            row = col.row(align=True)
+            row.operator("scene.eevee_game_gi_bake", text="Bake Radiosity", icon='RENDER_STILL')
+            row.operator("scene.eevee_game_gi_free", text="", icon='TRASH')
+            info = context.scene.get("_eevee_game_gi_radiosity_info")
+            col.label(text=info if info else "Not baked")
+            return
         col = layout.column(align=True)
         col.prop(props, "game_gi_distance")
         col.prop(props, "game_gi_resolution")

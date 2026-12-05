@@ -490,6 +490,20 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_gi_resolution = default_eevee.game_gi_resolution;
     }
   }
+  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_gi_patch_size")) {
+    const SceneEEVEE default_eevee;
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_gi_patch_size = default_eevee.game_gi_patch_size;
+      scene.eevee.game_gi_probe_spacing = default_eevee.game_gi_probe_spacing;
+    }
+  }
+  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_gi_update_rate")) {
+    const SceneEEVEE default_eevee;
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_gi_update_rate = default_eevee.game_gi_update_rate;
+      scene.eevee.game_gi_probe_refresh = default_eevee.game_gi_probe_refresh;
+    }
+  }
 }
 
 }  // namespace blender

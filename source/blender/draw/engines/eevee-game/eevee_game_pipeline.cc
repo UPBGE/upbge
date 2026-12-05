@@ -263,6 +263,7 @@ template<typename PassT> void PipelineModule::forward_resources_bind(PassT &pass
   inst_->volume_probes.bind_resources(pass);
   inst_->sphere_probes.bind_resources(pass);
   inst_->ddgi.bind_resources(pass);
+  inst_->radiosity.bind_resources(pass);
   /* Shader To RGB materials declare the previous layer inputs of EEVEE's
    * layered transparency; this shader never reads them. Not combined_tx: it
    * is the color attachment being drawn to. */
@@ -505,6 +506,7 @@ void PipelineModule::sync()
   inst_->sphere_probes.bind_radiance(light_ps);
   inst_->sphere_probes.bind_resources(light_ps);
   inst_->ddgi.bind_resources(light_ps);
+  inst_->radiosity.bind_resources(light_ps);
   light_ps.bind_ubo("game_lighting_buf", &lighting_buf_);
   light_ps.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
   light_ps.push_constant("use_ao", &use_ao_);
@@ -573,6 +575,8 @@ void PipelineModule::render(View &view, Framebuffer &combined_fb)
    * Pass 2b: Dynamic global illumination: voxels lit with this frame's shadow maps, then the
    * probe update. Before anything samples the probes. */
   inst_->ddgi.render();
+  /* Radiosity: CPU solver step and upload of what changed. */
+  inst_->radiosity.render();
 
   /* ================================================================
    * Pass 3: Screen-Space Ambient Occlusion (GTAO) */

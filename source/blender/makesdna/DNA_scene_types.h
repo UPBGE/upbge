@@ -2788,6 +2788,8 @@ enum eEEVEEGameGIMethod {
   SCE_EEVEE_GAME_GI_PROBES = 0,
   /** Dynamic diffuse probes around the camera, traced in a voxelization of the scene. */
   SCE_EEVEE_GAME_GI_DDGI = 1,
+  /** Patch radiosity baked in the editor (form factors), solved on the CPU every frame. */
+  SCE_EEVEE_GAME_GI_RADIOSITY = 2,
 };
 
 /** #SceneEEVEE.game_gi_resolution: voxels along the width of the traced volume. */
@@ -2901,6 +2903,14 @@ struct SceneEEVEE {
   /** #eEEVEEGameGIResolution. */
   char game_gi_resolution = SCE_EEVEE_GAME_GI_RES_MEDIUM;
   char _pad4[3] = {};
+  /** Radiosity bake: edge length of the surface patches. */
+  float game_gi_patch_size = 1.0f;
+  /** Radiosity bake: distance between the probes of the volume (dynamic objects). */
+  float game_gi_probe_spacing = 1.5f;
+  /** Radiosity runtime: solver steps per second, 0 = one per frame. */
+  float game_gi_update_rate = 30.0f;
+  /** Radiosity runtime: seconds to refresh every probe of the volume once. */
+  float game_gi_probe_refresh = 0.25f;
 };
 
 struct SceneGpencil {

@@ -100,6 +100,7 @@
 #include "RE_engine.h"
 #include "RE_pipeline.h"
 
+#include "engines/eevee-game/eevee_game_radiosity_bake.hh"
 #include "engines/eevee/eevee_lightcache.hh"
 
 #include "render_intern.hh" /* own include */
@@ -1726,6 +1727,168 @@ void OBJECT_OT_lightprobe_cache_free(wmOperatorType *ot)
                           LIGHTCACHE_SUBSET_SELECTED,
                           "Subset",
                           "Subset of probes to update");
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name EEVEE-Game Radiosity Bake Operators
+ * \{ */
+
+struct GIBakeJobData {
+  eevee_game::RadiosityBakeJob *job = nullptr;
+  Scene *scene = nullptr;
+  std::string report;
+};
+
+static void gi_bake_job_start(void *customdata, wmJobWorkerStatus *worker_status)
+{
+  GIBakeJobData *data = static_cast<GIBakeJobData *>(customdata);
+  eevee_game::radiosity_bake_job_run(data->job);
+  worker_status->do_update = true;
+}
+
+static void gi_bake_job_end(void *customdata)
+{
+  GIBakeJobData *data = static_cast<GIBakeJobData *>(customdata);
+  if (data->job == nullptr) {
+    return;
+  }
+  eevee_game::radiosity_bake_job_finish(data->job, data->scene, data->report);
+  eevee_game::radiosity_bake_job_free(data->job);
+  data->job = nullptr;
+  WM_main_add_notifier(NC_SCENE | ND_RENDER_OPTIONS, data->scene);
+}
+
+static void gi_bake_job_free(void *customdata)
+{
+  GIBakeJobData *data = static_cast<GIBakeJobData *>(customdata);
+  if (data->job) {
+    eevee_game::radiosity_bake_job_free(data->job);
+  }
+  MEM_delete(data);
+}
+
+struct GIBakeOperatorData {
+  Scene *scene;
+  /* Filled by the job when it ends. */
+  std::string *report;
+};
+
+static wmOperatorStatus gi_bake_invoke(bContext *C, wmOperator *op, const wmEvent * /*event*/)
+{
+  wmWindowManager *wm = CTX_wm_manager(C);
+  Scene *scene = CTX_data_scene(C);
+  if (WM_jobs_test(wm, scene, WM_JOB_TYPE_RENDER) ||
+      WM_jobs_test(wm, scene, WM_JOB_TYPE_LIGHT_BAKE))
+  {
+    BKE_report(op->reports, RPT_WARNING, "Cannot bake while rendering or baking");
+    return OPERATOR_CANCELLED;
+  }
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+
+  GIBakeJobData *data = MEM_new<GIBakeJobData>(__func__);
+  data->scene = scene;
+  data->job = eevee_game::radiosity_bake_job_create(depsgraph, scene, data->report);
+  if (data->job == nullptr) {
+    BKE_report(op->reports, RPT_ERROR, data->report.c_str());
+    MEM_delete(data);
+    return OPERATOR_CANCELLED;
+  }
+
+  wmJob *wm_job = WM_jobs_get(wm,
+                              CTX_wm_window(C),
+                              scene,
+                              "Baking radiosity...",
+                              WM_JOB_EXCL_RENDER | WM_JOB_PRIORITY,
+                              WM_JOB_TYPE_LIGHT_BAKE);
+  GIBakeOperatorData *op_data = MEM_new<GIBakeOperatorData>(__func__);
+  op_data->scene = scene;
+  op_data->report = &data->report;
+  /* The job outlives the operator only if the operator is cancelled, which kills the job. */
+  WM_jobs_customdata_set(wm_job, data, gi_bake_job_free);
+  WM_jobs_timer(wm_job, 0.4, NC_SCENE | ND_RENDER_OPTIONS, 0);
+  WM_jobs_callbacks(wm_job, gi_bake_job_start, nullptr, nullptr, gi_bake_job_end);
+
+  op->customdata = op_data;
+  WM_event_add_modal_handler(C, op);
+  WM_jobs_start(wm, wm_job);
+  return OPERATOR_RUNNING_MODAL;
+}
+
+static wmOperatorStatus gi_bake_modal(bContext *C, wmOperator *op, const wmEvent * /*event*/)
+{
+  GIBakeOperatorData *op_data = static_cast<GIBakeOperatorData *>(op->customdata);
+  if (WM_jobs_test(CTX_wm_manager(C), op_data->scene, WM_JOB_TYPE_LIGHT_BAKE)) {
+    return OPERATOR_PASS_THROUGH;
+  }
+  /* The job data (and its report) is freed with the job: nothing to read here any more. */
+  MEM_delete(op_data);
+  op->customdata = nullptr;
+  return OPERATOR_FINISHED | OPERATOR_PASS_THROUGH;
+}
+
+static void gi_bake_cancel(bContext *C, wmOperator *op)
+{
+  GIBakeOperatorData *op_data = static_cast<GIBakeOperatorData *>(op->customdata);
+  WM_jobs_kill_type(CTX_wm_manager(C), op_data->scene, WM_JOB_TYPE_LIGHT_BAKE);
+  MEM_delete(op_data);
+  op->customdata = nullptr;
+}
+
+/* Blocking bake, for scripts. */
+static wmOperatorStatus gi_bake_exec(bContext *C, wmOperator *op)
+{
+  Scene *scene = CTX_data_scene(C);
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+  std::string report;
+  eevee_game::RadiosityBakeJob *job = eevee_game::radiosity_bake_job_create(
+      depsgraph, scene, report);
+  if (job == nullptr) {
+    BKE_report(op->reports, RPT_ERROR, report.c_str());
+    return OPERATOR_CANCELLED;
+  }
+  eevee_game::radiosity_bake_job_run(job);
+  const bool ok = eevee_game::radiosity_bake_job_finish(job, scene, report);
+  eevee_game::radiosity_bake_job_free(job);
+  if (!ok) {
+    BKE_report(op->reports, RPT_ERROR, report.c_str());
+    return OPERATOR_CANCELLED;
+  }
+  WM_event_add_notifier(C, NC_SCENE | ND_RENDER_OPTIONS, scene);
+  return OPERATOR_FINISHED;
+}
+
+void SCENE_OT_eevee_game_gi_bake(wmOperatorType *ot)
+{
+  ot->name = "Bake Radiosity";
+  ot->idname = "SCENE_OT_eevee_game_gi_bake";
+  ot->description =
+      "Bake the patches and probes of the radiosity global illumination of EEVEE-Game from the "
+      "static geometry of the scene";
+
+  ot->invoke = gi_bake_invoke;
+  ot->modal = gi_bake_modal;
+  ot->cancel = gi_bake_cancel;
+  ot->exec = gi_bake_exec;
+}
+
+static wmOperatorStatus gi_free_exec(bContext *C, wmOperator * /*op*/)
+{
+  Scene *scene = CTX_data_scene(C);
+  eevee_game::radiosity_bake_clear(scene);
+  WM_event_add_notifier(C, NC_SCENE | ND_RENDER_OPTIONS, scene);
+  return OPERATOR_FINISHED;
+}
+
+void SCENE_OT_eevee_game_gi_free(wmOperatorType *ot)
+{
+  ot->name = "Delete Radiosity Bake";
+  ot->idname = "SCENE_OT_eevee_game_gi_free";
+  ot->description = "Delete the radiosity bake of EEVEE-Game";
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+
+  ot->exec = gi_free_exec;
 }
 
 /** \} */

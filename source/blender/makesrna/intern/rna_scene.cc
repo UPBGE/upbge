@@ -9526,6 +9526,12 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "DDGI",
        "Dynamic diffuse global illumination: a grid of probes around the camera, updated every "
        "frame with rays traced in a voxelization of the scene"},
+      {SCE_EEVEE_GAME_GI_RADIOSITY,
+       "RADIOSITY",
+       0,
+       "Radiosity",
+       "Patch radiosity: the static geometry is baked into patches and probes, the bounces "
+       "are solved every frame, so moving lights and the sky light it without noise"},
       {0, nullptr, 0, nullptr, nullptr},
   };
 
@@ -9559,6 +9565,48 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_range(prop, 32, 256);
   RNA_def_property_ui_text(
       prop, "Rays", "Rays traced from a probe each time it is updated: less noise, more cost");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_patch_size", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.05f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.25f, 8.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Patch Size",
+                           "Edge length of the surface patches of the radiosity bake: smaller "
+                           "patches follow the light more closely, cost more to bake and solve");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_probe_spacing", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.1f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.5f, 8.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Probe Spacing",
+                           "Distance between the probes of the radiosity bake, which light the "
+                           "dynamic objects and what the patches do not cover");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_update_rate", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 240.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 120.0f, 100, 0);
+  RNA_def_property_ui_text(prop,
+                           "Update Rate",
+                           "Radiosity solver steps per second while the lighting changes; the "
+                           "bounced light follows the lights a little later, at a fraction of "
+                           "the CPU cost. 0 updates it every frame");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_probe_refresh", PROP_FLOAT, PROP_TIME_ABSOLUTE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Probe Refresh",
+                           "Time to update every probe of the radiosity volume once while the "
+                           "lighting changes (dynamic objects and transparent surfaces): longer "
+                           "costs less. 0 updates all of them at every step");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 

@@ -24,6 +24,7 @@ SHADER_LIBRARY_CREATE_INFO(eevee_game_volume_probe_data)
 
 #include "draw_math_geom_lib.glsl"
 #include "eevee_game_ddgi_lib.glsl"
+#include "eevee_game_gi_radiosity_lib.glsl"
 #include "eevee_game_light_lib.glsl"
 #include "eevee_lightprobe_volume_eval_lib.glsl"
 #include "eevee_spherical_harmonics.bsl.hh"
@@ -39,6 +40,10 @@ struct IndirectSample {
   /* Dynamic probes (DDGI): how much of the diffuse light they give, 0 outside their grid. The
    * light probes and the world give the rest. */
   float ddgi_weight;
+  /* Patch radiosity: it gives all of the diffuse light, the light probes and the world none.
+   * `radiosity` is its light along Ng, as world_diffuse(). */
+  bool use_radiosity;
+  float3 radiosity;
   float3 V;
   float3 Ng;
 };
@@ -151,7 +156,23 @@ IndirectSample indirect_load(float3 P, float3 V, float3 Ng)
    * the world alone gives there. The back side of the surface is not sampled: it faces the
    * inside of the object, where the probes are disabled. */
   samp.ddgi_weight = 0.0f;
-  if (ddgi_buf.enabled) {
+  samp.use_radiosity = gi_radiosity_enabled();
+  samp.radiosity = float3(0.0f);
+  if (samp.use_radiosity) {
+#ifdef MAT_FORWARD
+    /* Transparent surfaces are not baked: the probe volume. */
+    samp.radiosity = gi_radiosity_irradiance(P, Ng) * M_1_PI;
+#else
+    /* The baked patch under the point, the probe volume where there is none (dynamic objects).
+     */
+    samp.radiosity = gi_radiosity_surface(P, Ng, -1.0f) * M_1_PI;
+#endif
+    samp.use_grids = false;
+    const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+    float ratio = dot(samp.radiosity, luma) / max(dot(world_diffuse(Ng), luma), 1e-6f);
+    samp.ambient = world_ambient() * ratio;
+  }
+  else if (ddgi_buf.enabled) {
     float weight;
     float3 ddgi = ddgi_irradiance(P, Ng, V, weight);
     samp.ddgi_weight = weight;
@@ -175,6 +196,14 @@ float3 indirect_diffuse_probes(IndirectSample samp, float3 N)
 
 float3 indirect_diffuse(IndirectSample samp, float3 N)
 {
+  if (samp.use_radiosity) {
+    /* The patch light is for the side the surface faces: shading normals bent by a normal map
+     * keep it, the back side (translucency) reads the probe volume. */
+    if (dot(N, samp.Ng) > 0.0f) {
+      return samp.radiosity;
+    }
+    return gi_radiosity_irradiance(samp.P, N) * M_1_PI;
+  }
   if (samp.ddgi_weight > 0.0f) {
     float weight;
     float3 ddgi = ddgi_irradiance(samp.P, N, samp.V, weight);
@@ -262,7 +291,7 @@ float3 indirect_specular(IndirectSample samp, float3 R, float roughness)
     radiance += world_specular(R, roughness) *
                 (specular_normalization(samp, world_ambient()) * remaining);
   }
-  if (samp.use_grids || samp.ddgi_weight > 0.0f) {
+  if (samp.use_grids || samp.ddgi_weight > 0.0f || samp.use_radiosity) {
     float fac = saturate((roughness - SPHERE_PROBE_MIX_START_ROUGHNESS) /
                          (SPHERE_PROBE_MIX_END_ROUGHNESS - SPHERE_PROBE_MIX_START_ROUGHNESS));
     if (fac > 0.0f) {
