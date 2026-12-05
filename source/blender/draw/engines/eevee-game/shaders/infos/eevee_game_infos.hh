@@ -256,6 +256,8 @@ GPU_SHADER_CREATE_INFO(eevee_game_shadow_bvh_data)
 STORAGE_BUF(0, read, float4, bvh_node_buf[])
 STORAGE_BUF(1, read, float4, bvh_tri_buf[])
 STORAGE_BUF(2, read, float4, bvh_instance_buf[])
+STORAGE_BUF(3, read, float4, bvh_deform_node_buf[])
+STORAGE_BUF(4, read, float4, bvh_deform_tri_buf[])
 GPU_SHADER_CREATE_END()
 
 GPU_SHADER_CREATE_INFO(eevee_game_shadow_pcf_compute)

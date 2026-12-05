@@ -9,7 +9,8 @@
  *
  * Instances (5 float4 each): (world box min, node offset), (world box max, triangle offset),
  * then the three rows of the world to object matrix. The static meshes' instance has the
- * identity, each moving object its own.
+ * identity, each moving object its own. The top bit of the node offset marks a deforming mesh,
+ * whose BLAS is in the deform buffers (refitted every frame its vertices move).
  *
  * Nodes (4 float4 each, Aila & Laine): (left box min, left), (left box max, right),
  * (right box min, -), (right box max, -). A child reference with the top bit set is a leaf:
@@ -27,6 +28,16 @@ SHADER_LIBRARY_CREATE_INFO(eevee_game_shadow_bvh_data)
 
 #define SHADOW_BVH_STACK_SIZE 64
 
+float4 shadow_bvh_node(bool deform, uint i)
+{
+  return deform ? bvh_deform_node_buf[i] : bvh_node_buf[i];
+}
+
+float4 shadow_bvh_tri(bool deform, uint i)
+{
+  return deform ? bvh_deform_tri_buf[i] : bvh_tri_buf[i];
+}
+
 /* Entry and exit distances of the ray through a box, inv_dir = 1 / dir. */
 float2 shadow_bvh_slab(float3 bmin, float3 bmax, float3 origin, float3 inv_dir)
 {
@@ -38,8 +49,13 @@ float2 shadow_bvh_slab(float3 bmin, float3 bmax, float3 origin, float3 inv_dir)
 }
 
 /* True when a triangle of one BLAS crosses the ray (in its space) between t_min and t_max. */
-bool shadow_blas_occluded(
-    float3 origin, float3 dir, float t_min, float t_max, uint node_offset, uint tri_offset)
+bool shadow_blas_occluded(float3 origin,
+                          float3 dir,
+                          float t_min,
+                          float t_max,
+                          uint node_offset,
+                          uint tri_offset,
+                          bool deform)
 {
   /* No infinities in the slabs: a zero component becomes a tiny positive one. */
   float3 safe_dir = mix(dir, float3(1e-12f), lessThan(abs(dir), float3(1e-12f)));
@@ -55,9 +71,9 @@ bool shadow_blas_occluded(
       uint first = (node & 0xFFFFFFu) + tri_offset;
       for (uint i = 0u; i < count; i++) {
         uint base = (first + i) * 3u;
-        float3 v0 = bvh_tri_buf[base].xyz;
-        float3 e1 = bvh_tri_buf[base + 1u].xyz;
-        float3 e2 = bvh_tri_buf[base + 2u].xyz;
+        float3 v0 = shadow_bvh_tri(deform, base).xyz;
+        float3 e1 = shadow_bvh_tri(deform, base + 1u).xyz;
+        float3 e2 = shadow_bvh_tri(deform, base + 2u).xyz;
         /* Moller-Trumbore, both sides. */
         float3 h = cross(dir, e2);
         float a = dot(e1, h);
@@ -88,10 +104,10 @@ bool shadow_blas_occluded(
     }
 
     uint n = (node + node_offset) * 4u;
-    float4 n0 = bvh_node_buf[n];
-    float4 n1 = bvh_node_buf[n + 1u];
-    float4 n2 = bvh_node_buf[n + 2u];
-    float4 n3 = bvh_node_buf[n + 3u];
+    float4 n0 = shadow_bvh_node(deform, n);
+    float4 n1 = shadow_bvh_node(deform, n + 1u);
+    float4 n2 = shadow_bvh_node(deform, n + 2u);
+    float4 n3 = shadow_bvh_node(deform, n + 3u);
     float2 hit_l = shadow_bvh_slab(n0.xyz, n1.xyz, origin, inv_dir);
     float2 hit_r = shadow_bvh_slab(n2.xyz, n3.xyz, origin, inv_dir);
     bool in_l = hit_l.x <= hit_l.y && hit_l.y >= t_min && hit_l.x <= t_max;
@@ -140,8 +156,14 @@ bool shadow_bvh_occluded(float3 origin, float3 dir, float t_min, float t_max, in
                       dot(r1, float4(origin, 1.0f)),
                       dot(r2, float4(origin, 1.0f)));
     float3 d = float3(dot(r0.xyz, dir), dot(r1.xyz, dir), dot(r2.xyz, dir));
-    if (shadow_blas_occluded(
-            o, d, t_min, t_max, floatBitsToUint(box_min.w), floatBitsToUint(box_max.w)))
+    uint node_offset = floatBitsToUint(box_min.w);
+    if (shadow_blas_occluded(o,
+                             d,
+                             t_min,
+                             t_max,
+                             node_offset & 0x7FFFFFFFu,
+                             floatBitsToUint(box_max.w),
+                             (node_offset & 0x80000000u) != 0u))
     {
       return true;
     }
