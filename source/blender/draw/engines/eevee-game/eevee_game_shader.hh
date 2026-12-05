@@ -94,6 +94,7 @@ enum eShaderType {
   SH_SPHERE_PROBE_CAPTURE_LIGHT,
 
   /* --- Dynamic global illumination (DDGIModule), compiled on first use --- */
+  SH_DDGI_CLEAR,
   SH_DDGI_INJECT,
   SH_DDGI_TRACE,
   SH_DDGI_BLEND_IRRADIANCE,

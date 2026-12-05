@@ -40,10 +40,12 @@ float voxel_box_exit(float3 origin, float3 inv_dir, float3 box_min, float3 box_m
 }
 
 /**
- * First surface along the ray from P (world) in direction `dir`, up to `t_max` (world). The
- * voxel holding P is skipped: the surfaces in it are not in a definite direction from P.
+ * First surface along the ray from P (world) in direction `dir`, up to `t_max` (world), in the
+ * voxels of cascade `c0` first, then of the coarser ones from where it leaves each volume (each
+ * cascade holds the finer ones). The voxel holding P is skipped: the surfaces in it are not in
+ * a definite direction from P.
  */
-VoxelHit voxel_trace(float3 P, float3 dir, float t_max)
+VoxelHit voxel_trace(int c0, float3 P, float3 dir, float t_max)
 {
   VoxelHit result;
   result.hit = false;
@@ -51,11 +53,8 @@ VoxelHit voxel_trace(float3 P, float3 dir, float t_max)
   result.t = t_max;
   result.radiance = float3(0.0f);
 
-  float voxel_size = ddgi_buf.voxel_size;
   int3 voxel_res = ddgi_buf.voxel_res;
   float3 res = float3(voxel_res);
-  /* In voxel units. */
-  float3 origin = (P - ddgi_buf.voxel_origin) / voxel_size;
   float3 safe_dir = dir;
   for (int a = 0; a < 3; a++) {
     if (abs(safe_dir[a]) < 1e-6f) {
@@ -63,65 +62,88 @@ VoxelHit voxel_trace(float3 P, float3 dir, float t_max)
     }
   }
   float3 inv_dir = 1.0f / safe_dir;
-
-  /* Clip to the voxel volume. */
-  float3 t_a = (float3(0.0f) - origin) * inv_dir;
-  float3 t_b = (res - origin) * inv_dir;
-  float t = max(reduce_max(min(t_a, t_b)), 0.0f);
-  float t_end = min(reduce_min(max(t_a, t_b)), t_max / voxel_size);
-  if (t >= t_end) {
-    return result;
-  }
-
   const int block = DDGI_VOXEL_BLOCK;
-  bool first = all(greaterThanEqual(origin, float3(0.0f))) && all(lessThan(origin, res));
-  int3 start_voxel = int3(floor(origin));
-  /* Axis of the last slab crossed: the face the current voxel was entered through. */
-  int axis = 0;
-  {
-    /* Entering from outside the volume: the slab of the clipping. */
-    float3 t_near = min(t_a, t_b);
-    axis = (t_near.x > t_near.y) ? ((t_near.x > t_near.z) ? 0 : 2) :
-                                   ((t_near.y > t_near.z) ? 1 : 2);
-  }
 
-  for (int i = 0; i < 1024 && t < t_end; i++) {
-    /* Middle of the step into the box: never exactly on its faces. */
-    float3 p = origin + dir * (t + 1e-3f);
-    int3 voxel = clamp(int3(floor(p)), int3(0), voxel_res - 1);
-    int3 block_coord = voxel / block;
+  /* World distance the ray has covered in the finer cascades. */
+  float t_world = 0.0f;
+  /* Axis of the face of the finer volume the ray left through. */
+  int exit_axis = 0;
+  for (int c = c0; c < DDGI_CASCADE_COUNT && t_world < t_max; c++) {
+    float voxel_size = ddgi_voxel_size(c);
+    /* In voxel units. */
+    float3 origin = (P - ddgi_voxel_origin(c)) / voxel_size;
 
-    if (texelFetch(voxel_block_tx, block_coord, 0).r == 0u) {
-      float3 box_min = float3(block_coord * block);
-      t = voxel_box_exit(origin, inv_dir, box_min, box_min + float(block), axis);
-      first = false;
+    /* Clip to the voxel volume, from where the finer cascade left off. */
+    float3 t_a = (float3(0.0f) - origin) * inv_dir;
+    float3 t_b = (res - origin) * inv_dir;
+    float t = max(reduce_max(min(t_a, t_b)), t_world / voxel_size);
+    float t_end = min(reduce_min(max(t_a, t_b)), t_max / voxel_size);
+    float3 t_far = max(t_a, t_b);
+    if (t >= t_end) {
       continue;
     }
 
-    uint faces = texelFetch(voxel_faces_tx, voxel, 0).r;
-    bool skip = first && all(equal(voxel, start_voxel));
-    if (faces != 0u && !skip) {
-      /* Moving toward +axis, the ray enters through the face looking toward -axis. */
-      int face = axis * 2 + ((dir[axis] > 0.0f) ? 1 : 0);
-      result.hit = true;
-      /* The surface is somewhere in the voxel: its middle along the ray is the unbiased
-       * estimate. The entry face is up to a voxel short, which the visibility test of the
-       * sampling takes for an occluder in front of the surface itself. */
-      result.t = (t + 0.5f) * voxel_size;
-      if ((faces & (1u << uint(face))) != 0u) {
-        uint radiance_packed = texelFetch(voxel_radiance_tx, voxel_radiance_texel(voxel, face, voxel_res), 0)
-                          .r;
-        result.radiance = rgb9e5_decode(radiance_packed);
+    bool first = (c == c0) && all(greaterThanEqual(origin, float3(0.0f))) &&
+                 all(lessThan(origin, res));
+    int3 start_voxel = int3(floor(origin));
+    /* Axis of the last slab crossed: the face the current voxel was entered through. */
+    int axis = 0;
+    {
+      /* Entering from the finer cascade: the face it left through. From outside the volume:
+       * the slab of the clipping. */
+      float3 t_near = min(t_a, t_b);
+      if (t_world > 0.0f) {
+        axis = exit_axis;
       }
       else {
-        result.backface = true;
+        axis = (t_near.x > t_near.y) ? ((t_near.x > t_near.z) ? 0 : 2) :
+                                       ((t_near.y > t_near.z) ? 1 : 2);
       }
-      return result;
     }
 
-    float3 box_min = float3(voxel);
-    t = voxel_box_exit(origin, inv_dir, box_min, box_min + 1.0f, axis);
-    first = false;
+    for (int i = 0; i < 1024 && t < t_end; i++) {
+      /* Middle of the step into the box: never exactly on its faces. */
+      float3 p = origin + dir * (t + 1e-3f);
+      int3 voxel = clamp(int3(floor(p)), int3(0), voxel_res - 1);
+      int3 block_coord = voxel / block;
+
+      if (texelFetch(voxel_block_tx, voxel_texel(c, block_coord, voxel_res / block), 0).r == 0u)
+      {
+        float3 box_min = float3(block_coord * block);
+        t = voxel_box_exit(origin, inv_dir, box_min, box_min + float(block), axis);
+        first = false;
+        continue;
+      }
+
+      uint faces = texelFetch(voxel_faces_tx, voxel_texel(c, voxel, voxel_res), 0).r;
+      bool skip = first && all(equal(voxel, start_voxel));
+      if (faces != 0u && !skip) {
+        /* Moving toward +axis, the ray enters through the face looking toward -axis. */
+        int face = axis * 2 + ((dir[axis] > 0.0f) ? 1 : 0);
+        result.hit = true;
+        /* The surface is somewhere in the voxel: its middle along the ray is the unbiased
+         * estimate. The entry face is up to a voxel short, which the visibility test of the
+         * sampling takes for an occluder in front of the surface itself. */
+        result.t = (t + 0.5f) * voxel_size;
+        if ((faces & (1u << uint(face))) != 0u) {
+          uint radiance_packed =
+              texelFetch(voxel_radiance_tx, voxel_radiance_texel(c, voxel, face, voxel_res), 0)
+                  .r;
+          result.radiance = rgb9e5_decode(radiance_packed);
+        }
+        else {
+          result.backface = true;
+        }
+        return result;
+      }
+
+      float3 box_min = float3(voxel);
+      t = voxel_box_exit(origin, inv_dir, box_min, box_min + 1.0f, axis);
+      first = false;
+    }
+    t_world = t_end * voxel_size;
+    exit_axis = (t_far.x < t_far.y) ? ((t_far.x < t_far.z) ? 0 : 2) :
+                                      ((t_far.y < t_far.z) ? 1 : 2);
   }
   return result;
 }

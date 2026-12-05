@@ -261,6 +261,8 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
     case SH_SPHERE_PROBE_CAPTURE_LIGHT:
       return "eevee_game_sphere_capture_light";
     /* Only compiled when the dynamic global illumination is used, on first use. */
+    case SH_DDGI_CLEAR:
+      return "eevee_game_ddgi_clear";
     case SH_DDGI_INJECT:
       return "eevee_game_ddgi_inject";
     case SH_DDGI_TRACE:

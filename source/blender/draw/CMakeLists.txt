@@ -680,6 +680,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_bloom_upsample_comp.glsl
   engines/eevee-game/shaders/eevee_game_culling_comp.glsl
   engines/eevee-game/shaders/eevee_game_ddgi_blend_comp.glsl
+  engines/eevee-game/shaders/eevee_game_ddgi_clear_comp.glsl
   engines/eevee-game/shaders/eevee_game_ddgi_common_lib.glsl
   engines/eevee-game/shaders/eevee_game_ddgi_inject_comp.glsl
   engines/eevee-game/shaders/eevee_game_ddgi_lib.glsl

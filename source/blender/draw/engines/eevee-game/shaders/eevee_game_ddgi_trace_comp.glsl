@@ -23,18 +23,20 @@ void main()
     return;
   }
   uint update = ddgi_update_buf[entry];
-  int3 storage = ddgi_probe_storage_from_linear(int(update & ~DDGI_UPDATE_RESET_FLAG));
+  int c;
+  int3 storage = ddgi_probe_storage_from_linear(int(update & ~DDGI_UPDATE_RESET_FLAG), c);
   /* A probe reused for a new position starts from its grid position. */
   bool reset = (update & DDGI_UPDATE_RESET_FLAG) != 0u;
-  float3 P = ddgi_probe_position(ddgi_probe_world_from_storage(storage)) +
-             (reset ? float3(0.0f) : ddgi_probe_offset(storage));
+  float3 P = ddgi_probe_position(c, ddgi_probe_world_from_storage(c, storage)) +
+             (reset ? float3(0.0f) : ddgi_probe_offset(c, storage));
 
-  /* Rays leaving the voxels are not followed further than the volume is wide. */
-  float t_max = float(reduce_max(ddgi_buf.voxel_res)) * ddgi_buf.voxel_size;
+  /* Rays leaving the voxels of the coarsest cascade are not followed further than its volume
+   * is wide. */
+  float t_max = float(reduce_max(ddgi_buf.voxel_res)) * ddgi_voxel_size(DDGI_CASCADE_COUNT - 1);
   int ray_count = ddgi_buf.ray_count;
   for (int r = int(gl_LocalInvocationIndex); r < ray_count; r += int(gl_WorkGroupSize.x)) {
     float3 dir = ddgi_ray_direction(r, ray_count);
-    VoxelHit hit = voxel_trace(P, dir, t_max);
+    VoxelHit hit = voxel_trace(c, P, dir, t_max);
     float4 result;
     if (!hit.hit) {
       float3 sky = textureLod(probe_radiance_tx,

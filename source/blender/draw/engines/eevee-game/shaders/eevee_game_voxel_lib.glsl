@@ -13,7 +13,8 @@
  * present: a ray entering the voxel through a face reads the radiance of that face, and a ray
  * entering through a face no surface faces hit the back of a surface.
  *
- * The radiance texture holds the six faces as six stacked volumes along Z.
+ * Each cascade has its own volume of the same resolution: the textures stack them along Z, and
+ * the radiance texture stacks the six faces of each cascade after it (cascade * 6 + face).
  */
 
 #include "gpu_shader_shared_exponent_lib.glsl"
@@ -38,7 +39,13 @@ uint voxel_face_bits(float3 N)
   return bits;
 }
 
-int3 voxel_radiance_texel(int3 voxel, int face, int3 voxel_res)
+/* Texel of voxel `voxel` of cascade `c` in the albedo, emission and face textures. */
+int3 voxel_texel(int c, int3 voxel, int3 voxel_res)
 {
-  return int3(voxel.xy, voxel.z + face * voxel_res.z);
+  return int3(voxel.xy, voxel.z + c * voxel_res.z);
+}
+
+int3 voxel_radiance_texel(int c, int3 voxel, int face, int3 voxel_res)
+{
+  return int3(voxel.xy, voxel.z + (c * DDGI_FACE_COUNT + face) * voxel_res.z);
 }

@@ -40,6 +40,8 @@ struct IndirectSample {
   /* Dynamic probes (DDGI): how much of the diffuse light they give, 0 outside their grid. The
    * light probes and the world give the rest. */
   float ddgi_weight;
+  /* The DDGI light for the geometric normal: the shading normal of flat surfaces reuses it. */
+  float3 ddgi;
   /* Patch radiosity: it gives all of the diffuse light, the light probes and the world none.
    * `radiosity` is its light along Ng, as world_diffuse(). */
   bool use_radiosity;
@@ -156,6 +158,7 @@ IndirectSample indirect_load(float3 P, float3 V, float3 Ng)
    * the world alone gives there. The back side of the surface is not sampled: it faces the
    * inside of the object, where the probes are disabled. */
   samp.ddgi_weight = 0.0f;
+  samp.ddgi = float3(0.0f);
   samp.use_radiosity = gi_radiosity_enabled();
   samp.radiosity = float3(0.0f);
   if (samp.use_radiosity) {
@@ -176,6 +179,7 @@ IndirectSample indirect_load(float3 P, float3 V, float3 Ng)
     float weight;
     float3 ddgi = ddgi_irradiance(P, Ng, V, weight);
     samp.ddgi_weight = weight;
+    samp.ddgi = ddgi;
     if (weight > 0.0f) {
       const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
       float ratio = dot(ddgi, luma) / max(dot(world_diffuse(Ng), luma), 1e-6f);
@@ -205,8 +209,11 @@ float3 indirect_diffuse(IndirectSample samp, float3 N)
     return gi_radiosity_irradiance(samp.P, N) * M_1_PI;
   }
   if (samp.ddgi_weight > 0.0f) {
-    float weight;
-    float3 ddgi = ddgi_irradiance(samp.P, N, samp.V, weight);
+    float weight = samp.ddgi_weight;
+    float3 ddgi = samp.ddgi;
+    if (dot(N, samp.Ng) < 0.999f) {
+      ddgi = ddgi_irradiance(samp.P, N, samp.V, weight);
+    }
     if (weight >= 1.0f) {
       return ddgi;
     }

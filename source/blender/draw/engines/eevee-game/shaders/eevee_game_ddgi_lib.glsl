@@ -12,6 +12,9 @@
  * (Chebyshev test on the mean and variance of the distances it saw in that direction), as in
  * "Dynamic Diffuse Global Illumination with Ray-Traced Irradiance Fields" (Majercik et al.).
  *
+ * The cascades blend from the finest that holds the point: each covers what its border fade
+ * leaves of the finer ones.
+ *
  * The value is the cosine weighted average of the radiance around the normal, irradiance / pi:
  * the light a white Lambertian surface reflects, the unit of `world_diffuse()`.
  */
@@ -23,34 +26,41 @@ SHADER_LIBRARY_CREATE_INFO(eevee_game_ddgi_data)
 #include "eevee_game_ddgi_common_lib.glsl"
 
 /* Offset of a probe from its grid position (relocation). */
-float3 ddgi_probe_offset(int3 storage)
+float3 ddgi_probe_offset(int c, int3 storage)
 {
-  return texelFetch(ddgi_atlas_tx, ddgi_offset_texel(storage), 0).xyz;
+  return texelFetch(ddgi_atlas_tx, ddgi_offset_texel(c, storage), 0).xyz;
 }
 
-/**
- * Irradiance of the probes at P for normal N, V toward the viewer. `weight` is how much of it
- * to use: 1 inside the grid, fading to 0 over the last cell before its border, 0 where every
- * probe around the point is disabled.
- */
-float3 ddgi_irradiance(float3 P, float3 N, float3 V, out float weight)
+/* Position of P in the grid of cascade c, in cells from its first probe. */
+float3 ddgi_grid_position(int c, float3 P)
 {
-  weight = 0.0f;
-  if (!ddgi_buf.enabled) {
-    return float3(0.0f);
-  }
-  float spacing = ddgi_buf.probe_spacing;
+  return P / ddgi_spacing(c) - float3(ddgi_grid_offset(c));
+}
+
+/* 1 inside the grid of cascade c, fading to 0 over its last cells. Over three cells for the
+ * coarsest: the light probes or the world beyond the grid are brighter (they see no occluder),
+ * a sharper fade shows as a band. The next cascade differs less, and the points in a fade
+ * sample two cascades: one and a half cells for the others. */
+float ddgi_cascade_fade(int c, float3 grid_P)
+{
+  float3 grid_max = float3(ddgi_buf.grid_size - 1);
+  float border_distance = reduce_min(min(grid_P, grid_max - grid_P));
+  float width = (c == DDGI_CASCADE_COUNT - 1) ? 3.0f : 1.5f;
+  return smoothstep(0.0f, width, border_distance);
+}
+
+/* Irradiance of the probes of cascade c at P, `fade` its weight (ddgi_cascade_fade). */
+float3 ddgi_irradiance_cascade(int c, float3 P, float3 N, float3 V, out float fade)
+{
+  fade = 0.0f;
+  float spacing = ddgi_spacing(c);
   float3 biased_P = P + (N * ddgi_buf.normal_bias + V * ddgi_buf.view_bias) * spacing;
 
-  float3 grid_P = biased_P / spacing - float3(ddgi_buf.grid_offset);
+  float3 grid_P = ddgi_grid_position(c, biased_P);
   float3 grid_max = float3(ddgi_buf.grid_size - 1);
   if (any(lessThan(grid_P, float3(0.0f))) || any(greaterThan(grid_P, grid_max))) {
     return float3(0.0f);
   }
-  /* Over three cells: the light probes or the world beyond the grid are brighter (they see
-   * no occluder), a sharper fade shows as a band. */
-  float border_distance = reduce_min(min(grid_P, grid_max - grid_P));
-  float fade = smoothstep(0.0f, 3.0f, border_distance);
 
   int3 base = int3(floor(grid_P));
   float3 alpha = grid_P - float3(base);
@@ -65,9 +75,9 @@ float3 ddgi_irradiance(float3 P, float3 N, float3 V, out float weight)
   for (int i = 0; i < 8; i++) {
     int3 offset = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
     int3 local = min(base + offset, ddgi_buf.grid_size - 1);
-    int3 world_index = local + ddgi_buf.grid_offset;
+    int3 world_index = local + ddgi_grid_offset(c);
     int3 storage = ddgi_probe_storage_from_world(world_index);
-    float3 probe_P = ddgi_probe_position(world_index) + ddgi_probe_offset(storage);
+    float3 probe_P = ddgi_probe_position(c, world_index) + ddgi_probe_offset(c, storage);
 
     float3 trilinear = mix(1.0f - alpha, alpha, float3(offset));
     float w = trilinear.x * trilinear.y * trilinear.z;
@@ -85,7 +95,7 @@ float3 ddgi_irradiance(float3 P, float3 N, float3 V, out float weight)
     float dist = length(probe_to_point);
     float3 dir = (dist > 1e-6f) ? probe_to_point / dist : N;
     float2 moments =
-        textureLod(ddgi_atlas_tx, ddgi_atlas_uv(storage, dir, DDGI_VISIBILITY_RES, atlas_size), 0.0f)
+        textureLod(ddgi_atlas_tx, ddgi_atlas_uv(c, storage, dir, DDGI_VISIBILITY_RES, atlas_size), 0.0f)
             .rg;
     if (dist > moments.x) {
       float variance = abs(moments.y - moments.x * moments.x);
@@ -96,7 +106,7 @@ float3 ddgi_irradiance(float3 P, float3 N, float3 V, out float weight)
     w = max(w, 1e-6f);
 
     float4 irradiance = textureLod(
-        ddgi_atlas_tx, ddgi_atlas_uv(storage, N, DDGI_IRRADIANCE_RES, atlas_size), 0.0f);
+        ddgi_atlas_tx, ddgi_atlas_uv(c, storage, N, DDGI_IRRADIANCE_RES, atlas_size), 0.0f);
     sum_all += irradiance.rgb * w;
     weight_sum_all += w;
     /* Alpha 0: a probe inside the geometry, disabled. */
@@ -112,11 +122,36 @@ float3 ddgi_irradiance(float3 P, float3 N, float3 V, out float weight)
     weight_sum += w;
   }
 
-  weight = fade;
+  fade = ddgi_cascade_fade(c, grid_P);
   if (weight_sum <= 1e-6f) {
     /* Corners where every probe is disabled: they still are a better guess than the world
      * beyond the walls. */
     return (weight_sum_all > 0.0f) ? sum_all / weight_sum_all : float3(0.0f);
   }
   return sum / weight_sum;
+}
+
+/**
+ * Irradiance of the probes at P for normal N, V toward the viewer. `weight` is how much of it
+ * to use: 1 inside the grids, fading to 0 over the last cells of the coarsest one.
+ */
+float3 ddgi_irradiance(float3 P, float3 N, float3 V, out float weight)
+{
+  weight = 0.0f;
+  if (!ddgi_buf.enabled) {
+    return float3(0.0f);
+  }
+  float3 sum = float3(0.0f);
+  /* What the finer cascades leave to the coarser ones. */
+  float remaining = 1.0f;
+  for (int c = 0; c < DDGI_CASCADE_COUNT && remaining > 1e-3f; c++) {
+    float fade;
+    float3 irradiance = ddgi_irradiance_cascade(c, P, N, V, fade);
+    if (fade > 0.0f) {
+      sum += irradiance * (remaining * fade);
+      weight += remaining * fade;
+      remaining *= 1.0f - fade;
+    }
+  }
+  return (weight > 0.0f) ? sum / weight : float3(0.0f);
 }

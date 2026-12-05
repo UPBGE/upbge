@@ -7,13 +7,15 @@
 /**
  * Dynamic diffuse global illumination: placement of the probes and layout of their maps.
  *
- * A probe of world grid index w sits at w * probe_spacing. The grid holds the indices
- * [grid_offset, grid_offset + grid_size), each stored at w modulo grid_size: when the grid
- * scrolls, the probes leaving it keep their storage for the ones entering it.
+ * DDGI_CASCADE_COUNT nested grids, cascade c with spacing cascade_params[c].x (twice the
+ * previous one). A probe of world grid index w in cascade c sits at w * spacing. Each cascade
+ * holds the indices [grid_offset[c], grid_offset[c] + grid_size), each stored at w modulo
+ * grid_size: when the grid scrolls, the probes leaving it keep their storage for the ones
+ * entering it.
  *
- * Each probe owns one tile of each atlas, laid out (x + z * grid_size.x, y): an octahedral map
- * with a one texel border that repeats the opposite edge, so that bilinear filtering never
- * reads a neighbor tile.
+ * Each probe owns one tile of each atlas, laid out (x + z * grid_size.x, y + c * grid_size.y):
+ * an octahedral map with a one texel border that repeats the opposite edge, so that bilinear
+ * filtering never reads a neighbor tile.
  */
 
 #include "infos/eevee_game_infos.hh"
@@ -31,25 +33,49 @@ int3 ddgi_mod(int3 a, int3 b)
   return r + b * int3(lessThan(r, int3(0)));
 }
 
+float ddgi_spacing(int c)
+{
+  return ddgi_buf.cascade_params[c].x;
+}
+
+float ddgi_voxel_size(int c)
+{
+  return ddgi_buf.cascade_params[c].y;
+}
+
+int3 ddgi_grid_offset(int c)
+{
+  return ddgi_buf.grid_offset[c].xyz;
+}
+
+float3 ddgi_voxel_origin(int c)
+{
+  return ddgi_buf.voxel_origin[c].xyz;
+}
+
 int3 ddgi_probe_storage_from_world(int3 world_index)
 {
   return ddgi_mod(world_index, ddgi_buf.grid_size);
 }
 
-int3 ddgi_probe_world_from_storage(int3 storage)
+int3 ddgi_probe_world_from_storage(int c, int3 storage)
 {
-  return ddgi_buf.grid_offset + ddgi_mod(storage - ddgi_buf.grid_offset, ddgi_buf.grid_size);
+  return ddgi_grid_offset(c) + ddgi_mod(storage - ddgi_grid_offset(c), ddgi_buf.grid_size);
 }
 
-int3 ddgi_probe_storage_from_linear(int index)
+/* Cascade and storage of linear probe index `index`. */
+int3 ddgi_probe_storage_from_linear(int index, out int cascade)
 {
   int3 size = ddgi_buf.grid_size;
+  int count = size.x * size.y * size.z;
+  cascade = index / count;
+  index -= cascade * count;
   return int3(index % size.x, (index / size.x) % size.y, index / (size.x * size.y));
 }
 
-float3 ddgi_probe_position(int3 world_index)
+float3 ddgi_probe_position(int c, int3 world_index)
 {
-  return float3(world_index) * ddgi_buf.probe_spacing;
+  return float3(world_index) * ddgi_spacing(c);
 }
 
 /* Octahedral mapping of the unit sphere to [-1, 1]^2. */
@@ -77,11 +103,17 @@ float3 ddgi_octahedral_decode(float2 uv)
   return normalize(n);
 }
 
+/* Tile (x + z * size.x, y + c * size.y) of a probe. */
+int2 ddgi_tile(int c, int3 storage)
+{
+  return int2(storage.x + storage.z * ddgi_buf.grid_size.x, storage.y + c * ddgi_buf.grid_size.y);
+}
+
 /* First texel of the tile of a probe, border included. tile_res: interior texels per side, which
  * also tells the irradiance map from the visibility map. */
-int2 ddgi_tile_origin(int3 storage, int tile_res)
+int2 ddgi_tile_origin(int c, int3 storage, int tile_res)
 {
-  int2 origin = int2(storage.x + storage.z * ddgi_buf.grid_size.x, storage.y) * (tile_res + 2);
+  int2 origin = ddgi_tile(c, storage) * (tile_res + 2);
   if (tile_res == DDGI_VISIBILITY_RES) {
     origin.y += ddgi_buf.visibility_atlas_row;
   }
@@ -89,15 +121,15 @@ int2 ddgi_tile_origin(int3 storage, int tile_res)
 }
 
 /* Texel of the offset of a probe from its grid position. */
-int2 ddgi_offset_texel(int3 storage)
+int2 ddgi_offset_texel(int c, int3 storage)
 {
-  return int2(storage.x + storage.z * ddgi_buf.grid_size.x, storage.y + ddgi_buf.offset_atlas_row);
+  return ddgi_tile(c, storage) + int2(0, ddgi_buf.offset_atlas_row);
 }
 
 /* Atlas UV of direction `dir` in the tile of a probe. */
-float2 ddgi_atlas_uv(int3 storage, float3 dir, int tile_res, float2 atlas_size)
+float2 ddgi_atlas_uv(int c, int3 storage, float3 dir, int tile_res, float2 atlas_size)
 {
-  float2 texel = float2(ddgi_tile_origin(storage, tile_res) + 1) +
+  float2 texel = float2(ddgi_tile_origin(c, storage, tile_res) + 1) +
                  (ddgi_octahedral_encode(dir) * 0.5f + 0.5f) * float(tile_res);
   return texel / atlas_size;
 }
