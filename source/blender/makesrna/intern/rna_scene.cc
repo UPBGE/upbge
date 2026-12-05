@@ -9626,26 +9626,6 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
-  prop = RNA_def_property(srna, "use_game_soft_shadows", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(
-      prop, nullptr, "game_flag", SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED);
-  RNA_def_property_ui_text(prop,
-                           "Soft Shadows",
-                           "Percentage-closer soft shadows for the sun: the penumbra widens with "
-                           "the distance to the occluder and the angle of the sun; off, a fixed "
-                           "narrow filter");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_shadow_softness", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 10.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Softness",
-                           "Scale of the penumbra relative to the angle of the sun");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
   static const EnumPropertyItem eevee_game_shadow_filter_size_items[] = {
       {SCE_EEVEE_GAME_SHADOW_FILTER_3, "3", 0, "3x3", "9 taps, the sharpest and cheapest"},
       {SCE_EEVEE_GAME_SHADOW_FILTER_5, "5", 0, "5x5", "25 taps"},
@@ -9657,59 +9637,9 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_enum_items(prop, eevee_game_shadow_filter_size_items);
   RNA_def_property_ui_text(prop,
                            "Filter Size",
-                           "Kernel of the fixed shadow filter, one texel between taps: used "
-                           "without soft shadows, and always on transparent surfaces. Every "
-                           "shadowed light pays its taps at every pixel it lights");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  static const EnumPropertyItem eevee_game_shadow_soft_quality_items[] = {
-      {SCE_EEVEE_GAME_SHADOW_SOFT_LOW,
-       "LOW",
-       0,
-       "Low",
-       "Fewest taps: grainier penumbrae, cheapest"},
-      {SCE_EEVEE_GAME_SHADOW_SOFT_MEDIUM, "MEDIUM", 0, "Medium", "Balanced"},
-      {SCE_EEVEE_GAME_SHADOW_SOFT_HIGH,
-       "HIGH",
-       0,
-       "High",
-       "Twice the filter taps: smoother wide penumbrae"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-  prop = RNA_def_property(srna, "game_shadow_soft_quality", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_shadow_soft_quality_items);
-  RNA_def_property_ui_text(
-      prop, "Quality", "Blocker search and filter taps of the soft shadows");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  static const EnumPropertyItem eevee_game_shadow_soft_filter_items[] = {
-      {SCE_EEVEE_GAME_SHADOW_SOFT_SAMPLED,
-       "SAMPLED",
-       0,
-       "Sampled",
-       "Shadow map compares on a rotated disk the size of the penumbra, then denoised: exact "
-       "occlusion, grain in wide penumbrae"},
-      {SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE,
-       "VARIANCE",
-       0,
-       "Variance",
-       "Exponential variance shadow maps, read at the mip level of the penumbra: smooth at any "
-       "width for a constant cost, some light bleeding where occluders overlap, thin occluders "
-       "fade in wide penumbrae. Transparent surfaces keep the fixed filter"},
-      {SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED,
-       "RAYTRACED",
-       0,
-       "Ray Traced",
-       "Sun: rays toward its disk where the shadow map finds a penumbra, against the meshes "
-       "(software, no ray tracing hardware), then denoised: exact contacts and thin occluders. "
-       "Local lights keep the sampled filter"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-  prop = RNA_def_property(srna, "game_shadow_soft_filter", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_shadow_soft_filter_items);
-  RNA_def_property_ui_text(prop, "Filter", "How the soft shadows filter the penumbra");
+                           "Kernel of the fixed shadow filter, one texel between taps: the lights "
+                           "with the Hard (PCF) filter, and every light on transparent surfaces. "
+                           "Every shadowed light pays its taps at every pixel it lights");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
@@ -9731,7 +9661,8 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_enum_items(prop, eevee_game_shadow_variance_size_items);
   RNA_def_property_ui_text(prop,
                            "Variance Size",
-                           "Resolution of the variance maps of the point, spot and area lights");
+                           "Resolution of the variance maps of the point, spot and area lights "
+                           "with the Variance (EVSM) filter");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
@@ -9740,8 +9671,8 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       prop, nullptr, "game_flag", SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED);
   RNA_def_property_ui_text(prop,
                            "Contact Shadows",
-                           "Short screen space rays toward the sun, for the small and close "
-                           "shadows the shadow map misses");
+                           "Short screen space rays toward every shadowed light, for the small "
+                           "and close shadows the shadow map misses");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 

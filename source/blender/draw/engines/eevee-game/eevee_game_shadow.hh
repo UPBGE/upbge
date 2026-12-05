@@ -117,8 +117,11 @@ struct ShadowPunctual {
 /* Shadow filter settings of the scene, shared by the sun mask and the lighting pass.
  * Half width of the fixed PCF kernel in taps (1 = 3x3 ... 4 = 9x9). */
 int shadow_pcf_kernel(const SceneEEVEE &eevee);
-/* Blocker search and filter taps of the soft shadows, for the sun (false) or local lights. */
-void shadow_soft_taps(const SceneEEVEE &eevee, bool local, int &r_blocker, int &r_filter);
+/* Blocker search and filter taps of the soft shadows of a light of this quality
+ * (eLightGameShadowQuality), the sun (false) or a local light. */
+void shadow_soft_taps(int quality, bool local, int &r_blocker, int &r_filter);
+/* Rays per penumbra pixel of the sun's ray traced filter. */
+int shadow_rt_rays_sun(int quality);
 
 class ShadowModule {
  public:
@@ -161,6 +164,11 @@ class ShadowModule {
   void bind_depth_resources(PassSimple &ps);
   /* The BVH of the ray traced soft shadows of the local lights (eevee_game_local_shadow_comp). */
   void bind_bvh_resources(PassSimple &ps);
+  /* The faces of the shadowed lights, for passes that only need them. */
+  StorageArrayBuffer<GameShadowTileData, MAX_SHADOW_TILES> &tile_buf()
+  {
+    return tile_buf_;
+  }
   /* Instances of the ray traced shadows' BVH, 0 when there is none (valid after end_sync). */
   int bvh_instance_count() const
   {
@@ -179,6 +187,8 @@ class ShadowModule {
 
  private:
   void update_cascades(class Camera &camera, struct LightEntry &light);
+  /* The light's filter settings into its tiles [first, tile_count_). */
+  void tiles_filter_write(int first, const struct LightEntry &light);
   void allocate_static_atlas();
   void allocate_dynamic_atlas();
 
@@ -306,6 +316,12 @@ class ShadowModule {
   CascadeCache cascade_cache_ = {};
   /* Tangent of the angular radius of the shadowed sun (soft shadow penumbra). */
   float sun_tan_radius_ = 0.0f;
+  /* Filter settings of the shadowed sun (LightEntry), for the sun mask pass. */
+  int sun_filter_ = SHADOW_FILTER_HARD;
+  int sun_quality_ = 1;
+  float sun_softness_ = 1.0f;
+  /* A shadowed local light has the variance filter: the moments of the atlases are built. */
+  bool local_variance_ = false;
   bool cascades_need_update_ = true;
 
   /* Faces of every shadowed punctual light, indexed by GameLightData::shadow_index. */

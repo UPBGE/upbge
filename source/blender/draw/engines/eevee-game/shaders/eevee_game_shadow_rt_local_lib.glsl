@@ -33,12 +33,14 @@ float shadow_local_raytraced(GameLightData light, float3 P, float3 N, float2 fra
   float offset = (0.002f + 2e-4f * dist) * (1.0f + 2.0f * (1.0f - abs(n_l)));
   float3 origin = P + N * ((n_l >= 0.0f) ? offset : -offset);
 
-  float radius = light.radius * game_lighting_buf.shadow_softness;
+  float radius = shadow_tile_buf[light.shadow_index].soft_radius;
   float3 T = normalize(cross(l, (abs(l.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) :
                                                      float3(1.0f, 0.0f, 0.0f)));
   float3 B = cross(l, T);
   float phi = shadow_noise_phi(frag_coord);
-  int rays = game_lighting_buf.shadow_rt_rays;
+  /* A third of the filter taps (3 / 4 / 8): the denoise averages their grain, and every
+   * shadowed light pays them. */
+  int rays = max(shadow_tile_buf[light.shadow_index].filter_taps / 3, 3);
   float lit = 0.0f;
   for (int i = 0; i < rays; i++) {
     float2 d = shadow_vogel_disk(i, rays, phi) * radius;

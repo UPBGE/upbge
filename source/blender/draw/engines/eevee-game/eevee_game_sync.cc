@@ -476,6 +476,9 @@ void SyncModule::sync_light(Object *ob, ObjectHandle &handle)
   entry.cascade_max_dist = la->cascade_max_dist;
   entry.shadow_clip_start = la->clipsta;
   entry.shadow_bias = la->bias;
+  entry.shadow_filter = math::clamp(int(la->game_shadow_filter), 0, 3);
+  entry.shadow_quality = math::clamp(int(la->game_shadow_quality), 0, 2);
+  entry.shadow_softness = math::max(la->game_shadow_softness, 0.0f);
   entry.cascade_exponent = la->cascade_exponent;
 
   inst_.lights.add(entry);

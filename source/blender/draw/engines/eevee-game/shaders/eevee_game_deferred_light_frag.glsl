@@ -164,10 +164,10 @@ void main()
       int l = w * 32 + findLSB(mask);
       mask &= mask - 1u;
       GameLightData light = light_buf[l];
-      /* Rank among the shadowed local lights of the tile, counted as the local shadow compute
-       * counts it: before skipping the lights that do not reach the pixel. */
+      /* Rank among the soft shadowed local lights of the tile, counted as the local shadow
+       * compute counts it: before skipping the lights that do not reach the pixel. */
       int local_slot = -1;
-      if (light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN) {
+      if (game_light_has_local_soft_shadow(light)) {
         local_slot = local_rank++;
       }
 
@@ -190,7 +190,7 @@ void main()
         else {
           /* Soft (and ray traced) by the local shadow compute, else filtered here: offset and
            * receiver plane along the first closure normal. */
-          float shadow = (local_slot < game_lighting_buf.local_shadow_layers) ?
+          float shadow = (local_slot >= 0 && local_slot < game_lighting_buf.local_shadow_layers) ?
                              texelFetch(local_shadow_tx, int3(texel, local_slot), 0).r :
                              game_light_shadow_soft(light, P, cl[0].N, 0.0f, gl_FragCoord.xy);
           if (shadow > 0.0f && game_lighting_buf.shadow_contact_distance > 0.0f) {

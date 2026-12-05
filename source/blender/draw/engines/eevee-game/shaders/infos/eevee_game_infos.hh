@@ -279,6 +279,8 @@ TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
 UNIFORM_BUF(0, GameLightingData, game_lighting_buf)
 STORAGE_BUF(0, read, GameLightData, light_buf[])
 STORAGE_BUF(1, read, uint, light_tile_mask_buf[])
+/* The filter of each light, in its shadow tiles. */
+STORAGE_BUF(2, read, GameShadowTileData, shadow_tile_buf[])
 SAMPLER(0, sampler2D, hiz_tx)
 SAMPLER(1, sampler2DArray, local_shadow_raw_tx)
 IMAGE(0, UNORM_8, write, image2DArray, local_shadow_img)

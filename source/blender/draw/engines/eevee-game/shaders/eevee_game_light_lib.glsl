@@ -436,8 +436,8 @@ float shadow_tile_sample_soft(int tile_index,
 
   float blocker_sum = 0.0f;
   float blocker_count = 0.0f;
-  for (int i = 0; i < game_lighting_buf.shadow_blocker_taps; i++) {
-    float2 d = shadow_vogel_disk(i, game_lighting_buf.shadow_blocker_taps, phi) * (search_texels * texel);
+  for (int i = 0; i < tile.blocker_taps; i++) {
+    float2 d = shadow_vogel_disk(i, tile.blocker_taps, phi) * (search_texels * texel);
     float2 tap_ndc = ndc.xy + d * ndc_per_uv;
     float3 dir = tap_ndc.x * ray_x + tap_ndc.y * ray_y + F;
     float denom = dot(dir, N);
@@ -455,7 +455,7 @@ float shadow_tile_sample_soft(int tile_index,
       blocker_count += 1.0f;
     }
   }
-  const bool variance = game_lighting_buf.shadow_soft_variance;
+  const bool variance = tile.soft_filter == SHADOW_FILTER_VARIANCE;
   if (blocker_count == 0.0f && !variance) {
     return 1.0f;
   }
@@ -481,8 +481,8 @@ float shadow_tile_sample_soft(int tile_index,
   }
 
   float occluded = 0.0f;
-  for (int i = 0; i < game_lighting_buf.shadow_filter_taps; i++) {
-    float2 d = shadow_vogel_disk(i, game_lighting_buf.shadow_filter_taps, phi) * (radius_texels * texel);
+  for (int i = 0; i < tile.filter_taps; i++) {
+    float2 d = shadow_vogel_disk(i, tile.filter_taps, phi) * (radius_texels * texel);
     float2 tap_ndc = ndc.xy + d * ndc_per_uv;
     float3 dir = tap_ndc.x * ray_x + tap_ndc.y * ray_y + F;
     float denom = dot(dir, N);
@@ -492,7 +492,7 @@ float shadow_tile_sample_soft(int tile_index,
     occluded += (tile.atlas == 0) ? textureLod(shadow_static_atlas, tap, 0.0f) :
                                     textureLod(shadow_dynamic_atlas, tap, 0.0f);
   }
-  return 1.0f - occluded * (1.0f / float(game_lighting_buf.shadow_filter_taps));
+  return 1.0f - occluded * (1.0f / float(tile.filter_taps));
 }
 #endif
 
@@ -567,13 +567,22 @@ float game_light_shadow(GameLightData light, float3 P, float3 N, float view_dept
   return shadow;
 }
 
-/* Same as game_light_shadow, with soft shadows for the local lights when they are on (the
- * sun is soft in its own mask already). frag_coord turns the sample disks per pixel. */
+/* Whether a light's shadow is filtered by the local soft shadow pass: a shadowed local light
+ * with a soft filter (its tiles say which). The sun is soft in its own mask, the hard (PCF) ones
+ * are filtered where they are read. */
+bool game_light_has_local_soft_shadow(GameLightData light)
+{
+  return light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN &&
+         shadow_tile_buf[light.shadow_index].soft_filter != SHADOW_FILTER_HARD;
+}
+
+/* Same as game_light_shadow, with the light's soft filter for the local lights (the sun is soft
+ * in its own mask already). frag_coord turns the sample disks per pixel. */
 float game_light_shadow_soft(
     GameLightData light, float3 P, float3 N, float view_depth, float2 frag_coord)
 {
 #ifdef GAME_SHADOW_SOFT
-  if (light.type == LIGHT_TYPE_SUN || !game_lighting_buf.shadow_soft) {
+  if (!game_light_has_local_soft_shadow(light)) {
     return game_light_shadow(light, P, N, view_depth);
   }
   int tile_index = game_light_shadow_tile(light, P, view_depth);
@@ -586,7 +595,7 @@ float game_light_shadow_soft(
   return shadow_tile_sample_soft(tile_index,
                                  (light.type != LIGHT_TYPE_SPOT) ? light.shadow_index : -1,
                                  light.position,
-                                 light.radius * game_lighting_buf.shadow_softness,
+                                 shadow_tile_buf[tile_index].soft_radius,
                                  P + to_light * (min(bias, dist * 0.5f) / max(dist, 1e-6f)),
                                  N,
                                  dist,

@@ -118,15 +118,35 @@ int shadow_pcf_kernel(const SceneEEVEE &eevee)
   return (size - 1) / 2;
 }
 
-void shadow_soft_taps(const SceneEEVEE &eevee, bool local, int &r_blocker, int &r_filter)
+void shadow_soft_taps(int quality, bool local, int &r_blocker, int &r_filter)
 {
   /* Low / medium / high. Both are denoised; the local lights pay the taps for every light:
    * fewer. */
   static const int sun_taps[3][2] = {{8, 12}, {12, 16}, {16, 32}};
   static const int local_taps[3][2] = {{6, 8}, {8, 12}, {12, 24}};
-  const int q = math::clamp(int(eevee.game_shadow_soft_quality), 0, 2);
+  const int q = math::clamp(quality, 0, 2);
   r_blocker = local ? local_taps[q][0] : sun_taps[q][0];
   r_filter = local ? local_taps[q][1] : sun_taps[q][1];
+}
+
+int shadow_rt_rays_sun(int quality)
+{
+  /* Low / medium / high. */
+  static const int rays[3] = {2, 4, 8};
+  return rays[math::clamp(quality, 0, 2)];
+}
+
+void ShadowModule::tiles_filter_write(int first, const LightEntry &light)
+{
+  int blocker_taps, filter_taps;
+  shadow_soft_taps(light.shadow_quality, true, blocker_taps, filter_taps);
+  for (int t = first; t < tile_count_; t++) {
+    GameShadowTileData &tile = tile_buf_[t];
+    tile.soft_filter = light.shadow_filter;
+    tile.soft_radius = light.data.radius * light.shadow_softness;
+    tile.blocker_taps = blocker_taps;
+    tile.filter_taps = filter_taps;
+  }
 }
 
 void ShadowModule::update_cascades(Camera & /*camera*/, LightEntry &light)
@@ -134,6 +154,9 @@ void ShadowModule::update_cascades(Camera & /*camera*/, LightEntry &light)
   /* Penumbra of the soft shadows: radius holds the sine of the sun's angular radius. */
   const float sin_r = math::clamp(light.data.radius, 0.0f, 0.999f);
   sun_tan_radius_ = sin_r / math::sqrt(1.0f - sin_r * sin_r);
+  sun_filter_ = light.shadow_filter;
+  sun_quality_ = light.shadow_quality;
+  sun_softness_ = light.shadow_softness;
 
   /* Split distribution between linear and logarithmic, as EEVEE Legacy: the logarithmic one
    * puts the resolution near the camera where the angular density is highest.
@@ -435,12 +458,22 @@ uint64_t ShadowModule::caster_signature(float3 center, float radius) const
 
 void ShadowModule::end_sync()
 {
+  /* The BVH when a shadowed light traces its penumbra, the local moments when one reads
+   * them. */
   {
-    const SceneEEVEE &eevee = inst_->scene->eevee;
-    const bool raytraced = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0 &&
-                           eevee.game_shadow_soft_filter == SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED;
+    bool raytraced = false;
+    local_variance_ = false;
+    for (const LightEntry &light : inst_->lights.entries_) {
+      if (light.data.shadow_index < 0) {
+        continue;
+      }
+      raytraced |= light.shadow_filter == SHADOW_FILTER_RAYTRACED;
+      local_variance_ |= light.shadow_filter == SHADOW_FILTER_VARIANCE &&
+                         light.data.type != uint32_t(LightType::SUN);
+    }
     bvh_.end_sync(raytraced, inst_->depsgraph);
   }
+  sun_filter_ = SHADOW_FILTER_HARD;
 
   /* Route each shadow-casting light to an atlas and write the faces it reads
    * into tile_buf_. GameLightData::shadow_index becomes the index of the first
@@ -483,6 +516,7 @@ void ShadowModule::end_sync()
         /* The cascades go first in tile_buf_: the forward shaders look them
          * up there, the deferred pass reads the filtered sun mask instead. */
         light.data.shadow_index = tile_count_;
+        const int first = tile_count_;
         for (int i = 0; i < int(cascades_.size()) && tile_count_ < MAX_SHADOW_TILES; i++) {
           GameShadowTileData &tile = tile_buf_[tile_count_++];
           tile.view_proj = cascades_[i].view_proj;
@@ -493,6 +527,7 @@ void ShadowModule::end_sync()
           tile.split_depth = cascades_[i].split_depth;
           tile.bias = 0.0f;
         }
+        tiles_filter_write(first, light);
       }
       continue;
     }
@@ -567,12 +602,14 @@ void ShadowModule::end_sync()
     cache.signature = signature;
     cache.valid = true;
 
-    entries[slot.light_index].data.shadow_index = tile_count_;
+    const int first = tile_count_;
+    entries[slot.light_index].data.shadow_index = first;
     punctual_tiles_write(slot,
                          static_tile_origin(slot.atlas_index),
                          STATIC_TILE_SIZE,
                          STATIC_ATLAS_RES,
                          0);
+    tiles_filter_write(first, entries[slot.light_index]);
   }
   /* Tiles nobody claimed this frame keep their depth but no longer match a
    * light: drop them so a new light never trusts them. */
@@ -584,12 +621,14 @@ void ShadowModule::end_sync()
 
   const int tiles_per_side = int(sqrtf(float(int(dynamic_slots_))));
   for (ShadowPunctual &slot : dynamic_punctual_) {
-    entries[slot.light_index].data.shadow_index = tile_count_;
+    const int first = tile_count_;
+    entries[slot.light_index].data.shadow_index = first;
     const int2 origin = int2(int(slot.atlas_index) % tiles_per_side,
                              int(slot.atlas_index) / tiles_per_side) *
                         DYNAMIC_TILE_SIZE;
     punctual_tiles_write(
         slot, origin, DYNAMIC_TILE_SIZE, tiles_per_side * DYNAMIC_TILE_SIZE, 1);
+    tiles_filter_write(first, entries[slot.light_index]);
   }
   tile_buf_.push_update();
 
@@ -653,10 +692,7 @@ void ShadowModule::set_view(View & /*view*/, int2 extent)
 
   /* Variance soft filter of the local lights: the moments of the faces just drawn. */
   const SceneEEVEE &eevee = inst_->scene->eevee;
-  const bool local_variance = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0 &&
-                              eevee.game_shadow_soft_filter ==
-                                  SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
-  if (local_variance) {
+  if (local_variance_) {
     if (!static_punctual_.empty() &&
         (static_local_moments_dirty_ || !static_moments_tx_.is_valid() ||
          static_moments_size_ != eevee.game_shadow_variance_size))
@@ -899,10 +935,10 @@ void ShadowModule::dispatch_pcf(int2 extent)
   /* Same texture without the compare (the default sampler is nearest, no compare). */
   pcf_ps_.bind_texture("shadow_atlas_depth", static_atlas_tx_, GPUSamplerState::default_sampler());
   const SceneEEVEE &eevee = inst_->scene->eevee;
-  const bool soft = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0;
+  /* The sun's own filter. */
+  const bool soft = sun_filter_ != SHADOW_FILTER_HARD;
   /* Bound even when unused: the sampler must hold a texture. Linear, between mips too. */
-  const bool variance = soft &&
-                        eevee.game_shadow_soft_filter == SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
+  const bool variance = sun_filter_ == SHADOW_FILTER_VARIANCE;
   if (variance && (moments_dirty_ || !cascade_moments_tx_.is_valid())) {
     build_moments();
   }
@@ -948,7 +984,7 @@ void ShadowModule::dispatch_pcf(int2 extent)
 
   const bool contact = (eevee.game_flag & SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED) == 0;
   pcf_ps_.push_constant("soft_shadows", int(soft));
-  pcf_ps_.push_constant("sun_tan_radius", sun_tan_radius_ * math::max(eevee.game_shadow_softness, 0.0f));
+  pcf_ps_.push_constant("sun_tan_radius", sun_tan_radius_ * sun_softness_);
   pcf_ps_.push_constant("contact_distance",
                         contact ? math::max(eevee.game_shadow_contact_distance, 0.0f) : 0.0f);
   pcf_ps_.push_constant("contact_thickness", math::max(eevee.game_shadow_contact_thickness, 1e-4f));
@@ -958,16 +994,13 @@ void ShadowModule::dispatch_pcf(int2 extent)
                         inst_->upscale_settings.mode != UpscaleMode::OFF;
   pcf_ps_.push_constant("noise_frame", temporal ? int(inst_->frame_state.frame_index & 1023u) : 0);
   int blocker_taps, filter_taps;
-  shadow_soft_taps(eevee, false, blocker_taps, filter_taps);
+  shadow_soft_taps(sun_quality_, false, blocker_taps, filter_taps);
   pcf_ps_.push_constant("pcf_kernel", shadow_pcf_kernel(eevee));
   pcf_ps_.push_constant("pcss_blocker_taps", blocker_taps);
   pcf_ps_.push_constant("pcss_filter_taps", filter_taps);
   /* Ray traced: rays per penumbra pixel by the soft quality. */
-  const bool raytraced = soft && eevee.game_shadow_soft_filter ==
-                                     SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED;
-  const int rt_rays = (eevee.game_shadow_soft_quality == SCE_EEVEE_GAME_SHADOW_SOFT_LOW)  ? 2 :
-                      (eevee.game_shadow_soft_quality == SCE_EEVEE_GAME_SHADOW_SOFT_HIGH) ? 8 :
-                                                                                            4;
+  const bool raytraced = sun_filter_ == SHADOW_FILTER_RAYTRACED;
+  const int rt_rays = shadow_rt_rays_sun(sun_quality_);
   pcf_ps_.push_constant("rt_ray_count", (raytraced && bvh_.instance_count() > 0) ? rt_rays : 0);
   pcf_ps_.push_constant("rt_instance_count", bvh_.instance_count());
   pcf_ps_.bind_ssbo("bvh_node_buf", bvh_.node_buf());

@@ -2762,8 +2762,7 @@ enum FastGI_Method {
 enum eEEVEEGameFlag {
   SCE_EEVEE_GAME_GI_DISABLED = (1 << 0),
   SCE_EEVEE_GAME_AO_DISABLED = (1 << 1),
-  /** Fixed 3x3 PCF instead of the percentage-closer soft shadows of the sun. */
-  SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED = (1 << 2),
+  /* (1 << 2) is free: the soft shadow filter is a setting of each light. */
   SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED = (1 << 3),
 };
 
@@ -2803,29 +2802,12 @@ enum eEEVEEGameShadowFilterSize {
   SCE_EEVEE_GAME_SHADOW_FILTER_9 = 9,
 };
 
-/** #SceneEEVEE.game_shadow_soft_filter: how the soft shadows filter the penumbra. */
-enum eEEVEEGameShadowSoftFilter {
-  /** Hardware compares on a rotated disk, denoised. */
-  SCE_EEVEE_GAME_SHADOW_SOFT_SAMPLED = 0,
-  /** Exponential variance shadow map moments, read at the mip level of the penumbra. */
-  SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE = 1,
-  /** Rays toward the sun's disk in the penumbra, against the static meshes (sun only). */
-  SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED = 2,
-};
-
 /** #SceneEEVEE.game_shadow_variance_size: resolution of the local lights' variance moments
  * (the static shadow atlas is 4096). Zero is the default so older files keep half. */
 enum eEEVEEGameShadowVarianceSize {
   SCE_EEVEE_GAME_SHADOW_VARIANCE_2048 = 0,
   SCE_EEVEE_GAME_SHADOW_VARIANCE_1024 = 1,
   SCE_EEVEE_GAME_SHADOW_VARIANCE_4096 = 2,
-};
-
-/** #SceneEEVEE.game_shadow_soft_quality: taps of the soft shadows. */
-enum eEEVEEGameShadowSoftQuality {
-  SCE_EEVEE_GAME_SHADOW_SOFT_LOW = 0,
-  SCE_EEVEE_GAME_SHADOW_SOFT_MEDIUM = 1,
-  SCE_EEVEE_GAME_SHADOW_SOFT_HIGH = 2,
 };
 
 /** #SceneEEVEE.game_gi_resolution: voxels along the width of the traced volume. */
@@ -2947,20 +2929,15 @@ struct SceneEEVEE {
   float game_gi_update_rate = 30.0f;
   /** Radiosity runtime: seconds to refresh every probe of the volume once. */
   float game_gi_probe_refresh = 0.25f;
-  /** Soft shadows: factor of the light's angle or radius that sizes the penumbra. */
-  float game_shadow_softness = 1.0f;
   /** Contact shadows: length of the screen space ray toward the light, world units. */
   float game_shadow_contact_distance = 0.2f;
   /** Contact shadows: thickness assumed behind the depth buffer, world units. */
   float game_shadow_contact_thickness = 0.2f;
   /** #eEEVEEGameShadowFilterSize. */
   char game_shadow_filter_size = SCE_EEVEE_GAME_SHADOW_FILTER_3;
-  /** #eEEVEEGameShadowSoftQuality. */
-  char game_shadow_soft_quality = SCE_EEVEE_GAME_SHADOW_SOFT_MEDIUM;
-  /** #eEEVEEGameShadowSoftFilter. */
-  char game_shadow_soft_filter = SCE_EEVEE_GAME_SHADOW_SOFT_SAMPLED;
   /** #eEEVEEGameShadowVarianceSize. */
   char game_shadow_variance_size = SCE_EEVEE_GAME_SHADOW_VARIANCE_2048;
+  char _pad6[6] = {};
 };
 
 struct SceneGpencil {

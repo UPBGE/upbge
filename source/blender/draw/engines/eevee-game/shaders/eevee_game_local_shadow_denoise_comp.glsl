@@ -35,7 +35,9 @@ float denoise_view_z(int2 texel)
 bool is_local_shadowed(int l)
 {
   GameLightData light = light_buf[l];
-  return light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN;
+  /* As game_light_has_local_soft_shadow() (eevee_game_light_lib.glsl). */
+  return light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN &&
+         shadow_tile_buf[light.shadow_index].soft_filter != SHADOW_FILTER_HARD;
 }
 
 /* An 8x8 group lies in one 16x16 light tile: the shadowed local lights of the 3x3 tiles around

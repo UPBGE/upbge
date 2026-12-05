@@ -50,7 +50,7 @@ void main()
       int l = w * 32 + findLSB(mask);
       mask &= mask - 1u;
       GameLightData light = light_buf[l];
-      if (light.shadow_index < 0 || light.type == LIGHT_TYPE_SUN) {
+      if (!game_light_has_local_soft_shadow(light)) {
         continue;
       }
       if (slot >= game_lighting_buf.local_shadow_layers) {
@@ -63,7 +63,10 @@ void main()
       /* Lights that do not reach the pixel are skipped by the deferred pass. */
       if (!all(equal(incoming, float3(0.0f))) && light.diffuse_specular != 0u) {
         shadow = game_light_shadow_soft(light, P, N, 0.0f, frag_coord);
-        if (game_lighting_buf.shadow_rt_rays > 0 && shadow > 0.002f && shadow < 0.998f) {
+        if (shadow_tile_buf[light.shadow_index].soft_filter == SHADOW_FILTER_RAYTRACED &&
+            game_lighting_buf.shadow_rt_instance_count > 0 && shadow > 0.002f &&
+            shadow < 0.998f)
+        {
           shadow = shadow_local_raytraced(light, P, N, frag_coord);
         }
       }
