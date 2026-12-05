@@ -194,6 +194,8 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_shadow_pcf_compute";
     case SH_SHADOW_DENOISE:
       return "eevee_game_shadow_denoise_compute";
+    case SH_SHADOW_MOMENTS:
+      return "eevee_game_shadow_moments_compute";
 
     case SH_GTAO_MAIN:
       return "eevee_game_gtao_main";
@@ -338,6 +340,7 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
       /* Shadow: PCF compute filter */
       {SH_SHADOW_PCF_FILTER, SG_SHADOW},
       {SH_SHADOW_DENOISE, SG_SHADOW},
+      {SH_SHADOW_MOMENTS, SG_SHADOW},
 
       /* Post FX */
       {SH_BLOOM_DOWNSAMPLE, SG_POST_FX},

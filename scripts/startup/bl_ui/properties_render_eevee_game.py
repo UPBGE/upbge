@@ -211,6 +211,7 @@ class RENDER_PT_eevee_game_shadows(EEVEEGameRenderPanel, Panel):
         col.prop(props, "use_game_soft_shadows")
         sub = col.column()
         sub.active = props.use_game_soft_shadows
+        sub.prop(props, "game_shadow_soft_filter")
         sub.prop(props, "game_shadow_soft_quality")
         sub.prop(props, "game_shadow_softness")
         col.prop(props, "game_shadow_filter_size")
