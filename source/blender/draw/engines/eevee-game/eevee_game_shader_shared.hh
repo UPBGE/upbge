@@ -78,7 +78,22 @@ struct [[host_shared]] GameShadowTileData {
   float split_depth;
   /** Local lights: the receiver moves this far toward the light (legacy EEVEE bias). */
   float bias;
+
+  /** The light's shadow filter, SHADOW_FILTER_*, the same in every tile of the light. */
+  int soft_filter;
+  /** Local lights: radius of the soft shadow's emitter disk (light radius times softness). */
+  float soft_radius;
+  /** Local lights: soft shadow taps, blocker search and filter. The rays of the ray traced
+   * filter follow the filter taps. */
+  int blocker_taps;
+  int filter_taps;
 };
+
+/* GameShadowTileData::soft_filter, the values of eLightGameShadowFilter. */
+#define SHADOW_FILTER_HARD 0
+#define SHADOW_FILTER_SAMPLED 1
+#define SHADOW_FILTER_VARIANCE 2
+#define SHADOW_FILTER_RAYTRACED 3
 
 /* Screen tiles of the light culling, in pixels of the render extent. Equal
  * to Hi-Z mip 4 texels: the farthest depth of a tile is one fetch. */
@@ -108,9 +123,6 @@ struct [[host_shared]] GameLightingData {
   int volume_probe_count;
   /** Captured sphere probes in sphere_probe_buf. */
   int sphere_probe_count;
-  /** Soft shadows of the local lights (PCSS): on/off and the factor of the emitter radius. */
-  bool32_t shadow_soft;
-  float shadow_softness;
   /** Contact shadows of the local lights: ray length (0 = off) and thickness, world units. */
   float shadow_contact_distance;
   float shadow_contact_thickness;
@@ -118,23 +130,16 @@ struct [[host_shared]] GameLightingData {
   int shadow_noise_frame;
   /** Fixed shadow filter half width in taps: 1 = 3x3 ... 4 = 9x9. */
   int shadow_pcf_kernel;
-  /** Soft shadow taps of the local lights: blocker search and filter. */
-  int shadow_blocker_taps;
-  int shadow_filter_taps;
-  /** Variance soft filter of the local lights: EVSM moments of the atlases, and their warp. */
-  bool32_t shadow_soft_variance;
+  /** Warp of the EVSM moments of the variance filter. */
   float shadow_evsm_exponent;
-  /** Ray traced soft shadows of the local lights: rays per penumbra pixel (0 = off) and the
-   * instances of the shadow BVH. */
-  int shadow_rt_rays;
+  /** Instances of the shadow BVH of the ray traced filter, 0 = none: the lights with that filter
+   * stay sampled. */
   int shadow_rt_instance_count;
-  /** Layers of the local soft shadow texture (eevee_game_local_shadow_compute): the shadowed
-   * local lights of a tile that have one, in the order of its mask. 0 = none, the deferred pass
-   * filters them itself. */
+  /** Layers of the local soft shadow texture (eevee_game_local_shadow_compute): the local lights
+   * of a tile with a soft filter, in the order of its mask. 0 = none, the deferred pass filters
+   * them itself. */
   int local_shadow_layers;
   int _pad0;
-  int _pad1;
-  int _pad2;
 };
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */

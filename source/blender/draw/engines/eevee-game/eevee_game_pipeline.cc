@@ -458,11 +458,10 @@ void PipelineModule::sync()
     lighting_buf_.ssr_thickness = inst_->raytrace.settings_get().thickness;
     lighting_buf_.volume_log_inv = 1.0f / logf(ud.z_far / ud.z_near);
 
-    /* Soft and contact shadows of the local lights (deferred surfaces). */
+    /* Soft and contact shadows of the local lights (deferred surfaces). The filter, softness
+     * and taps of each light are in its shadow tiles (ShadowModule::tiles_filter_write()). */
     const SceneEEVEE &eevee = inst_->scene->eevee;
     const bool contact = (eevee.game_flag & SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED) == 0;
-    lighting_buf_.shadow_soft = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0;
-    lighting_buf_.shadow_softness = math::max(eevee.game_shadow_softness, 0.0f);
     lighting_buf_.shadow_contact_distance = contact ?
                                                 math::max(eevee.game_shadow_contact_distance,
                                                           0.0f) :
@@ -475,32 +474,25 @@ void PipelineModule::sync()
     lighting_buf_.shadow_noise_frame = temporal ? int(inst_->frame_state.frame_index & 1023u) :
                                                   0;
     lighting_buf_.shadow_pcf_kernel = shadow_pcf_kernel(eevee);
-    shadow_soft_taps(
-        eevee, true, lighting_buf_.shadow_blocker_taps, lighting_buf_.shadow_filter_taps);
-    lighting_buf_.shadow_soft_variance = eevee.game_shadow_soft_filter ==
-                                         SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
     lighting_buf_.shadow_evsm_exponent = ShadowModule::evsm_exponent;
-    /* Ray traced: the penumbra pixels of the sampled filter trace a third as many rays as it has
-     * taps (3 / 4 / 8), toward the emitter (the BVH the shadow module built in end_sync); the
-     * denoise averages their grain. Every shadowed light pays them. */
-    const bool raytraced = lighting_buf_.shadow_soft &&
-                           eevee.game_shadow_soft_filter == SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED;
+    /* Ray traced filter: the penumbra pixels of the sampled one trace rays toward the emitter
+     * (the BVH the shadow module built in end_sync, when a light has that filter). */
     lighting_buf_.shadow_rt_instance_count = inst_->shadows.bvh_instance_count();
-    lighting_buf_.shadow_rt_rays = (raytraced && lighting_buf_.shadow_rt_instance_count > 0) ?
-                                       math::max(lighting_buf_.shadow_filter_taps / 3, 3) :
-                                       0;
     /* The local soft shadows (sampled, variance or ray traced) go to their own compute pass. In
      * the deferred shader the BVH walk lowered its occupancy, every pixel paid for it, traced or
      * not (24 shadowed lights: 3 ms with no ray traced); the filters weigh less, still a little.
-     * A tile with more shadowed local lights than layers filters the rest in the deferred pass. */
-    int local_shadowed = 0;
-    if (lighting_buf_.shadow_soft) {
-      for (int i = 0; i < light_count; i++) {
-        const GameLightData &light = inst_->lights.light_buf_[i];
-        local_shadowed += (light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN) ? 1 : 0;
-      }
+     * A tile with more soft local lights than layers filters the rest in the deferred pass. The
+     * hard (PCF) ones are always filtered there. */
+    int local_soft = 0;
+    const auto &tiles = inst_->shadows.tile_buf();
+    for (int i = 0; i < light_count; i++) {
+      const GameLightData &light = inst_->lights.light_buf_[i];
+      local_soft += (light.shadow_index >= 0 && light.type != LIGHT_TYPE_SUN &&
+                     tiles[light.shadow_index].soft_filter != SHADOW_FILTER_HARD) ?
+                        1 :
+                        0;
     }
-    lighting_buf_.local_shadow_layers = math::min(local_shadowed, local_shadow_layers_max);
+    lighting_buf_.local_shadow_layers = math::min(local_soft, local_shadow_layers_max);
 
     /* Sized for the most lights, so the buffer only grows with the extent. */
     const int mask_len = tile_count.x * tile_count.y * (MAX_LIGHTS / 32);
@@ -559,6 +551,7 @@ void PipelineModule::sync()
       denoise.shader_set(shaders_->static_shader_get(SH_LOCAL_SHADOW_DENOISE));
       denoise.bind_ubo("game_lighting_buf", &lighting_buf_);
       denoise.bind_ssbo("light_buf", &inst_->lights.light_buf_);
+      denoise.bind_ssbo("shadow_tile_buf", &inst_->shadows.tile_buf());
       denoise.bind_ssbo("light_tile_mask_buf", &light_tile_mask_buf_);
       denoise.bind_texture("hiz_tx", &inst_->hiz_buffer.front.ref_tx_);
       denoise.bind_texture("local_shadow_raw_tx", &local_shadow_raw_tx_);

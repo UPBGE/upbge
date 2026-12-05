@@ -207,24 +207,18 @@ class RENDER_PT_eevee_game_shadows(EEVEEGameRenderPanel, Panel):
         layout.use_property_decorate = False
         props = context.scene.eevee
 
-        col = layout.column()
-        col.prop(props, "use_game_soft_shadows")
-        sub = col.column()
-        sub.active = props.use_game_soft_shadows
-        sub.prop(props, "game_shadow_soft_filter")
-        row = sub.row()
-        row.active = props.game_shadow_soft_filter == 'VARIANCE'
-        row.prop(props, "game_shadow_variance_size")
-        sub.prop(props, "game_shadow_soft_quality")
-        sub.prop(props, "game_shadow_softness")
-        col.prop(props, "game_shadow_filter_size")
-
+        # The filter of each shadow (Hard, Sampled, Variance, Raytraced) is a setting of the light
+        # (the world sun's in the World properties); here what the lights share.
         col = layout.column()
         col.prop(props, "use_game_contact_shadows")
         sub = col.column(align=True)
         sub.active = props.use_game_contact_shadows
         sub.prop(props, "game_shadow_contact_distance")
         sub.prop(props, "game_shadow_contact_thickness")
+
+        col = layout.column()
+        col.prop(props, "game_shadow_filter_size", text="Filter Size (PCF)")
+        col.prop(props, "game_shadow_variance_size", text="Variance Map Size (EVSM)")
 
 
 class RENDER_PT_eevee_game_performance(EEVEEGameRenderPanel, Panel):
@@ -268,6 +262,13 @@ class WORLD_PT_eevee_game_sun(EEVEEGameWorldPanel, Panel):
         col.prop(world, "sun_threshold", text="Threshold")
         col.prop(world, "sun_angle", text="Angle")
         col.prop(world, "use_sun_shadow", text="Shadow")
+        sub = col.column()
+        sub.active = world.use_sun_shadow
+        sub.prop(world, "game_sun_shadow_filter", text="Filter")
+        sub = sub.column()
+        sub.active = world.use_sun_shadow and world.game_sun_shadow_filter != 'HARD'
+        sub.prop(world, "game_sun_shadow_quality", text="Quality")
+        sub.prop(world, "game_sun_shadow_softness", text="Softness")
 
 
 class WORLD_PT_eevee_game_mist(EEVEEGameWorldPanel, Panel):
@@ -405,6 +406,13 @@ class DATA_PT_eevee_game_light_shadow(EEVEEGameButtonsPanel, Panel):
         light = context.light
 
         layout.active = light.use_shadow
+        col = layout.column()
+        col.prop(light, "game_shadow_filter")
+        sub = col.column()
+        sub.active = light.game_shadow_filter != 'HARD'
+        sub.prop(light, "game_shadow_quality")
+        sub.prop(light, "game_shadow_softness")
+
         col = layout.column()
         if light.type == 'SUN':
             col.prop(light, "shadow_cascade_max_distance", text="Max Distance")

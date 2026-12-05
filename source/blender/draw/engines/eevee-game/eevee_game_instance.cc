@@ -295,6 +295,9 @@ void GameInstance::world_sun_sync()
   entry.data.attenuation = 1e30f;
   entry.data.spot_shape = 0u;
   entry.data.shadow_index = (wo->flag & WO_USE_SUN_SHADOW) ? 0 : -1;
+  entry.shadow_filter = math::clamp(int(wo->game_sun_shadow_filter), 0, 3);
+  entry.shadow_quality = math::clamp(int(wo->game_sun_shadow_quality), 0, 2);
+  entry.shadow_softness = math::max(wo->game_sun_shadow_softness, 0.0f);
   lights.add(entry);
 }
 

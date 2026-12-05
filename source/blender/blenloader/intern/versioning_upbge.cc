@@ -504,10 +504,11 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_gi_probe_refresh = default_eevee.game_gi_probe_refresh;
     }
   }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_shadow_softness")) {
+  if (!DNA_struct_member_exists(
+          fd->filesdna, "SceneEEVEE", "float", "game_shadow_contact_distance"))
+  {
     const SceneEEVEE default_eevee;
     for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_shadow_softness = default_eevee.game_shadow_softness;
       scene.eevee.game_shadow_contact_distance = default_eevee.game_shadow_contact_distance;
       scene.eevee.game_shadow_contact_thickness = default_eevee.game_shadow_contact_thickness;
     }
@@ -516,13 +517,6 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
     const SceneEEVEE default_eevee;
     for (Scene &scene : bmain->scenes) {
       scene.eevee.game_shadow_filter_size = default_eevee.game_shadow_filter_size;
-      scene.eevee.game_shadow_soft_quality = default_eevee.game_shadow_soft_quality;
-    }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "char", "game_shadow_soft_filter")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_shadow_soft_filter = default_eevee.game_shadow_soft_filter;
     }
   }
 }

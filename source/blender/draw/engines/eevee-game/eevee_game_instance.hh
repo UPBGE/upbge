@@ -119,6 +119,11 @@ struct LightEntry {
   float shadow_clip_start = 0.05f;
   /* CPU only, local lights: the light's shadow bias (legacy EEVEE units). */
   float shadow_bias = 1.0f;
+  /* CPU only: the light's shadow filter (SHADOW_FILTER_*), soft shadow quality
+   * (eLightGameShadowQuality) and the factor of its radius or angle that sizes the penumbra. */
+  int shadow_filter = SHADOW_FILTER_SAMPLED;
+  int shadow_quality = 1;
+  float shadow_softness = 1.0f;
 };
 
 /* ---- LightModule ---- */

@@ -97,6 +97,27 @@ enum {
   LA_AREA_ELLIPSE = 5,
 };
 
+/** #Light.game_shadow_filter, #World.game_sun_shadow_filter: how EEVEE-Game filters the
+ * light's shadow. */
+enum eLightGameShadowFilter {
+  /** Fixed PCF kernel (the scene's filter size): hard edges. */
+  LA_GAME_SHADOW_HARD = 0,
+  /** Percentage-closer soft shadows: compares on a rotated disk the size of the penumbra. */
+  LA_GAME_SHADOW_SAMPLED = 1,
+  /** PCSS blocker search, the penumbra read from exponential variance shadow maps. */
+  LA_GAME_SHADOW_VARIANCE = 2,
+  /** PCSS, the penumbra ray traced against the meshes. */
+  LA_GAME_SHADOW_RAYTRACED = 3,
+};
+
+/** #Light.game_shadow_quality, #World.game_sun_shadow_quality: taps and rays of the soft
+ * shadows. */
+enum eLightGameShadowQuality {
+  LA_GAME_SHADOW_LOW = 0,
+  LA_GAME_SHADOW_MEDIUM = 1,
+  LA_GAME_SHADOW_HIGH = 2,
+};
+
 struct Light {
 #ifdef __cplusplus
   DNA_DEFINE_CXX_METHODS(Light)
@@ -170,6 +191,14 @@ struct Light {
   /** Legacy EEVEE shadow bias, used again by EEVEE-Game (upbge only). Same name, so files from
    * before EEVEE Next read it back. */
   float bias = 1.0f;
+
+  /** EEVEE-Game soft shadows: factor of the emitter radius (sun angle) that sizes the penumbra. */
+  float game_shadow_softness = 1.0f;
+  /** #eLightGameShadowFilter. */
+  char game_shadow_filter = LA_GAME_SHADOW_SAMPLED;
+  /** #eLightGameShadowQuality. */
+  char game_shadow_quality = LA_GAME_SHADOW_MEDIUM;
+  char _pad_game[2] = {};
 };
 
 }  // namespace blender
