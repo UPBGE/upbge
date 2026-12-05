@@ -1023,6 +1023,12 @@ void ShadowModule::bind_depth_resources(PassSimple &ps)
                                       GPU_SAMPLER_FILTERING_MIPMAP};
   ps.bind_texture("shadow_static_moments_tx", &static_moments_bind_, linear_mip);
   ps.bind_texture("shadow_dynamic_moments_tx", &dynamic_moments_bind_, linear_mip);
+  /* By reference: end_sync() and the refit may replace them. */
+  ps.bind_ssbo("bvh_node_buf", bvh_.node_buf());
+  ps.bind_ssbo("bvh_tri_buf", bvh_.tri_buf());
+  ps.bind_ssbo("bvh_instance_buf", bvh_.instance_buf());
+  ps.bind_ssbo("bvh_deform_node_buf", bvh_.deform_node_buf());
+  ps.bind_ssbo("bvh_deform_tri_buf", bvh_.deform_tri_buf());
 }
 
 void ShadowModule::build_moments()

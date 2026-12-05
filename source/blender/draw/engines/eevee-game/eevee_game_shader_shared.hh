@@ -124,8 +124,10 @@ struct [[host_shared]] GameLightingData {
   /** Variance soft filter of the local lights: EVSM moments of the atlases, and their warp. */
   bool32_t shadow_soft_variance;
   float shadow_evsm_exponent;
-  int _pad0;
-  int _pad1;
+  /** Ray traced soft shadows of the local lights: rays per penumbra pixel (0 = off) and the
+   * instances of the shadow BVH. */
+  int shadow_rt_rays;
+  int shadow_rt_instance_count;
 };
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */

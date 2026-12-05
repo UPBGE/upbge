@@ -157,8 +157,13 @@ class ShadowModule {
   /* Bind the shadow face buffer and both atlases (punctual shadow lookup). */
   void bind_resources(PassSimple &ps);
   /* The atlases read without the compare (shadow_*_atlas_depth): the deferred lighting's soft
-   * shadows of the local lights. */
+   * shadows of the local lights. Also the BVH of their ray traced shadows. */
   void bind_depth_resources(PassSimple &ps);
+  /* Instances of the ray traced shadows' BVH, 0 when there is none (valid after end_sync). */
+  int bvh_instance_count() const
+  {
+    return bvh_.instance_count();
+  }
   /* Same, by the slots of `eevee_game_light_data`: for passes whose shaders
    * are only known per sub-pass (forward materials). */
   template<typename PassT> void bind_resources_by_slot(PassT &pass)

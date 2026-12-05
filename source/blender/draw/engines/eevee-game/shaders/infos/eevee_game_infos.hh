@@ -228,6 +228,12 @@ SAMPLER(10, sampler2DDepth, shadow_dynamic_atlas_depth)
 /* EVSM moments of the atlases (half resolution, mips): the variance soft filter. */
 SAMPLER(11, sampler2D, shadow_static_moments_tx)
 SAMPLER(13, sampler2D, shadow_dynamic_moments_tx)
+/* The BVH of the ray traced soft shadows, in slots no other input of this pass takes. */
+STORAGE_BUF(6, read, float4, bvh_node_buf[])
+STORAGE_BUF(8, read, float4, bvh_tri_buf[])
+STORAGE_BUF(9, read, float4, bvh_instance_buf[])
+STORAGE_BUF(10, read, float4, bvh_deform_node_buf[])
+STORAGE_BUF(11, read, float4, bvh_deform_tri_buf[])
 PUSH_CONSTANT(int, use_ao)
 PUSH_CONSTANT(int, use_ssgi)
 PUSH_CONSTANT(int, use_ssr)
