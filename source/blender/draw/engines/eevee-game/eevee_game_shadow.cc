@@ -913,9 +913,11 @@ void ShadowModule::dispatch_pcf(int2 extent)
   const int rt_rays = (eevee.game_shadow_soft_quality == SCE_EEVEE_GAME_SHADOW_SOFT_LOW)  ? 2 :
                       (eevee.game_shadow_soft_quality == SCE_EEVEE_GAME_SHADOW_SOFT_HIGH) ? 8 :
                                                                                             4;
-  pcf_ps_.push_constant("rt_ray_count", (raytraced && bvh_.tri_count() > 0) ? rt_rays : 0);
+  pcf_ps_.push_constant("rt_ray_count", (raytraced && bvh_.instance_count() > 0) ? rt_rays : 0);
+  pcf_ps_.push_constant("rt_instance_count", bvh_.instance_count());
   pcf_ps_.bind_ssbo("bvh_node_buf", bvh_.node_buf());
   pcf_ps_.bind_ssbo("bvh_tri_buf", bvh_.tri_buf());
+  pcf_ps_.bind_ssbo("bvh_instance_buf", bvh_.instance_buf());
 
   /* One thread per pixel, 8x8 groups. */
   pcf_ps_.dispatch(math::divide_ceil(extent, int2(8)));

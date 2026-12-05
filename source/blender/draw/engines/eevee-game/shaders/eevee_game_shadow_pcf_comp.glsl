@@ -468,8 +468,7 @@ void main()
   }
 
   /* Ray traced penumbra: the shadow maps settle the lit and umbra pixels, rays toward points
-   * of the sun's disk the ones in between (the static meshes only: a moving object's shadow
-   * keeps the shadow map's penumbra where no ray finds it). */
+   * of the sun's disk the ones in between, against the static and the moving meshes. */
   if (rt_ray_count > 0 && shadow_factor > 0.002 && shadow_factor < 0.998) {
     float3 light_dir = cascade_light_dir(cascade_viewproj_0);
     float n_dot_l = dot(world_normal, light_dir);
@@ -491,7 +490,7 @@ void main()
         float r = sqrt((float(i) + 0.5) / float(rt_ray_count));
         float a = float(i) * 2.39996323 + ray_phi;
         float3 dir = normalize(light_dir + (T * cos(a) + Bt * sin(a)) * (r * sun_tan_radius));
-        lit += shadow_bvh_occluded(origin, dir, 0.0, t_max) ? 0.0 : 1.0;
+        lit += shadow_bvh_occluded(origin, dir, 0.0, t_max, rt_instance_count) ? 0.0 : 1.0;
       }
       shadow_factor = lit / float(rt_ray_count);
     }
