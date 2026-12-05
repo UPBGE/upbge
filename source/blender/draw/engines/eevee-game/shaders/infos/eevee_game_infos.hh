@@ -132,6 +132,18 @@ SAMPLER(PLANAR_PROBE_DEPTH_TEX_SLOT, sampler2D, ddgi_atlas_tx)
 ADDITIONAL_INFO(eevee_game_ddgi_uniform)
 GPU_SHADER_CREATE_END()
 
+/* Patch radiosity (RadiosityModule), for `eevee_game_gi_radiosity_lib.glsl`: the probe volume
+ * (brick atlas and coarse grid of the three channels stacked along Z) in EEVEE's object id slot,
+ * the static data (header, bricks, patch hash) and the patch irradiance in EEVEE's cryptomatte
+ * storage slot and one above the draw manager's. None is used by the game passes, the material
+ * textures of the forward surfaces are moved off the sampler slot (see ShaderModule). */
+GPU_SHADER_CREATE_INFO(eevee_game_radiosity_data)
+DEFINE("GAME_RADIOSITY")
+SAMPLER(12, sampler3D, gi_volume_tx)
+STORAGE_BUF(12, read, uint, gi_data_buf[])
+STORAGE_BUF(7, read, uint, gi_patch_buf[])
+GPU_SHADER_CREATE_END()
+
 /* The voxelized scene, for `eevee_game_voxel_trace_lib.glsl`. */
 GPU_SHADER_CREATE_INFO(eevee_game_voxel_data)
 SAMPLER(0, usampler3D, voxel_faces_tx)
@@ -183,6 +195,7 @@ ADDITIONAL_INFO(eevee_game_light_data)
 ADDITIONAL_INFO(eevee_game_volume_probe_data)
 ADDITIONAL_INFO(eevee_game_sphere_probe_data)
 ADDITIONAL_INFO(eevee_game_ddgi_data)
+ADDITIONAL_INFO(eevee_game_radiosity_data)
 ADDITIONAL_INFO(eevee_global_ubo)
 ADDITIONAL_INFO(eevee_utility_texture)
 ADDITIONAL_INFO(eevee_sampling_data)
@@ -217,6 +230,7 @@ ADDITIONAL_INFO(eevee_game_light_data)
 ADDITIONAL_INFO(eevee_game_volume_probe_data)
 ADDITIONAL_INFO(eevee_game_sphere_probe_data)
 ADDITIONAL_INFO(eevee_game_ddgi_data)
+ADDITIONAL_INFO(eevee_game_radiosity_data)
 ADDITIONAL_INFO(eevee_gbuffer_data)
 ADDITIONAL_INFO(draw_view)
 ADDITIONAL_INFO(gpu_fullscreen)
@@ -661,6 +675,7 @@ FRAGMENT_SOURCE("eevee_game_sphere_capture_frag.glsl")
 ADDITIONAL_INFO(eevee_game_light_data)
 ADDITIONAL_INFO(eevee_game_volume_probe_data)
 ADDITIONAL_INFO(eevee_game_ddgi_data)
+ADDITIONAL_INFO(eevee_game_radiosity_data)
 ADDITIONAL_INFO(eevee_gbuffer_data)
 ADDITIONAL_INFO(draw_view)
 ADDITIONAL_INFO(gpu_fullscreen)

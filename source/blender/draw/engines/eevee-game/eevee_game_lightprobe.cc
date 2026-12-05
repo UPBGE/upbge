@@ -735,6 +735,7 @@ void SphereProbeModule::capture(Probe &probe)
     inst_.pipelines.light_data_bind(pass);
     inst_.volume_probes.bind_resources(pass);
     inst_.ddgi.bind_resources(pass);
+    inst_.radiosity.bind_resources(pass);
     pass.push_constant("main_view_z", &main_view_z_);
     pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
   }

@@ -142,6 +142,10 @@ set(SRC
   engines/eevee-game/eevee_game_motion_blur.cc
   engines/eevee-game/eevee_game_engine.cc
   engines/eevee-game/eevee_game_film.cc
+  engines/eevee-game/eevee_game_gi_radiosity.cc
+  engines/eevee-game/eevee_game_gi_radiosity_bake.cc
+  engines/eevee-game/eevee_game_radiosity.cc
+  engines/eevee-game/eevee_game_radiosity_bake.cc
   engines/eevee-game/eevee_game_gtao.cc
   engines/eevee-game/eevee_game_instance.cc
   engines/eevee-game/eevee_game_lightprobe.cc
@@ -155,6 +159,7 @@ set(SRC
   engines/eevee-game/eevee_game_sync.cc
   engines/eevee-game/eevee_game_upscaling.cc
   engines/eevee-game/eevee_game_temporal.cc
+  engines/eevee-game/eevee_game_tinybvh.cc
   engines/eevee-game/eevee_game_velocity.cc
   engines/eevee-game/eevee_game_view.cc
   engines/eevee-game/eevee_game_volume.cc
@@ -276,10 +281,14 @@ set(SRC
   engines/eevee-game/eevee_game_fsr3_defines.hh
   engines/eevee-game/eevee_game_fsr3_shared.hh
   engines/eevee-game/eevee_game_gtao.hh
+  engines/eevee-game/eevee_game_gi_radiosity.hh
+  engines/eevee-game/eevee_game_gi_radiosity_private.hh
   engines/eevee-game/eevee_game_instance.hh
   engines/eevee-game/eevee_game_lightprobe.hh
   engines/eevee-game/eevee_game_material.hh
   engines/eevee-game/eevee_game_pipeline.hh
+  engines/eevee-game/eevee_game_radiosity.hh
+  engines/eevee-game/eevee_game_radiosity_bake.hh
   engines/eevee-game/eevee_game_raytrace.hh
   engines/eevee-game/eevee_game_renderbuffers.hh
   engines/eevee-game/eevee_game_shader.hh
@@ -289,6 +298,7 @@ set(SRC
   engines/eevee-game/eevee_game_upscaling.hh
   engines/eevee-game/eevee_game_temporal.hh
   engines/eevee-game/eevee_game_temporal_shared.hh
+  engines/eevee-game/eevee_game_tinybvh.hh
   engines/eevee-game/eevee_game_velocity.hh
   engines/eevee-game/eevee_game_view.hh
   engines/eevee-game/eevee_game_volume.hh
@@ -689,6 +699,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_fsr3_shading_change_comp.glsl
   engines/eevee-game/shaders/eevee_game_fsr3_shading_change_pyramid_comp.glsl
   engines/eevee-game/shaders/eevee_game_fxaa_frag.glsl
+  engines/eevee-game/shaders/eevee_game_gi_radiosity_lib.glsl
   engines/eevee-game/shaders/eevee_game_gtao_main_comp.glsl
   engines/eevee-game/shaders/eevee_game_gtao_upsample_comp.glsl
   engines/eevee-game/shaders/eevee_game_light_lib.glsl

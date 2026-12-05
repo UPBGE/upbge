@@ -12,6 +12,7 @@
 #include "eevee_game_gtao.hh"
 #include "eevee_game_lightprobe.hh"
 #include "eevee_game_pipeline.hh"
+#include "eevee_game_radiosity.hh"
 #include "eevee_game_raytrace.hh"
 #include "eevee_game_renderbuffers.hh"
 #include "eevee_game_material.hh"
@@ -203,6 +204,7 @@ class GameInstance : public DrawEngine {
   SphereProbeModule sphere_probes;
   /* Dynamic diffuse global illumination: probes around the camera traced in voxels. */
   DDGIModule ddgi;
+  RadiosityModule radiosity;
   PipelineModule pipelines;
   UpscaleModule  upscale;
   TemporalModule temporal;    /* HWTAA */

@@ -43,6 +43,7 @@ GameInstance::GameInstance()
       volume_probes(*this),
       sphere_probes(*this),
       ddgi(*this),
+      radiosity(*this),
       pipelines(&shaders, this),
       upscale(*this),
       temporal(*this),
@@ -341,6 +342,8 @@ void GameInstance::end_sync()
   world.sync();
   /* After the lights and the sphere probes (its passes bind them), before the pipelines. */
   ddgi.end_sync();
+  /* After the lights and the world sun. */
+  radiosity.end_sync();
   pipelines.sync();
 }
 
@@ -357,7 +360,7 @@ void GameInstance::draw(Manager & /*manager*/)
 {
   render_sample();
   /* The dynamic probes converge over the frames: keep drawing until they settle. */
-  if (ddgi.converging()) {
+  if (ddgi.converging() || radiosity.converging()) {
     DRW_viewport_request_redraw();
   }
 }
@@ -404,6 +407,12 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
   }
   /* The dynamic probes: updated a few times each, which also gathers a few bounces. */
   for (int i = 0; i < 1024 && ddgi.converging(); i++) {
+    render_sample();
+  }
+  /* The radiosity: solved to convergence on the CPU (the samples above made the world lighting
+   * it reads), then drawn once more. */
+  if (radiosity.converging()) {
+    radiosity.settle();
     render_sample();
   }
 
