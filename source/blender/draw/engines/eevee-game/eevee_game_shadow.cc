@@ -839,13 +839,33 @@ void ShadowModule::refit_bvh()
   }
   PassSimple &ps = bvh_refit_ps_;
   ps.init();
+  /* The previous frame's queries read these buffers. */
+  ps.barrier(GPU_BARRIER_SHADER_STORAGE);
+  /* Meshes deformed on the GPU this frame: their positions from the deformation's output (the
+   * GPU deformation runs before the engines draw). */
+  bool copied = false;
+  for (const ShadowBVH::GpuSource &src : bvh_.gpu_sources()) {
+    gpu::StorageBuf *positions = DRW_gpu_deformed_positions_get(src.mesh_orig);
+    if (positions == nullptr || src.verts_num == 0) {
+      continue;
+    }
+    if (!copied) {
+      ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_BVH_REFIT_COPY));
+      ps.bind_ssbo("refit_pos_buf", bvh_.deform_pos_buf());
+      copied = true;
+    }
+    ps.bind_ssbo("copy_src_buf", positions);
+    ps.push_constant("copy_range", int2(src.vert_offset, src.verts_num));
+    ps.dispatch(int3((src.verts_num + 63) / 64, 1, 1));
+  }
+  if (copied) {
+    ps.barrier(GPU_BARRIER_SHADER_STORAGE);
+  }
   ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_BVH_REFIT_TRIS));
   ps.bind_ssbo("refit_pos_buf", bvh_.deform_pos_buf());
   ps.bind_ssbo("refit_index_buf", bvh_.deform_index_buf());
   ps.bind_ssbo("refit_tri_buf", bvh_.deform_tri_buf());
   ps.push_constant("tri_total", tri_count);
-  /* The previous frame's queries read these buffers. */
-  ps.barrier(GPU_BARRIER_SHADER_STORAGE);
   ps.dispatch(int3((tri_count + 63) / 64, 1, 1));
   ps.barrier(GPU_BARRIER_SHADER_STORAGE);
   ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_BVH_REFIT_NODES));

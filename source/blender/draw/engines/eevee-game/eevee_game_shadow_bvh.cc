@@ -123,12 +123,26 @@ static uint64_t hash_mix(uint64_t h, uint64_t v)
   return h * 0xBF58476D1CE4E5B9ull;
 }
 
+/* The mesh of a caster: the evaluated one, or while its deformation runs on the GPU (no
+ * evaluated mesh then), its copy of the original in the rest pose. */
+static const Mesh *caster_mesh(const Object *ob)
+{
+  if (const Mesh *mesh = BKE_object_get_evaluated_mesh(ob)) {
+    return mesh;
+  }
+  const Mesh *mesh = id_cast<const Mesh *>(ob->data);
+  if (mesh && mesh->is_running_gpu_animation_playback != 0) {
+    return mesh;
+  }
+  return nullptr;
+}
+
 /* Appends the triangles of `ob`'s evaluated mesh, through `transform`. */
 static void append_triangles(const Object *ob,
                              const float4x4 &transform,
                              Vector<tinybvh::bvhvec4> &verts)
 {
-  const Mesh *mesh = BKE_object_get_evaluated_mesh(ob);
+  const Mesh *mesh = caster_mesh(ob);
   if (mesh == nullptr || mesh->faces_num == 0) {
     return;
   }
@@ -370,6 +384,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
   struct Deforming {
     const Object *ob;
     uint32_t uid;
+    const Mesh *gpu_source;
   };
   Vector<const Object *> statics;
   Vector<Moving> moving;
@@ -385,7 +400,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
     if (!object_is_caster(ob, physics)) {
       continue;
     }
-    const Mesh *mesh = BKE_object_get_evaluated_mesh(ob);
+    const Mesh *mesh = caster_mesh(ob);
     if (mesh == nullptr || mesh->faces_num == 0) {
       continue;
     }
@@ -393,21 +408,20 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
     if (const ArmatureModifierData *amd = reinterpret_cast<const ArmatureModifierData *>(
             BKE_modifiers_findby_type(ob, eModifierType_Armature)))
     {
-      if (amd->modifier.mode & eModifierMode_Realtime) {
-        if (amd->deform_method & ARM_DEFORM_METHOD_GPU) {
-          /* Skinned on the GPU: the evaluated mesh here is the rest pose. */
-          continue;
-        }
-        skinned = true;
-      }
+      skinned = (amd->modifier.mode & eModifierMode_Realtime) != 0;
     }
+    /* Deformed on the GPU while playing (GPU skinning and the other GPU deform modifiers): the
+     * evaluated mesh here stays in the rest pose, the positions come from the GPU. */
+    const Mesh *mesh_orig = id_cast<const Mesh *>(DEG_get_original(ob)->data);
+    const bool gpu_deformed = mesh_orig && mesh_orig->is_running_gpu_animation_playback != 0 &&
+                              mesh_orig->verts_num == mesh->verts_num;
     const bool soft = (ob->gameflag & OB_SOFT_BODY) != 0;
     const uint64_t placement = placement_key(ob);
     const uint64_t geometry = geometry_key(ob, mesh);
 
     /* What the object was seen doing decides where it goes. Instances of one object (duplis)
      * share its uid: only the first one keeps the state, the others go by their flags. */
-    bool is_moving = physics, is_deforming = skinned || soft;
+    bool is_moving = physics, is_deforming = skinned || soft || gpu_deformed;
     /* The evaluated copies have none of their own. */
     const uint32_t uid = DEG_get_original_id(&ob->id)->session_uid;
     const bool first = seen.add(uid);
@@ -431,7 +445,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
     }
 
     if (is_deforming && first) {
-      deforming.append({ob, uid});
+      deforming.append({ob, uid, gpu_deformed ? mesh_orig : nullptr});
       continue;
     }
     if (is_moving || is_deforming) {
@@ -527,7 +541,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
   Map<uint32_t, const Mesh *> deform_meshes;
   Vector<std::pair<uint32_t, const Mesh *>> moved;
   for (const Deforming &df : deforming) {
-    const Mesh *mesh = BKE_object_get_evaluated_mesh(df.ob);
+    const Mesh *mesh = caster_mesh(df.ob);
     const uint64_t version = geometry_key(df.ob, mesh);
     const int tris_num = int(mesh->corner_tris().size());
     DeformBlas &d = deform_blas_.lookup_or_add_default(df.uid);
@@ -541,7 +555,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
       layout_changed = true;
       deform_built++;
     }
-    else if (d.version != version) {
+    else if (d.version != version && df.gpu_source == nullptr) {
       moved.append({df.uid, mesh});
     }
     d.version = version;
@@ -563,6 +577,17 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
   else if (!moved.is_empty()) {
     upload_deform_positions(moved);
   }
+  /* The GPU deformed meshes: their positions are copied on the GPU, refit every frame. */
+  gpu_sources_.clear();
+  for (const Deforming &df : deforming) {
+    if (df.gpu_source) {
+      const DeformBlas &d = deform_blas_.lookup(df.uid);
+      gpu_sources_.append({df.gpu_source, int(d.vert_offset), d.verts_num});
+    }
+  }
+  if (!gpu_sources_.is_empty()) {
+    refit_pending_ = true;
+  }
   ensure_placeholders();
 
   /* Instances: the static BLAS, then the moving objects, every frame. */
@@ -571,7 +596,8 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
   auto add_instance = [&](const Blas &blas,
                           const float4x4 &object_to_world,
                           bool identity,
-                          bool deform) {
+                          bool deform,
+                          bool unbounded = false) {
     if (blas.tris.is_empty() || instances.size() >= INSTANCE_FLOAT4 * max_instances) {
       return;
     }
@@ -587,6 +613,11 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
       lo = c - we;
       hi = c + we;
       world_to_object = math::invert(object_to_world);
+    }
+    if (unbounded) {
+      /* Bounds only known on the GPU: every ray goes on to the BLAS root's boxes. */
+      lo = float3(-1e20f);
+      hi = float3(1e20f);
     }
     uint32_t node_offset = blas.node_offset | (deform ? DEFORM_INSTANCE_BIT : 0u);
     uint32_t tri_offset = blas.tri_offset;
@@ -609,7 +640,11 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
     add_instance(blas_.lookup(mv.key), mv.ob->object_to_world(), false, false);
   }
   for (const Deforming &df : deforming) {
-    add_instance(deform_blas_.lookup(df.uid).blas, df.ob->object_to_world(), false, true);
+    add_instance(deform_blas_.lookup(df.uid).blas,
+                 df.ob->object_to_world(),
+                 false,
+                 true,
+                 df.gpu_source != nullptr);
   }
   instance_count_ = int(instances.size() / INSTANCE_FLOAT4);
   if (instance_count_ > 0) {

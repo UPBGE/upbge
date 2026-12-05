@@ -1406,6 +1406,8 @@ static void do_gpu_skinning(DRWContext &draw_ctx)
       continue;
     }
 
+    entry.deformed_positions = ssbo_final;
+
     /* Prepare transformation matrix for scatter */
     const std::string key_transform_mat = "gpu_modifiers_pipeline_transform_mat";
     gpu::StorageBuf *ssbo_transform_mat = bke::BKE_mesh_gpu_internal_ssbo_get(mesh_owner, key_transform_mat);
@@ -2648,6 +2650,22 @@ bool DRW_draw_in_progress()
 const DRWContext *DRW_context_get()
 {
   return &drw_get();
+}
+
+gpu::StorageBuf *DRW_gpu_deformed_positions_get(const Mesh *mesh_orig)
+{
+  if (mesh_orig == nullptr || mesh_orig->is_running_gpu_animation_playback == 0) {
+    return nullptr;
+  }
+  const DRWData *data = drw_get().data;
+  if (data == nullptr || data->meshes_to_process == nullptr) {
+    return nullptr;
+  }
+  const auto it = data->meshes_to_process->find(const_cast<Mesh *>(mesh_orig));
+  if (it == data->meshes_to_process->end()) {
+    return nullptr;
+  }
+  return it->second.deformed_positions;
 }
 
 bool DRWContext::is_playback() const

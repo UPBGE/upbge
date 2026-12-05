@@ -25,8 +25,10 @@
  *   (see refit_levels()). The tree is rebuilt on the CPU only when the topology changes. These
  *   live in their own buffers, so a character playing an action does not upload the static
  *   geometry either.
- *   Armatures deformed on the GPU (the experimental option of the modifier) are left out: their
- *   evaluated mesh stays in the rest pose on the CPU.
+ *   Meshes deformed on the GPU while playing (GPU skinning, the experimental option of the
+ *   armature modifier, and the other GPU deform modifiers) keep their rest pose on the CPU: their
+ *   positions are copied on the GPU from the deformation's output before the refit, every frame,
+ *   and their instance has no bounds (the rays always reach their tree's root).
  * The top level is a list of instances (world box, world to object matrix, offsets) uploaded
  * every frame, which the shader walks linearly: fine for the tens to a few hundred moving
  * objects of a game scene.
@@ -122,6 +124,16 @@ class ShadowBVH {
   {
     return &deform_level_buf_;
   }
+  /** A mesh deformed on the GPU: its positions go to the positions buffer before the refit. */
+  struct GpuSource {
+    const Mesh *mesh_orig;
+    int vert_offset;
+    int verts_num;
+  };
+  Span<GpuSource> gpu_sources() const
+  {
+    return gpu_sources_;
+  }
 
  private:
   struct Blas {
@@ -187,6 +199,7 @@ class ShadowBVH {
   Vector<int2> deform_levels_;
   int64_t deform_tri_size_ = 0;
   bool refit_pending_ = false;
+  Vector<GpuSource> gpu_sources_;
   gpu::StorageBuf *instance_buf_ = nullptr;
   int instance_count_ = 0;
 };
