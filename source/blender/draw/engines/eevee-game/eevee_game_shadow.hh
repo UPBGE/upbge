@@ -156,9 +156,11 @@ class ShadowModule {
 
   /* Bind the shadow face buffer and both atlases (punctual shadow lookup). */
   void bind_resources(PassSimple &ps);
-  /* The atlases read without the compare (shadow_*_atlas_depth): the deferred lighting's soft
-   * shadows of the local lights. Also the BVH of their ray traced shadows. */
+  /* The atlases read without the compare (shadow_*_atlas_depth): the soft shadows of the local
+   * lights. */
   void bind_depth_resources(PassSimple &ps);
+  /* The BVH of the ray traced soft shadows of the local lights (eevee_game_local_shadow_comp). */
+  void bind_bvh_resources(PassSimple &ps);
   /* Instances of the ray traced shadows' BVH, 0 when there is none (valid after end_sync). */
   int bvh_instance_count() const
   {

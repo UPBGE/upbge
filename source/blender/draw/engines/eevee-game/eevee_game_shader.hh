@@ -40,6 +40,8 @@ enum eShaderType {
   SH_SHADOW_BVH_REFIT_COPY,
   SH_SHADOW_BVH_REFIT_TRIS,
   SH_SHADOW_BVH_REFIT_NODES,
+  /* Soft (and ray traced) shadows of the local lights, ahead of the deferred lighting. */
+  SH_LOCAL_SHADOW,
 
   /* --- Reflections (Hi-Z SSR) ---
    * Not implemented yet: static_shader_get() returns null. */

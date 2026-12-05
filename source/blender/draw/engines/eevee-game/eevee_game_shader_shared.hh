@@ -128,6 +128,13 @@ struct [[host_shared]] GameLightingData {
    * instances of the shadow BVH. */
   int shadow_rt_rays;
   int shadow_rt_instance_count;
+  /** Layers of the local soft shadow texture (eevee_game_local_shadow_compute): the shadowed
+   * local lights of a tile that have one, in the order of its mask. 0 = none, the deferred pass
+   * filters them itself. */
+  int local_shadow_layers;
+  int _pad0;
+  int _pad1;
+  int _pad2;
 };
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */

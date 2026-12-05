@@ -225,6 +225,11 @@ class PipelineModule {
   PassSimple light_cull_ps_ = {"Light.Culling"};
   StorageArrayBuffer<uint, 16, true> light_tile_mask_buf_ = {"light_tile_mask_buf"};
   int light_tile_mask_capacity_ = 16;
+  /* Soft shadows of the local lights ahead of the deferred lighting, one layer per shadowed local
+   * light of a tile (its rank in the tile's mask); a 1x1 stand-in when unused. */
+  static constexpr int local_shadow_layers_max = 8;
+  PassSimple local_shadow_ps_ = {"Light.LocalShadow"};
+  Texture local_shadow_tx_ = {"local_shadow_tx"};
   /* Ray cast materials declare the object id and prepass normal textures
    * EEVEE's tracing reads. Nothing traces here: 1x1 stand-ins satisfy the
    * bindings. */
