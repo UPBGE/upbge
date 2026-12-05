@@ -221,6 +221,10 @@ SAMPLER(2, sampler2D, ssgi_tx)
 SAMPLER(3, sampler2D, shadow_mask_tx)
 /* Above the light data slots (4, 5, 7). */
 SAMPLER(8, sampler2D, ssr_tx)
+/* The shadow atlases without the compare, for the soft shadows of the local lights. */
+DEFINE("GAME_SHADOW_SOFT")
+SAMPLER(9, sampler2DDepth, shadow_static_atlas_depth)
+SAMPLER(10, sampler2DDepth, shadow_dynamic_atlas_depth)
 PUSH_CONSTANT(int, use_ao)
 PUSH_CONSTANT(int, use_ssgi)
 PUSH_CONSTANT(int, use_ssr)
