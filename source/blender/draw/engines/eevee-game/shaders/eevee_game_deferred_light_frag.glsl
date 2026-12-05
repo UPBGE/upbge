@@ -20,6 +20,7 @@ FRAGMENT_SHADER_CREATE_INFO(eevee_game_deferred_light)
 #include "draw_view_lib.glsl"
 #include "eevee_game_light_lib.glsl"
 #include "eevee_game_lightprobe_lib.glsl"
+#include "eevee_game_shadow_rt_local_lib.glsl"
 #include "eevee_gbuffer_read_lib.glsl"
 #include "gpu_shader_math_base_lib.glsl"
 #include "gpu_shader_math_constants_lib.glsl"
@@ -183,6 +184,10 @@ void main()
         else {
           /* Offset and receiver plane along the first closure normal. */
           float shadow = game_light_shadow_soft(light, P, cl[0].N, 0.0f, gl_FragCoord.xy);
+          /* Ray traced soft shadows: the penumbra the shadow map found, traced. */
+          if (game_lighting_buf.shadow_rt_rays > 0 && shadow > 0.002f && shadow < 0.998f) {
+            shadow = shadow_local_raytraced(light, P, cl[0].N, gl_FragCoord.xy);
+          }
           if (shadow > 0.0f && game_lighting_buf.shadow_contact_distance > 0.0f) {
             shadow = min(shadow,
                          contact_shadow_local(P, cl[0].N, light.position, view_depth, contact_jitter));

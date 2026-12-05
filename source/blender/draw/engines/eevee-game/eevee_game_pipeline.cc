@@ -480,6 +480,15 @@ void PipelineModule::sync()
     lighting_buf_.shadow_soft_variance = eevee.game_shadow_soft_filter ==
                                          SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
     lighting_buf_.shadow_evsm_exponent = ShadowModule::evsm_exponent;
+    /* Ray traced: the penumbra pixels of the sampled filter trace half as many rays as it has
+     * taps (4 / 6 / 12), toward the emitter (the BVH the shadow module built in end_sync). Every
+     * shadowed light pays them. */
+    const bool raytraced = lighting_buf_.shadow_soft &&
+                           eevee.game_shadow_soft_filter == SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED;
+    lighting_buf_.shadow_rt_instance_count = inst_->shadows.bvh_instance_count();
+    lighting_buf_.shadow_rt_rays = (raytraced && lighting_buf_.shadow_rt_instance_count > 0) ?
+                                       math::max(lighting_buf_.shadow_filter_taps / 2, 4) :
+                                       0;
 
     /* Sized for the most lights, so the buffer only grows with the extent. */
     const int mask_len = tile_count.x * tile_count.y * (MAX_LIGHTS / 32);

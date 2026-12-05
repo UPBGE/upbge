@@ -722,6 +722,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_shadow_bvh_refit_tris_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_bvh_refit_nodes_comp.glsl
   engines/eevee-game/shaders/eevee_game_shadow_bvh_lib.glsl
+  engines/eevee-game/shaders/eevee_game_shadow_rt_local_lib.glsl
   engines/eevee-game/shaders/eevee_game_smaa_frag.glsl
   engines/eevee-game/shaders/eevee_game_smaa_vert.glsl
   engines/eevee-game/shaders/eevee_game_ssgi_blur_comp.glsl
