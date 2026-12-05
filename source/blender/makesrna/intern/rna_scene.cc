@@ -9684,6 +9684,28 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
+  static const EnumPropertyItem eevee_game_shadow_soft_filter_items[] = {
+      {SCE_EEVEE_GAME_SHADOW_SOFT_SAMPLED,
+       "SAMPLED",
+       0,
+       "Sampled",
+       "Shadow map compares on a rotated disk the size of the penumbra, then denoised: exact "
+       "occlusion, grain in wide penumbrae"},
+      {SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE,
+       "VARIANCE",
+       0,
+       "Variance",
+       "Exponential variance shadow maps of the sun cascades, read at the mip level of the "
+       "penumbra: smooth at any width for a constant cost, some light bleeding where occluders "
+       "overlap. Local lights stay sampled"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_shadow_soft_filter", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_shadow_soft_filter_items);
+  RNA_def_property_ui_text(prop, "Filter", "How the soft shadows of the sun filter the penumbra");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
   prop = RNA_def_property(srna, "use_game_contact_shadows", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_negative_sdna(
       prop, nullptr, "game_flag", SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED);

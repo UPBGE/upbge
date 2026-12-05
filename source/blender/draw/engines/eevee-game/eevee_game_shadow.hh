@@ -221,6 +221,13 @@ class ShadowModule {
 
   /* PCF 3x3 compute pass → shadow_mask_tx */
   PassSimple pcf_ps_{"Shadow.PCF"};
+  /* EVSM moments of the sun cascades (the bottom row of the static atlas), with mips: the
+   * variance soft filter. Built when the cascades are redrawn and the filter uses them. */
+  Texture cascade_moments_tx_ = {"shadow_cascade_moments"};
+  PassSimple moments_ps_{"Shadow.Moments"};
+  bool moments_dirty_ = true;
+  void build_moments();
+
   /* PCSS output before the denoise: shadow factor (R) and view depth (G). */
   Texture shadow_raw_tx_ = {"shadow_raw_tx"};
 

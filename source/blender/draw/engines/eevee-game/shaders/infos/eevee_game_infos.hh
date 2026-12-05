@@ -256,6 +256,8 @@ SAMPLER(0, sampler2DDepth, depth_tx)
 SAMPLER(1, sampler2DShadow, shadow_atlas)
 /* The same atlas without the compare: the depths of the PCSS blocker search. */
 SAMPLER(2, sampler2DDepth, shadow_atlas_depth)
+/* EVSM moments of the cascades, with mips: the variance soft filter. */
+SAMPLER(3, sampler2D, cascade_moments_tx)
 ADDITIONAL_INFO(eevee_gbuffer_data)
 IMAGE(0, SFLOAT_16_16, write, image2D, shadow_mask_img)
 PUSH_CONSTANT(float4x4, viewprojinv)
@@ -282,7 +284,20 @@ PUSH_CONSTANT(int, noise_frame)
 PUSH_CONSTANT(int, pcf_kernel)
 PUSH_CONSTANT(int, pcss_blocker_taps)
 PUSH_CONSTANT(int, pcss_filter_taps)
+/* Soft filter: 0 sampled (compares on a disk), 1 variance (EVSM moments, see shadow moments). */
+PUSH_CONSTANT(int, soft_filter_variance)
+PUSH_CONSTANT(float, evsm_exponent)
 COMPUTE_SOURCE("eevee_game_shadow_pcf_comp.glsl")
+GPU_SHADER_CREATE_END()
+
+/* EVSM moments of the sun cascades (bottom row of the static atlas). */
+GPU_SHADER_CREATE_INFO(eevee_game_shadow_moments_compute)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(8, 8)
+SAMPLER(0, sampler2DDepth, atlas_depth_tx)
+IMAGE(0, SFLOAT_32_32, write, image2D, moments_img)
+PUSH_CONSTANT(float, evsm_exponent)
+COMPUTE_SOURCE("eevee_game_shadow_moments_comp.glsl")
 GPU_SHADER_CREATE_END()
 
 /* 5x5 cross bilateral filter of the soft sun shadow mask (shadow, view depth). */

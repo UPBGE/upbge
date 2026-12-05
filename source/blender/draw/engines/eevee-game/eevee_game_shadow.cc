@@ -308,6 +308,8 @@ static float4x4 cube_face_view_get(float3 pos, int face)
  * offset must find rendered depth past the face border, or samples near a
  * cube seam would read the neighbor face. */
 static constexpr float SHADOW_FACE_GUARD_TEXELS = 4.0f;
+/* Warp of the EVSM moments, e^(c d): 40 keeps e^(2 c) within float range. */
+static constexpr float EVSM_EXPONENT = 40.0f;
 
 static int face_size_get(int tile_size, int face_count)
 {
@@ -720,6 +722,7 @@ void ShadowModule::render_static_atlas()
 
   /* CSM cascades: row 0. */
   if (cascades_need_update_) {
+    moments_dirty_ = true;
     clear_rect(static_fb_, int2(0), int2(STATIC_ATLAS_RES, STATIC_TILE_SIZE));
     for (int i = 0; i < int(cascades_.size()); ++i) {
       View &view = *cascade_views_[i];
@@ -796,6 +799,22 @@ void ShadowModule::dispatch_pcf(int2 extent)
   pcf_ps_.bind_texture("shadow_atlas", static_atlas_tx_);
   /* Same texture without the compare (the default sampler is nearest, no compare). */
   pcf_ps_.bind_texture("shadow_atlas_depth", static_atlas_tx_, GPUSamplerState::default_sampler());
+  const SceneEEVEE &eevee = inst_->scene->eevee;
+  const bool soft = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0;
+  /* Bound even when unused: the sampler must hold a texture. Linear, between mips too. */
+  const bool variance = soft &&
+                        eevee.game_shadow_soft_filter == SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
+  if (variance && (moments_dirty_ || !cascade_moments_tx_.is_valid())) {
+    build_moments();
+  }
+  if (!cascade_moments_tx_.is_valid()) {
+    cascade_moments_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_32, int2(1));
+  }
+  pcf_ps_.bind_texture("cascade_moments_tx",
+                       cascade_moments_tx_,
+                       {GPU_SAMPLER_FILTERING_LINEAR | GPU_SAMPLER_FILTERING_MIPMAP});
+  pcf_ps_.push_constant("soft_filter_variance", int(variance));
+  pcf_ps_.push_constant("evsm_exponent", EVSM_EXPONENT);
 
   /* Output: shadow factor and view depth per pixel, denoised into shadow_mask_tx below. */
   shadow_raw_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16,
@@ -828,8 +847,6 @@ void ShadowModule::dispatch_pcf(int2 extent)
   pcf_ps_.push_constant("pcf_offset_scale", data_.pcf_offset_scale);
   pcf_ps_.push_constant("shadow_map_res", int(STATIC_ATLAS_RES));
 
-  const SceneEEVEE &eevee = inst_->scene->eevee;
-  const bool soft = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0;
   const bool contact = (eevee.game_flag & SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED) == 0;
   pcf_ps_.push_constant("soft_shadows", int(soft));
   pcf_ps_.push_constant("sun_tan_radius", sun_tan_radius_ * math::max(eevee.game_shadow_softness, 0.0f));
@@ -889,6 +906,29 @@ void ShadowModule::bind_depth_resources(PassSimple &ps)
   gpu::Texture *dynamic_atlas = dynamic_atlas_tx_.is_valid() ? (gpu::Texture *)dynamic_atlas_tx_ :
                                                                (gpu::Texture *)static_atlas_tx_;
   ps.bind_texture("shadow_dynamic_atlas_depth", dynamic_atlas, GPUSamplerState::default_sampler());
+}
+
+void ShadowModule::build_moments()
+{
+  /* One moments texel per atlas texel of the cascade row; mips down to 16x16 per cascade. */
+  const int2 res(STATIC_ATLAS_RES, STATIC_TILE_SIZE);
+  const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
+                                 GPU_TEXTURE_USAGE_ATTACHMENT;
+  cascade_moments_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_32, res, usage, nullptr, 7);
+
+  PassSimple &ps = moments_ps_;
+  ps.init();
+  ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_MOMENTS));
+  ps.bind_texture("atlas_depth_tx", static_atlas_tx_, GPUSamplerState::default_sampler());
+  ps.bind_image("moments_img", cascade_moments_tx_);
+  ps.push_constant("evsm_exponent", EVSM_EXPONENT);
+  ps.barrier(GPU_BARRIER_TEXTURE_FETCH);
+  ps.dispatch(math::divide_ceil(res, int2(8)));
+  ps.barrier(GPU_BARRIER_TEXTURE_UPDATE | GPU_BARRIER_TEXTURE_FETCH);
+  inst_->manager->submit(ps);
+  /* Box filtered mips: the mean moments over 2^n texels. */
+  GPU_texture_update_mipmap_chain(cascade_moments_tx_);
+  moments_dirty_ = false;
 }
 
 }  // namespace blender::eevee_game

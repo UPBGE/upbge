@@ -193,6 +193,49 @@ float pcf_grid(float3 shadow_coord, float2 tile_min, float2 tile_max, float spac
  * (receiver plane depth bias) instead of a normal offset grown to the filter width, which
  * would detach the shadows from their casters. `ref_grad` is the reference change per atlas
  * UV unit. */
+/* Variance filter: the exponential variance shadow map moments of the cascades (bottom row of
+ * the atlas, stretched to their own texture: one moments texel per atlas texel) read at the mip
+ * level whose texels span the penumbra. Chebyshev's inequality bounds the lit fraction from the
+ * mean and variance of the warped depth e^(c d) over that footprint; the exponential warp keeps
+ * the bound tight where occluders overlap (light bleeding), the last of it is cut by remapping
+ * [EVSM_BLEED_CUT, 1] to [0, 1]. Constant cost, no noise, whatever the penumbra width. */
+#define EVSM_BLEED_CUT 0.2
+/* Smallest standard deviation of the linear depth: the precision of the moments. */
+#define EVSM_MIN_SIGMA 1e-4
+/* Coarsest level read: 64 texel footprints, past the widest penumbra (PCSS_MAX_RADIUS). */
+#define EVSM_MAX_LOD 6.0
+
+float evsm_visibility(float3 coord, float radius_texels, float2 tile_min)
+{
+  /* Atlas UV to moments UV: the cascade row is the bottom quarter of the atlas. */
+  float2 uv = float2(coord.x, coord.y * 4.0);
+  /* A bilinear tap at level L spans 2^(L+1) texels: level log2(r) covers the disk's diameter.
+   * Four taps half a texel of that level apart turn the bilinear tent into a smoother kernel,
+   * without the blocky edges of the coarse levels. */
+  float lod = clamp(log2(max(radius_texels, 1.0)), 0.0, EVSM_MAX_LOD);
+  float2 texel = exp2(lod) / float2(textureSize(cascade_moments_tx, 0));
+  /* Stay inside the cascade's tile at that level: bilinear taps would read the next one. */
+  float2 lo = float2(tile_min.x, 0.0) + texel;
+  float2 hi = float2(tile_min.x + 0.25, 1.0) - texel;
+  float2 m = float2(0.0);
+  for (int i = 0; i < 4; i++) {
+    float2 offset = float2((i & 1) != 0 ? 0.5 : -0.5, (i & 2) != 0 ? 0.5 : -0.5) * texel;
+    m += textureLod(cascade_moments_tx, clamp(uv + offset, lo, hi), lod).rg;
+  }
+  m *= 0.25;
+
+  /* The receiver's warped depth; coord.z is reversed. */
+  float w_r = exp(evsm_exponent * (1.0 - coord.z));
+  if (w_r <= m.x) {
+    return 1.0;
+  }
+  float min_var = (evsm_exponent * w_r * EVSM_MIN_SIGMA) * (evsm_exponent * w_r * EVSM_MIN_SIGMA);
+  float variance = max(m.y - m.x * m.x, min_var);
+  float delta = w_r - m.x;
+  float p = variance / (variance + delta * delta);
+  return clamp((p - EVSM_BLEED_CUT) / (1.0 - EVSM_BLEED_CUT), 0.0, 1.0);
+}
+
 float pcss(float3 coord,
            float2 ref_grad,
            float2 tile_min,
@@ -230,6 +273,10 @@ float pcss(float3 coord,
                               max(pcf_offset_scale, 1.0),
                               PCSS_MAX_RADIUS);
   float radius_uv = radius_texels * texel_uv;
+
+  if (soft_filter_variance != 0) {
+    return 1.0 - evsm_visibility(coord, radius_texels, tile_min);
+  }
 
   float sum = 0.0;
   for (int i = 0; i < pcss_filter_taps; i++) {

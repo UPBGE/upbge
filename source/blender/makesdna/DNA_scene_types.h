@@ -2803,6 +2803,14 @@ enum eEEVEEGameShadowFilterSize {
   SCE_EEVEE_GAME_SHADOW_FILTER_9 = 9,
 };
 
+/** #SceneEEVEE.game_shadow_soft_filter: how the sun's soft shadows filter the penumbra. */
+enum eEEVEEGameShadowSoftFilter {
+  /** Hardware compares on a rotated disk, denoised. */
+  SCE_EEVEE_GAME_SHADOW_SOFT_SAMPLED = 0,
+  /** Exponential variance shadow map moments, read at the mip level of the penumbra. */
+  SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE = 1,
+};
+
 /** #SceneEEVEE.game_shadow_soft_quality: taps of the soft shadows. */
 enum eEEVEEGameShadowSoftQuality {
   SCE_EEVEE_GAME_SHADOW_SOFT_LOW = 0,
@@ -2939,7 +2947,9 @@ struct SceneEEVEE {
   char game_shadow_filter_size = SCE_EEVEE_GAME_SHADOW_FILTER_3;
   /** #eEEVEEGameShadowSoftQuality. */
   char game_shadow_soft_quality = SCE_EEVEE_GAME_SHADOW_SOFT_MEDIUM;
-  char _pad5[2] = {};
+  /** #eEEVEEGameShadowSoftFilter. */
+  char game_shadow_soft_filter = SCE_EEVEE_GAME_SHADOW_SOFT_SAMPLED;
+  char _pad5[1] = {};
 };
 
 struct SceneGpencil {
