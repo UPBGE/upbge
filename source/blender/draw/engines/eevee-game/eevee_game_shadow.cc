@@ -65,6 +65,11 @@ void ShadowModule::allocate_static_atlas()
   GPU_texture_compare_mode(static_atlas_tx_, true);
 
   static_fb_.ensure(GPU_ATTACHMENT_TEXTURE(static_atlas_tx_));
+  /* Bound until the moments of the variance filter are built. */
+  moments_dummy_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_32, int2(1));
+  static_moments_bind_ = moments_dummy_tx_;
+  dynamic_moments_bind_ = moments_dummy_tx_;
+  static_local_moments_dirty_ = true;
 }
 
 void ShadowModule::allocate_dynamic_atlas()
@@ -308,8 +313,7 @@ static float4x4 cube_face_view_get(float3 pos, int face)
  * offset must find rendered depth past the face border, or samples near a
  * cube seam would read the neighbor face. */
 static constexpr float SHADOW_FACE_GUARD_TEXELS = 4.0f;
-/* Warp of the EVSM moments, e^(c d): 40 keeps e^(2 c) within float range. */
-static constexpr float EVSM_EXPONENT = 40.0f;
+static constexpr float EVSM_EXPONENT = ShadowModule::evsm_exponent;
 
 static int face_size_get(int tile_size, int face_count)
 {
@@ -635,6 +639,28 @@ void ShadowModule::set_view(View & /*view*/, int2 extent)
   GPU_debug_group_begin("Shadow");
   render_static_atlas();
   render_dynamic_atlas();
+
+  /* Variance soft filter of the local lights: the moments of the faces just drawn. */
+  const SceneEEVEE &eevee = inst_->scene->eevee;
+  const bool local_variance = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0 &&
+                              eevee.game_shadow_soft_filter ==
+                                  SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE;
+  if (local_variance) {
+    if (!static_punctual_.empty() &&
+        (static_local_moments_dirty_ || !static_moments_tx_.is_valid()))
+    {
+      build_local_moments(static_moments_tx_, static_atlas_tx_, STATIC_ATLAS_RES, 0);
+      static_local_moments_dirty_ = false;
+    }
+    if (dynamic_atlas_tx_.is_valid() && !dynamic_punctual_.empty()) {
+      build_local_moments(
+          dynamic_moments_tx_, dynamic_atlas_tx_, GPU_texture_width(dynamic_atlas_tx_), 1);
+    }
+  }
+  static_moments_bind_ = static_moments_tx_.is_valid() ? (gpu::Texture *)static_moments_tx_ :
+                                                         (gpu::Texture *)moments_dummy_tx_;
+  dynamic_moments_bind_ = dynamic_moments_tx_.is_valid() ? (gpu::Texture *)dynamic_moments_tx_ :
+                                                           (gpu::Texture *)moments_dummy_tx_;
   GPU_debug_group_end();
 
   dispatch_pcf(extent);
@@ -740,6 +766,7 @@ void ShadowModule::render_static_atlas()
     clear_rect(static_fb_, origin, int2(STATIC_TILE_SIZE));
     render_punctual(static_fb_, static_views_, p, origin, STATIC_TILE_SIZE);
     p.needs_update = false;
+    static_local_moments_dirty_ = true;
   }
 
   GPU_framebuffer_viewport_reset(static_fb_);
@@ -906,6 +933,11 @@ void ShadowModule::bind_depth_resources(PassSimple &ps)
   gpu::Texture *dynamic_atlas = dynamic_atlas_tx_.is_valid() ? (gpu::Texture *)dynamic_atlas_tx_ :
                                                                (gpu::Texture *)static_atlas_tx_;
   ps.bind_texture("shadow_dynamic_atlas_depth", dynamic_atlas, GPUSamplerState::default_sampler());
+  /* By reference: set_view() builds them after this pass is set up. Linear, between mips. */
+  const GPUSamplerState linear_mip = {GPU_SAMPLER_FILTERING_LINEAR |
+                                      GPU_SAMPLER_FILTERING_MIPMAP};
+  ps.bind_texture("shadow_static_moments_tx", &static_moments_bind_, linear_mip);
+  ps.bind_texture("shadow_dynamic_moments_tx", &dynamic_moments_bind_, linear_mip);
 }
 
 void ShadowModule::build_moments()
@@ -929,6 +961,39 @@ void ShadowModule::build_moments()
   /* Box filtered mips: the mean moments over 2^n texels. */
   GPU_texture_update_mipmap_chain(cascade_moments_tx_);
   moments_dirty_ = false;
+}
+
+void ShadowModule::build_local_moments(Texture &moments_tx,
+                                       gpu::Texture *atlas,
+                                       int atlas_res,
+                                       int atlas_id)
+{
+  /* Half resolution: the filter reads the penumbra footprint, wider than a texel anyway. Mips
+   * down to 1/32: the shader reads no level coarser than a fifth of a face. */
+  const int2 res(math::max(atlas_res / 2, 1));
+  const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
+                                 GPU_TEXTURE_USAGE_ATTACHMENT;
+  moments_tx.ensure_2d(gpu::TextureFormat::SFLOAT_32_32, res, usage, nullptr, 6);
+
+  /* One layer of groups per face; groups past a face's own size return at once. The largest
+   * face is a whole tile (a spot light), plus one texel of rounding. */
+  const int tile_size = (atlas_id == 0) ? STATIC_TILE_SIZE : DYNAMIC_TILE_SIZE;
+  const int face_max = tile_size / 2 + 1;
+
+  PassSimple &ps = local_moments_ps_;
+  ps.init();
+  ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_LOCAL_MOMENTS));
+  ps.bind_texture("atlas_depth_tx", atlas, GPUSamplerState::default_sampler());
+  ps.bind_ssbo("shadow_tile_buf", &tile_buf_);
+  ps.bind_image("moments_img", moments_tx);
+  ps.push_constant("atlas_id", atlas_id);
+  ps.push_constant("evsm_exponent", EVSM_EXPONENT);
+  ps.barrier(GPU_BARRIER_TEXTURE_FETCH);
+  const int groups = (face_max + 7) / 8;
+  ps.dispatch(int3(groups, groups, tile_count_));
+  ps.barrier(GPU_BARRIER_TEXTURE_UPDATE | GPU_BARRIER_TEXTURE_FETCH);
+  inst_->manager->submit(ps);
+  GPU_texture_update_mipmap_chain(moments_tx);
 }
 
 }  // namespace blender::eevee_game
