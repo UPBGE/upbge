@@ -384,6 +384,7 @@ set(LIB
   PRIVATE bf::bmesh
   PRIVATE bf::depsgraph
   PRIVATE bf::dna
+  PRIVATE bf::extern::tinybvh
   PRIVATE bf::functions
   PRIVATE bf::gpu
   PRIVATE bf::imbuf

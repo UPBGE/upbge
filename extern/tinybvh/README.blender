@@ -1,0 +1,8 @@
+Project: TinyBVH
+URL: https://github.com/jbikker/tinybvh
+License: SPDX:MIT
+Upstream version: 1.9.2
+Copyright: "Copyright (c) 2024 Jacco Bikker"
+Local modifications:
+
+- Took only the tiny_bvh*.h headers and the license file
