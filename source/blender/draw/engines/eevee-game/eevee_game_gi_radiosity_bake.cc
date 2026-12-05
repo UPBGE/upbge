@@ -5,11 +5,14 @@
 /** \file
  * \ingroup eevee_game
  *
- * Radiosity bake. Runs in the editor, single threaded, deterministic: the same input
- * always produces the same blob (fixed low-discrepancy sequences, no random state).
+ * Radiosity bake. Runs in the editor, deterministic: the same input always produces the same
+ * blob (fixed low-discrepancy sequences, no random state). The ray tracing runs on the
+ * threads of BakeSettings::parallel_for, each work item writing only its own outputs, so the
+ * threads do not change the result.
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <unordered_map>
 
@@ -22,6 +25,26 @@ namespace {
 
 struct v3 {
   float x, y, z;
+};
+
+/* Ray counts of one range of work, added to the stage totals when it is done. */
+struct RayCounts {
+  uint64_t rays = 0;
+  uint64_t backface = 0;
+  uint64_t unmapped = 0;
+};
+
+struct AtomicRayCounts {
+  std::atomic<uint64_t> rays{0};
+  std::atomic<uint64_t> backface{0};
+  std::atomic<uint64_t> unmapped{0};
+
+  void add(const RayCounts &c)
+  {
+    rays += c.rays;
+    backface += c.backface;
+    unmapped += c.unmapped;
+  }
 };
 static inline v3 operator+(v3 a, v3 b)
 {
@@ -239,6 +262,15 @@ bool radiosity_bake(const BakeInput &in,
                     BakeStats *r_stats)
 {
   const auto t_start = std::chrono::steady_clock::now();
+  /* fn(begin, end) over [0, n), on the threads of the settings if any. */
+  auto parallel_chunks = [&](uint32_t n, uint32_t grain, const std::function<void(uint32_t, uint32_t)> &fn) {
+    if (s.parallel_for) {
+      s.parallel_for(n, grain, fn);
+    }
+    else if (n > 0) {
+      fn(0, n);
+    }
+  };
   if (in.tri_count == 0 || in.vert_count == 0 || !in.positions || !in.tris || !in.tri_albedo) {
     return false;
   }
@@ -312,6 +344,62 @@ bool radiosity_bake(const BakeInput &in,
   std::vector<uint16_t> accum_group;
   std::vector<Sample> samples;
 
+  /* Samples of triangle t: tri_samples[t] to tri_samples[t + 1]. */
+  auto sample_count = [&](uint32_t t) -> uint32_t {
+    const float area = tri_area[t];
+    if (area <= 1e-12f) {
+      return 0;
+    }
+    return std::min<uint32_t>(1u << 16, std::max(1u, uint32_t(std::ceil(area / sample_area))));
+  };
+  /* Sample i of triangle t: R2 sequence folded onto the triangle (fold keeps it uniform). */
+  auto sample_point = [&](uint32_t t, uint32_t i) -> v3 {
+    const v3 a = load3(in.positions[in.tris[t][0]]);
+    const v3 e1 = load3(in.positions[in.tris[t][1]]) - a;
+    const v3 e2 = load3(in.positions[in.tris[t][2]]) - a;
+    float u = std::fmod(0.5f + 0.7548776662f * float(i), 1.0f);
+    float v = std::fmod(0.5f + 0.5698402910f * float(i), 1.0f);
+    if (u + v > 1.0f) {
+      u = 1.0f - u;
+      v = 1.0f - v;
+    }
+    /* Shrink toward the centroid: a sample exactly on an edge shared with a wall would
+     * shoot half its rays through the corner. (The first R2 point is an edge midpoint.) */
+    u = (u - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
+    v = (v - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
+    return a + e1 * u + e2 * v;
+  };
+  std::vector<uint64_t> tri_samples(size_t(in.tri_count) + 1, 0);
+  for (uint32_t t = 0; t < in.tri_count; t++) {
+    tri_samples[t + 1] = tri_samples[t] + sample_count(t);
+  }
+  /* A sample inside other geometry (a ceiling where it rests on a wall, a floor under a box)
+   * sees the back of that geometry around it. It is no surface: it would give its patch area
+   * that no light reaches, a darker patch along every contact edge, and a patch of its own on
+   * the far side of a wall, which the shader blends with this side. Tested with 4 rays: the
+   * normal and three around it at 45 degrees. */
+  std::vector<uint8_t> buried(tri_samples[in.tri_count], 0);
+  parallel_chunks(in.tri_count, 256, [&](uint32_t t_begin, uint32_t t_end) {
+    for (uint32_t t = t_begin; t < t_end; t++) {
+      const v3 n = scene.tri_normal[t];
+      v3 bt, bb;
+      basis(n, bt, bb);
+      const float c = 0.70710678f;
+      const v3 bdir[4] = {n,
+                          n * c + bt * c,
+                          n * c + bt * (-0.5f * c) + bb * (0.8660254f * c),
+                          n * c + bt * (-0.5f * c) + bb * (-0.8660254f * c)};
+      for (uint64_t k = tri_samples[t]; k < tri_samples[t + 1]; k++) {
+        const v3 o = sample_point(t, uint32_t(k - tri_samples[t])) + n * (2e-3f * ps);
+        int back = 0;
+        for (int d = 0; d < 4; d++) {
+          back += trace(scene, o, bdir[d], 0).kind == HitKind::Back ? 1 : 0;
+        }
+        buried[k] = back >= 3;
+      }
+    }
+  });
+
   for (uint32_t t = 0; t < in.tri_count; t++) {
     const float area = tri_area[t];
     if (area <= 1e-12f) {
@@ -323,17 +411,6 @@ bool radiosity_bake(const BakeInput &in,
     const v3 n = scene.tri_normal[t];
     const uint32_t ns = std::min<uint32_t>(1u << 16, std::max(1u, uint32_t(std::ceil(area / sample_area))));
     const double w = double(area) / ns;
-    /* Probe directions for buried samples: the normal and three around it at 45 degrees. */
-    v3 bdir[4];
-    {
-      v3 bt, bb;
-      basis(n, bt, bb);
-      const float c = 0.70710678f;
-      bdir[0] = n;
-      bdir[1] = n * c + bt * c;
-      bdir[2] = n * c + bt * (-0.5f * c) + bb * (0.8660254f * c);
-      bdir[3] = n * c + bt * (-0.5f * c) + bb * (-0.8660254f * c);
-    }
     for (uint32_t i = 0; i < ns; i++) {
       /* R2 sequence folded onto the triangle (fold keeps it uniform). */
       float u = std::fmod(0.5f + 0.7548776662f * float(i), 1.0f);
@@ -347,19 +424,8 @@ bool radiosity_bake(const BakeInput &in,
       u = (u - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
       v = (v - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
       const v3 p = a + e1 * u + e2 * v;
-      /* A sample inside other geometry (a ceiling where it rests on a wall, a floor under a
-       * box) sees the back of that geometry around it. It is no surface: it would give its
-       * patch area that no light reaches, a darker patch along every contact edge, and a
-       * patch of its own on the far side of a wall, which the shader blends with this side. */
-      {
-        const v3 o = p + n * (2e-3f * ps);
-        int back = 0;
-        for (int k = 0; k < 4; k++) {
-          back += trace(scene, o, bdir[k], 0).kind == HitKind::Back ? 1 : 0;
-        }
-        if (back >= 3) {
-          continue;
-        }
+      if (buried[tri_samples[t] + i]) {
+        continue;
       }
       int32_t c[3];
       int dir;
@@ -516,9 +582,16 @@ bool radiosity_bake(const BakeInput &in,
   /* Traces the R rays of patch i with group `open_group` removed (0 = all closed). Fills
    * the sorted hit list and the sky vector; returns the mask of groups hit first, i.e. the
    * groups whose state changes this row. */
-  std::vector<uint32_t> hits;
-  hits.reserve(R);
-  auto trace_patch = [&](uint32_t i, uint32_t open_group, float4 &r_sky) -> uint64_t {
+  /* Scratch of a range of patch rows. */
+  struct PatchScratch {
+    std::vector<uint32_t> hits;
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+  };
+  auto trace_patch = [&](uint32_t i,
+                         uint32_t open_group,
+                         float4 &r_sky,
+                         std::vector<uint32_t> &hits,
+                         RayCounts &counts) -> uint64_t {
     const v3 n{data.patch_normal[i].x, data.patch_normal[i].y, data.patch_normal[i].z};
     v3 t, bt;
     basis(n, t, bt);
@@ -540,7 +613,7 @@ bool radiosity_bake(const BakeInput &in,
       const v3 d = t * x + bt * y + n * z;
       const v3 o = smp_pos[sb + (r % sn)] + n * eps;
       const Hit h = trace(scene, o, d, open_group);
-      stats.rays++;
+      counts.rays++;
       if (h.group != 0) {
         groups_hit |= uint64_t(1) << (h.group - 1);
       }
@@ -556,12 +629,12 @@ bool radiosity_bake(const BakeInput &in,
           hits.push_back(j);
         }
         else {
-          stats.rays_unmapped++;
+          counts.unmapped++;
         }
       }
       else {
         /* The ray left through a crack or hit an open mesh from behind: dropped. */
-        stats.rays_backface++;
+        counts.backface++;
       }
     }
     const float sky_w = PI / float(R);
@@ -570,8 +643,9 @@ bool radiosity_bake(const BakeInput &in,
   };
 
   /* Turns the hit list into packed links + per-receiver scale (see link_pack). */
-  std::vector<std::pair<uint32_t, uint32_t>> runs;
-  auto emit_links = [&](std::vector<uint32_t> &r_links) -> float {
+  auto emit_links = [&](std::vector<uint32_t> &hits,
+                        std::vector<std::pair<uint32_t, uint32_t>> &runs,
+                        std::vector<uint32_t> &r_links) -> float {
     std::sort(hits.begin(), hits.end());
     runs.clear();
     for (size_t k = 0; k < hits.size();) {
@@ -631,29 +705,70 @@ bool radiosity_bake(const BakeInput &in,
     return renorm / float(R);
   };
 
-  data.alt_patch_link_offset.push_back(0);
-  for (uint32_t i = 0; i < patch_count; i++) {
+  /* Rows of a chunk of patches traced in parallel, then appended in patch order. */
+  struct AltPatchRow {
+    uint16_t group;
     float4 sky;
-    const uint64_t groups_hit = trace_patch(i, 0, sky);
-    data.patch_sky[i] = sky;
-    data.patch_link_scale[i] = emit_links(data.link);
-    data.link_offset[i + 1] = uint32_t(data.link.size());
-
-    /* Open-state rows, only for the groups this patch actually sees. A door patch has no
-     * open row for its own group: it is switched off instead. */
-    for (uint32_t grp = 1; grp <= group_count; grp++) {
-      if (!(groups_hit >> (grp - 1) & 1) || data.patch_group[i] == grp) {
-        continue;
+    float scale;
+    std::vector<uint32_t> links;
+  };
+  struct PatchRow {
+    float4 sky;
+    float scale;
+    std::vector<uint32_t> links;
+    std::vector<AltPatchRow> alt;
+  };
+  AtomicRayCounts patch_counts;
+  data.alt_patch_link_offset.push_back(0);
+  constexpr uint32_t patch_chunk = 4096;
+  std::vector<PatchRow> rows(patch_chunk);
+  for (uint32_t chunk = 0; chunk < patch_count; chunk += patch_chunk) {
+    const uint32_t chunk_end = std::min(patch_count, chunk + patch_chunk);
+    parallel_chunks(chunk_end - chunk, 16, [&](uint32_t b, uint32_t e) {
+      PatchScratch sc;
+      sc.hits.reserve(R);
+      RayCounts counts;
+      for (uint32_t k = b; k < e; k++) {
+        const uint32_t i = chunk + k;
+        PatchRow &row = rows[k];
+        row.links.clear();
+        row.alt.clear();
+        const uint64_t groups_hit = trace_patch(i, 0, row.sky, sc.hits, counts);
+        row.scale = emit_links(sc.hits, sc.runs, row.links);
+        /* Open-state rows, only for the groups this patch actually sees. A door patch has no
+         * open row for its own group: it is switched off instead. */
+        for (uint32_t grp = 1; grp <= group_count; grp++) {
+          if (!(groups_hit >> (grp - 1) & 1) || data.patch_group[i] == grp) {
+            continue;
+          }
+          AltPatchRow alt;
+          alt.group = uint16_t(grp);
+          trace_patch(i, grp, alt.sky, sc.hits, counts);
+          alt.scale = emit_links(sc.hits, sc.runs, alt.links);
+          row.alt.push_back(std::move(alt));
+        }
       }
-      float4 alt_sky;
-      trace_patch(i, grp, alt_sky);
-      data.alt_patch_recv.push_back(i);
-      data.alt_patch_group.push_back(uint16_t(grp));
-      data.alt_patch_sky.push_back(alt_sky);
-      data.alt_patch_scale.push_back(emit_links(data.alt_link));
-      data.alt_patch_link_offset.push_back(uint32_t(data.alt_link.size()));
+      patch_counts.add(counts);
+    });
+    for (uint32_t i = chunk; i < chunk_end; i++) {
+      PatchRow &row = rows[i - chunk];
+      data.patch_sky[i] = row.sky;
+      data.patch_link_scale[i] = row.scale;
+      data.link.insert(data.link.end(), row.links.begin(), row.links.end());
+      data.link_offset[i + 1] = uint32_t(data.link.size());
+      for (AltPatchRow &alt : row.alt) {
+        data.alt_patch_recv.push_back(i);
+        data.alt_patch_group.push_back(alt.group);
+        data.alt_patch_sky.push_back(alt.sky);
+        data.alt_patch_scale.push_back(alt.scale);
+        data.alt_link.insert(data.alt_link.end(), alt.links.begin(), alt.links.end());
+        data.alt_patch_link_offset.push_back(uint32_t(data.alt_link.size()));
+      }
     }
   }
+  stats.rays += patch_counts.rays;
+  stats.rays_backface += patch_counts.backface;
+  stats.rays_unmapped += patch_counts.unmapped;
 
   /* ---- Probe grid and sparse bricks. ---- */
   const float sp = std::max(s.probe_spacing, 1e-3f);
@@ -826,14 +941,18 @@ bool radiosity_bake(const BakeInput &in,
   };
   /* Traces the M rays of probe p with group `open_group` removed. Returns the mask of
    * groups hit first; r_backfaces counts rays that hit a back face. */
-  auto trace_probe = [&](uint32_t p, uint32_t open_group, std::vector<RayOut> &r_out, uint32_t &r_backfaces) -> uint64_t {
+  auto trace_probe = [&](uint32_t p,
+                         uint32_t open_group,
+                         std::vector<RayOut> &r_out,
+                         uint32_t &r_backfaces,
+                         RayCounts &counts) -> uint64_t {
     r_out.assign(M, {0, 2});
     r_backfaces = 0;
     uint64_t groups_hit = 0;
     for (uint32_t r = 0; r < M; r++) {
       const v3 d = probe_dir(r);
       const Hit h = trace(scene, probe_pos[p], d, open_group);
-      stats.rays++;
+      counts.rays++;
       if (h.group != 0) {
         groups_hit |= uint64_t(1) << (h.group - 1);
       }
@@ -863,8 +982,7 @@ bool radiosity_bake(const BakeInput &in,
     }
   };
   /* Merges rays per patch: count and mean direction (snorm8), see ProbeLink. */
-  std::vector<RawHit> raw;
-  auto merge_links = [&](std::vector<ProbeLink> &r_links) {
+  auto merge_links = [&](std::vector<RawHit> &raw, std::vector<ProbeLink> &r_links) {
     std::sort(raw.begin(), raw.end(), [](const RawHit &a, const RawHit &b) { return a.j < b.j; });
     for (size_t k = 0; k < raw.size();) {
       size_t e = k;
@@ -881,11 +999,21 @@ bool radiosity_bake(const BakeInput &in,
     raw.clear();
   };
 
-  std::vector<RayOut> base_out, alt_out;
-  for (uint32_t p = 0; p < probe_count; p++) {
+  struct ProbeScratch {
+    std::vector<RayOut> base_out, alt_out;
+    std::vector<RawHit> raw;
+  };
+  AtomicRayCounts probe_counts;
+  parallel_chunks(probe_count, 64, [&](uint32_t p_begin, uint32_t p_end) {
+  ProbeScratch scratch;
+  std::vector<RayOut> &base_out = scratch.base_out;
+  std::vector<RayOut> &alt_out = scratch.alt_out;
+  std::vector<RawHit> &raw = scratch.raw;
+  RayCounts counts;
+  for (uint32_t p = p_begin; p < p_end; p++) {
     ProbeTmp &pt = ptmp[p];
     uint32_t backfaces;
-    const uint64_t groups_hit = trace_probe(p, 0, base_out, backfaces);
+    const uint64_t groups_hit = trace_probe(p, 0, base_out, backfaces, counts);
     /* Validity is decided with every group closed: a probe inside a closed door frame is
      * buried in both states. */
     pt.valid = float(backfaces) <= s.probe_invalid_backface * float(M);
@@ -901,13 +1029,13 @@ bool radiosity_bake(const BakeInput &in,
         raw.push_back({base_out[r].j, probe_dir(r)});
       }
     }
-    merge_links(pt.row.links);
+    merge_links(raw, pt.row.links);
 
     for (uint32_t grp = 1; grp <= group_count; grp++) {
       if (!(groups_hit >> (grp - 1) & 1)) {
         continue;
       }
-      trace_probe(p, grp, alt_out, backfaces);
+      trace_probe(p, grp, alt_out, backfaces, counts);
       AltProbeRow alt;
       alt.group = uint16_t(grp);
       std::fill(alt.sky, alt.sky + 10, 0.0f);
@@ -923,7 +1051,7 @@ bool radiosity_bake(const BakeInput &in,
           raw.push_back({b.j, probe_dir(r)});
         }
       }
-      merge_links(alt.removed);
+      merge_links(raw, alt.removed);
       for (uint32_t r = 0; r < M; r++) {
         const RayOut &b = base_out[r], &a = alt_out[r];
         if (b.kind == a.kind && (b.kind != 1 || b.j == a.j)) {
@@ -936,10 +1064,13 @@ bool radiosity_bake(const BakeInput &in,
           raw.push_back({a.j, probe_dir(r)});
         }
       }
-      merge_links(alt.added);
+      merge_links(raw, alt.added);
       pt.alt.push_back(std::move(alt));
     }
   }
+  probe_counts.add(counts);
+  });
+  stats.rays += probe_counts.rays;
 
   /* Valid probes first, buried last: the runtime fixes buried probes from neighbors that
    * were already gathered in the same cycle. */
