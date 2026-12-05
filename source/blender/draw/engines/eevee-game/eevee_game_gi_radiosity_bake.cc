@@ -301,7 +301,11 @@ bool radiosity_bake(const BakeInput &in,
   /* ---- Patches: stratified surface samples bucketed by key. ---- */
   const float ps = std::max(s.patch_size, 1e-3f);
   const KeyBuilder kb{1.0f / ps, 4.0f / ps};
-  const float sample_area = 0.25f * ps * ps; /* ~4 samples per patch on large faces. */
+  /* ~64 samples per patch on large faces. They give each patch its area, center and the
+   * candidates of its shadow ray origins: with 4, a patch got 2 to 6 of them depending on how
+   * the sequence fell on a large triangle, and a patch half in the sun often saw it from all
+   * of its origins (twice the light at the edge of a sun patch). */
+  const float sample_area = ps * ps / 64.0f;
 
   std::vector<std::unordered_map<uint64_t, uint32_t>> key_to_patch(group_count + 1);
   std::vector<PatchAccum> accum;
@@ -319,6 +323,17 @@ bool radiosity_bake(const BakeInput &in,
     const v3 n = scene.tri_normal[t];
     const uint32_t ns = std::min<uint32_t>(1u << 16, std::max(1u, uint32_t(std::ceil(area / sample_area))));
     const double w = double(area) / ns;
+    /* Probe directions for buried samples: the normal and three around it at 45 degrees. */
+    v3 bdir[4];
+    {
+      v3 bt, bb;
+      basis(n, bt, bb);
+      const float c = 0.70710678f;
+      bdir[0] = n;
+      bdir[1] = n * c + bt * c;
+      bdir[2] = n * c + bt * (-0.5f * c) + bb * (0.8660254f * c);
+      bdir[3] = n * c + bt * (-0.5f * c) + bb * (-0.8660254f * c);
+    }
     for (uint32_t i = 0; i < ns; i++) {
       /* R2 sequence folded onto the triangle (fold keeps it uniform). */
       float u = std::fmod(0.5f + 0.7548776662f * float(i), 1.0f);
@@ -332,6 +347,20 @@ bool radiosity_bake(const BakeInput &in,
       u = (u - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
       v = (v - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
       const v3 p = a + e1 * u + e2 * v;
+      /* A sample inside other geometry (a ceiling where it rests on a wall, a floor under a
+       * box) sees the back of that geometry around it. It is no surface: it would give its
+       * patch area that no light reaches, a darker patch along every contact edge, and a
+       * patch of its own on the far side of a wall, which the shader blends with this side. */
+      {
+        const v3 o = p + n * (2e-3f * ps);
+        int back = 0;
+        for (int k = 0; k < 4; k++) {
+          back += trace(scene, o, bdir[k], 0).kind == HitKind::Back ? 1 : 0;
+        }
+        if (back >= 3) {
+          continue;
+        }
+      }
       int32_t c[3];
       int dir;
       kb.cell(p, n, c, dir);
@@ -560,10 +589,35 @@ bool radiosity_bake(const BakeInput &in,
     while (keep > 0 && float(runs[keep - 1].first) / float(R) < s.min_form_factor) {
       keep--;
     }
+    /* Energy conservation: each dropped link is folded into the kept patch nearest to it that
+     * faces about the same way, the surface it most likely shares the light of. Without this
+     * a closed room loses (1 - kept/total) of every bounce, which compounds geometrically.
+     * Spreading the dropped hits over all the kept links in proportion instead moves them to
+     * the strongest links, the surfaces right in front: a sunlit floor under a ceiling then
+     * counted twice its form factor and the whole room came out 1.5x too bright. */
+    for (size_t k = keep; k < runs.size(); k++) {
+      const float4 &q = data.patch_pos_area[runs[k].second];
+      const float4 &qn = data.patch_normal[runs[k].second];
+      size_t best = SIZE_MAX;
+      float best_d = 1e30f;
+      for (size_t m = 0; m < keep; m++) {
+        const float4 &p = data.patch_pos_area[runs[m].second];
+        const float4 &pn = data.patch_normal[runs[m].second];
+        const float facing = pn.x * qn.x + pn.y * qn.y + pn.z * qn.z;
+        const float dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+        /* A patch facing another way is a different surface: much farther. */
+        const float d2 = (dx * dx + dy * dy + dz * dz) * (facing > 0.7f ? 1.0f : 16.0f);
+        if (d2 < best_d) {
+          best_d = d2;
+          best = m;
+        }
+      }
+      if (best != SIZE_MAX) {
+        runs[best].first += runs[k].first;
+      }
+    }
     runs.resize(keep);
-    /* Energy conservation: the dropped links are folded into the kept ones in proportion.
-     * Without this a closed room loses (1 - kept/total) of every bounce, which compounds
-     * geometrically; with it only the direction of that energy is approximated. */
+    /* Hits of dropped links with no kept link left (none kept): lost, as before. */
     uint32_t kept_total = 0;
     for (auto &r : runs) {
       kept_total += r.first;

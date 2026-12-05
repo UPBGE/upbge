@@ -61,7 +61,9 @@ struct BakeSettings {
   float probe_spacing = 1.0f;       /* Probe grid spacing in world units. */
   uint32_t patch_rays = 512;        /* Cosine-weighted rays per patch (form factors). */
   uint32_t probe_rays = 128;        /* Sphere rays per probe (L1 transfer). */
-  uint32_t max_links_per_patch = 64;
+  /* Links kept per patch, the strongest; the others fold into the nearest kept one. 64
+   * still made a 1.5x too bright room, 128 matches 512 within 1% (radiosity_room). */
+  uint32_t max_links_per_patch = 128;
   float min_form_factor = 1e-4f;    /* Links below this are dropped. */
   float probe_invalid_backface = 0.25f; /* Backface hit ratio that marks a probe as buried. */
 };
