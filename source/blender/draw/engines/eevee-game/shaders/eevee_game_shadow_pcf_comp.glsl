@@ -51,6 +51,7 @@ COMPUTE_SHADER_CREATE_INFO(eevee_game_shadow_pcf_compute)
 
 #include "eevee_reverse_z_lib.glsl"
 #include "eevee_gbuffer_read_lib.glsl"
+#include "eevee_game_shadow_bvh_lib.glsl"
 
 /* ------------------------------------------------------------------ */
 /* Inputs                                                               */
@@ -236,6 +237,11 @@ float evsm_visibility(float3 coord, float radius_texels, float2 tile_min)
   return clamp((p - EVSM_BLEED_CUT) / (1.0 - EVSM_BLEED_CUT), 0.0, 1.0);
 }
 
+/* Farthest blocker the PCSS searches found from this pixel, world units along the light: the
+ * ray traced penumbra stops its rays a little past it. Occluders beyond it would have shown in
+ * the search region, which spans the widest penumbra they could cast. */
+float pcss_max_blocker_dist = 0.0;
+
 float pcss(float3 coord,
            float2 ref_grad,
            float2 tile_min,
@@ -253,6 +259,7 @@ float pcss(float3 coord,
 
   float blocker_sum = 0.0;
   float blocker_count = 0.0;
+  float blocker_max = 0.0;
   for (int i = 0; i < pcss_blocker_taps; i++) {
     float2 d = vogel_disk(i, pcss_blocker_taps, phi) * search_uv;
     float2 uv = clamp(coord.xy + d, tile_min, tile_max);
@@ -262,11 +269,14 @@ float pcss(float3 coord,
     if (stored > ref) {
       blocker_sum += stored;
       blocker_count += 1.0;
+      blocker_max = max(blocker_max, stored);
     }
   }
   if (blocker_count == 0.0) {
     return 0.0;
   }
+  pcss_max_blocker_dist = max(pcss_max_blocker_dist,
+                              max(blocker_max - coord.z, 0.0) * depth_range);
   float blocker = blocker_sum / blocker_count;
   float blocker_dist = max(blocker - coord.z, 0.0) * depth_range;
   float radius_texels = clamp(sun_tan_radius * blocker_dist / texel_world,
@@ -455,6 +465,36 @@ void main()
     float next = (cascade_idx < 3) ? cascade_shadow(cascade_idx + 1, world_pos, world_normal, phi) :
                                      1.0;
     shadow_factor = mix(shadow_factor, next, blend);
+  }
+
+  /* Ray traced penumbra: the shadow maps settle the lit and umbra pixels, rays toward points
+   * of the sun's disk the ones in between (the static meshes only: a moving object's shadow
+   * keeps the shadow map's penumbra where no ray finds it). */
+  if (rt_ray_count > 0 && shadow_factor > 0.002 && shadow_factor < 0.998) {
+    float3 light_dir = cascade_light_dir(cascade_viewproj_0);
+    float n_dot_l = dot(world_normal, light_dir);
+    if (n_dot_l > 0.0) {
+      /* Off the surface: a little along the normal, more on grazing slopes and far away
+       * (float precision of the world position). */
+      float offset = 0.002 + 2e-4 * view_depth;
+      float3 origin = world_pos + world_normal * offset * (1.0 + 2.0 * (1.0 - n_dot_l));
+      float3 T = normalize(abs(light_dir.z) < 0.9 ? cross(light_dir, float3(0.0, 0.0, 1.0)) :
+                                                     cross(light_dir, float3(1.0, 0.0, 0.0)));
+      float3 Bt = cross(light_dir, T);
+      float ray_phi = noise_phi(px, 0.25);
+      /* Past the farthest blocker the shadow map knows of, with a margin for its depth
+       * quantization and the tilt of the rays. */
+      float t_max = pcss_max_blocker_dist * 1.25 + 0.5;
+      float lit = 0.0;
+      for (int i = 0; i < rt_ray_count; i++) {
+        /* Vogel disk on the sun's disk, turned per pixel. */
+        float r = sqrt((float(i) + 0.5) / float(rt_ray_count));
+        float a = float(i) * 2.39996323 + ray_phi;
+        float3 dir = normalize(light_dir + (T * cos(a) + Bt * sin(a)) * (r * sun_tan_radius));
+        lit += shadow_bvh_occluded(origin, dir, 0.0, t_max) ? 0.0 : 1.0;
+      }
+      shadow_factor = lit / float(rt_ray_count);
+    }
   }
 
   if (contact_distance > 0.0 && shadow_factor > 0.0) {

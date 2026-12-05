@@ -2809,6 +2809,8 @@ enum eEEVEEGameShadowSoftFilter {
   SCE_EEVEE_GAME_SHADOW_SOFT_SAMPLED = 0,
   /** Exponential variance shadow map moments, read at the mip level of the penumbra. */
   SCE_EEVEE_GAME_SHADOW_SOFT_VARIANCE = 1,
+  /** Rays toward the sun's disk in the penumbra, against the static meshes (sun only). */
+  SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED = 2,
 };
 
 /** #SceneEEVEE.game_shadow_variance_size: resolution of the local lights' variance moments

@@ -9698,6 +9698,13 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "Exponential variance shadow maps, read at the mip level of the penumbra: smooth at any "
        "width for a constant cost, some light bleeding where occluders overlap, thin occluders "
        "fade in wide penumbrae. Transparent surfaces keep the fixed filter"},
+      {SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED,
+       "RAYTRACED",
+       0,
+       "Ray Traced",
+       "Sun: rays toward its disk where the shadow map finds a penumbra, against the static "
+       "meshes (software, no ray tracing hardware), then denoised: exact contacts and thin "
+       "occluders. Moving objects keep the shadow map penumbra, local lights the sampled filter"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   prop = RNA_def_property(srna, "game_shadow_soft_filter", PROP_ENUM, PROP_NONE);

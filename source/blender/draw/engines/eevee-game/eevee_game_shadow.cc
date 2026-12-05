@@ -435,6 +435,13 @@ uint64_t ShadowModule::caster_signature(float3 center, float radius) const
 
 void ShadowModule::end_sync()
 {
+  {
+    const SceneEEVEE &eevee = inst_->scene->eevee;
+    const bool raytraced = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0 &&
+                           eevee.game_shadow_soft_filter == SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED;
+    bvh_.end_sync(raytraced, inst_->depsgraph);
+  }
+
   /* Route each shadow-casting light to an atlas and write the faces it reads
    * into tile_buf_. GameLightData::shadow_index becomes the index of the first
    * face (punctual), 0 for the shadowed sun, -1 for no shadow.
@@ -900,6 +907,15 @@ void ShadowModule::dispatch_pcf(int2 extent)
   pcf_ps_.push_constant("pcf_kernel", shadow_pcf_kernel(eevee));
   pcf_ps_.push_constant("pcss_blocker_taps", blocker_taps);
   pcf_ps_.push_constant("pcss_filter_taps", filter_taps);
+  /* Ray traced: rays per penumbra pixel by the soft quality. */
+  const bool raytraced = soft && eevee.game_shadow_soft_filter ==
+                                     SCE_EEVEE_GAME_SHADOW_SOFT_RAYTRACED;
+  const int rt_rays = (eevee.game_shadow_soft_quality == SCE_EEVEE_GAME_SHADOW_SOFT_LOW)  ? 2 :
+                      (eevee.game_shadow_soft_quality == SCE_EEVEE_GAME_SHADOW_SOFT_HIGH) ? 8 :
+                                                                                            4;
+  pcf_ps_.push_constant("rt_ray_count", (raytraced && bvh_.tri_count() > 0) ? rt_rays : 0);
+  pcf_ps_.bind_ssbo("bvh_node_buf", bvh_.node_buf());
+  pcf_ps_.bind_ssbo("bvh_tri_buf", bvh_.tri_buf());
 
   /* One thread per pixel, 8x8 groups. */
   pcf_ps_.dispatch(math::divide_ceil(extent, int2(8)));
