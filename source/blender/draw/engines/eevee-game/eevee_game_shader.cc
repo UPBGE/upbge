@@ -206,6 +206,8 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_shadow_bvh_refit_nodes";
     case SH_LOCAL_SHADOW:
       return "eevee_game_local_shadow_compute";
+    case SH_LOCAL_SHADOW_DENOISE:
+      return "eevee_game_local_shadow_denoise_compute";
 
     case SH_GTAO_MAIN:
       return "eevee_game_gtao_main";
@@ -356,6 +358,7 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
       {SH_SHADOW_BVH_REFIT_TRIS, SG_SHADOW},
       {SH_SHADOW_BVH_REFIT_NODES, SG_SHADOW},
       {SH_LOCAL_SHADOW, SG_SHADOW},
+      {SH_LOCAL_SHADOW_DENOISE, SG_SHADOW},
 
       /* Post FX */
       {SH_BLOOM_DOWNSAMPLE, SG_POST_FX},

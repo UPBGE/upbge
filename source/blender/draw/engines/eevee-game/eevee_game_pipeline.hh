@@ -230,6 +230,8 @@ class PipelineModule {
   static constexpr int local_shadow_layers_max = 8;
   PassSimple local_shadow_ps_ = {"Light.LocalShadow"};
   Texture local_shadow_tx_ = {"local_shadow_tx"};
+  /* Before the denoise. */
+  Texture local_shadow_raw_tx_ = {"local_shadow_raw_tx"};
   /* Ray cast materials declare the object id and prepass normal textures
    * EEVEE's tracing reads. Nothing traces here: 1x1 stand-ins satisfy the
    * bindings. */

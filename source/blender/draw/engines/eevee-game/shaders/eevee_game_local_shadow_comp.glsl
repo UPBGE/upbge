@@ -9,7 +9,8 @@
  *
  * In the deferred fragment shader the BVH walk and the filters weigh on every pixel, lit or not:
  * their registers lower its occupancy, three milliseconds with no ray traced at all. Here they
- * run apart, and the deferred pass only reads the result.
+ * run apart, and the deferred pass only reads the result (denoised, see
+ * eevee_game_local_shadow_denoise_comp.glsl).
  */
 
 #include "infos/eevee_game_infos.hh"
@@ -27,8 +28,11 @@ void main()
   if (any(greaterThanEqual(texel, game_lighting_buf.render_extent))) {
     return;
   }
-  /* No closure: the deferred pass skips the pixel. */
+  /* No closure: the deferred pass skips the pixel. Lit for the denoise's neighbors. */
   if (gbuffer::read_header(texel).is_empty()) {
+    for (int s = 0; s < game_lighting_buf.local_shadow_layers; s++) {
+      imageStore(local_shadow_img, int3(texel, s), float4(1.0f));
+    }
     return;
   }
   const float2 frag_coord = float2(texel) + 0.5f;

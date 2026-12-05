@@ -271,6 +271,21 @@ ADDITIONAL_INFO(eevee_gbuffer_data)
 ADDITIONAL_INFO(draw_view)
 GPU_SHADER_CREATE_END()
 
+/* Cross bilateral filter of the local soft shadow layers. */
+GPU_SHADER_CREATE_INFO(eevee_game_local_shadow_denoise_compute)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(8, 8)
+TYPEDEF_SOURCE("eevee_game_shader_shared.hh")
+UNIFORM_BUF(0, GameLightingData, game_lighting_buf)
+STORAGE_BUF(0, read, GameLightData, light_buf[])
+STORAGE_BUF(1, read, uint, light_tile_mask_buf[])
+SAMPLER(0, sampler2D, hiz_tx)
+SAMPLER(1, sampler2DArray, local_shadow_raw_tx)
+IMAGE(0, UNORM_8, write, image2DArray, local_shadow_img)
+COMPUTE_SOURCE("eevee_game_local_shadow_denoise_comp.glsl")
+ADDITIONAL_INFO(draw_view)
+GPU_SHADER_CREATE_END()
+
 /** \} */
 
 /* -------------------------------------------------------------------- */
