@@ -187,6 +187,138 @@ float shadow_tile_sample(int tile_index, float3 P, float3 N, float dist)
   return 1.0f - occluded * (1.0f / 9.0f);
 }
 
+/* ------------------------------------------------------------------ */
+/* Soft shadows of the local lights (percentage-closer soft shadows). */
+
+#define PUNCTUAL_PCSS_MAX_RADIUS 16.0f
+#define PUNCTUAL_PCSS_BLOCKER_TAPS 8
+#define PUNCTUAL_PCSS_FILTER_TAPS 12
+
+/* Interleaved gradient noise (Jimenez 2014). */
+float shadow_ign(float2 px)
+{
+  return fract(52.9829189f * fract(dot(px, float2(0.06711056f, 0.00583715f))));
+}
+
+/* Rotation of the soft shadow sample disks of a pixel: turns every frame under a temporal
+ * resolve, else a still dither. */
+float shadow_noise_phi(float2 frag_coord)
+{
+  float f = float(game_lighting_buf.shadow_noise_frame);
+  return shadow_ign(frag_coord + float2(f * 5.588238f, f * 7.0f)) * 6.28318530718f;
+}
+
+float2 shadow_vogel_disk(int i, int n, float phi)
+{
+  float r = sqrt((float(i) + 0.5f) / float(n));
+  float theta = float(i) * 2.39996323f + phi;
+  return r * float2(cos(theta), sin(theta));
+}
+
+/* Needs the atlases without the compare: only in the shaders that define GAME_SHADOW_SOFT
+ * (deferred lighting). */
+#ifdef GAME_SHADOW_SOFT
+/* Lit fraction of P in one perspective face, with a penumbra from an emitter of the given
+ * radius at `light_pos`: blocker search, then a filter as wide as the penumbra.
+ *
+ * The face matrix is P * V with V rigid and a symmetric frustum, so the rows give everything:
+ * r0 = P00 R, r1 = P11 U, r3 = -V row 2 (r3.xyz is the face axis F), r2 = A (-r3) + (0, 0, 0, B)
+ * with clip w the distance along F and ndc z = -A + B / w.
+ *
+ * Receiver plane: each tap is the point of the receiver's plane seen through that texel (a ray
+ * from the light), and its reference is that point's depth: wide filters on sloped receivers
+ * neither self shadow nor need a wide normal offset. */
+float shadow_tile_sample_soft(
+    int tile_index, float3 light_pos, float emitter_radius, float3 P, float3 N, float dist, float phi)
+{
+  GameShadowTileData tile = shadow_tile_buf[tile_index];
+
+  float texel_world = tile.texel_scale * dist;
+  float3 Pb = P + N * (1.5f * texel_world);
+  float4 clip = tile.view_proj * float4(Pb, 1.0f);
+  if (clip.w <= 0.0f) {
+    return 1.0f;
+  }
+  float3 ndc = clip.xyz / clip.w;
+  if (any(greaterThan(abs(ndc.xy), float2(1.0f)))) {
+    return 1.0f;
+  }
+
+  float4x4 vp = tile.view_proj;
+  float3 r0 = float3(vp[0][0], vp[1][0], vp[2][0]);
+  float3 r1 = float3(vp[0][1], vp[1][1], vp[2][1]);
+  float4 r2 = float4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+  float4 r3 = float4(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+  float A = -dot(r2.xyz, r3.xyz);
+  float B = r2.w + A * r3.w;
+  float near = B / (A - 1.0f);
+  float3 ray_x = r0 / dot(r0, r0);
+  float3 ray_y = r1 / dot(r1, r1);
+  float3 F = r3.xyz;
+
+  float d_r = clip.w;
+  /* Receiver plane through Pb, in "distance along F" per ray. */
+  float plane_d = dot(Pb - light_pos, N);
+
+  float2 atlas_size = (tile.atlas == 0) ? float2(textureSize(shadow_static_atlas, 0)) :
+                                          float2(textureSize(shadow_dynamic_atlas, 0));
+  float2 texel = 1.0f / atlas_size;
+  float2 uv = tile.atlas_rect.xy + (ndc.xy * 0.5f + 0.5f) * tile.atlas_rect.zw;
+  float2 lo = tile.atlas_rect.xy + 0.5f * texel;
+  float2 hi = tile.atlas_rect.xy + tile.atlas_rect.zw - 0.5f * texel;
+  /* NDC units per atlas UV unit. */
+  float2 ndc_per_uv = 2.0f / tile.atlas_rect.zw;
+  float texel_unit = tile.texel_scale; /* World texel size at unit distance. */
+
+  /* Largest penumbra: a blocker on the near plane. */
+  float search_texels = clamp(
+      emitter_radius * (d_r - near) / (d_r * near * texel_unit), 1.0f, PUNCTUAL_PCSS_MAX_RADIUS);
+
+  float blocker_sum = 0.0f;
+  float blocker_count = 0.0f;
+  for (int i = 0; i < PUNCTUAL_PCSS_BLOCKER_TAPS; i++) {
+    float2 d = shadow_vogel_disk(i, PUNCTUAL_PCSS_BLOCKER_TAPS, phi) * (search_texels * texel);
+    float2 tap_ndc = ndc.xy + d * ndc_per_uv;
+    float3 dir = tap_ndc.x * ray_x + tap_ndc.y * ray_y + F;
+    float denom = dot(dir, N);
+    float t = (abs(denom) > 1e-4f) ? plane_d / denom : d_r;
+    t = clamp(t, d_r * 0.5f, d_r * 2.0f);
+    float ref = 0.5f - 0.5f * (-A + B / t);
+    float2 tap = clamp(uv + d, lo, hi);
+    /* The atlas depth without the compare (GAME_SHADOW_SOFT samplers). */
+    float stored = (tile.atlas == 0) ?
+                       texelFetch(shadow_static_atlas_depth, int2(tap * atlas_size), 0).r :
+                       texelFetch(shadow_dynamic_atlas_depth, int2(tap * atlas_size), 0).r;
+    if (stored > ref) {
+      /* Reversed depth to distance along F. */
+      blocker_sum += B / ((1.0f - 2.0f * stored) + A);
+      blocker_count += 1.0f;
+    }
+  }
+  if (blocker_count == 0.0f) {
+    return 1.0f;
+  }
+  float d_b = max(blocker_sum / blocker_count, near);
+  float radius_texels = clamp(emitter_radius * max(d_r - d_b, 0.0f) / (d_b * texel_unit * d_r),
+                              1.0f,
+                              PUNCTUAL_PCSS_MAX_RADIUS);
+
+  float occluded = 0.0f;
+  for (int i = 0; i < PUNCTUAL_PCSS_FILTER_TAPS; i++) {
+    float2 d = shadow_vogel_disk(i, PUNCTUAL_PCSS_FILTER_TAPS, phi) * (radius_texels * texel);
+    float2 tap_ndc = ndc.xy + d * ndc_per_uv;
+    float3 dir = tap_ndc.x * ray_x + tap_ndc.y * ray_y + F;
+    float denom = dot(dir, N);
+    float t = (abs(denom) > 1e-4f) ? plane_d / denom : d_r;
+    t = clamp(t, d_r * 0.5f, d_r * 2.0f);
+    float3 tap = float3(clamp(uv + d, lo, hi), 0.5f - 0.5f * (-A + B / t));
+    occluded += (tile.atlas == 0) ? textureLod(shadow_static_atlas, tap, 0.0f) :
+                                    textureLod(shadow_dynamic_atlas, tap, 0.0f);
+  }
+  return 1.0f - occluded * (1.0f / float(PUNCTUAL_PCSS_FILTER_TAPS));
+}
+#endif
+
 /* Shadow face of a shadowed light (shadow_index >= 0) holding P, or -1 past
  * the sun's shadow distance. view_depth is the positive view space depth of
  * P, used to pick the sun cascade. */
@@ -256,6 +388,34 @@ float game_light_shadow(GameLightData light, float3 P, float3 N, float view_dept
     shadow = mix(shadow, next, blend);
   }
   return shadow;
+}
+
+/* Same as game_light_shadow, with soft shadows for the local lights when they are on (the
+ * sun is soft in its own mask already). frag_coord turns the sample disks per pixel. */
+float game_light_shadow_soft(
+    GameLightData light, float3 P, float3 N, float view_depth, float2 frag_coord)
+{
+#ifdef GAME_SHADOW_SOFT
+  if (light.type == LIGHT_TYPE_SUN || !game_lighting_buf.shadow_soft) {
+    return game_light_shadow(light, P, N, view_depth);
+  }
+  int tile_index = game_light_shadow_tile(light, P, view_depth);
+  if (tile_index < 0) {
+    return 1.0f;
+  }
+  float3 to_light = light.position - P;
+  float dist = length(to_light);
+  float bias = shadow_tile_buf[tile_index].bias;
+  return shadow_tile_sample_soft(tile_index,
+                                 light.position,
+                                 light.radius * game_lighting_buf.shadow_softness,
+                                 P + to_light * (min(bias, dist * 0.5f) / max(dist, 1e-6f)),
+                                 N,
+                                 dist,
+                                 shadow_noise_phi(frag_coord));
+#else
+  return game_light_shadow(light, P, N, view_depth);
+#endif
 }
 
 /* Lit fraction of a point anywhere in the world, not only in the camera's view (the voxels of

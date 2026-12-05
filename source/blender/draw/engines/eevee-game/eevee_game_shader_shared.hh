@@ -108,6 +108,17 @@ struct [[host_shared]] GameLightingData {
   int volume_probe_count;
   /** Captured sphere probes in sphere_probe_buf. */
   int sphere_probe_count;
+  /** Soft shadows of the local lights (PCSS): on/off and the factor of the emitter radius. */
+  bool32_t shadow_soft;
+  float shadow_softness;
+  /** Contact shadows of the local lights: ray length (0 = off) and thickness, world units. */
+  float shadow_contact_distance;
+  float shadow_contact_thickness;
+  /** Turns the soft shadow sample disks every frame under a temporal resolve, else 0. */
+  int shadow_noise_frame;
+  int _pad0;
+  int _pad1;
+  int _pad2;
 };
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */

@@ -144,6 +144,9 @@ class ShadowModule {
 
   /* Bind the shadow face buffer and both atlases (punctual shadow lookup). */
   void bind_resources(PassSimple &ps);
+  /* The atlases read without the compare (shadow_*_atlas_depth): the deferred lighting's soft
+   * shadows of the local lights. */
+  void bind_depth_resources(PassSimple &ps);
   /* Same, by the slots of `eevee_game_light_data`: for passes whose shaders
    * are only known per sub-pass (forward materials). */
   template<typename PassT> void bind_resources_by_slot(PassT &pass)

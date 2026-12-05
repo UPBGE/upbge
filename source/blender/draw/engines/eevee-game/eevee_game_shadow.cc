@@ -858,4 +858,14 @@ void ShadowModule::bind_resources(PassSimple &ps)
   ps.bind_texture("shadow_dynamic_atlas", dynamic_atlas);
 }
 
+void ShadowModule::bind_depth_resources(PassSimple &ps)
+{
+  /* The default sampler: nearest, no compare. */
+  ps.bind_texture(
+      "shadow_static_atlas_depth", static_atlas_tx_, GPUSamplerState::default_sampler());
+  gpu::Texture *dynamic_atlas = dynamic_atlas_tx_.is_valid() ? (gpu::Texture *)dynamic_atlas_tx_ :
+                                                               (gpu::Texture *)static_atlas_tx_;
+  ps.bind_texture("shadow_dynamic_atlas_depth", dynamic_atlas, GPUSamplerState::default_sampler());
+}
+
 }  // namespace blender::eevee_game

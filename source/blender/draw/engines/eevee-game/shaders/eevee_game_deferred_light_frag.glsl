@@ -70,6 +70,44 @@ void half_res_upsample(int2 texel, float view_z, out float4 ssgi, out float4 ssr
   ssr /= weight_sum;
 }
 
+/* Contact shadow of a local light: a short ray from P toward the light marched in the depth
+ * buffer (mip 0 of the Hi-Z pyramid), for the occluders closer than its shadow map resolves.
+ * A sample behind the depth buffer by less than the thickness is a hit; the result fades toward
+ * the end of the ray, its length is a cut. */
+#define CONTACT_STEPS_LOCAL 8
+float contact_shadow_local(float3 P, float3 Ng, float3 light_pos, float view_depth, float jitter)
+{
+  float3 to_light = light_pos - P;
+  float dist = length(to_light);
+  float3 L = to_light / max(dist, 1e-6f);
+  if (dot(Ng, L) <= 0.0f) {
+    return 1.0f;
+  }
+  float length_max = min(game_lighting_buf.shadow_contact_distance, dist * 0.9f);
+  float3 origin = P + Ng * (view_depth * 0.002f);
+  for (int i = 0; i < CONTACT_STEPS_LOCAL; i++) {
+    float x = (float(i) + jitter) / float(CONTACT_STEPS_LOCAL);
+    float3 q = origin + L * (x * x * length_max);
+    float3 vq = drw_point_world_to_view(q);
+    if (vq.z >= 0.0f) {
+      break;
+    }
+    float3 sq = drw_point_view_to_screen(vq);
+    if (any(lessThan(sq.xy, float2(0.0f))) || any(greaterThan(sq.xy, float2(1.0f)))) {
+      break;
+    }
+    /* The pyramid is padded past the render extent: fetch by pixel, not by UV. */
+    int2 q_px = int2(sq.xy * float2(game_lighting_buf.render_extent));
+    float scene_z = view_z_from_depth(texelFetch(hiz_tx, q_px, 0).r);
+    /* View z is negative: the sample is behind the surface when it is more negative. */
+    float delta = scene_z - vq.z;
+    if (delta > -vq.z * 0.001f && delta < game_lighting_buf.shadow_contact_thickness) {
+      return x * x;
+    }
+  }
+  return 1.0f;
+}
+
 void main()
 {
   int2 texel = int2(gl_FragCoord.xy);
@@ -115,6 +153,9 @@ void main()
   /* Lights outside, shadows inside: the shadow lookup is the expensive
    * part and is shared by every closure of the pixel. Only the lights the
    * culling found in this tile are walked, by bit. */
+  const float view_depth = -view_z_from_depth(depth);
+  const float contact_jitter = shadow_ign(gl_FragCoord.xy + 0.5f);
+
   int tile_base = light_tile_mask_base(gl_FragCoord.xy);
   for (int w = 0; w < game_lighting_buf.word_count; w++) {
     uint mask = light_tile_mask_buf[tile_base + w];
@@ -136,8 +177,18 @@ void main()
       if (light.shadow_index >= 0) {
         /* The sun shadow comes filtered from the PCF compute, the punctual
          * ones are looked up here, offset along the first closure normal. */
-        incoming *= (light.type == LIGHT_TYPE_SUN) ? sun_shadow :
-                                                     game_light_shadow(light, P, cl[0].N, 0.0f);
+        if (light.type == LIGHT_TYPE_SUN) {
+          incoming *= sun_shadow;
+        }
+        else {
+          /* Offset and receiver plane along the first closure normal. */
+          float shadow = game_light_shadow_soft(light, P, cl[0].N, 0.0f, gl_FragCoord.xy);
+          if (shadow > 0.0f && game_lighting_buf.shadow_contact_distance > 0.0f) {
+            shadow = min(shadow,
+                         contact_shadow_local(P, cl[0].N, light.position, view_depth, contact_jitter));
+          }
+          incoming *= shadow;
+        }
       }
 
       for (int i = 0; i < GBUFFER_LAYER_MAX; i++) {

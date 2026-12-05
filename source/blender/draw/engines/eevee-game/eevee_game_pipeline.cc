@@ -458,6 +458,23 @@ void PipelineModule::sync()
     lighting_buf_.ssr_thickness = inst_->raytrace.settings_get().thickness;
     lighting_buf_.volume_log_inv = 1.0f / logf(ud.z_far / ud.z_near);
 
+    /* Soft and contact shadows of the local lights (deferred surfaces). */
+    const SceneEEVEE &eevee = inst_->scene->eevee;
+    const bool contact = (eevee.game_flag & SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED) == 0;
+    lighting_buf_.shadow_soft = (eevee.game_flag & SCE_EEVEE_GAME_SOFT_SHADOWS_DISABLED) == 0;
+    lighting_buf_.shadow_softness = math::max(eevee.game_shadow_softness, 0.0f);
+    lighting_buf_.shadow_contact_distance = contact ?
+                                                math::max(eevee.game_shadow_contact_distance,
+                                                          0.0f) :
+                                                0.0f;
+    lighting_buf_.shadow_contact_thickness = math::max(eevee.game_shadow_contact_thickness,
+                                                       1e-4f);
+    /* The sample disks turn every frame only when a temporal resolve averages the frames. */
+    const bool temporal = inst_->temporal.enabled() ||
+                          inst_->upscale_settings.mode != UpscaleMode::OFF;
+    lighting_buf_.shadow_noise_frame = temporal ? int(inst_->frame_state.frame_index & 1023u) :
+                                                  0;
+
     /* Sized for the most lights, so the buffer only grows with the extent. */
     const int mask_len = tile_count.x * tile_count.y * (MAX_LIGHTS / 32);
     if (mask_len > light_tile_mask_capacity_) {
@@ -501,6 +518,8 @@ void PipelineModule::sync()
   inst_->lights.bind_resources(light_ps);
   /* Punctual shadows are looked up per light in the lighting shader. */
   inst_->shadows.bind_resources(light_ps);
+  /* And the atlases without the compare, for the soft shadows' blocker search. */
+  inst_->shadows.bind_depth_resources(light_ps);
   inst_->world.bind_resources(light_ps);
   inst_->volume_probes.bind_resources(light_ps);
   inst_->sphere_probes.bind_radiance(light_ps);
