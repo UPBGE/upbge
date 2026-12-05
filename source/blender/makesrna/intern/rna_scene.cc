@@ -9702,9 +9702,9 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "RAYTRACED",
        0,
        "Ray Traced",
-       "Sun: rays toward its disk where the shadow map finds a penumbra, against the static "
-       "meshes (software, no ray tracing hardware), then denoised: exact contacts and thin "
-       "occluders. Moving objects keep the shadow map penumbra, local lights the sampled filter"},
+       "Sun: rays toward its disk where the shadow map finds a penumbra, against the meshes "
+       "(software, no ray tracing hardware), then denoised: exact contacts and thin occluders. "
+       "Local lights keep the sampled filter"},
       {0, nullptr, 0, nullptr, nullptr},
   };
   prop = RNA_def_property(srna, "game_shadow_soft_filter", PROP_ENUM, PROP_NONE);

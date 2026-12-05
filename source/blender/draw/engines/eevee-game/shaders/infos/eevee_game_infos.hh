@@ -255,6 +255,7 @@ GPU_SHADER_CREATE_END()
 GPU_SHADER_CREATE_INFO(eevee_game_shadow_bvh_data)
 STORAGE_BUF(0, read, float4, bvh_node_buf[])
 STORAGE_BUF(1, read, float4, bvh_tri_buf[])
+STORAGE_BUF(2, read, float4, bvh_instance_buf[])
 GPU_SHADER_CREATE_END()
 
 GPU_SHADER_CREATE_INFO(eevee_game_shadow_pcf_compute)
@@ -299,6 +300,7 @@ PUSH_CONSTANT(float, evsm_exponent)
 /* Ray traced soft shadows: rays per penumbra pixel (0 = off) against the static BVH. */
 ADDITIONAL_INFO(eevee_game_shadow_bvh_data)
 PUSH_CONSTANT(int, rt_ray_count)
+PUSH_CONSTANT(int, rt_instance_count)
 COMPUTE_SOURCE("eevee_game_shadow_pcf_comp.glsl")
 GPU_SHADER_CREATE_END()
 
