@@ -9646,6 +9646,44 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
+  static const EnumPropertyItem eevee_game_shadow_filter_size_items[] = {
+      {SCE_EEVEE_GAME_SHADOW_FILTER_3, "3", 0, "3x3", "9 taps, the sharpest and cheapest"},
+      {SCE_EEVEE_GAME_SHADOW_FILTER_5, "5", 0, "5x5", "25 taps"},
+      {SCE_EEVEE_GAME_SHADOW_FILTER_7, "7", 0, "7x7", "49 taps"},
+      {SCE_EEVEE_GAME_SHADOW_FILTER_9, "9", 0, "9x9", "81 taps, the softest and most expensive"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_shadow_filter_size", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_shadow_filter_size_items);
+  RNA_def_property_ui_text(prop,
+                           "Filter Size",
+                           "Kernel of the fixed shadow filter, one texel between taps: used "
+                           "without soft shadows, and always on transparent surfaces. Every "
+                           "shadowed light pays its taps at every pixel it lights");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_shadow_soft_quality_items[] = {
+      {SCE_EEVEE_GAME_SHADOW_SOFT_LOW,
+       "LOW",
+       0,
+       "Low",
+       "Fewest taps: grainier penumbrae, cheapest"},
+      {SCE_EEVEE_GAME_SHADOW_SOFT_MEDIUM, "MEDIUM", 0, "Medium", "Balanced"},
+      {SCE_EEVEE_GAME_SHADOW_SOFT_HIGH,
+       "HIGH",
+       0,
+       "High",
+       "Twice the filter taps: smoother wide penumbrae"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_shadow_soft_quality", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_shadow_soft_quality_items);
+  RNA_def_property_ui_text(
+      prop, "Quality", "Blocker search and filter taps of the soft shadows");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
   prop = RNA_def_property(srna, "use_game_contact_shadows", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_negative_sdna(
       prop, nullptr, "game_flag", SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED);

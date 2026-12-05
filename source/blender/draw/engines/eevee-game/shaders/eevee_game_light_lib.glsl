@@ -141,7 +141,7 @@ int light_tile_mask_base(float2 frag_coord)
   return (tile.y * game_lighting_buf.tile_count.x + tile.x) * game_lighting_buf.word_count;
 }
 
-/* Lit fraction of P in one shadow face: 3x3 PCF. dist is the distance to
+/* Lit fraction of P in one shadow face: fixed PCF, 3x3 to 9x9. dist is the distance to
  * the light for a perspective face (texel size grows with it), ignored for
  * an orthographic cascade. */
 float shadow_tile_sample(int tile_index, float3 P, float3 N, float dist)
@@ -149,10 +149,11 @@ float shadow_tile_sample(int tile_index, float3 P, float3 N, float dist)
   GameShadowTileData tile = shadow_tile_buf[tile_index];
   bool is_ortho = tile.view_proj[3][3] == 1.0f;
 
-  /* Normal offset of 1.5 texels measured at the receiver. It removes acne
-   * without a depth bias that would detach contact shadows. */
+  /* Normal offset of 1.5 texels measured at the receiver, plus the kernel's half width past
+   * the 3x3 one. It removes acne without a depth bias that would detach contact shadows. */
   float texel_world = tile.texel_scale * (is_ortho ? 1.0f : dist);
-  float4 clip = tile.view_proj * float4(P + N * (1.5f * texel_world), 1.0f);
+  float offset = 0.5f + float(max(game_lighting_buf.shadow_pcf_kernel, 1));
+  float4 clip = tile.view_proj * float4(P + N * (offset * texel_world), 1.0f);
   if (clip.w <= 0.0f) {
     return 1.0f;
   }
@@ -175,24 +176,25 @@ float shadow_tile_sample(int tile_index, float3 P, float3 N, float dist)
 
   /* `ref <= stored` (LEQUAL) holds where something at least as near as the
    * receiver was drawn: the occluded case. Explicit LOD: the atlas choice
-   * makes the control flow non uniform. */
+   * makes the control flow non uniform. (2 k + 1)^2 taps one texel apart, k from the user's
+   * filter size. */
+  int k = game_lighting_buf.shadow_pcf_kernel;
   float occluded = 0.0f;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
+  for (int y = -k; y <= k; y++) {
+    for (int x = -k; x <= k; x++) {
       float3 tap = float3(clamp(uv + float2(x, y) * texel, lo, hi), ref);
       occluded += (tile.atlas == 0) ? textureLod(shadow_static_atlas, tap, 0.0f) :
                                       textureLod(shadow_dynamic_atlas, tap, 0.0f);
     }
   }
-  return 1.0f - occluded * (1.0f / 9.0f);
+  float side = float(2 * k + 1);
+  return 1.0f - occluded / (side * side);
 }
 
 /* ------------------------------------------------------------------ */
 /* Soft shadows of the local lights (percentage-closer soft shadows). */
 
 #define PUNCTUAL_PCSS_MAX_RADIUS 16.0f
-#define PUNCTUAL_PCSS_BLOCKER_TAPS 8
-#define PUNCTUAL_PCSS_FILTER_TAPS 12
 
 /* Interleaved gradient noise (Jimenez 2014). */
 float shadow_ign(float2 px)
@@ -276,8 +278,8 @@ float shadow_tile_sample_soft(
 
   float blocker_sum = 0.0f;
   float blocker_count = 0.0f;
-  for (int i = 0; i < PUNCTUAL_PCSS_BLOCKER_TAPS; i++) {
-    float2 d = shadow_vogel_disk(i, PUNCTUAL_PCSS_BLOCKER_TAPS, phi) * (search_texels * texel);
+  for (int i = 0; i < game_lighting_buf.shadow_blocker_taps; i++) {
+    float2 d = shadow_vogel_disk(i, game_lighting_buf.shadow_blocker_taps, phi) * (search_texels * texel);
     float2 tap_ndc = ndc.xy + d * ndc_per_uv;
     float3 dir = tap_ndc.x * ray_x + tap_ndc.y * ray_y + F;
     float denom = dot(dir, N);
@@ -304,8 +306,8 @@ float shadow_tile_sample_soft(
                               PUNCTUAL_PCSS_MAX_RADIUS);
 
   float occluded = 0.0f;
-  for (int i = 0; i < PUNCTUAL_PCSS_FILTER_TAPS; i++) {
-    float2 d = shadow_vogel_disk(i, PUNCTUAL_PCSS_FILTER_TAPS, phi) * (radius_texels * texel);
+  for (int i = 0; i < game_lighting_buf.shadow_filter_taps; i++) {
+    float2 d = shadow_vogel_disk(i, game_lighting_buf.shadow_filter_taps, phi) * (radius_texels * texel);
     float2 tap_ndc = ndc.xy + d * ndc_per_uv;
     float3 dir = tap_ndc.x * ray_x + tap_ndc.y * ray_y + F;
     float denom = dot(dir, N);
@@ -315,7 +317,7 @@ float shadow_tile_sample_soft(
     occluded += (tile.atlas == 0) ? textureLod(shadow_static_atlas, tap, 0.0f) :
                                     textureLod(shadow_dynamic_atlas, tap, 0.0f);
   }
-  return 1.0f - occluded * (1.0f / float(PUNCTUAL_PCSS_FILTER_TAPS));
+  return 1.0f - occluded * (1.0f / float(game_lighting_buf.shadow_filter_taps));
 }
 #endif
 

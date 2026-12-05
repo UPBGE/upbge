@@ -474,6 +474,9 @@ void PipelineModule::sync()
                           inst_->upscale_settings.mode != UpscaleMode::OFF;
     lighting_buf_.shadow_noise_frame = temporal ? int(inst_->frame_state.frame_index & 1023u) :
                                                   0;
+    lighting_buf_.shadow_pcf_kernel = shadow_pcf_kernel(eevee);
+    shadow_soft_taps(
+        eevee, true, lighting_buf_.shadow_blocker_taps, lighting_buf_.shadow_filter_taps);
 
     /* Sized for the most lights, so the buffer only grows with the extent. */
     const int mask_len = tile_count.x * tile_count.y * (MAX_LIGHTS / 32);

@@ -512,6 +512,13 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_shadow_contact_thickness = default_eevee.game_shadow_contact_thickness;
     }
   }
+  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "char", "game_shadow_filter_size")) {
+    const SceneEEVEE default_eevee;
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_shadow_filter_size = default_eevee.game_shadow_filter_size;
+      scene.eevee.game_shadow_soft_quality = default_eevee.game_shadow_soft_quality;
+    }
+  }
 }
 
 }  // namespace blender

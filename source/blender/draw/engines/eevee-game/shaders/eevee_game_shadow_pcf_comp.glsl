@@ -22,7 +22,7 @@
  *   and 16 hardware compares over a Vogel disk turned per pixel; the disk also turns every
  *   frame when a temporal resolve (HWTAA, FSR) averages the frames. The taps follow the
  *   receiver plane (receiver plane depth bias), so the wide filter needs no wide normal offset.
- *   Off: a fixed 3x3 PCF, 9 deterministic taps.
+ *   Off: a fixed PCF grid of 3x3 to 9x9 deterministic taps (the user's filter size).
  *
  * Contact shadows:
  *   A short ray toward the sun marched in the depth buffer catches the occluders the shadow
@@ -67,8 +67,6 @@ COMPUTE_SHADER_CREATE_INFO(eevee_game_shadow_pcf_compute)
  * cascades hand over (their texels are larger); 24 texels of the first cascade is a wide
  * penumbra already. */
 #define PCSS_MAX_RADIUS 24.0
-#define PCSS_BLOCKER_TAPS 12
-#define PCSS_FILTER_TAPS 16
 /* Steepest receiver slope the receiver plane bias follows (tan of 79 degrees). */
 #define PCSS_MAX_SLOPE 5.0
 
@@ -151,22 +149,19 @@ float3 apply_normal_bias(float3 world_pos, float3 world_normal, float3 light_dir
 }
 
 /* ------------------------------------------------------------------ */
-/* Fixed PCF 3x3
+/* Fixed PCF, (2 k + 1)^2 taps (pcf_kernel = k, the user's filter size)
  *
- * Performs a 3x3 grid of hardware shadow comparisons centred on uv.
- * The grid spacing (pcf_radius in texels) controls softness.
- *
- * Hardware shadow comparison (sampler2DShadow + texture()) performs bilinear
- * interpolation of the depth comparison result, giving smooth sub-texel
- * transitions for free. The 3x3 grid extends this over a wider area. */
-float pcf_3x3(float3 shadow_coord, float2 tile_min, float2 tile_max, float pcf_radius)
+ * A grid of hardware shadow comparisons centred on uv, `spacing` texels apart. Hardware
+ * shadow comparison (sampler2DShadow + texture()) performs bilinear interpolation of the depth
+ * comparison result, giving smooth sub-texel transitions for free; the grid extends this over
+ * a wider area. */
+float pcf_grid(float3 shadow_coord, float2 tile_min, float2 tile_max, float spacing)
 {
-  float2 texel_size = 1.0 / float2(shadow_map_res);
-  float2 offset     = texel_size * pcf_radius;
+  float2 offset = spacing / float2(shadow_map_res);
 
   float sum = 0.0;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
+  for (int y = -pcf_kernel; y <= pcf_kernel; y++) {
+    for (int x = -pcf_kernel; x <= pcf_kernel; x++) {
       /* Offset only XY; Z (depth) is the same for all taps — the comparison
        * value does not change with filter position, only the occluder sample. */
       float2 tap_uv  = shadow_coord.xy + float2(float(x), float(y)) * offset;
@@ -180,7 +175,8 @@ float pcf_3x3(float3 shadow_coord, float2 tile_min, float2 tile_max, float pcf_r
       sum += 1.0 - texture(shadow_atlas, float3(tap_uv, shadow_coord.z));
     }
   }
-  return sum / 9.0;
+  float side = float(2 * pcf_kernel + 1);
+  return sum / (side * side);
 }
 
 /* ------------------------------------------------------------------ */
@@ -214,8 +210,8 @@ float pcss(float3 coord,
 
   float blocker_sum = 0.0;
   float blocker_count = 0.0;
-  for (int i = 0; i < PCSS_BLOCKER_TAPS; i++) {
-    float2 d = vogel_disk(i, PCSS_BLOCKER_TAPS, phi) * search_uv;
+  for (int i = 0; i < pcss_blocker_taps; i++) {
+    float2 d = vogel_disk(i, pcss_blocker_taps, phi) * search_uv;
     float2 uv = clamp(coord.xy + d, tile_min, tile_max);
     float stored = textureLod(shadow_atlas_depth, uv, 0.0).r;
     float ref = coord.z + dot(ref_grad, d);
@@ -236,12 +232,12 @@ float pcss(float3 coord,
   float radius_uv = radius_texels * texel_uv;
 
   float sum = 0.0;
-  for (int i = 0; i < PCSS_FILTER_TAPS; i++) {
-    float2 d = vogel_disk(i, PCSS_FILTER_TAPS, phi) * radius_uv;
+  for (int i = 0; i < pcss_filter_taps; i++) {
+    float2 d = vogel_disk(i, pcss_filter_taps, phi) * radius_uv;
     float2 uv = clamp(coord.xy + d, tile_min, tile_max);
     sum += texture(shadow_atlas, float3(uv, coord.z + dot(ref_grad, d)));
   }
-  return sum / float(PCSS_FILTER_TAPS);
+  return sum / float(pcss_filter_taps);
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,9 +248,12 @@ float cascade_shadow(int cascade_idx, float3 world_pos, float3 world_normal, flo
   float3 light_dir = cascade_light_dir(lvp);
   float texel_world = cascade_texel_size[cascade_idx];
 
-  /* Filter radius driven by pcf_offset_scale (1.0 = 2 texels). The soft filter keeps the
-   * normal offset of a narrow one, its taps follow the receiver plane instead. */
-  float pcf_radius = clamp(pcf_offset_scale * 2.0, 1.0, MAX_PCF_RADIUS);
+  /* Filter radius: pcf_offset_scale (1.0 = 2 texels), at least one texel per kernel step.
+   * The 3x3 kernel keeps its 2 texel spacing, the larger ones put their taps one texel apart.
+   * The soft filter keeps the normal offset of a narrow one, its taps follow the receiver plane
+   * instead. */
+  float pcf_radius = clamp(
+      max(pcf_offset_scale * 2.0, float(pcf_kernel)), 1.0, MAX_PCF_RADIUS);
   float3 biased_pos = apply_normal_bias(
       world_pos, world_normal, light_dir, texel_world, (soft_shadows != 0) ? 1.0 : pcf_radius);
 
@@ -283,7 +282,7 @@ float cascade_shadow(int cascade_idx, float3 world_pos, float3 world_normal, flo
   float2 hi = tile_min + float2(0.25) - half_texel;
 
   if (soft_shadows == 0) {
-    return pcf_3x3(atlas_coord, lo, hi, pcf_radius);
+    return pcf_grid(atlas_coord, lo, hi, pcf_radius / float(max(pcf_kernel, 1)));
   }
 
   /* Rows of the orthographic matrix: the light axes scaled by the projection. A world step

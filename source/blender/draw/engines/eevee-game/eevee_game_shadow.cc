@@ -106,6 +106,24 @@ void ShadowModule::begin_sync()
   casters_signature_ = 0;
 }
 
+int shadow_pcf_kernel(const SceneEEVEE &eevee)
+{
+  /* Odd kernel side 3..9 to half width 1..4; anything else is the 3x3 one. */
+  const int size = math::clamp(int(eevee.game_shadow_filter_size), 3, 9);
+  return (size - 1) / 2;
+}
+
+void shadow_soft_taps(const SceneEEVEE &eevee, bool local, int &r_blocker, int &r_filter)
+{
+  /* Low / medium / high. The sun's mask is denoised, the local lights are not, but they pay
+   * the taps for every light: fewer by default. */
+  static const int sun_taps[3][2] = {{8, 12}, {12, 16}, {16, 32}};
+  static const int local_taps[3][2] = {{6, 8}, {8, 12}, {12, 24}};
+  const int q = math::clamp(int(eevee.game_shadow_soft_quality), 0, 2);
+  r_blocker = local ? local_taps[q][0] : sun_taps[q][0];
+  r_filter = local ? local_taps[q][1] : sun_taps[q][1];
+}
+
 void ShadowModule::update_cascades(Camera & /*camera*/, LightEntry &light)
 {
   /* Penumbra of the soft shadows: radius holds the sine of the sun's angular radius. */
@@ -823,6 +841,11 @@ void ShadowModule::dispatch_pcf(int2 extent)
   const bool temporal = inst_->temporal.enabled() ||
                         inst_->upscale_settings.mode != UpscaleMode::OFF;
   pcf_ps_.push_constant("noise_frame", temporal ? int(inst_->frame_state.frame_index & 1023u) : 0);
+  int blocker_taps, filter_taps;
+  shadow_soft_taps(eevee, false, blocker_taps, filter_taps);
+  pcf_ps_.push_constant("pcf_kernel", shadow_pcf_kernel(eevee));
+  pcf_ps_.push_constant("pcss_blocker_taps", blocker_taps);
+  pcf_ps_.push_constant("pcss_filter_taps", filter_taps);
 
   /* One thread per pixel, 8x8 groups. */
   pcf_ps_.dispatch(math::divide_ceil(extent, int2(8)));
