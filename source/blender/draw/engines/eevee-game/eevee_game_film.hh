@@ -4,6 +4,7 @@
 #pragma once
 
 #include "eevee_game_defines.hh"
+#include "eevee_game_shader_shared.hh"
 #include "GPU_texture.hh"
 
 namespace blender::eevee_game {
@@ -15,6 +16,11 @@ public:
   void init(const int2 &display_extent);
   void sync();
 
+  /* Automatic exposure: meters the HDR color (render resolution, before the anti-aliasing) and
+   * adapts the exposure the present pass applies. No-op in manual mode. */
+  void meter_exposure(gpu::Texture *color_tx);
+  /* Linear factor of the automatic exposure, read back from the GPU (F12), 1 in manual mode. */
+  float auto_exposure_read();
   /* Draw the finished frame into the viewport color buffer. */
   void present(gpu::Texture *final_color_tx);
   /* Passes the viewport compositor reads, as EEVEE gives them: the mist only. */
@@ -36,6 +42,17 @@ private:
   gpu::Texture *present_tx_ = nullptr;
   PassSimple present_ps_{"Film.Present"};
   PassSimple mist_ps_{"Film.Mist"};
+
+  /* Automatic exposure. See `eevee_game_exposure_adapt_comp.glsl` for the buffer layout. */
+  bool use_auto_exposure_ = false;
+  bool exposure_buf_initialized_ = false;
+  StorageArrayBuffer<uint, EXPOSURE_BUF_LEN, true> exposure_buf_ = {"Film.Exposure"};
+  PassSimple exposure_ps_{"Film.Exposure"};
+  gpu::Texture *exposure_input_tx_ = nullptr;
+  float exposure_delta_time_ = 0.0f;
+  int exposure_snap_ = 1;
+  /* Time of the last metering, steady clock seconds; negative before the first. */
+  double exposure_last_time_ = -1.0;
   /* The viewport compositor of this frame reads the mist pass. */
   bool use_mist_pass_ = false;
 };

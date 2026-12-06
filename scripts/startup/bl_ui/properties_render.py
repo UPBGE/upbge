@@ -168,7 +168,21 @@ class RENDER_PT_color_management(RenderButtonsPanel, Panel):
             row.label(text="HDR display not supported", icon="INFO")
 
         col = flow.column()
-        col.prop(view, "exposure")
+        if context.engine == 'BLENDER_EEVEE_GAME':
+            eevee = scene.eevee
+            col.prop(eevee, "game_exposure_mode")
+            if eevee.game_exposure_mode == 'AUTO':
+                col.prop(view, "exposure", text="Compensation")
+                sub = col.column(align=True)
+                sub.prop(eevee, "game_exposure_min")
+                sub.prop(eevee, "game_exposure_max")
+                sub = col.column(align=True)
+                sub.prop(eevee, "game_exposure_speed_up")
+                sub.prop(eevee, "game_exposure_speed_down")
+            else:
+                col.prop(view, "exposure")
+        else:
+            col.prop(view, "exposure")
         col.prop(view, "gamma")
 
 

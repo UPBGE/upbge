@@ -6,6 +6,9 @@
 #include "eevee_game_upscaling.hh"
 
 #include "BKE_compositor.hh"
+#include "BLI_time.h"
+#include "GPU_state.hh"
+#include "IMB_colormanagement.hh"
 #include "DNA_camera_types.h"
 #include "DNA_world_types.h"
 #include "DRW_render.hh"
@@ -43,7 +46,90 @@ void Film::sync()
   /* The viewport color buffer is scene linear: Blender applies the scene's view
    * transform and look (Color Management) when it composites the viewport. */
   pass.push_constant("do_gamma_encode", 0);
+
+  /* Automatic exposure. */
+  const SceneEEVEE &eevee = inst_.scene->eevee;
+  use_auto_exposure_ = eevee.game_exposure_mode == SCE_EEVEE_GAME_EXPOSURE_AUTO;
+  if (!exposure_buf_initialized_) {
+    for (uint &value : exposure_buf_) {
+      value = 0u;
+    }
+    exposure_buf_.push_update();
+    exposure_buf_initialized_ = true;
+  }
+  pass.bind_ssbo("exposure_buf", &exposure_buf_);
+  pass.push_constant("use_auto_exposure", use_auto_exposure_ ? 1 : 0);
   pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+
+  if (!use_auto_exposure_) {
+    /* Adapts again from the image when it is turned back on. */
+    exposure_last_time_ = -1.0;
+    return;
+  }
+
+  float3 luminance_coefficients;
+  IMB_colormanagement_get_luminance_coefficients(luminance_coefficients);
+  const float min_stops = std::min(eevee.game_exposure_min, eevee.game_exposure_max);
+  const float max_stops = std::max(eevee.game_exposure_min, eevee.game_exposure_max);
+
+  PassSimple &meter = exposure_ps_;
+  meter.init();
+  meter.shader_set(inst_.shaders.static_shader_get(SH_EXPOSURE_HISTOGRAM));
+  meter.bind_texture("color_tx", &exposure_input_tx_);
+  meter.bind_ssbo("exposure_buf", &exposure_buf_);
+  meter.push_constant("luminance_coefficients", luminance_coefficients);
+  meter.dispatch(math::divide_ceil(render_extent_, int2(2 * 16)));
+  meter.barrier(GPU_BARRIER_SHADER_STORAGE);
+  meter.shader_set(inst_.shaders.static_shader_get(SH_EXPOSURE_ADAPT));
+  meter.bind_ssbo("exposure_buf", &exposure_buf_);
+  meter.push_constant("limits",
+                      float4(min_stops,
+                             max_stops,
+                             std::max(eevee.game_exposure_speed_up, 0.0f),
+                             std::max(eevee.game_exposure_speed_down, 0.0f)));
+  meter.push_constant("delta_time", &exposure_delta_time_);
+  meter.push_constant("snap", &exposure_snap_);
+  meter.dispatch(int2(1));
+  meter.barrier(GPU_BARRIER_SHADER_STORAGE);
+}
+
+void Film::meter_exposure(gpu::Texture *color_tx)
+{
+  if (!use_auto_exposure_) {
+    return;
+  }
+  /* The adaptation runs over time only while the game plays. The editor viewport draws on
+   * changes only and an F12 render is a still: both take the metered exposure at once, as does
+   * the first frame after a cut (new camera, resize, first frame of the game). */
+  const double now = BLI_time_now_seconds();
+  const bool playing = (inst_.scene->flag & SCE_INTERACTIVE) != 0 &&
+                       inst_.render_engine_ == nullptr;
+  exposure_snap_ = (!playing || exposure_last_time_ < 0.0 || !inst_.frame_state.history_valid) ?
+                       1 :
+                       0;
+  /* A long hitch (loading) does not jump to the target either. */
+  exposure_delta_time_ = exposure_last_time_ < 0.0 ?
+                             0.0f :
+                             float(std::clamp(now - exposure_last_time_, 0.0, 0.25));
+  exposure_last_time_ = now;
+
+  exposure_input_tx_ = color_tx;
+  inst_.manager->submit(exposure_ps_);
+}
+
+float Film::auto_exposure_read()
+{
+  if (!use_auto_exposure_) {
+    return 1.0f;
+  }
+  GPU_memory_barrier(GPU_BARRIER_BUFFER_UPDATE);
+  exposure_buf_.read();
+  if (exposure_buf_[EXPOSURE_SLOT_VALID] == 0u) {
+    return 1.0f;
+  }
+  float linear;
+  memcpy(&linear, &exposure_buf_[EXPOSURE_SLOT_LINEAR], sizeof(float));
+  return linear;
 }
 
 void Film::write_viewport_compositor_passes()

@@ -527,6 +527,16 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_ao_radius = default_eevee.game_ao_radius;
     }
   }
+  /* Automatic exposure: files before it read 0 limits and rates, which would hold it at 0. */
+  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_exposure_min")) {
+    const SceneEEVEE default_eevee;
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_exposure_min = default_eevee.game_exposure_min;
+      scene.eevee.game_exposure_max = default_eevee.game_exposure_max;
+      scene.eevee.game_exposure_speed_up = default_eevee.game_exposure_speed_up;
+      scene.eevee.game_exposure_speed_down = default_eevee.game_exposure_speed_down;
+    }
+  }
 }
 
 }  // namespace blender

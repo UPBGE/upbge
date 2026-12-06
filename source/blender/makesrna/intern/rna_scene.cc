@@ -9760,6 +9760,66 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
+  static const EnumPropertyItem eevee_game_exposure_mode_items[] = {
+      {SCE_EEVEE_GAME_EXPOSURE_MANUAL,
+       "MANUAL",
+       0,
+       "Manual",
+       "The exposure set below, fixed"},
+      {SCE_EEVEE_GAME_EXPOSURE_AUTO,
+       "AUTO",
+       0,
+       "Automatic",
+       "Measured from the image each frame and adapted over time, like an eye or a camera; the "
+       "exposure set below is added as compensation"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_exposure_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_exposure_mode_items);
+  RNA_def_property_ui_text(prop, "Exposure Mode", "How the EEVEE-Game renderer exposes the image");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_min", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, -32.0f, 32.0f);
+  RNA_def_property_ui_range(prop, -16.0f, 16.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Minimum",
+                           "Lowest automatic exposure, in stops: keeps very bright scenes from "
+                           "being darkened further");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_max", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, -32.0f, 32.0f);
+  RNA_def_property_ui_range(prop, -16.0f, 16.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Maximum",
+                           "Highest automatic exposure, in stops: keeps dark scenes (night) from "
+                           "being brightened as if they were lit");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_speed_up", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Speed Up",
+                           "How fast the exposure adapts when the image gets brighter (stepping "
+                           "out of a tunnel), per second; 0 adapts at once");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_speed_down", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Speed Down",
+                           "How fast the exposure adapts when the image gets darker, per second; "
+                           "0 adapts at once");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
   prop = RNA_def_property(srna, "use_game_contact_shadows", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_negative_sdna(
       prop, nullptr, "game_flag", SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED);

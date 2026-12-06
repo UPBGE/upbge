@@ -290,6 +290,9 @@ void ShadingView::render()
     color_tx = out_tx;
   }
 
+  /* Automatic exposure: metered on the HDR image of the frame, applied when presenting. */
+  inst_.film.meter_exposure(color_tx);
+
   /* ================================================================
    * Step 5: Upscaling / Anti-Aliasing */
   if (inst_.temporal.enabled()) {
