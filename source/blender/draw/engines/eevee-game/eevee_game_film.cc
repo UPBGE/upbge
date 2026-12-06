@@ -104,7 +104,16 @@ void Film::meter_exposure(gpu::Texture *color_tx)
   const double now = BLI_time_now_seconds();
   const bool playing = (inst_.scene->flag & SCE_INTERACTIVE) != 0 &&
                        inst_.render_engine_ == nullptr;
-  exposure_snap_ = (!playing || exposure_last_time_ < 0.0 || !inst_.frame_state.history_valid) ?
+  if (!playing) {
+    exposure_play_start_time_ = -1.0;
+  }
+  else if (exposure_play_start_time_ < 0.0) {
+    exposure_play_start_time_ = now;
+  }
+  /* While the game starts, the scene is still settling: follow it at once. */
+  const bool warming_up = playing && now - exposure_play_start_time_ < EXPOSURE_WARMUP_TIME;
+  exposure_snap_ = (!playing || warming_up || exposure_last_time_ < 0.0 ||
+                    !inst_.frame_state.history_valid) ?
                        1 :
                        0;
   /* A long hitch (loading) does not jump to the target either. */

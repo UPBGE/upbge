@@ -2958,7 +2958,8 @@ struct SceneEEVEE {
   /** Automatic exposure: limits of the metered exposure, in stops. */
   float game_exposure_min = -6.0f;
   float game_exposure_max = 6.0f;
-  /** Automatic exposure: adaptation rates (1/s) toward a brighter and a darker image. */
+  /** Automatic exposure: adaptation speeds (stops per second) toward a brighter and a darker
+   * image. */
   float game_exposure_speed_up = 3.0f;
   float game_exposure_speed_down = 1.0f;
 };

@@ -53,6 +53,8 @@ private:
   int exposure_snap_ = 1;
   /* Time of the last metering, steady clock seconds; negative before the first. */
   double exposure_last_time_ = -1.0;
+  /* When the game started playing (steady clock seconds), negative while it does not play. */
+  double exposure_play_start_time_ = -1.0;
   /* The viewport compositor of this frame reads the mist pass. */
   bool use_mist_pass_ = false;
 };
