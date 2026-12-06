@@ -8,6 +8,8 @@
 
 /** \file
  * \ingroup bli
+ *
+ * Functions for UTF8 strings, as defined by RFC-3629.
  */
 
 #include <algorithm>
@@ -47,9 +49,7 @@ static size_t str_utf8_truncate_at_size_unchecked(char *str, const size_t str_si
  * - 192..223: 2 bytes.
  * - 224..239: 3 bytes.
  * - 240..247: 4 bytes.
- * - 248..251: 4 bytes.
- * - 252..253: 4 bytes.
- * - 254..255: invalid.
+ * - 248..255: invalid.
  *
  * Invalid values fall back to 1 byte or -1 (for an error value).
  *
@@ -69,37 +69,59 @@ BLI_INLINE int utf8_char_compute_skip(const char c)
     if ((c & 0xf8) == 0xf0) {
       return 4;
     }
-    if ((c & 0xfc) == 0xf8) {
-      return 5;
-    }
-    if ((c & 0xfe) == 0xfc) {
-      return 6;
-    }
   }
   return 1;
 }
 
-BLI_INLINE int utf8_char_compute_skip_or_error(const char c)
+/**
+ * Return the size of the UTF8 sequence at `p` or -1 when it's invalid,
+ * 0 when `p_len` cuts off a sequence which may be valid.
+ *
+ * Reading stops at the first invalid byte, so a null terminator is never read past.
+ */
+BLI_INLINE int utf8_char_size_checked(const char *p, const size_t p_len)
 {
-  if (c < 128) {
+  const uchar c = uchar(p[0]);
+  if (c < 0x80) {
     return 1;
   }
-  if ((c & 0xe0) == 0xc0) {
-    return 2;
+  if (c < 0xc2 || c > 0xf4) {
+    return -1;
   }
-  if ((c & 0xf0) == 0xe0) {
-    return 3;
+  if (p_len < 2) {
+    return 0;
   }
-  if ((c & 0xf8) == 0xf0) {
-    return 4;
+  /* Limits for the second byte, see "Table 3-7" in the Unicode standard. */
+  const uchar second = uchar(p[1]);
+  if (c < 0xe0) {
+    return (second >= 0x80 && second <= 0xbf) ? 2 : -1;
   }
-  if ((c & 0xfc) == 0xf8) {
-    return 5;
+  if (c < 0xf0) {
+    const uchar second_min = (c == 0xe0) ? 0xa0 : 0x80;
+    const uchar second_max = (c == 0xed) ? 0x9f : 0xbf;
+    if (second < second_min || second > second_max) {
+      return -1;
+    }
+    if (p_len < 3) {
+      return 0;
+    }
+    return ((p[2] & 0xc0) == 0x80) ? 3 : -1;
   }
-  if ((c & 0xfe) == 0xfc) {
-    return 6;
+  const uchar second_min = (c == 0xf0) ? 0x90 : 0x80;
+  const uchar second_max = (c == 0xf4) ? 0x8f : 0xbf;
+  if (second < second_min || second > second_max) {
+    return -1;
   }
-  return -1;
+  if (p_len < 3) {
+    return 0;
+  }
+  if ((p[2] & 0xc0) != 0x80) {
+    return -1;
+  }
+  if (p_len < 4) {
+    return 0;
+  }
+  return ((p[3] & 0xc0) == 0x80) ? 4 : -1;
 }
 
 BLI_INLINE int utf8_char_compute_skip_or_error_with_mask(const char c, char *r_mask)
@@ -121,14 +143,6 @@ BLI_INLINE int utf8_char_compute_skip_or_error_with_mask(const char c, char *r_m
     *r_mask = 0x07;
     return 4;
   }
-  if ((c & 0xfc) == 0xf8) {
-    *r_mask = 0x03;
-    return 5;
-  }
-  if ((c & 0xfe) == 0xfc) {
-    *r_mask = 0x01;
-    return 6;
-  }
   return -1;
 }
 
@@ -145,6 +159,15 @@ BLI_INLINE uint utf8_char_decode(const char *p, const char mask, const int len, 
     }
     result <<= 6;
     result |= p[count] & 0x3f;
+  }
+  /* Reject overlong forms, UTF16 surrogates & code-points above `U+10FFFF` (RFC-3629). */
+  switch (len) {
+    case 2:
+      return (result >= 0x80) ? result : err;
+    case 3:
+      return (result >= 0x800 && (result < 0xd800 || result > 0xdfff)) ? result : err;
+    case 4:
+      return (result >= 0x10000 && result <= 0x10ffff) ? result : err;
   }
   return result;
 }
@@ -170,14 +193,17 @@ ptrdiff_t BLI_str_utf8_invalid_byte(const char *str, size_t str_len)
   for (p = reinterpret_cast<const uchar *>(str); p < pend; p++, str_len--) {
     c = *p;
     perr = p; /* Erroneous char is always the first of an invalid UTF8 sequence... */
-    if (ELEM(c, 0xfe, 0xff, 0x00)) {
-      /* Those three values are not allowed in UTF8 string. */
+    if (c == 0x00) {
       goto utf8_error;
     }
     if (c < 128) {
       continue;
     }
     if ((c & 0xc0) != 0xc0) {
+      goto utf8_error;
+    }
+    /* Check for 5-6 byte sequences & code-points above `U+10FFFF`. */
+    if (c > 0xf4) {
       goto utf8_error;
     }
 
@@ -212,38 +238,9 @@ ptrdiff_t BLI_str_utf8_invalid_byte(const char *str, size_t str_len)
         }
         /* Some special cases, see section 5 of UTF8 decoder stress-test by Markus Kuhn
          * (https://www.cl.cam.ac.uk/~mgk25/ucs/examples/UTF-8-test.txt). */
-        /* From section 5.1 (and 5.2) */
-        if (c == 0xed) {
-          if (*p == 0xa0 && *(p + 1) == 0x80) {
-            goto utf8_error;
-          }
-          if (*p == 0xad && *(p + 1) == 0xbf) {
-            goto utf8_error;
-          }
-          if (*p == 0xae && *(p + 1) == 0x80) {
-            goto utf8_error;
-          }
-          if (*p == 0xaf && *(p + 1) == 0xbf) {
-            goto utf8_error;
-          }
-          if (*p == 0xb0 && *(p + 1) == 0x80) {
-            goto utf8_error;
-          }
-          if (*p == 0xbe && *(p + 1) == 0x80) {
-            goto utf8_error;
-          }
-          if (*p == 0xbf && *(p + 1) == 0xbf) {
-            goto utf8_error;
-          }
-        }
-        /* From section 5.3 */
-        if (c == 0xef) {
-          if (*p == 0xbf && *(p + 1) == 0xbe) {
-            goto utf8_error;
-          }
-          if (*p == 0xbf && *(p + 1) == 0xbf) {
-            goto utf8_error;
-          }
+        /* From section 5.1 (and 5.2), UTF16 surrogates `U+D800` to `U+DFFF`. */
+        if (c == 0xed && *p >= 0xa0) {
+          goto utf8_error;
         }
         break;
 
@@ -252,18 +249,8 @@ ptrdiff_t BLI_str_utf8_invalid_byte(const char *str, size_t str_len)
         if (c == 0xf0 && (*p & 0x30) == 0) {
           goto utf8_error;
         }
-        break;
-
-      case 4:
-        /* Check for `1111 1000, XX00 0XXX`. */
-        if (c == 0xf8 && (*p & 0x38) == 0) {
-          goto utf8_error;
-        }
-        break;
-
-      case 5:
-        /* Check for: `1111 1100, XX00 00XX`. */
-        if (c == 0xfc && (*p & 0x3c) == 0) {
+        /* Check for code-points above `U+10FFFF`. */
+        if (c == 0xf4 && *p >= 0x90) {
           goto utf8_error;
         }
         break;
@@ -288,27 +275,22 @@ utf8_error:
 
 int BLI_str_utf8_invalid_strip(char *str, size_t str_len)
 {
-  ptrdiff_t bad_char;
-  int tot = 0;
-
   BLI_assert(str[str_len] == '\0');
 
-  while ((bad_char = BLI_str_utf8_invalid_byte(str, str_len)) != -1) {
-    str += bad_char;
-    str_len -= size_t(bad_char + 1);
-
-    if (str_len == 0) {
-      /* last character bad, strip it */
-      *str = '\0';
-      tot++;
-      break;
-    }
-    /* strip, keep looking */
-    memmove(str, str + 1, str_len + 1); /* +1 for null char! */
-    tot++;
+  /* Move each valid range back over the stripped bytes. */
+  char *dst = str;
+  const char *src = str;
+  const char *src_end = str + str_len;
+  ptrdiff_t bad_char;
+  while ((bad_char = BLI_str_utf8_invalid_byte(src, size_t(src_end - src))) != -1) {
+    memmove(dst, src, size_t(bad_char));
+    dst += bad_char;
+    src += bad_char + 1;
   }
-
-  return tot;
+  if (dst != src) {
+    memmove(dst, src, size_t(src_end - src) + 1); /* +1 for null char! */
+  }
+  return int(src - dst);
 }
 
 int BLI_str_utf8_invalid_substitute(char *str, size_t str_len, const char substitute)
@@ -378,17 +360,23 @@ const char *BLI_str_utf8_invalid_substitute_if_needed(const char *str,
  */
 BLI_INLINE char *str_utf8_copy_max_bytes_impl(char *dst, const char *src, size_t dst_maxncpy)
 {
-  /* Cast to `uint8_t` is a no-op, quiets array subscript of type `char` warning.
-   * No need to check `src` points to a nil byte as this will return from the switch statement. */
-  size_t utf8_size;
-  while ((utf8_size = size_t(utf8_char_compute_skip(*src))) <= dst_maxncpy) {
+  /* No need to check `src` points to a nil byte as this will return from the switch statement. */
+  while (dst_maxncpy) {
+    size_t utf8_size = 1;
+    /* Check ASCII first, copying ASCII text was ~1.5x slower without this in my tests. */
+    if (uchar(*src) >= 0x80) [[unlikely]] {
+      /* Invalid bytes are copied one at a time, matching #BLI_strnlen_utf8_ex. */
+      const int size = utf8_char_size_checked(src, dst_maxncpy);
+      if (size == 0) {
+        break;
+      }
+      utf8_size = size_t(std::max(size, 1));
+    }
     dst_maxncpy -= utf8_size;
     /* Prefer more compact block. */
     /* NOLINTBEGIN: bugprone-assignment-in-if-condition */
     /* clang-format off */
     switch (utf8_size) {
-      case 6: if (!(*dst = *src++)) [[unlikely]] { return dst; } dst++; ATTR_FALLTHROUGH;
-      case 5: if (!(*dst = *src++)) [[unlikely]] { return dst; } dst++; ATTR_FALLTHROUGH;
       case 4: if (!(*dst = *src++)) [[unlikely]] { return dst; } dst++; ATTR_FALLTHROUGH;
       case 3: if (!(*dst = *src++)) [[unlikely]] { return dst; } dst++; ATTR_FALLTHROUGH;
       case 2: if (!(*dst = *src++)) [[unlikely]] { return dst; } dst++; ATTR_FALLTHROUGH;
@@ -498,7 +486,7 @@ size_t BLI_strnlen_utf8_ex(const char *strc, const size_t strc_maxlen, size_t *r
    * so the resulting length never splits a character. */
   if ((strc_len == strc_maxlen) && (strc_len != 0)) {
     const char *strc_last = BLI_str_find_prev_char_utf8(strc + strc_len, strc);
-    if (strc_last + BLI_str_utf8_size_safe(strc_last) > strc + strc_len) {
+    if (utf8_char_size_checked(strc_last, size_t(strc + strc_len - strc_last)) == 0) {
       strc_len = size_t(strc_last - strc);
     }
   }
@@ -1059,12 +1047,13 @@ bool BLI_str_utf32_char_is_terminal_punctuation(char32_t codepoint)
 
 int BLI_str_utf8_size_or_error(const char *p)
 {
-  return utf8_char_compute_skip_or_error(*p);
+  /* No sequence is longer than #BLI_UTF8_MAX, so the length never cuts one off. */
+  return utf8_char_size_checked(p, BLI_UTF8_MAX);
 }
 
 int BLI_str_utf8_size_safe(const char *p)
 {
-  return utf8_char_compute_skip(*p);
+  return std::max(BLI_str_utf8_size_or_error(p), 1);
 }
 
 uint BLI_str_utf8_as_unicode_or_error(const char *p)
@@ -1130,6 +1119,10 @@ uint BLI_str_utf8_as_unicode_step_safe(const char *__restrict p,
 /* was g_unichar_to_utf8 */
 
 #define UTF8_VARS_FROM_CHAR32(Char, First, Len) \
+  /* UTF16 surrogates & code-points above `U+10FFFF` aren't allowed by RFC-3629. */ \
+  if ((Char >= 0xd800 && Char <= 0xdfff) || Char > 0x10ffff) { \
+    Char = BLI_UTF8_REPLACEMENT_CHARACTER; \
+  } \
   if (Char < 0x80) { \
     First = 0; \
     Len = 1; \
@@ -1142,21 +1135,13 @@ uint BLI_str_utf8_as_unicode_step_safe(const char *__restrict p,
     First = 0xe0; \
     Len = 3; \
   } \
-  else if (Char < 0x200000) { \
+  else { \
     First = 0xf0; \
     Len = 4; \
   } \
-  else if (Char < 0x4000000) { \
-    First = 0xf8; \
-    Len = 5; \
-  } \
-  else { \
-    First = 0xfc; \
-    Len = 6; \
-  } \
   (void)0
 
-size_t BLI_str_utf8_from_unicode_len(const uint c)
+size_t BLI_str_utf8_from_unicode_len(uint c)
 {
   /* If this gets modified, also update the copy in g_string_insert_unichar() */
   uint len = 0;

@@ -87,6 +87,11 @@ void AbstractViewItem::activate(bContext &C)
 void AbstractViewItem::activate_for_context_menu(bContext &C)
 {
   if (activate_for_context_menu_) {
+    AbstractView &view = this->get_view();
+    /* Right click unselected item during multiselect triggers deselection of all items. */
+    if (!this->is_selected() && view.is_multiselect_supported()) {
+      view.foreach_view_item([&](AbstractViewItem &item) { item.set_selected(C, false); });
+    }
     this->activate(C);
   }
   else {
@@ -229,6 +234,12 @@ void AbstractViewItem::add_rename_button(Block &block)
   if (button_active_only(evil_C, region, &block, rename_but) == false) {
     end_renaming();
   }
+}
+
+std::optional<uchar4> AbstractViewItem::get_background_color() const
+{
+  /* To override in specific implementations. */
+  return std::nullopt;
 }
 
 void AbstractViewItem::delete_item(bContext * /*C*/)

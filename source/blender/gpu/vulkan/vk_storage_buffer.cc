@@ -130,6 +130,10 @@ void VKStorageBuffer::unbind()
 void VKStorageBuffer::clear(uint32_t clear_value)
 {
   ensure_allocated();
+  /* Allocating huge buffers can fail, in that case we skip clearing data. */
+  if (!buffer_.is_allocated()) {
+    return;
+  }
   VKContext &context = *VKContext::get();
   buffer_.clear(context, clear_value);
 }
@@ -140,6 +144,11 @@ void VKStorageBuffer::copy_sub(VertBuf *src, uint dst_offset, uint src_offset, u
 
   VKVertexBuffer &src_vertex_buffer = *unwrap(src);
   src_vertex_buffer.upload();
+
+  /* Allocating huge buffers can fail, in that case we skip copying data. */
+  if (!buffer_.is_allocated() || src_vertex_buffer.vk_handle() == VK_NULL_HANDLE) {
+    return;
+  }
 
   VKContext &context = *VKContext::get();
   render_graph::VKRenderGraph &render_graph = context.render_graph();
