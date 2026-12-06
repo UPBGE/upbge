@@ -9806,7 +9806,8 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_ui_text(prop,
                            "Speed Up",
                            "How fast the exposure adapts when the image gets brighter (stepping "
-                           "out of a tunnel), per second; 0 adapts at once");
+                           "out of a tunnel), in stops per second; the last stop settles "
+                           "smoothly. 0 adapts at once");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
@@ -9815,8 +9816,8 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10, 2);
   RNA_def_property_ui_text(prop,
                            "Speed Down",
-                           "How fast the exposure adapts when the image gets darker, per second; "
-                           "0 adapts at once");
+                           "How fast the exposure adapts when the image gets darker, in stops per "
+                           "second; the last stop settles smoothly. 0 adapts at once");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 

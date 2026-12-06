@@ -8,12 +8,15 @@
  * Averages log2 luminance over the histogram between the EXPOSURE_LOW and EXPOSURE_HIGH fractions
  * of the counted pixels (a few lamps or the sun do not darken the image, a few black pixels do
  * not brighten it), exposes that average to middle gray (0.18), clamps to the scene limits and
- * moves the current exposure toward it exponentially, at its own rate toward a brighter and a
- * darker image. The result stays in the buffer for the present pass and the next frame; the
- * histogram is cleared for the next frame.
+ * moves the current exposure toward it at its own speed toward a brighter and a darker image:
+ * linearly (speed in stops per second) while farther than EXPOSURE_EXPONENTIAL_DISTANCE, then
+ * exponentially, so that large changes end in a predictable time and small ones settle smoothly.
+ * The result stays in the buffer for the present pass and the next frame; the histogram is
+ * cleared for the next frame.
  *
  * exposure_buf layout: [0, EXPOSURE_BINS) histogram, then EXPOSURE_SLOT_STOPS (current exposure,
- * float bits), EXPOSURE_SLOT_LINEAR (2^stops, float bits), EXPOSURE_SLOT_VALID (1 once set).
+ * float bits), EXPOSURE_SLOT_LINEAR (2^stops, float bits), EXPOSURE_SLOT_VALID (1 once set),
+ * EXPOSURE_SLOT_TARGET (metered exposure of this frame, float bits).
  */
 
 #include "infos/eevee_game_infos.hh"
@@ -57,13 +60,20 @@ void main()
       const float average_log = log_sum / max(weight_sum, 1e-6);
 
       const float target = clamp(log2(0.18) - average_log, limits.x, limits.y);
+      exposure_buf[EXPOSURE_SLOT_TARGET] = floatBitsToUint(target);
+      const float distance = target - stops;
       /* Exposure going down: the image got brighter. */
-      const float rate = (target < stops) ? limits.z : limits.w;
-      if (!valid || snap != 0 || rate <= 0.0) {
+      const float speed = (distance < 0.0) ? limits.z : limits.w;
+      if (!valid || snap != 0 || speed <= 0.0) {
         stops = target;
       }
+      else if (abs(distance) > EXPOSURE_EXPONENTIAL_DISTANCE) {
+        stops += sign(distance) * min(speed * delta_time, abs(distance));
+      }
       else {
-        stops = mix(stops, target, 1.0 - exp(-delta_time * rate));
+        /* Same slope as the linear part at the boundary. */
+        const float rate = speed / EXPOSURE_EXPONENTIAL_DISTANCE;
+        stops += distance * (1.0 - exp(-delta_time * rate));
       }
     }
 

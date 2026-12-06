@@ -161,6 +161,13 @@ struct [[host_shared]] GameLightingData {
 #define EXPOSURE_SLOT_STOPS 64
 #define EXPOSURE_SLOT_LINEAR 65
 #define EXPOSURE_SLOT_VALID 66
+#define EXPOSURE_SLOT_TARGET 67
+/* Adaptation: linear at the speed (stops per second) while farther than this from the target,
+ * exponential inside it (continuous at the boundary). */
+#define EXPOSURE_EXPONENTIAL_DISTANCE 1.0f
+/* Seconds after the game starts during which the exposure follows the metered value at once:
+ * the first frames light the scene while it loads (materials, probes, GI). */
+#define EXPOSURE_WARMUP_TIME 0.5f
 #define EXPOSURE_BUF_LEN 68
 
 /* One captured sphere probe (SphereProbeModule), sorted smallest influence first. */
