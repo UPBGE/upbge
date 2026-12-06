@@ -48,8 +48,9 @@ class RENDER_PT_eevee_game_antialiasing(EEVEEGameRenderPanel, Panel):
 
 
 class RENDER_PT_eevee_game_gi(EEVEEGameRenderPanel, Panel):
-    # Screen space GI. Its quality comes from EEVEE's Fast GI settings, which the ambient
-    # occlusion shares.
+    # Diffuse indirect light: a method for the light beyond the screen (the baked light probes,
+    # dynamic probes traced in a voxelization of the scene, or patch radiosity), with or without
+    # the screen space bounce on top. Off, none at all.
     bl_label = "Global Illumination"
     bl_options = {'DEFAULT_CLOSED'}
 
@@ -62,57 +63,75 @@ class RENDER_PT_eevee_game_gi(EEVEEGameRenderPanel, Panel):
         layout.use_property_decorate = False
         props = context.scene.eevee
 
-        col = layout.column(align=True)
-        col.prop(props, "fast_gi_ray_count", text="Rays")
-        col.prop(props, "fast_gi_step_count", text="Steps")
-        col.prop(props, "fast_gi_quality", text="Precision")
-
-        col = layout.column(align=True)
-        col.prop(props, "fast_gi_distance", text="Distance")
-        col.prop(props, "fast_gi_thickness_near", text="Thickness Near")
-        col.prop(props, "fast_gi_thickness_far", text="Far")
-        col.prop(props, "fast_gi_bias", text="Bias")
+        layout.active = props.use_game_gi
+        layout.prop(props, "game_gi_mode")
 
 
-class RENDER_PT_eevee_game_gi_world(EEVEEGameRenderPanel, Panel):
-    # Diffuse light beyond the screen: the baked light probes, or dynamic probes traced in a
-    # voxelization of the scene around the camera.
-    bl_label = "World Lighting"
-    bl_options = {'DEFAULT_CLOSED'}
+class EEVEEGameGISubPanel(EEVEEGameRenderPanel):
+    bl_parent_id = "RENDER_PT_eevee_game_gi"
+    # The method this subpanel sets up ('DDGI', 'RADIOSITY'), or None for the SSGI.
+    gi_method = None
+
+    @classmethod
+    def poll(cls, context):
+        if not super().poll(context):
+            return False
+        props = context.scene.eevee
+        if cls.gi_method is None:
+            return props.use_game_ssgi
+        return props.game_gi_method == cls.gi_method
 
     def draw(self, context):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        props = context.scene.eevee
+        layout.active = context.scene.eevee.use_game_gi
+        self.draw_settings(context, layout, context.scene.eevee)
 
-        layout.prop(props, "game_gi_method")
-        if props.game_gi_method == 'PROBES':
-            return
-        if props.game_gi_method == 'RADIOSITY':
-            col = layout.column(align=True)
-            col.prop(props, "game_gi_patch_size")
-            col.prop(props, "game_gi_probe_spacing")
-            col = layout.column(align=True)
-            col.prop(props, "game_gi_update_rate")
-            col.prop(props, "game_gi_probe_refresh")
-            col = layout.column()
-            row = col.row(align=True)
-            row.operator("scene.eevee_game_gi_bake", text="Bake Radiosity", icon='RENDER_STILL')
-            row.operator("scene.eevee_game_gi_free", text="", icon='TRASH')
-            info = context.scene.get("_eevee_game_gi_radiosity_info")
-            col.label(text=info if info else "Not baked")
-            return
+
+class RENDER_PT_eevee_game_gi_ddgi(EEVEEGameGISubPanel, Panel):
+    bl_label = "DDGI"
+    gi_method = 'DDGI'
+
+    def draw_settings(self, context, layout, props):
         col = layout.column(align=True)
         col.prop(props, "game_gi_distance")
         col.prop(props, "game_gi_resolution")
         col.prop(props, "game_gi_ray_count")
 
 
+class RENDER_PT_eevee_game_gi_radiosity(EEVEEGameGISubPanel, Panel):
+    bl_label = "Radiosity"
+    gi_method = 'RADIOSITY'
+
+    def draw_settings(self, context, layout, props):
+        col = layout.column(align=True)
+        col.prop(props, "game_gi_patch_size")
+        col.prop(props, "game_gi_probe_spacing")
+        col = layout.column(align=True)
+        col.prop(props, "game_gi_update_rate")
+        col.prop(props, "game_gi_probe_refresh")
+        col = layout.column()
+        row = col.row(align=True)
+        row.operator("scene.eevee_game_gi_bake", text="Bake Radiosity", icon='RENDER_STILL')
+        row.operator("scene.eevee_game_gi_free", text="", icon='TRASH')
+        info = context.scene.get("_eevee_game_gi_radiosity_info")
+        col.label(text=info if info else "Not baked")
+
+
+class RENDER_PT_eevee_game_gi_ssgi(EEVEEGameGISubPanel, Panel):
+    # The screen space bounce reads only its rays and steps.
+    bl_label = "SSGI"
+
+    def draw_settings(self, context, layout, props):
+        col = layout.column(align=True)
+        col.prop(props, "fast_gi_ray_count", text="Rays")
+        col.prop(props, "fast_gi_step_count", text="Steps")
+
+
 class RENDER_PT_eevee_game_ao(EEVEEGameRenderPanel, Panel):
-    # Screen space ambient occlusion, with the precision, thickness and bias of the
-    # Global Illumination panel.
-    bl_label = "Ambient Occlusion"
+    # Screen space ambient occlusion, ground truth ambient occlusion (GTAO).
+    bl_label = "Ambient Occlusion (GTAO)"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header(self, context):
@@ -122,20 +141,59 @@ class RENDER_PT_eevee_game_ao(EEVEEGameRenderPanel, Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
+        props = context.scene.eevee
 
-        layout.active = context.scene.eevee.use_game_ao
+        layout.active = props.use_game_ao
+        layout.prop(props, "game_ao_radius")
+
+
+class RENDER_PT_eevee_game_ao_nodes(EEVEEGameRenderPanel, Panel):
+    # The horizon scan of the Ambient Occlusion and Raycast shader nodes (EEVEE's values): read
+    # by the materials that use those nodes, not by the screen space AO or GI.
+    bl_label = "Material Nodes (AO / Raycast)"
+    bl_parent_id = "RENDER_PT_eevee_game_ao"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        props = context.scene.eevee
+
         view_layer = context.view_layer
+        col = layout.column(align=True)
         if view_layer is not None:
-            layout.prop(view_layer.eevee, "ambient_occlusion_distance", text="Distance")
+            col.prop(view_layer.eevee, "ambient_occlusion_distance", text="AO Distance")
+        col.prop(props, "fast_gi_distance", text="Ray Distance")
+        col = layout.column(align=True)
+        col.prop(props, "fast_gi_quality", text="Precision")
+        col.prop(props, "fast_gi_thickness_near", text="Thickness Near")
+        col.prop(props, "fast_gi_thickness_far", text="Far")
+        col.prop(props, "fast_gi_bias", text="Bias")
 
 
 class RENDER_PT_eevee_game_reflections(EEVEEGameRenderPanel, Panel):
-    # Screen space reflections.
+    # Specular indirect light: the sphere probes and the world, with or without the screen space
+    # reflections on top. Off, none at all (refraction included).
     bl_label = "Reflections"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw_header(self, context):
-        self.layout.prop(context.scene.eevee, "use_raytracing", text="")
+        self.layout.prop(context.scene.eevee, "use_game_reflections", text="")
+
+    def draw(self, context):
+        pass
+
+
+class RENDER_PT_eevee_game_reflections_ssr(EEVEEGameRenderPanel, Panel):
+    # Screen space reflections, on top of the probes and the world.
+    bl_label = "SSR"
+    bl_parent_id = "RENDER_PT_eevee_game_reflections"
+
+    def draw_header(self, context):
+        props = context.scene.eevee
+        self.layout.active = props.use_game_reflections
+        self.layout.prop(props, "use_raytracing", text="")
 
     def draw(self, context):
         layout = self.layout
@@ -144,7 +202,7 @@ class RENDER_PT_eevee_game_reflections(EEVEEGameRenderPanel, Panel):
         props = context.scene.eevee
         options = props.ray_tracing_options
 
-        layout.active = props.use_raytracing
+        layout.active = props.use_game_reflections and props.use_raytracing
         col = layout.column()
         col.prop(options, "trace_max_roughness", text="Max Roughness")
         col.prop(options, "screen_trace_quality", text="Precision")
@@ -493,9 +551,13 @@ class MATERIAL_PT_eevee_game_settings(EEVEEGameButtonsPanel, Panel):
 classes = (
     RENDER_PT_eevee_game_antialiasing,
     RENDER_PT_eevee_game_gi,
-    RENDER_PT_eevee_game_gi_world,
+    RENDER_PT_eevee_game_gi_ddgi,
+    RENDER_PT_eevee_game_gi_radiosity,
+    RENDER_PT_eevee_game_gi_ssgi,
     RENDER_PT_eevee_game_ao,
+    RENDER_PT_eevee_game_ao_nodes,
     RENDER_PT_eevee_game_reflections,
+    RENDER_PT_eevee_game_reflections_ssr,
     RENDER_PT_eevee_game_volumes,
     RENDER_PT_eevee_game_depth_of_field,
     RENDER_PT_eevee_game_bloom,

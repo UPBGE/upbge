@@ -139,7 +139,13 @@ struct [[host_shared]] GameLightingData {
    * of a tile with a soft filter, in the order of its mask. 0 = none, the deferred pass filters
    * them itself. */
   int local_shadow_layers;
+  /** Diffuse indirect light (Global Illumination on): off, indirect_diffuse() gives none. */
+  bool32_t use_indirect_diffuse;
+  /** Specular indirect light (Reflections on): off, indirect_specular() gives none. */
+  bool32_t use_indirect_specular;
   int _pad0;
+  int _pad1;
+  int _pad2;
 };
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */
