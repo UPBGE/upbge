@@ -77,8 +77,11 @@ enum eShaderType {
   SH_SMAA_BLEND,
 
   /* --- Post Processing --- */
-  SH_DOF_COC_SETUP,
-  SH_DOF_BOKEH_BLUR,
+  SH_DOF_SETUP,
+  SH_DOF_TILES,
+  SH_DOF_DILATE,
+  SH_DOF_GATHER,
+  SH_DOF_FILTER,
   SH_DOF_RESOLVE,
 
   /* --- Infrastructure --- */

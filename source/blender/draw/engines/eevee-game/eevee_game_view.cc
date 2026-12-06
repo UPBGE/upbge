@@ -286,7 +286,7 @@ void ShadingView::render()
 
   if (inst_.dof.enabled()) {
     gpu::Texture *out_tx = other_tx();
-    inst_.dof.render_fast(color_tx, out_tx);
+    inst_.dof.render(color_tx, out_tx);
     color_tx = out_tx;
   }
 

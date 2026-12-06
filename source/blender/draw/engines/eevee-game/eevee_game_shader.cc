@@ -247,10 +247,16 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
     case SH_SMAA_BLEND:
       return "eevee_game_smaa_blend";
 
-    case SH_DOF_COC_SETUP:
-      return "eevee_game_dof_coc_setup";
-    case SH_DOF_BOKEH_BLUR:
-      return "eevee_game_dof_bokeh_blur";
+    case SH_DOF_SETUP:
+      return "eevee_game_dof_setup";
+    case SH_DOF_TILES:
+      return "eevee_game_dof_tiles";
+    case SH_DOF_DILATE:
+      return "eevee_game_dof_dilate";
+    case SH_DOF_GATHER:
+      return "eevee_game_dof_gather";
+    case SH_DOF_FILTER:
+      return "eevee_game_dof_filter";
     case SH_DOF_RESOLVE:
       return "eevee_game_dof_resolve";
 
@@ -368,8 +374,11 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
       {SH_BLOOM_DOWNSAMPLE, SG_POST_FX},
       {SH_BLOOM_UPSAMPLE, SG_POST_FX},
       {SH_BLOOM_COMPOSITE, SG_POST_FX},
-      {SH_DOF_COC_SETUP, SG_POST_FX},
-      {SH_DOF_BOKEH_BLUR, SG_POST_FX},
+      {SH_DOF_SETUP, SG_POST_FX},
+      {SH_DOF_TILES, SG_POST_FX},
+      {SH_DOF_DILATE, SG_POST_FX},
+      {SH_DOF_GATHER, SG_POST_FX},
+      {SH_DOF_FILTER, SG_POST_FX},
       {SH_DOF_RESOLVE, SG_POST_FX},
       {SH_VOLUME_SCATTER, SG_POST_FX},
       {SH_VOLUME_INTEGRATE, SG_POST_FX},

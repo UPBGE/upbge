@@ -170,6 +170,27 @@ struct [[host_shared]] GameLightingData {
 #define EXPOSURE_WARMUP_TIME 0.5f
 #define EXPOSURE_BUF_LEN 68
 
+/* Depth of field (DepthOfField). The blur is gathered at half resolution: CoC radii in the
+ * shaders are in half resolution pixels unless named otherwise. */
+/* Largest CoC radius, in render resolution pixels. */
+#define DOF_MAX_RADIUS 128.0f
+/* Half resolution pixels per side of the CoC tiles. */
+#define DOF_TILE_SIZE 8
+/* Gather kernel: a center sample and up to DOF_MAX_RINGS rings of 8 * ring samples, spaced by
+ * DOF_RING_SPACING pixels until the largest radius needs wider rings. */
+#define DOF_MAX_RINGS 6
+#define DOF_RING_SPACING 3.0f
+/* Below this CoC radius (half resolution pixels) a pixel in front of the focus plane is drawn
+ * as in focus, not spread over its neighbors; above twice it, fully as foreground. Pixels near
+ * the focus plane are not part of a nearer foreground (the gather has a single foreground
+ * layer, in no particular order). */
+#define DOF_FOREGROUND_MIN 2.0f
+/* Mipmaps of the half resolution color the gather reads from. */
+#define DOF_SETUP_MIPS 5
+/* Points of the aperture outline (blades, rotation and anamorphic ratio of the camera), evenly
+ * spaced along it, with unit circumradius. */
+#define DOF_SHAPE_LEN 256
+
 /* One captured sphere probe (SphereProbeModule), sorted smallest influence first. */
 struct [[host_shared]] GameSphereProbeData {
   /** Rows of the affine world to influence space transform: the influence shape is the unit

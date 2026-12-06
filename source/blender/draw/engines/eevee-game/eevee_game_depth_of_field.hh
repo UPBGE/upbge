@@ -4,59 +4,64 @@
 #pragma once
 
 #include "eevee_game_defines.hh"
+#include "eevee_game_shader_shared.hh"
 #include "GPU_texture.hh"
 
 namespace blender::eevee_game {
 
-/* Largest CoC radius in pixels the 16 sample gather covers without visible gaps. */
-#define DOF_FAST_MAX_RADIUS 16.0f
-
-struct DOFSettings {
-  /* Scene units, from the camera focus distance or focus object. */
-  float focus_distance = 10.0f;
-  /* CoC radius in pixels = coc_scale * (1 / focus_distance - 1 / view_distance). */
-  float coc_scale = 0.0f;
-  /* Pixels: scene bokeh max size, capped by DOF_FAST_MAX_RADIUS. */
-  float max_bokeh_radius = 8.0f;
-  bool enabled = false;
-};
-
 /**
- * Depth of Field module optimized for real-time games.
- * Uses a half-res bokeh blur with bilateral reconstruction.
+ * Depth of field of the scene camera, with the shape of its aperture (bokeh): blades, rotation
+ * and anamorphic ratio. A gather at half resolution of a background and a foreground layer,
+ * then composited at full resolution over the sharp image (eevee_game_dof_comp.glsl).
  */
 class DepthOfField {
  public:
   DepthOfField(class GameInstance &inst);
-  
+
   void init();
   void sync();
-  
-  /**
-   * Main rendering entry point for ShadingView::render_postfx.
-   * @param input_color_tx The HDR radiance buffer.
-   * @param output_color_tx The target buffer for the blurred result.
-   */
-  void render_fast(gpu::Texture *input_color_tx, gpu::Texture *output_color_tx);
 
-  /* When false render_fast() writes nothing and the caller must keep using
-   * its input texture. */
-  bool enabled() const { return settings_.enabled; }
+  /** Writes the blurred input_color_tx to output_color_tx (render resolution). */
+  void render(gpu::Texture *input_color_tx, gpu::Texture *output_color_tx);
+
+  /* When false render() writes nothing and the caller must keep using its input texture. */
+  bool enabled() const
+  {
+    return enabled_;
+  }
 
  private:
   GameInstance *inst_;
-  DOFSettings settings_;
 
-  // Half-resolution textures for performance
-  Texture coc_tx_ = {"coc_tx_"};        // Circle of Confusion buffer
-  Texture bokeh_half_tx_ = {"bokeh_half_tx_"}; // Blurred color buffer
+  bool enabled_ = false;
+  /* (1 / focus distance, CoC scale, largest CoC radius, unused): the CoC radius in render
+   * resolution pixels is CoC scale * (1 / focus distance - 1 / depth). */
+  float4 focus_params_ = float4(0.0f);
+  float2 z_planes_ = float2(0.0f);
+  float noise_offset_ = 0.0f;
 
-  // Pass objects
-  PassSimple coc_setup_ps_{"DOF.CoCSetup"};
-  PassSimple bokeh_blur_ps_{"DOF.BokehBlur"};
-  PassSimple dof_resolve_ps_{"DOF.Resolve"};
+  /* Aperture outline of shape_key_, see DOF_SHAPE_LEN. */
+  StorageArrayBuffer<float2, DOF_SHAPE_LEN> shape_buf_ = {"DOF.Shape"};
+  float3 shape_key_ = float3(-1.0f);
 
-  friend class GameInstance;
+  /* Half resolution. The setup has mipmaps: the outer rings of the gather read the color
+   * averaged over their sample spacing, so that small bright spots are not missed. */
+  Texture setup_tx_ = {"DOF.Setup"};
+  TextureFromPool tiles_tx_ = {"DOF.Tiles"};
+  TextureFromPool tiles_dilated_tx_ = {"DOF.TilesDilated"};
+  TextureFromPool background_tx_[2] = {{"DOF.Background"}, {"DOF.Background"}};
+  TextureFromPool foreground_tx_[2] = {{"DOF.Foreground"}, {"DOF.Foreground"}};
+
+  gpu::Texture *input_color_tx_ = nullptr;
+  gpu::Texture *output_color_tx_ = nullptr;
+  int3 dispatch_half_ = int3(1);
+  int3 dispatch_tiles_ = int3(1);
+  int3 dispatch_full_ = int3(1);
+
+  PassSimple setup_ps_ = {"DOF.Setup"};
+  PassSimple dof_ps_ = {"DepthOfField"};
+
+  void shape_update(int blades, float rotation, float ratio);
 };
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

@@ -303,6 +303,7 @@ class DATA_PT_camera_dof(CameraButtonsPanel, Panel):
     bl_options = {'DEFAULT_CLOSED'}
     COMPAT_ENGINES = {
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -340,6 +341,7 @@ class DATA_PT_camera_dof_aperture(CameraButtonsPanel, Panel):
     bl_parent_id = "DATA_PT_camera_dof"
     COMPAT_ENGINES = {
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
