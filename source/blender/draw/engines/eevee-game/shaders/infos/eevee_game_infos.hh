@@ -589,44 +589,78 @@ GPU_SHADER_CREATE_END()
 /** \} */
 
 /* -------------------------------------------------------------------- */
-/** \name Depth of Field (3 stage fast approximation)
+/** \name Depth of Field
  *
- * One source file, three variants selected by DOF_STAGE.
+ * One source file, one variant per DOF_STAGE (see eevee_game_dof_comp.glsl).
  * \{ */
 
 GPU_SHADER_CREATE_INFO(eevee_game_dof_common)
 LOCAL_GROUP_SIZE(8, 8)
 PUSH_CONSTANT(float4, focus_params)
 PUSH_CONSTANT(float2, z_planes)
-COMPUTE_SOURCE("eevee_game_dof_fast_comp.glsl")
+COMPUTE_SOURCE("eevee_game_dof_comp.glsl")
 GPU_SHADER_CREATE_END()
 
-/* Stage 0: circle of confusion from depth. */
-GPU_SHADER_CREATE_INFO(eevee_game_dof_coc_setup)
+/* Half resolution color and CoC. */
+GPU_SHADER_CREATE_INFO(eevee_game_dof_setup)
 DO_STATIC_COMPILATION()
 DEFINE_VALUE("DOF_STAGE", "0")
-SAMPLER(0, sampler2DDepth, depth_tx)
-IMAGE(0, SFLOAT_16, write, image2D, out_coc_img)
+SAMPLER(0, sampler2D, in_color_tx)
+SAMPLER(1, sampler2DDepth, depth_tx)
+IMAGE(0, SFLOAT_16_16_16_16, write, image2D, out_setup_img)
 ADDITIONAL_INFO(eevee_game_dof_common)
 GPU_SHADER_CREATE_END()
 
-/* Stage 1: bokeh gather at half resolution. */
-GPU_SHADER_CREATE_INFO(eevee_game_dof_bokeh_blur)
+/* Largest foreground and background CoC per tile. */
+GPU_SHADER_CREATE_INFO(eevee_game_dof_tiles)
 DO_STATIC_COMPILATION()
 DEFINE_VALUE("DOF_STAGE", "1")
-SAMPLER(0, sampler2D, in_color_tx)
-SAMPLER(1, sampler2D, coc_tx)
-IMAGE(0, SFLOAT_16_16_16_16, write, image2D, out_bokeh_img)
+SAMPLER(0, sampler2D, setup_tx)
+IMAGE(0, SFLOAT_16_16, write, image2D, out_tiles_img)
 ADDITIONAL_INFO(eevee_game_dof_common)
 GPU_SHADER_CREATE_END()
 
-/* Stage 2: full resolution composite of sharp and blurred color. */
-GPU_SHADER_CREATE_INFO(eevee_game_dof_resolve)
+/* Foreground CoC reaching each tile. */
+GPU_SHADER_CREATE_INFO(eevee_game_dof_dilate)
 DO_STATIC_COMPILATION()
 DEFINE_VALUE("DOF_STAGE", "2")
-SAMPLER(0, sampler2D, in_sharp_tx)
-SAMPLER(1, sampler2D, in_bokeh_tx)
-SAMPLER(2, sampler2D, coc_tx)
+SAMPLER(0, sampler2D, tiles_tx)
+IMAGE(0, SFLOAT_16_16, write, image2D, out_tiles_img)
+ADDITIONAL_INFO(eevee_game_dof_common)
+GPU_SHADER_CREATE_END()
+
+/* Bokeh gather of the background and foreground layers. */
+GPU_SHADER_CREATE_INFO(eevee_game_dof_gather)
+DO_STATIC_COMPILATION()
+DEFINE_VALUE("DOF_STAGE", "3")
+SAMPLER(0, sampler2D, setup_tx)
+SAMPLER(1, sampler2D, tiles_tx)
+STORAGE_BUF(0, read, float2, dof_shape_buf[])
+PUSH_CONSTANT(float, noise_offset)
+IMAGE(0, SFLOAT_16_16_16_16, write, image2D, out_background_img)
+IMAGE(1, SFLOAT_16_16_16_16, write, image2D, out_foreground_img)
+ADDITIONAL_INFO(eevee_game_dof_common)
+GPU_SHADER_CREATE_END()
+
+/* 3x3 filter of both layers. */
+GPU_SHADER_CREATE_INFO(eevee_game_dof_filter)
+DO_STATIC_COMPILATION()
+DEFINE_VALUE("DOF_STAGE", "4")
+SAMPLER(0, sampler2D, background_tx)
+SAMPLER(1, sampler2D, foreground_tx)
+IMAGE(0, SFLOAT_16_16_16_16, write, image2D, out_background_img)
+IMAGE(1, SFLOAT_16_16_16_16, write, image2D, out_foreground_img)
+ADDITIONAL_INFO(eevee_game_dof_common)
+GPU_SHADER_CREATE_END()
+
+/* Full resolution composite. */
+GPU_SHADER_CREATE_INFO(eevee_game_dof_resolve)
+DO_STATIC_COMPILATION()
+DEFINE_VALUE("DOF_STAGE", "5")
+SAMPLER(0, sampler2D, in_color_tx)
+SAMPLER(1, sampler2DDepth, depth_tx)
+SAMPLER(2, sampler2D, background_tx)
+SAMPLER(3, sampler2D, foreground_tx)
 IMAGE(0, SFLOAT_16_16_16_16, write, image2D, out_final_img)
 ADDITIONAL_INFO(eevee_game_dof_common)
 GPU_SHADER_CREATE_END()
