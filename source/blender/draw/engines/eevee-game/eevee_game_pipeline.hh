@@ -158,6 +158,9 @@ class PipelineModule {
   void render_pass_outputs_bind(PassSimple &pass);
   /* Depth-only bucket of the shadow casters without a camera prepass. */
   PassMain::Sub *shadow_caster_add(blender::Material *blender_mat, GPUMaterial *gpumat);
+  /* A decal object, drawn after the G-Buffer pass (see eevee_game_surf_decal_frag.glsl).
+   * `gpumat` from MaterialModule::decal_material_get(). */
+  void decal_add(Object *ob, GPUMaterial *gpumat, ResourceHandleRange res_handle);
 
   /* True when the motion buffer must be cleared to VELOCITY_INVALID and the
    * static pixels resolved after the prepass: FSR or the motion blur reads it
@@ -198,6 +201,12 @@ class PipelineModule {
 
   /* Blended surfaces have no opaque prepass to cast shadows with. */
   PassMain shadow_casters_ps_{"Shadow.Casters"};
+
+  /* Decals, one sub-pass each, in sync order: each rewrites the G-Buffer the next one reads. The
+   * framebuffer only has the radiance, for their emission. */
+  PassMain decal_ps_{"Decals"};
+  Framebuffer decal_fb_ = {"decal_fb"};
+  int decal_count_ = 0;
 
   /* Pass constants referenced by address from the lighting pass. */
   int use_ao_ = 0;

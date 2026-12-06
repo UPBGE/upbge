@@ -109,7 +109,9 @@ void ShadowBVH::ensure_placeholders()
 /* Mesh objects that cast shadows; `r_moving` for the ones game physics moves. */
 static bool object_is_caster(const Object *ob, bool &r_moving)
 {
-  if (ob->type != OB_MESH || (ob->visibility_flag & OB_HIDE_SHADOW)) {
+  if (ob->type != OB_MESH || (ob->visibility_flag & OB_HIDE_SHADOW) ||
+      (ob->game_decal_flag & OB_GAME_DECAL))
+  {
     return false;
   }
   if (ob->gameflag & (OB_SENSOR | OB_OCCLUDER | OB_NAVMESH)) {

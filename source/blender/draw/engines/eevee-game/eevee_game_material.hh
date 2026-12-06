@@ -137,6 +137,13 @@ class MaterialModule {
                          int mat_nr,
                          eevee::eMaterialGeometry geometry_type);
 
+  /**
+   * Decal shader of the first material of `ob`, or null while it compiles (the decal is not
+   * drawn meanwhile), when it failed, or when it uses Shader To RGB or ray casting nodes, which
+   * read buffers the decal pass does not have.
+   */
+  GPUMaterial *decal_material_get(Object *ob);
+
  private:
   /** Compile or retrieve a GPUMaterial and assign it to a sub-pass. */
   MaterialPass material_pass_get(Object *ob,

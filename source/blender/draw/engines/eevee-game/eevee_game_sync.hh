@@ -57,6 +57,8 @@ class SyncModule {
  private:
   /** Register a mesh object into culling + velocity + shadows. */
   void sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob_ref);
+  /* Decal objects (Object.game_decal_flag), see PipelineModule::decal_add(). */
+  void sync_decal(Object *ob, const ObjectRef &ob_ref);
 
   /** Hair curves and point clouds: same passes as meshes, other geometry. */
   void sync_curves(Object *ob, ObjectHandle &handle, const ObjectRef &ob_ref);

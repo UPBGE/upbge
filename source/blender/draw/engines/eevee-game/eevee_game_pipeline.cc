@@ -201,6 +201,25 @@ void PipelineModule::begin_sync()
   }
 
   {
+    /* Decals: they read the G-Buffer as textures and rewrite it as images, a layer view of each
+     * texture would only give its optional layers. */
+    decal_count_ = 0;
+    PassMain &pass = decal_ps_;
+    pass.init();
+    pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD_FULL | DRW_STATE_CULL_BACK);
+    pass.bind_texture(GBUF_HEADER_TEX_SLOT, &rbufs.gbuffer.header_tx);
+    pass.bind_texture(GBUF_CLOSURE_TEX_SLOT, &rbufs.gbuffer.closure_tx);
+    pass.bind_texture(GBUF_NORMAL_TEX_SLOT, &rbufs.gbuffer.normal_tx);
+    pass.bind_image(GBUF_HEADER_SLOT, &rbufs.gbuffer.header_tx);
+    pass.bind_image(GBUF_CLOSURE_SLOT, &rbufs.gbuffer.closure_tx);
+    pass.bind_image(GBUF_NORMAL_SLOT, &rbufs.gbuffer.normal_tx);
+    pass.bind_texture(HIZ_TEX_SLOT, &inst_->hiz_buffer.front.ref_tx_);
+    pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
+    pass.bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+    pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
+  }
+
+  {
     /* Forward surfaces. */
     /* Object ids of the Raycast node: none are written, but the screen trace takes the size
      * of the screen from this texture, so it has the render size. Zero everywhere: the
@@ -404,6 +423,7 @@ void PipelineModule::sync()
                                                           eevee::CLOSURE_TRANSLUCENT |
                                                           eevee::CLOSURE_REFRACTION));
   rbufs.gbuffer.acquire(extent, header_layers, closure_layers, normal_layers);
+  decal_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(rbufs.combined_tx));
 
   /* Attachment order is the fragment output order of `eevee_surf_deferred`:
    * radiance (emission), header, normal, closure, closure. Depth is
@@ -652,6 +672,15 @@ void PipelineModule::render(View &view, Framebuffer &combined_fb)
   rbufs.gbuffer.bind(gbuffer_fb_);
   inst_->manager->submit(opaque_layer_.gbuffer_ps, view);
   GPU_debug_group_end();
+
+  /* ================================================================
+   * Pass 1b: Decals, blended into the G-Buffer before anything reads it. */
+  if (decal_count_ > 0) {
+    GPU_debug_group_begin("Decals");
+    decal_fb_.bind();
+    inst_->manager->submit(decal_ps_, view);
+    GPU_debug_group_end();
+  }
 
   /* ================================================================
    * Pass 2: Shadow Atlases + PCF Compute
@@ -935,6 +964,28 @@ PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
   sub.state_set(state);
   sub.material_set(*inst_->manager, gpumat, true, inst_->anisotropic_filtering);
   return &sub;
+}
+
+void PipelineModule::decal_add(Object *ob, GPUMaterial *gpumat, ResourceHandleRange res_handle)
+{
+  PassMain::Sub &sub = decal_ps_.sub(ob->id.name + 2);
+  sub.material_set(*inst_->manager, gpumat, true, inst_->anisotropic_filtering);
+  sub.push_constant("decal_params",
+                    float4(math::clamp(ob->game_decal_opacity, 0.0f, 1.0f),
+                           math::cos(ob->game_decal_angle),
+                           math::max(ob->game_decal_fade, 0.0f),
+                           0.0f));
+  const int flag = ob->game_decal_flag;
+  sub.push_constant("decal_affect",
+                    float4((flag & OB_GAME_DECAL_AFFECT_COLOR) ? 1.0f : 0.0f,
+                           (flag & OB_GAME_DECAL_AFFECT_NORMAL) ? 1.0f : 0.0f,
+                           (flag & OB_GAME_DECAL_AFFECT_ROUGHNESS) ? 1.0f : 0.0f,
+                           (flag & OB_GAME_DECAL_AFFECT_EMISSION) ? 1.0f : 0.0f));
+  /* The 12 triangles of the bounds (eevee_game_geom_decal_vert.glsl). */
+  sub.draw_procedural(GPU_PRIM_TRIS, 1, 36, -1, res_handle);
+  /* The next decal reads what this one wrote. */
+  sub.barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS);
+  decal_count_++;
 }
 
 }  // namespace blender::eevee_game

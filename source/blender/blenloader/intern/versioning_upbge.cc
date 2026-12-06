@@ -537,6 +537,16 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_exposure_speed_down = default_eevee.game_exposure_speed_down;
     }
   }
+  /* Decals: files before them read 0 opacity, fade and angle, and no surface property. */
+  if (!DNA_struct_member_exists(fd->filesdna, "Object", "int", "game_decal_flag")) {
+    const Object default_object;
+    for (Object &ob : bmain->objects) {
+      ob.game_decal_flag = default_object.game_decal_flag;
+      ob.game_decal_opacity = default_object.game_decal_opacity;
+      ob.game_decal_angle = default_object.game_decal_angle;
+      ob.game_decal_fade = default_object.game_decal_fade;
+    }
+  }
 }
 
 }  // namespace blender

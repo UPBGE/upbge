@@ -302,6 +302,17 @@ enum {
   /*	OB_LIFE     = OB_PROP | OB_DYNAMIC | OB_ACTOR | OB_MAINACTOR | OB_CHILD, */
 };
 
+/** #Object.game_decal_flag: EEVEE-Game projects the first material of the object onto the
+ * opaque surfaces inside its bounds, along its local -Z axis, instead of drawing its mesh. */
+enum {
+  OB_GAME_DECAL = 1 << 0,
+  /** Surface properties the decal changes. */
+  OB_GAME_DECAL_AFFECT_COLOR = 1 << 1,
+  OB_GAME_DECAL_AFFECT_NORMAL = 1 << 2,
+  OB_GAME_DECAL_AFFECT_ROUGHNESS = 1 << 3,
+  OB_GAME_DECAL_AFFECT_EMISSION = 1 << 4,
+};
+
 /* ob->body_type */
 enum {
   OB_BODY_TYPE_NO_COLLISION = 0,
@@ -873,6 +884,15 @@ struct Object {
   /* rigid body ccd */
   float ccd_motion_threshold = 1.0f;
   float ccd_swept_sphere_radius = 0.9f;
+
+  /* EEVEE-Game decal, see #OB_GAME_DECAL. */
+  int game_decal_flag = OB_GAME_DECAL_AFFECT_COLOR | OB_GAME_DECAL_AFFECT_NORMAL |
+                        OB_GAME_DECAL_AFFECT_ROUGHNESS | OB_GAME_DECAL_AFFECT_EMISSION;
+  float game_decal_opacity = 1.0f;
+  /** Surfaces turned further than this from the projection axis get no decal (radians). */
+  float game_decal_angle = 1.22173048f;
+  /** Fraction of the half depth of the bounds over which the decal fades in. */
+  float game_decal_fade = 0.25f;
 
   void *_pad54 = nullptr;
 

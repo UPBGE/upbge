@@ -649,6 +649,37 @@ class OBJECT_PT_shadow_terminator(ObjectButtonsPanel, Panel):
             flow.prop(ob, "shadow_terminator_shading_offset", text="Shading Offset")
 
 
+class OBJECT_PT_game_decal(ObjectButtonsPanel, Panel):
+    bl_label = "Decal"
+    bl_options = {'DEFAULT_CLOSED'}
+    COMPAT_ENGINES = {'BLENDER_EEVEE_GAME'}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.object
+        return ob and ob.type == 'MESH' and context.engine in cls.COMPAT_ENGINES
+
+    def draw_header(self, context):
+        self.layout.prop(context.object, "game_decal", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        ob = context.object
+        layout.active = ob.game_decal
+
+        col = layout.column()
+        col.prop(ob, "game_decal_opacity")
+        col.prop(ob, "game_decal_angle")
+        col.prop(ob, "game_decal_fade")
+
+        col = layout.column(heading="Affect", align=True)
+        col.prop(ob, "game_decal_affect_color")
+        col.prop(ob, "game_decal_affect_normal")
+        col.prop(ob, "game_decal_affect_roughness")
+        col.prop(ob, "game_decal_affect_emission")
+
+
 class OBJECT_PT_animation(ObjectButtonsPanel, PropertiesAnimationMixin, PropertyPanel, Panel):
     _animated_id_context_property = "object"
 
@@ -683,6 +714,7 @@ classes = (
     OBJECT_PT_shadow_linking,
     OBJECT_PT_shadow_terminator,
     OBJECT_PT_visibility,
+    OBJECT_PT_game_decal,
     OBJECT_PT_lineart,
     OBJECT_PT_animation,
     OBJECT_PT_custom_props,
