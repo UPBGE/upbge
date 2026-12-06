@@ -89,6 +89,12 @@ void SyncModule::object_sync(const ObjectRef &ob_ref)
 
   ObjectHandle &handle = sync_object(ob_ref);
 
+  /* A decal projects its material onto the G-Buffer: no surface, no shadow. */
+  if (ob->type == OB_MESH && (ob->game_decal_flag & OB_GAME_DECAL)) {
+    sync_decal(ob, ob_ref);
+    return;
+  }
+
   switch (ob->type) {
     case OB_MESH:
     case OB_SURF:
@@ -264,6 +270,17 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
 }
 
 /** \} */
+
+void SyncModule::sync_decal(Object *ob, const ObjectRef &ob_ref)
+{
+  GPUMaterial *gpumat = inst_.materials.decal_material_get(ob);
+  if (gpumat == nullptr) {
+    return;
+  }
+  ResourceHandleRange res_handle = inst_.manager->unique_handle(ob_ref);
+  inst_.pipelines.decal_add(ob, gpumat, res_handle);
+  inst_.manager->extract_object_attributes(res_handle, ob_ref, gpumat);
+}
 
 /* -------------------------------------------------------------------- */
 /** \name Curves, point clouds, particle hair

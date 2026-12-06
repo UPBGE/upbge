@@ -226,6 +226,10 @@ static bool object_is_static(const Object *ob)
   if (!ELEM(ob->type, OB_MESH, OB_CURVES_LEGACY, OB_SURF, OB_FONT)) {
     return false;
   }
+  /* A decal draws no surface of its own. */
+  if (ob->game_decal_flag & OB_GAME_DECAL) {
+    return false;
+  }
   if (ob->gameflag & (OB_DYNAMIC | OB_RIGID_BODY | OB_SOFT_BODY | OB_CHARACTER | OB_SENSOR |
                       OB_OCCLUDER | OB_NAVMESH))
   {

@@ -454,6 +454,39 @@ Material &MaterialModule::material_sync(Object *ob,
 }
 
 /* ================================================================
+ * decal_material_get
+ * ================================================================ */
+
+GPUMaterial *MaterialModule::decal_material_get(Object *ob)
+{
+  blender::Material *blender_mat = material_override ? material_override :
+                                                       material_from_slot(ob, 0);
+  bNodeTree *ntree = blender_mat->nodetree ? blender_mat->nodetree : default_surface->nodetree;
+  GPUMaterial *gpumat = inst_.shaders.decal_shader_get(blender_mat, ntree, true);
+  queue_texture_loading(gpumat);
+
+  switch (GPU_material_status(gpumat)) {
+    case GPU_MAT_SUCCESS:
+      break;
+    case GPU_MAT_QUEUED:
+      queued_shaders_count++;
+      return nullptr;
+    default:
+      return nullptr;
+  }
+  if (GPU_material_flag_get(gpumat, GPU_MATFLAG_SHADER_TO_RGBA) ||
+      GPU_material_flag_get(gpumat, GPU_MATFLAG_RAYCAST))
+  {
+    return nullptr;
+  }
+  inst_.manager->register_layer_attributes(gpumat);
+  if (GPU_material_compilation_timestamp(gpumat) > gpu_pass_last_update_) {
+    inst_.upscale.notify_camera_cut();
+  }
+  return gpumat;
+}
+
+/* ================================================================
  * material_from_slot
  * ================================================================ */
 

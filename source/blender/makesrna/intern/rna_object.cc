@@ -4726,6 +4726,58 @@ static void rna_def_object(BlenderRNA *brna)
       "Push the shadow terminator towards the light to hide artifacts on low poly geometry");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
 
+  /* EEVEE-Game decal. */
+  prop = RNA_def_property(srna, "game_decal", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL);
+  RNA_def_property_ui_text(prop,
+                           "Decal",
+                           "Project the first material onto the opaque surfaces inside the "
+                           "bounds, along the local -Z axis, instead of drawing the mesh "
+                           "(EEVEE-Game)");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "game_decal_opacity", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(prop, "Opacity", "Multiplies the alpha of the decal material");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "game_decal_angle", PROP_FLOAT, PROP_ANGLE);
+  RNA_def_property_range(prop, 0.0f, DEG2RADF(90.0f));
+  RNA_def_property_ui_text(prop,
+                           "Max Angle",
+                           "Surfaces turned further than this from the projection axis get no "
+                           "decal, with a short fade before it");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "game_decal_fade", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(prop,
+                           "Depth Fade",
+                           "Part of the depth of the bounds, from its top and bottom faces, over "
+                           "which the decal fades in");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "game_decal_affect_color", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_COLOR);
+  RNA_def_property_ui_text(prop, "Color", "The decal changes the diffuse and specular colors");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "game_decal_affect_normal", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_NORMAL);
+  RNA_def_property_ui_text(prop, "Normal", "The decal changes the shading normal");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "game_decal_affect_roughness", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(
+      prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_ROUGHNESS);
+  RNA_def_property_ui_text(prop, "Roughness", "The decal changes the roughness");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
+  prop = RNA_def_property(srna, "game_decal_affect_emission", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_EMISSION);
+  RNA_def_property_ui_text(prop, "Emission", "The decal adds its emission");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+
   RNA_define_lib_overridable(false);
 
   /* anim */

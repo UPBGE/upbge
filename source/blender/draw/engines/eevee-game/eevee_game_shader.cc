@@ -28,6 +28,8 @@ static constexpr uint64_t GAME_FORWARD_UUID_BIT = uint64_t(1) << 16;
 static constexpr uint64_t GAME_WORLD_UUID_BIT = uint64_t(1) << 17;
 /* Same for the voxelization (capture variant) of the dynamic global illumination. */
 static constexpr uint64_t GAME_VOXELIZE_UUID_BIT = uint64_t(1) << 18;
+/* Same for the decals (generated as world materials, see game_decal_codegen()). */
+static constexpr uint64_t GAME_DECAL_UUID_BIT = uint64_t(1) << 19;
 
 /* Sampler slots of an info and of everything it includes. */
 static uint64_t sampler_slots_get(const gpu::shader::ShaderCreateInfo &info)
@@ -136,6 +138,50 @@ static void game_world_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *
     }
   }
   info.name_ += "_game";
+}
+
+/* Removes the defines `name` from the info. */
+static void define_remove(gpu::shader::ShaderCreateInfo &info, StringRef name)
+{
+  info.defines_.remove_if(
+      [&](const std::array<StringRefNull, 2> &define) { return define[0] == name; });
+}
+
+/* A decal is generated as a world material: EEVEE's codegen then loads the attributes in the
+ * fragment shader, from the functions of eevee_game_decal_attributes_lib.glsl for the decal box,
+ * instead of reading interpolated vertex attributes that a box drawn around the surface does
+ * not have. The world infos are swapped for the decal ones, which read and rewrite the whole
+ * G-Buffer: every closure type, three layers. */
+static void game_decal_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+{
+  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
+
+  gpu::shader::ShaderCreateInfo &info = *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(
+      codegen->create_info);
+  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
+    if (additional.name == "eevee_surf_world") {
+      additional.name = "eevee_game_surf_decal";
+    }
+    else if (additional.name == "eevee_geom_world") {
+      additional.name = "eevee_game_geom_decal";
+    }
+  }
+  /* Render passes and cryptomatte of the deferred pipeline: none here. */
+  info.additional_infos_.remove_if([](const gpu::shader::ShaderCreateInfo::AdditionalInfo &a) {
+    return ELEM(a.name, "eevee_render_pass_out", "eevee_cryptomatte_out");
+  });
+  for (const char *name : {"GBUFFER_LAYER_MAX",
+                           "GBUFFER_SIMPLE_CLOSURE_LAYOUT",
+                           "MAT_REFLECTION",
+                           "MAT_REFRACTION",
+                           "MAT_SUBSURFACE",
+                           "MAT_REFLECTION_COLORLESS",
+                           "MAT_REFRACTION_COLORLESS"})
+  {
+    define_remove(info, name);
+  }
+  material_samplers_relocate(info);
+  info.name_ += "_game_decal";
 }
 
 ShaderModule::ShaderModule()
@@ -495,4 +541,25 @@ GPUMaterial *ShaderModule::world_shader_get(blender::World *world, bNodeTree *nt
   return result.material;
 }
 
-} // namespace blender::eevee_game
+GPUMaterial *ShaderModule::decal_shader_get(blender::Material *material,
+                                             bNodeTree *ntree,
+                                             bool deferred)
+{
+  eevee::ShaderModule *eevee_shaders = eevee::ShaderModule::module_get();
+  const uint64_t shader_uuid = eevee::shader_uuid_from_material_type(eevee::MAT_PIPE_DEFERRED,
+                                                                     eevee::MAT_GEOM_WORLD) |
+                               GAME_DECAL_UUID_BIT;
+  GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(material,
+                                                                    ntree,
+                                                                    &material->gpumaterial,
+                                                                    material->id.name,
+                                                                    GPU_MAT_EEVEE,
+                                                                    shader_uuid,
+                                                                    deferred,
+                                                                    game_decal_codegen,
+                                                                    eevee_shaders,
+                                                                    nullptr);
+  return result.material;
+}
+
+}  // namespace blender::eevee_game

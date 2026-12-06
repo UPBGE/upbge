@@ -705,6 +705,8 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_fsr3_shading_change_comp.glsl
   engines/eevee-game/shaders/eevee_game_fsr3_shading_change_pyramid_comp.glsl
   engines/eevee-game/shaders/eevee_game_fxaa_frag.glsl
+  engines/eevee-game/shaders/eevee_game_decal_attributes_lib.glsl
+  engines/eevee-game/shaders/eevee_game_geom_decal_vert.glsl
   engines/eevee-game/shaders/eevee_game_gi_radiosity_lib.glsl
   engines/eevee-game/shaders/eevee_game_gtao_main_comp.glsl
   engines/eevee-game/shaders/eevee_game_gtao_upsample_comp.glsl
@@ -734,6 +736,7 @@ set(GLSL_SRC
   engines/eevee-game/shaders/eevee_game_ssgi_main_comp.glsl
   engines/eevee-game/shaders/eevee_game_ssr_lib.glsl
   engines/eevee-game/shaders/eevee_game_ssr_trace_comp.glsl
+  engines/eevee-game/shaders/eevee_game_surf_decal_frag.glsl
   engines/eevee-game/shaders/eevee_game_surf_forward_frag.glsl
   engines/eevee-game/shaders/eevee_game_surf_world_frag.glsl
   engines/eevee-game/shaders/eevee_game_temporal_lib.glsl
