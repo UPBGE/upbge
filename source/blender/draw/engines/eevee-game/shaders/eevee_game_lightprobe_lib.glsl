@@ -200,6 +200,10 @@ float3 indirect_diffuse_probes(IndirectSample samp, float3 N)
 
 float3 indirect_diffuse(IndirectSample samp, float3 N)
 {
+  /* Global Illumination off: only the lights and the emission. */
+  if (!game_lighting_buf.use_indirect_diffuse) {
+    return float3(0.0f);
+  }
   if (samp.use_radiosity) {
     /* The patch light is for the side the surface faces: shading normals bent by a normal map
      * keep it, the back side (translucency) reads the probe volume. */
@@ -278,6 +282,10 @@ float sphere_probe_weight(GameSphereProbeData probe, float3 P)
  * overlaps, which its accumulation averages: the blend is what it converges to. */
 float3 indirect_specular(IndirectSample samp, float3 R, float roughness)
 {
+  /* Reflections off: only the highlights of the lights. */
+  if (!game_lighting_buf.use_indirect_specular) {
+    return float3(0.0f);
+  }
   float3 radiance = float3(0.0f);
   float remaining = 1.0f;
 #ifdef GAME_SPHERE_PROBES

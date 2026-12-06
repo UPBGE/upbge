@@ -22,7 +22,8 @@ void SSGIModule::sync() {
      * of small bright emitters, at a cost proportional to the ray count. */
     const SceneEEVEE &eevee = inst_->scene->eevee;
     /* Turned on again: the radiance of the previous frame was not kept while it was off. */
-    const bool enabled = (eevee.game_flag & SCE_EEVEE_GAME_GI_DISABLED) == 0;
+    const bool enabled = (eevee.game_flag &
+                          (SCE_EEVEE_GAME_GI_DISABLED | SCE_EEVEE_GAME_SSGI_DISABLED)) == 0;
     radiance_stale_ = enabled && !settings_.enabled;
     settings_.enabled = enabled;
     settings_.ray_count = clamp_i(eevee.fast_gi_ray_count * 2, 2, 16);

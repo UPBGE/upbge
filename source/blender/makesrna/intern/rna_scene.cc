@@ -2067,6 +2067,21 @@ static std::optional<std::string> rna_ViewLayerEEVEE_path(const PointerRNA *ptr)
   return rna_path;
 }
 
+/* EEVEE-Game GI mode: the method, twice, then plus the screen space GI. */
+static int rna_SceneEEVEE_game_gi_mode_get(PointerRNA *ptr)
+{
+  const SceneEEVEE *eevee = static_cast<const SceneEEVEE *>(ptr->data);
+  const bool ssgi = (eevee->game_flag & SCE_EEVEE_GAME_SSGI_DISABLED) == 0;
+  return int(eevee->game_gi_method) * 2 + (ssgi ? 1 : 0);
+}
+
+static void rna_SceneEEVEE_game_gi_mode_set(PointerRNA *ptr, int value)
+{
+  SceneEEVEE *eevee = static_cast<SceneEEVEE *>(ptr->data);
+  eevee->game_gi_method = char(value / 2);
+  SET_FLAG_FROM_TEST(eevee->game_flag, (value & 1) == 0, SCE_EEVEE_GAME_SSGI_DISABLED);
+}
+
 static void rna_SceneEEVEE_gi_cubemap_resolution_update(Main * /*main*/,
                                                         Scene *scene,
                                                         PointerRNA * /*ptr*/)
@@ -9509,8 +9524,75 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_GI_DISABLED);
   RNA_def_property_ui_text(prop,
                            "Global Illumination",
-                           "Screen space global illumination of the EEVEE-Game renderer: a "
-                           "diffuse bounce of the light of the previous frame");
+                           "Diffuse indirect light of the EEVEE-Game renderer; off, none at all "
+                           "(not even the world's): only the lights and the emission");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_game_reflections", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(
+      prop, nullptr, "game_flag", SCE_EEVEE_GAME_REFLECTIONS_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "Reflections",
+                           "Specular indirect light of the EEVEE-Game renderer (sphere probes, "
+                           "world, screen space reflections, and their refraction); off, none: "
+                           "only the highlights of the lights");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_game_ssgi", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(
+      prop, nullptr, "game_flag", SCE_EEVEE_GAME_SSGI_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "SSGI",
+                           "Screen space global illumination on top of the method: a diffuse "
+                           "bounce of the light of the previous frame");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_gi_mode_items[] = {
+      {SCE_EEVEE_GAME_GI_PROBES * 2,
+       "PROBES",
+       0,
+       "Light Probes",
+       "Baked irradiance volumes of the light probes, the world lighting elsewhere"},
+      {SCE_EEVEE_GAME_GI_PROBES * 2 + 1,
+       "PROBES_SSGI",
+       0,
+       "Light Probes + SSGI",
+       "Light probes, and the screen space bounce on top"},
+      {SCE_EEVEE_GAME_GI_DDGI * 2,
+       "DDGI",
+       0,
+       "DDGI",
+       "Dynamic diffuse global illumination: probes around the camera, updated every frame "
+       "with rays traced in a voxelization of the scene"},
+      {SCE_EEVEE_GAME_GI_DDGI * 2 + 1,
+       "DDGI_SSGI",
+       0,
+       "DDGI + SSGI",
+       "DDGI, and the screen space bounce on top"},
+      {SCE_EEVEE_GAME_GI_RADIOSITY * 2,
+       "RADIOSITY",
+       0,
+       "Radiosity",
+       "Patch radiosity: the static geometry is baked into patches and probes, the bounces "
+       "are solved every frame"},
+      {SCE_EEVEE_GAME_GI_RADIOSITY * 2 + 1,
+       "RADIOSITY_SSGI",
+       0,
+       "Radiosity + SSGI",
+       "Radiosity, and the screen space bounce on top"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_gi_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_gi_mode_items);
+  RNA_def_property_enum_funcs(
+      prop, "rna_SceneEEVEE_game_gi_mode_get", "rna_SceneEEVEE_game_gi_mode_set", nullptr);
+  RNA_def_property_ui_text(prop,
+                           "Method",
+                           "Diffuse indirect light of the EEVEE-Game renderer, and whether the "
+                           "screen space bounce goes on top");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
@@ -9621,8 +9703,20 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
 
   prop = RNA_def_property(srna, "use_game_ao", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_AO_DISABLED);
-  RNA_def_property_ui_text(
-      prop, "Ambient Occlusion", "Screen space ambient occlusion of the EEVEE-Game renderer");
+  RNA_def_property_ui_text(prop,
+                           "Ambient Occlusion",
+                           "Screen space ambient occlusion of the EEVEE-Game renderer (GTAO, "
+                           "ground truth ambient occlusion)");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_ao_radius", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.01f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.05f, 10.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Radius",
+                           "Distance up to which the surroundings occlude (GTAO): larger darkens "
+                           "wider areas, at the same cost but with more noise");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 

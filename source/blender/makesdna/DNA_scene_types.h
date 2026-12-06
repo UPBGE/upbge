@@ -2760,10 +2760,15 @@ enum FastGI_Method {
 
 /** #SceneEEVEE.game_flag. The bits turn features off, so 0 (older files) keeps them on. */
 enum eEEVEEGameFlag {
-  SCE_EEVEE_GAME_GI_DISABLED = (1 << 0),
+  /** No screen space global illumination on top of #SceneEEVEE.game_gi_method. */
+  SCE_EEVEE_GAME_SSGI_DISABLED = (1 << 0),
   SCE_EEVEE_GAME_AO_DISABLED = (1 << 1),
-  /* (1 << 2) is free: the soft shadow filter is a setting of each light. */
+  /** No diffuse indirect light at all: no method, no SSGI, not even the world's. */
+  SCE_EEVEE_GAME_GI_DISABLED = (1 << 2),
   SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED = (1 << 3),
+  /** No specular indirect light at all: no sphere probe, world or screen space reflection, no
+   * refraction of them. */
+  SCE_EEVEE_GAME_REFLECTIONS_DISABLED = (1 << 4),
 };
 
 /** #SceneEEVEE.game_aa_method */
@@ -2937,7 +2942,9 @@ struct SceneEEVEE {
   char game_shadow_filter_size = SCE_EEVEE_GAME_SHADOW_FILTER_3;
   /** #eEEVEEGameShadowVarianceSize. */
   char game_shadow_variance_size = SCE_EEVEE_GAME_SHADOW_VARIANCE_2048;
-  char _pad6[6] = {};
+  char _pad6[2] = {};
+  /** Screen space ambient occlusion (GTAO): world distance up to which occluders count. */
+  float game_ao_radius = 1.5f;
 };
 
 struct SceneGpencil {

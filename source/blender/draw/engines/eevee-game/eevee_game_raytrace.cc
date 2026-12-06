@@ -16,7 +16,8 @@ void RayTraceModule::sync()
 {
   /* The scene's ray tracing settings, as EEVEE Legacy's screen space reflections. */
   const Scene *scene = inst_->scene;
-  settings_.enabled = (scene->eevee.flag & SCE_EEVEE_SSR_ENABLED) != 0;
+  settings_.enabled = (scene->eevee.flag & SCE_EEVEE_SSR_ENABLED) != 0 &&
+                      (scene->eevee.game_flag & SCE_EEVEE_GAME_REFLECTIONS_DISABLED) == 0;
   settings_.max_roughness = math::clamp(scene->eevee.ray_tracing_options.trace_max_roughness,
                                         0.0f, 1.0f);
   settings_.thickness = math::max(scene->eevee.ray_tracing_options.screen_trace_thickness, 1e-3f);

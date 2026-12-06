@@ -19,6 +19,7 @@ void GTAOModule::init() {
 
 void GTAOModule::sync() {
     settings_.enabled = (inst_->scene->eevee.game_flag & SCE_EEVEE_GAME_AO_DISABLED) == 0;
+    settings_.radius = math::max(inst_->scene->eevee.game_ao_radius, 0.01f);
 
     int2 display_res = inst_->film.render_extent_get();
     int2 half_res = math::divide_ceil(display_res, int2(2));

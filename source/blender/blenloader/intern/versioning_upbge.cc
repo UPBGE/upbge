@@ -519,6 +519,14 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.game_shadow_filter_size = default_eevee.game_shadow_filter_size;
     }
   }
+  /* The radius of the screen space ambient occlusion (GTAO) was fixed: files before it read 0,
+   * which turns it off. */
+  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_ao_radius")) {
+    const SceneEEVEE default_eevee;
+    for (Scene &scene : bmain->scenes) {
+      scene.eevee.game_ao_radius = default_eevee.game_ao_radius;
+    }
+  }
 }
 
 }  // namespace blender

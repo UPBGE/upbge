@@ -473,6 +473,9 @@ void PipelineModule::sync()
                           inst_->upscale_settings.mode != UpscaleMode::OFF;
     lighting_buf_.shadow_noise_frame = temporal ? int(inst_->frame_state.frame_index & 1023u) :
                                                   0;
+    lighting_buf_.use_indirect_diffuse = (eevee.game_flag & SCE_EEVEE_GAME_GI_DISABLED) == 0;
+    lighting_buf_.use_indirect_specular = (eevee.game_flag &
+                                           SCE_EEVEE_GAME_REFLECTIONS_DISABLED) == 0;
     lighting_buf_.shadow_pcf_kernel = shadow_pcf_kernel(eevee);
     lighting_buf_.shadow_evsm_exponent = ShadowModule::evsm_exponent;
     /* Ray traced filter: the penumbra pixels of the sampled one trace rays toward the emitter
