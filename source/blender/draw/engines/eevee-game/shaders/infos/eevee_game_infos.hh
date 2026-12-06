@@ -913,9 +913,34 @@ SAMPLER(1, sampler2DDepth, depth_tx)
 DEPTH_WRITE(DepthWrite::ANY)
 PUSH_CONSTANT(float, exposure)
 PUSH_CONSTANT(int, do_gamma_encode)
+/* Automatic exposure: the adapted value is read from the buffer. */
+STORAGE_BUF(0, read, uint, exposure_buf[])
+PUSH_CONSTANT(int, use_auto_exposure)
 FRAGMENT_OUT(0, float4, out_color)
 FRAGMENT_SOURCE("eevee_game_film_present_frag.glsl")
 ADDITIONAL_INFO(gpu_fullscreen)
+GPU_SHADER_CREATE_END()
+
+/* Automatic exposure: luminance histogram of the HDR color, 2x2 pixels a thread. */
+GPU_SHADER_CREATE_INFO(eevee_game_exposure_histogram)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(16, 16)
+SAMPLER(0, sampler2D, color_tx)
+STORAGE_BUF(0, read_write, uint, exposure_buf[])
+PUSH_CONSTANT(float3, luminance_coefficients)
+COMPUTE_SOURCE("eevee_game_exposure_histogram_comp.glsl")
+GPU_SHADER_CREATE_END()
+
+/* Automatic exposure: average of the histogram and adaptation, one group of 64 (the bins). */
+GPU_SHADER_CREATE_INFO(eevee_game_exposure_adapt)
+DO_STATIC_COMPILATION()
+LOCAL_GROUP_SIZE(64)
+STORAGE_BUF(0, read_write, uint, exposure_buf[])
+/* Minimum and maximum (stops), rates toward a brighter and a darker image (1/s). */
+PUSH_CONSTANT(float4, limits)
+PUSH_CONSTANT(float, delta_time)
+PUSH_CONSTANT(int, snap)
+COMPUTE_SOURCE("eevee_game_exposure_adapt_comp.glsl")
 GPU_SHADER_CREATE_END()
 
 /** \} */

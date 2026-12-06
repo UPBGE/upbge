@@ -2815,6 +2815,14 @@ enum eEEVEEGameShadowVarianceSize {
   SCE_EEVEE_GAME_SHADOW_VARIANCE_4096 = 2,
 };
 
+/** #SceneEEVEE.game_exposure_mode. */
+enum eEEVEEGameExposureMode {
+  /** The exposure of the view settings (Color Management), as is. */
+  SCE_EEVEE_GAME_EXPOSURE_MANUAL = 0,
+  /** Metered from the image each frame; the view settings exposure is the compensation. */
+  SCE_EEVEE_GAME_EXPOSURE_AUTO = 1,
+};
+
 /** #SceneEEVEE.game_gi_resolution: voxels along the width of the traced volume. */
 enum eEEVEEGameGIResolution {
   SCE_EEVEE_GAME_GI_RES_LOW = 0,
@@ -2942,9 +2950,17 @@ struct SceneEEVEE {
   char game_shadow_filter_size = SCE_EEVEE_GAME_SHADOW_FILTER_3;
   /** #eEEVEEGameShadowVarianceSize. */
   char game_shadow_variance_size = SCE_EEVEE_GAME_SHADOW_VARIANCE_2048;
-  char _pad6[2] = {};
+  /** #eEEVEEGameExposureMode. */
+  char game_exposure_mode = SCE_EEVEE_GAME_EXPOSURE_MANUAL;
+  char _pad6[1] = {};
   /** Screen space ambient occlusion (GTAO): world distance up to which occluders count. */
   float game_ao_radius = 1.5f;
+  /** Automatic exposure: limits of the metered exposure, in stops. */
+  float game_exposure_min = -6.0f;
+  float game_exposure_max = 6.0f;
+  /** Automatic exposure: adaptation rates (1/s) toward a brighter and a darker image. */
+  float game_exposure_speed_up = 3.0f;
+  float game_exposure_speed_down = 1.0f;
 };
 
 struct SceneGpencil {

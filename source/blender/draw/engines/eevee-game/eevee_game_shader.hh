@@ -85,6 +85,9 @@ enum eShaderType {
   SH_HIZ_UPDATE,
   SH_FILM_PRESENT,
   SH_FILM_MIST,
+  /* Automatic exposure: luminance histogram, then average and adaptation. */
+  SH_EXPOSURE_HISTOGRAM,
+  SH_EXPOSURE_ADAPT,
   /* Camera motion of the pixels without object motion (read by FSR). */
   SH_VELOCITY_RESOLVE,
 

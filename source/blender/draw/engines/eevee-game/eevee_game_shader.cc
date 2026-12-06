@@ -291,6 +291,10 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_game_film_present";
     case SH_FILM_MIST:
       return "eevee_game_film_mist";
+    case SH_EXPOSURE_HISTOGRAM:
+      return "eevee_game_exposure_histogram";
+    case SH_EXPOSURE_ADAPT:
+      return "eevee_game_exposure_adapt";
 
     case SH_FSR3_PREPARE_INPUTS:
       return "eevee_game_fsr3_prepare_inputs";
@@ -372,6 +376,8 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
       {SH_VOLUME_RESOLVE, SG_POST_FX},
       {SH_FILM_PRESENT, SG_POST_FX},
       {SH_FILM_MIST, SG_POST_FX},
+      {SH_EXPOSURE_HISTOGRAM, SG_POST_FX},
+      {SH_EXPOSURE_ADAPT, SG_POST_FX},
       {SH_VELOCITY_RESOLVE, SG_POST_FX},
       {SH_MOTION_BLUR_FLATTEN, SG_POST_FX},
       {SH_MOTION_BLUR_DILATE, SG_POST_FX},

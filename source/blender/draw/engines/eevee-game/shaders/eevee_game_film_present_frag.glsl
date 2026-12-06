@@ -27,6 +27,7 @@
  * Uniforms:
  *   color_tx        — Final HDR color, RGBA16F.
  *   exposure        — Linear exposure multiplier (default 1.0).
+ *   exposure_buf    — Automatic exposure (Film::meter_exposure()), if use_auto_exposure.
  *   do_gamma_encode — 1 = apply sRGB gamma (when hw_srgb == false).
  */
 
@@ -69,6 +70,11 @@ void main()
   /* 1. Exposure: linear multiply in scene-linear HDR space.
    * The view transform applied afterwards expects scene-linear input. */
   color.rgb *= exposure;
+  /* Automatic exposure, adapted this frame by the exposure passes. The view settings exposure
+   * (Color Management) is applied after this by the view transform: the compensation. */
+  if (use_auto_exposure != 0) {
+    color.rgb *= uintBitsToFloat(exposure_buf[EXPOSURE_SLOT_LINEAR]);
+  }
 
   /* 2. Gamma encode (skipped for hardware sRGB framebuffers). */
   if (do_gamma_encode != 0) {

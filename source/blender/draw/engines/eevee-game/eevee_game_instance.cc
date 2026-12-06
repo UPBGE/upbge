@@ -441,8 +441,13 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
       GPU_texture_read(main_view_.get_final_texture(), GPU_DATA_FLOAT, 0));
   /* The alpha of the final texture is not coverage (the game screen ignores it, it is 0 on the
    * geometry): the image is opaque, EEVEE-Game has no transparent film. */
+  /* The automatic exposure the viewport applies when presenting (Film::present()). */
+  const float exposure = film.auto_exposure_read();
   const int64_t pixel_count = int64_t(rp->rectx) * rp->recty;
   for (int64_t i = 0; i < pixel_count; i++) {
+    pixels[i * 4 + 0] *= exposure;
+    pixels[i * 4 + 1] *= exposure;
+    pixels[i * 4 + 2] *= exposure;
     pixels[i * 4 + 3] = 1.0f;
   }
   RE_pass_set_buffer_data(rp, pixels);

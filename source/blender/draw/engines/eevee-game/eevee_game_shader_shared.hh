@@ -151,6 +151,18 @@ struct [[host_shared]] GameLightingData {
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */
 #define GAME_SPHERE_PROBE_MAX 15
 
+/* Automatic exposure (Film): histogram of log2 luminance, then the adapted exposure. */
+#define EXPOSURE_BINS 64
+#define EXPOSURE_LOG_MIN -14.0f
+#define EXPOSURE_LOG_MAX 16.0f
+/* Fractions of the counted pixels the average spans (the darkest and brightest are left out). */
+#define EXPOSURE_LOW 0.1f
+#define EXPOSURE_HIGH 0.9f
+#define EXPOSURE_SLOT_STOPS 64
+#define EXPOSURE_SLOT_LINEAR 65
+#define EXPOSURE_SLOT_VALID 66
+#define EXPOSURE_BUF_LEN 68
+
 /* One captured sphere probe (SphereProbeModule), sorted smallest influence first. */
 struct [[host_shared]] GameSphereProbeData {
   /** Rows of the affine world to influence space transform: the influence shape is the unit
