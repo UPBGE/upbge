@@ -3,8 +3,8 @@
 
 /**
  * GPU refit of the deforming meshes' BVHs, for a mesh deformed on the GPU: its positions from the
- * deformation's output (one vec4 per vertex, object space) into its range of the positions
- * buffer, before the triangle pass.
+ * position VBO it is drawn with (one vec4 per corner, object space), through a corner of each
+ * vertex, into its range of the positions buffer, before the triangle pass.
  */
 
 #include "infos/eevee_game_infos.hh"
@@ -17,5 +17,11 @@ void main()
   if (i >= uint(copy_range.y)) {
     return;
   }
-  refit_pos_buf[uint(copy_range.x) + i] = float4(copy_src_buf[i].xyz, 0.0f);
+  const uint vert = uint(copy_range.x) + i;
+  const int corner = refit_corner_buf[vert];
+  /* A loose vertex is in no triangle. */
+  if (corner < 0) {
+    return;
+  }
+  refit_pos_buf[vert] = float4(copy_src_buf[corner].xyz, 0.0f);
 }

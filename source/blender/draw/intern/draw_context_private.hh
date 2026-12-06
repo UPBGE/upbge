@@ -84,8 +84,6 @@ struct MeshProcessEntry {
   /* GPU modifier pipeline (persistent across frames to preserve pipeline_hash_) */
   std::unique_ptr<blender::draw::GPUModifierPipeline> gpu_pipeline = nullptr;
   uint64_t last_depsgraph_update_ = 0;
-  /* Output of the last pipeline run: the deformed positions, one vec4 per vertex. */
-  blender::gpu::StorageBuf *deformed_positions = nullptr;
 };
 
 /** Contains memory pools information. */

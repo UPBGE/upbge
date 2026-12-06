@@ -67,7 +67,9 @@ void ShadowBVH::free_deform_buffers()
     GPU_storagebuf_free(deform_tri_buf_);
     deform_tri_buf_ = nullptr;
   }
-  for (gpu::StorageBuf **buf : {&deform_pos_buf_, &deform_index_buf_, &deform_level_buf_}) {
+  for (gpu::StorageBuf **buf :
+       {&deform_pos_buf_, &deform_index_buf_, &deform_level_buf_, &deform_corner_buf_})
+  {
     if (*buf) {
       GPU_storagebuf_free(*buf);
       *buf = nullptr;
@@ -123,8 +125,9 @@ static uint64_t hash_mix(uint64_t h, uint64_t v)
   return h * 0xBF58476D1CE4E5B9ull;
 }
 
-/* The mesh of a caster: the evaluated one, or while its deformation runs on the GPU (no
- * evaluated mesh then), its copy of the original in the rest pose. */
+/* The mesh of a caster: the evaluated one. While its deformation runs on the GPU the object's
+ * evaluated mesh is kept in the rest pose on the CPU (the deformed positions only exist in its
+ * position VBO): its data, should the evaluated mesh lookup give none. */
 static const Mesh *caster_mesh(const Object *ob)
 {
   if (const Mesh *mesh = BKE_object_get_evaluated_mesh(ob)) {
@@ -194,6 +197,19 @@ static uint32_t float_bits(float f)
 /* What the GPU refit of a deforming mesh's freshly built BLAS needs: the mesh's vertex indices of
  * each triangle in leaf order (v0.w holds each one's index in the mesh's corner triangles), and
  * each node's depth (children follow their parent in the layout). */
+/* A corner of each vertex of the mesh, -1 for a loose one. */
+static void vert_corner_build(Vector<int> &vert_corner, const Mesh *mesh)
+{
+  const Span<int> corner_verts = mesh->corner_verts();
+  vert_corner = Vector<int>(mesh->verts_num, -1);
+  for (const int64_t c : corner_verts.index_range()) {
+    int &corner = vert_corner[corner_verts[c]];
+    if (corner < 0) {
+      corner = int(c);
+    }
+  }
+}
+
 template<typename DeformT> static void deform_prepare(DeformT &d, const Mesh *mesh)
 {
   const Span<int> corner_verts = mesh->corner_verts();
@@ -287,6 +303,17 @@ void ShadowBVH::upload_deform_layout(const Map<uint32_t, const Mesh *> &meshes)
                                                levels.data(),
                                                GPU_USAGE_STATIC,
                                                "ShadowBVH.DeformLevels");
+  /* Where the meshes deformed on the GPU have each vertex in their position VBO. */
+  Vector<int> vert_corners(std::max<int64_t>(vert_total, 1), -1);
+  for (const DeformBlas &d : deform_blas_.values()) {
+    if (d.vert_corner.size() == d.verts_num) {
+      std::copy(d.vert_corner.begin(), d.vert_corner.end(), &vert_corners[d.vert_offset]);
+    }
+  }
+  deform_corner_buf_ = GPU_storagebuf_create_ex(size_t(vert_corners.size()) * sizeof(int),
+                                                vert_corners.data(),
+                                                GPU_USAGE_STATIC,
+                                                "ShadowBVH.DeformCorners");
   deform_pos_cat_.resize(std::max<int64_t>(vert_total, 1));
   deform_pos_buf_ = GPU_storagebuf_create_ex(size_t(deform_pos_cat_.size()) * sizeof(float4),
                                              nullptr,
@@ -384,7 +411,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
   struct Deforming {
     const Object *ob;
     uint32_t uid;
-    const Mesh *gpu_source;
+    bool gpu_deformed;
   };
   Vector<const Object *> statics;
   Vector<Moving> moving;
@@ -410,8 +437,9 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
     {
       skinned = (amd->modifier.mode & eModifierMode_Realtime) != 0;
     }
-    /* Deformed on the GPU while playing (GPU skinning and the other GPU deform modifiers): the
-     * evaluated mesh here stays in the rest pose, the positions come from the GPU. */
+    /* Deformed on the GPU while playing (GPU skinning, the other GPU deform modifiers, a Python
+     * script): the evaluated mesh here stays in the rest pose, the positions come from the position
+     * VBO it is drawn with. */
     const Mesh *mesh_orig = id_cast<const Mesh *>(DEG_get_original(ob)->data);
     const bool gpu_deformed = mesh_orig && mesh_orig->is_running_gpu_animation_playback != 0 &&
                               mesh_orig->verts_num == mesh->verts_num;
@@ -445,7 +473,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
     }
 
     if (is_deforming && first) {
-      deforming.append({ob, uid, gpu_deformed ? mesh_orig : nullptr});
+      deforming.append({ob, uid, gpu_deformed});
       continue;
     }
     if (is_moving || is_deforming) {
@@ -550,12 +578,13 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
       append_triangles(df.ob, float4x4::identity(), verts);
       blas_build(d.blas, verts);
       deform_prepare(d, mesh);
+      vert_corner_build(d.vert_corner, mesh);
       d.tris_num = tris_num;
       d.verts_num = mesh->verts_num;
       layout_changed = true;
       deform_built++;
     }
-    else if (d.version != version && df.gpu_source == nullptr) {
+    else if (d.version != version && !df.gpu_deformed) {
       moved.append({df.uid, mesh});
     }
     d.version = version;
@@ -577,12 +606,14 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
   else if (!moved.is_empty()) {
     upload_deform_positions(moved);
   }
-  /* The GPU deformed meshes: their positions are copied on the GPU, refit every frame. */
+  /* The GPU deformed meshes: their positions are copied on the GPU, refit every frame. The
+   * evaluated object's mesh is the one drawn, with the batch cache. */
   gpu_sources_.clear();
   for (const Deforming &df : deforming) {
-    if (df.gpu_source) {
+    if (df.gpu_deformed) {
       const DeformBlas &d = deform_blas_.lookup(df.uid);
-      gpu_sources_.append({df.gpu_source, int(d.vert_offset), d.verts_num});
+      gpu_sources_.append(
+          {id_cast<const Mesh *>(df.ob->data), int(d.vert_offset), d.verts_num});
     }
   }
   if (!gpu_sources_.is_empty()) {
@@ -644,7 +675,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
                  df.ob->object_to_world(),
                  false,
                  true,
-                 df.gpu_source != nullptr);
+                 df.gpu_deformed);
   }
   instance_count_ = int(instances.size() / INSTANCE_FLOAT4);
   if (instance_count_ > 0) {
