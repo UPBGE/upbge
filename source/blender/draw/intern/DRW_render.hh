@@ -29,7 +29,6 @@ class Shader;
 class Texture;
 class UniformBuf;
 class FrameBuffer;
-class StorageBuf;
 }  // namespace gpu
 struct ARegion;
 struct bContext;
@@ -452,13 +451,6 @@ struct DRWContext {
 /** \} */
 
 const DRWContext *DRW_context_get();
-
-/**
- * UPBGE: vertex positions (vec4 per vertex, object space) of a mesh deformed on the GPU this
- * frame (GPU skinning and the other GPU deform modifiers), or null when its deformation runs on
- * the CPU. `mesh_orig`: the original mesh. Valid while drawing, after the GPU deformation pass.
- */
-gpu::StorageBuf *DRW_gpu_deformed_positions_get(const struct Mesh *mesh_orig);
 
 /*****************************UPBGE***********************************/
 /**

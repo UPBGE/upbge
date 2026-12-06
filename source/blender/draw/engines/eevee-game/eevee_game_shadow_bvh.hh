@@ -27,8 +27,9 @@
  *   geometry either.
  *   Meshes deformed on the GPU while playing (GPU skinning, the experimental option of the
  *   armature modifier, and the other GPU deform modifiers) keep their rest pose on the CPU: their
- *   positions are copied on the GPU from the deformation's output before the refit, every frame,
- *   and their instance has no bounds (the rays always reach their tree's root).
+ *   positions are copied on the GPU from their position VBO (what is drawn, written by the
+ *   built-in deformation or by a Python script) before the refit, every frame, and their instance
+ *   has no bounds: the evaluated mesh's bounds come a frame late, the tree's root is exact.
  * The top level is a list of instances (world box, world to object matrix, offsets) uploaded
  * every frame, which the shader walks linearly: fine for the tens to a few hundred moving
  * objects of a game scene.
@@ -124,9 +125,15 @@ class ShadowBVH {
   {
     return &deform_level_buf_;
   }
-  /** A mesh deformed on the GPU: its positions go to the positions buffer before the refit. */
+  gpu::StorageBuf **deform_corner_buf()
+  {
+    return &deform_corner_buf_;
+  }
+  /** A mesh deformed on the GPU: its positions go to the positions buffer before the refit, from
+   * the positions it is drawn with (the position VBO of its batch cache, one per corner). */
   struct GpuSource {
-    const Mesh *mesh_orig;
+    /* The evaluated mesh, which owns the batch cache. */
+    const Mesh *mesh;
     int vert_offset;
     int verts_num;
   };
@@ -158,6 +165,9 @@ class ShadowBVH {
     int verts_num = 0;
     /* First vertex in the positions buffer. */
     uint32_t vert_offset = 0;
+    /* A corner of each vertex (-1 for a loose vertex): where a mesh deformed on the GPU has the
+     * position of the vertex in its position VBO. */
+    Vector<int> vert_corner;
     uint64_t version = 0;
   };
 
@@ -191,6 +201,8 @@ class ShadowBVH {
   gpu::StorageBuf *deform_node_buf_ = nullptr;
   gpu::StorageBuf *deform_tri_buf_ = nullptr;
   gpu::StorageBuf *deform_pos_buf_ = nullptr;
+  /* DeformBlas::vert_corner of every deforming mesh, at its vertex offset. */
+  gpu::StorageBuf *deform_corner_buf_ = nullptr;
   gpu::StorageBuf *deform_index_buf_ = nullptr;
   gpu::StorageBuf *deform_level_buf_ = nullptr;
   /* All deforming meshes' vertex positions, as uploaded. */

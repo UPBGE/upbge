@@ -4,12 +4,15 @@
 #include "eevee_game_shadow.hh"
 #include "eevee_game_instance.hh"
 
+#include "BKE_mesh_types.hh"
 #include "BKE_object.hh"
 #include "BLI_math_geom.h"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_rotation.h" /* DEG2RADF */
 #include "DNA_light_types.h"
 #include "DNA_object_types.h"
+#include "GPU_vertex_buffer.hh"
+#include "draw_cache_extract.hh" /* MeshBatchCache */
 
 #include <cfloat>
 #include <cstring> /* memcpy */
@@ -877,17 +880,35 @@ void ShadowModule::refit_bvh()
   ps.init();
   /* The previous frame's queries read these buffers. */
   ps.barrier(GPU_BARRIER_SHADER_STORAGE);
-  /* Meshes deformed on the GPU this frame: their positions from the deformation's output (the
-   * GPU deformation runs before the engines draw). */
+  /* Meshes deformed on the GPU this frame: their positions from the position VBO they are drawn
+   * with, which the built-in GPU deformation (before the engines draw) or a Python script (before
+   * the frame is drawn) wrote: one vec4 per corner, in object space, while it plays. */
   bool copied = false;
   for (const ShadowBVH::GpuSource &src : bvh_.gpu_sources()) {
-    gpu::StorageBuf *positions = DRW_gpu_deformed_positions_get(src.mesh_orig);
-    if (positions == nullptr || src.verts_num == 0) {
+    if (src.mesh == nullptr || src.verts_num == 0 || src.mesh->runtime == nullptr) {
+      continue;
+    }
+    const auto *cache = static_cast<const draw::MeshBatchCache *>(
+        src.mesh->runtime->batch_cache);
+    if (cache == nullptr) {
+      continue;
+    }
+    const auto *vbo_ptr = cache->final.buff.vbos.lookup_ptr(draw::VBOType::Position);
+    if (vbo_ptr == nullptr || *vbo_ptr == nullptr) {
+      continue;
+    }
+    gpu::VertBuf *positions = vbo_ptr->get();
+    /* Not yet the vec4 positions of the playback, or another topology. The corners come first,
+     * the loose edges and vertices after. */
+    if (GPU_vertbuf_get_format(positions)->stride != sizeof(float4) ||
+        GPU_vertbuf_get_vertex_len(positions) < uint(src.mesh->corners_num))
+    {
       continue;
     }
     if (!copied) {
       ps.shader_set(inst_->shaders.static_shader_get(SH_SHADOW_BVH_REFIT_COPY));
       ps.bind_ssbo("refit_pos_buf", bvh_.deform_pos_buf());
+      ps.bind_ssbo("refit_corner_buf", bvh_.deform_corner_buf());
       copied = true;
     }
     ps.bind_ssbo("copy_src_buf", positions);
