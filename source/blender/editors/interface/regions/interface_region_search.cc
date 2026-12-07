@@ -16,13 +16,13 @@
 
 #include "DNA_userdef_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_base.h"
-#include "BLI_rect.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_base_c.hh"
+#include "BLI_rect.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_task.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
 #include "BKE_screen.hh"
@@ -60,7 +60,7 @@ struct SearchItems {
   char **names;
   void **pointers;
   int *icons;
-  int *but_flags;
+  int64_t *but_flags;
   uint8_t *name_prefix_offsets;
 
   /** Is there any item with an icon? */
@@ -105,7 +105,7 @@ bool search_item_add(SearchItems *items,
                      const StringRef name,
                      void *poin,
                      int iconid,
-                     const int but_flag,
+                     const int64_t but_flag,
                      const uint8_t name_prefix_offset)
 {
   /* hijack for autocomplete */
@@ -139,7 +139,7 @@ bool search_item_add(SearchItems *items,
   }
 
   if (items->names) {
-    name.copy_utf8_truncated(items->names[items->totitem], items->maxstrlen);
+    name.copy_utf8_truncated(MutableCStr(items->names[items->totitem], items->maxstrlen));
   }
   if (items->pointers) {
     items->pointers[items->totitem] = poin;
@@ -353,7 +353,13 @@ bool searchbox_apply(Button *but, ARegion *region)
     /* Search button with dynamic string properties may have their own method of applying
      * the search results, so only copy the result if there is a proper space for it. */
     if (but->hardmax != 0) {
-      BLI_strncpy(but->editstr, name, name_sep ? (name_sep - name) + 1 : data->items.maxstrlen);
+      const size_t name_maxncpy = name_sep ? (name_sep - name) + 1 : data->items.maxstrlen;
+      if (but_is_utf8(but)) {
+        BLI_strncpy_utf8(but->editstr, name, name_maxncpy);
+      }
+      else {
+        BLI_strncpy(but->editstr, name, name_maxncpy);
+      }
     }
 
     search_but->item_active = data->items.pointers[data->active];
@@ -390,7 +396,7 @@ static ARegion *wm_searchbox_tooltip_init(
       searchbox_butrect(&rect, data, data->active);
 
       return search_but->item_tooltip_fn(
-          C, region, &rect, search_but->arg, search_but->item_active);
+          C, region, &rect, search_but->arg.get(), search_but->item_active);
     }
   }
   return nullptr;
@@ -435,7 +441,7 @@ bool searchbox_event(
             {
 
               void *active = data->items.pointers[data->active];
-              if (search_but->item_context_menu_fn(C, search_but->arg, active, event)) {
+              if (search_but->item_context_menu_fn(C, search_but->arg.get(), active, event)) {
                 handled = true;
               }
             }
@@ -509,7 +515,7 @@ static void searchbox_update_fn(bContext *C,
     WM_tooltip_clear(C, win);
   }
   const bool is_first_search = !but->changed;
-  but->items_update_fn(C, but->arg, str, items, is_first_search);
+  but->items_update_fn(C, but->arg.get(), str, items, is_first_search);
 }
 
 void searchbox_update(bContext *C, ARegion *region, Button *but, const bool reset)
@@ -585,7 +591,7 @@ void searchbox_update(bContext *C, ARegion *region, Button *but, const bool rese
   }
 
   /* Nothing active, check at mouse location. */
-  if (data->active == -1) {
+  if (data->active == -1 && data->search_but && data->search_but->editstr[0] == '\0') {
     wmWindow *win = CTX_wm_window(C);
     if (win && win->runtime && win->runtime->eventstate) {
       const int cursor_x = win->runtime->eventstate->xy[0];
@@ -625,7 +631,7 @@ int searchbox_autocomplete(bContext *C, ARegion *region, Button *but, char *str)
       /* The string length is dynamic, just assume a reasonable length. */
       maxncpy = strlen(str) + 1024;
     }
-    data->items.autocpl = autocomplete_begin(str, maxncpy);
+    data->items.autocpl = autocomplete_begin(str, maxncpy, but_is_utf8(but));
 
     searchbox_update_fn(C, search_but, but->editstr, &data->items);
 
@@ -685,7 +691,7 @@ static void searchbox_region_draw_fn(const bContext *C, ARegion *region)
     if (data->preview) {
       /* draw items */
       for (int a = 0; a < data->items.totitem; a++) {
-        const int but_flag = ((a == data->active) ? UI_HOVER : 0) | data->items.but_flags[a];
+        const int64_t but_flag = ((a == data->active) ? UI_HOVER : 0) | data->items.but_flags[a];
 
         /* ensure icon is up-to-date */
         icon_ensure_deferred(C, data->items.icons[a], data->preview);
@@ -726,7 +732,7 @@ static void searchbox_region_draw_fn(const bContext *C, ARegion *region)
       const int search_sep_len = data->sep_string ? strlen(data->sep_string) : 0;
       /* draw items */
       for (int a = 0; a < data->items.totitem; a++) {
-        const int but_flag = ((a == data->active) ? UI_HOVER : 0) | data->items.but_flags[a];
+        const int64_t but_flag = ((a == data->active) ? UI_HOVER : 0) | data->items.but_flags[a];
         const char *name = data->items.names[a];
         int icon = data->items.icons[a];
         char *name_sep_test = nullptr;
@@ -1004,7 +1010,7 @@ static ARegion *searchbox_create_generic_ex(bContext *C,
 
   /* Create search-box data. */
   uiSearchboxData *data = MEM_new<uiSearchboxData>(__func__);
-  data->search_arg = but->arg;
+  data->search_arg = but->arg.get();
   data->search_but = but;
   data->butregion = butregion;
   data->size_set = false;
@@ -1054,7 +1060,7 @@ static ARegion *searchbox_create_generic_ex(bContext *C,
   data->items.names = MEM_new_array_zeroed<char *>(data->items.maxitem, __func__);
   data->items.pointers = MEM_new_array_zeroed<void *>(data->items.maxitem, __func__);
   data->items.icons = MEM_new_array_zeroed<int>(data->items.maxitem, __func__);
-  data->items.but_flags = MEM_new_array_zeroed<int>(data->items.maxitem, __func__);
+  data->items.but_flags = MEM_new_array_zeroed<int64_t>(data->items.maxitem, __func__);
   data->items.name_prefix_offsets = nullptr; /* Lazy initialized as needed. */
   for (int i = 0; i < data->items.maxitem; i++) {
     data->items.names[i] = MEM_new_array_zeroed<char>(data->items.maxstrlen + 1, __func__);
@@ -1074,11 +1080,11 @@ ARegion *searchbox_create_generic(bContext *C, ARegion *butregion, ButtonSearch 
  * - we know words are upper case and ASCII only.
  * - `_` are replaced by spaces.
  */
-static void str_tolower_titlecaps_ascii(char *str, const size_t len)
+static void str_tolower_titlecaps_ascii(MutableCStr str)
 {
   bool prev_delim = true;
 
-  for (size_t i = 0; (i < len) && str[i]; i++) {
+  for (size_t i = 0; (i < str.size()) && str[i]; i++) {
     if (str[i] >= 'A' && str[i] <= 'Z') {
       if (prev_delim == false) {
         str[i] += 'a' - 'A';
@@ -1120,7 +1126,7 @@ static void searchbox_region_draw_cb__operator(const bContext * /*C*/, ARegion *
       /* widget itself */
       /* NOTE: i18n messages extracting tool does the same, please keep it in sync. */
       {
-        const int but_flag = ((a == data->active) ? UI_HOVER : 0) | data->items.but_flags[a];
+        const int64_t but_flag = ((a == data->active) ? UI_HOVER : 0) | data->items.but_flags[a];
 
         wmOperatorType *ot = static_cast<wmOperatorType *>(data->items.pointers[a]);
         char text_pre[128];
@@ -1135,7 +1141,7 @@ static void searchbox_region_draw_cb__operator(const bContext * /*C*/, ARegion *
               text_pre, ot->idname, min_ii(sizeof(text_pre), text_pre_p - ot->idname));
           text_pre[text_pre_len] = ':';
           text_pre[text_pre_len + 1] = '\0';
-          str_tolower_titlecaps_ascii(text_pre, sizeof(text_pre));
+          str_tolower_titlecaps_ascii(text_pre);
         }
 
         draw_menu_item(&data->fstyle,

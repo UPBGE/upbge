@@ -18,7 +18,6 @@
 #include "GPU_material.hh"
 
 #include "COM_result.hh"
-#include "COM_utilities_gpu_material.hh"
 
 #include "node_composite_util.hh"
 
@@ -66,6 +65,7 @@ static int node_gpu_material(GPUMaterial *material,
   CurveMapping *curve_mapping = get_curve_mapping(*node);
 
   BKE_curvemapping_init(curve_mapping);
+  BKE_curvemapping_premultiply(curve_mapping, true);
   float *band_values;
   int band_size;
   BKE_curvemapping_table_RGBA(curve_mapping, &band_values, &band_size);
@@ -98,10 +98,10 @@ static int node_gpu_material(GPUMaterial *material,
   const float max = 1.0f;
   GPU_link(material,
            "clamp_value",
-           get_shader_node_input_link(*node, inputs, "Fac"),
+           GPU_node_get_input_link(*node, inputs, "Fac"),
            GPU_constant(&min),
            GPU_constant(&max),
-           &get_shader_node_input(*node, inputs, "Fac").link);
+           &GPU_node_get_input(*node, inputs, "Fac").link);
 
   /* If the RGB curves do nothing, use a function that skips RGB computations. */
   if (BKE_curvemapping_is_map_identity(curve_mapping, 0) &&
@@ -144,7 +144,7 @@ static float4 curves_rgba(const CurveMapping *curve_mapping,
   BKE_curvemapping_set_black_white_ex(black, white, black_white_scale);
 
   float3 result;
-  BKE_curvemapping_evaluate_premulRGBF_ex(curve_mapping, result, color, black, black_white_scale);
+  BKE_curvemapping_evaluateRGBF_ex(curve_mapping, result, color, black, black_white_scale);
   return float4(math::interpolate(color.xyz(), result, math::clamp(factor, 0.0f, 1.0f)), color.w);
 }
 
@@ -154,7 +154,7 @@ static void node_build_multi_function(nodes::NodeMultiFunctionBuilder &builder)
 {
   CurveMapping *curve_mapping = get_curve_mapping(builder.node());
   BKE_curvemapping_init(curve_mapping);
-  BKE_curvemapping_premultiply(curve_mapping, false);
+  BKE_curvemapping_premultiply(curve_mapping, true);
 
   builder.construct_and_set_matching_fn_cb([&]() {
     return mf::build::SI4_SO<Color, float, Color, Color, Color>(
@@ -175,13 +175,13 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeCurveRGB", CMP_NODE_CURVE_RGB);
+  cmp_node_type_base(&ntype, "CompositorNodeCurveRGB"_ustr, CMP_NODE_CURVE_RGB);
   ntype.ui_name = "RGB Curves";
   ntype.ui_description = "Perform level adjustments on each color channel of an image";
   ntype.enum_name_legacy = "CURVE_RGB";
   ntype.nclass = NODE_CLASS_OP_COLOR;
   ntype.declare = node_declare;
-  bke::node_type_size(ntype, 200, 140, 320);
+  ntype.default_width = bke::NodeWidth::_200;
   ntype.initfunc = node_init;
   bke::node_type_storage(ntype, "CurveMapping", node_free_curves, node_copy_curves);
   ntype.gpu_fn = node_gpu_material;

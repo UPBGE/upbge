@@ -25,8 +25,8 @@
  *  \ingroup blenloader
  */
 
-#include "BLI_compiler_attrs.h"
-#include "BLI_utildefines.h"
+#include "BLI_compiler_attrs.hh"
+#include "BLI_utildefines.hh"
 
 #include <cstdio>
 
@@ -34,7 +34,7 @@
 #define DNA_DEPRECATED_ALLOW
 
 /* Define macros in `DNA_genfile.h`. */
-#define DNA_GENFILE_VERSIONING_MACROS
+#define DNA_GENFILE_VERSIONING_MACROS_LEGACY
 
 #include "DNA_camera_types.h"
 #include "DNA_collection_types.h"
@@ -52,16 +52,16 @@
 #include "DNA_view3d_types.h"
 #include "DNA_world_types.h"
 
-#undef DNA_GENFILE_VERSIONING_MACROS
+#undef DNA_GENFILE_VERSIONING_MACROS_LEGACY
 
 #include "BKE_mesh_legacy_convert.hh"
 #include "BKE_main.hh"
 #include "BKE_modifier.hh"
 #include "BKE_node.hh"
 
-#include "BLI_listbase.h"
-#include "BLI_math_base.h"
-#include "BLI_math_vector.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_base.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "BLO_readfile.hh"
 
@@ -215,7 +215,7 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       bRaySensor *raySensor;
 
       for (Object &ob : bmain->objects) {
-        for (bSensor *sensor = (bSensor *)ob.sensors.first; sensor; sensor = sensor->next) {
+        for (bSensor *sensor = ob.sensors.first(); sensor; sensor = sensor->next) {
           if (sensor->type == SENS_RAY) {
             raySensor = (bRaySensor *)sensor->data;
             /* All one, because this was the previous behavior */
@@ -294,7 +294,7 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
 #endif
     if (!DNA_struct_member_exists(fd->filesdna, "bMouseSensor", "int", "mask")) {
       for (Object &ob : bmain->objects) {
-        for (bSensor *sensor = (bSensor *)ob.sensors.first; sensor; sensor = sensor->next) {
+        for (bSensor *sensor = ob.sensors.first(); sensor; sensor = sensor->next) {
           if (sensor->type == SENS_MOUSE) {
             bMouseSensor *mouseSensor = (bMouseSensor *)sensor->data;
             /* All one, because this was the previous behavior */
@@ -420,7 +420,7 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       /* Game overlay mouse control moved from flag to gameflag */
       if (cam.flag & (1 << 11)) {
         cam.gameflag |= GAME_CAM_OVERLAY_MOUSE_CONTROL;
-        cam.flag &= ~(1 << 11);
+        cam.flag &= ~eCamera_Flag(1 << 11);
       }
     }
   }
@@ -428,8 +428,8 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
     for (Object &ob : bmain->objects) {
       /* OB_TRANSFLAG_OVERRIDE_GAME_PRIORITY moved from 1 << 14 to 1 << 31 */
       if (ob.transflag & (1 << 14)) {
-        ob.transflag |= (1 << 31);
-        ob.transflag &= ~(1 << 14);
+        ob.transflag |= eObject_TransFlag(1 << 31);
+        ob.transflag &= ~eObject_TransFlag(1 << 14);
       }
     }
   }

@@ -17,6 +17,7 @@ set(INC_SYS
 
 set(SRC
   intern/allocimbuf.cc
+  intern/cache.cc
   intern/colormanagement.cc
   intern/colormanagement_inline.h
   intern/conversion.cc
@@ -34,15 +35,17 @@ set(SRC
   intern/format_targa.cc
   intern/format_tiff.cc
   intern/imageprocess.cc
-  intern/interp.cc
   intern/metadata.cc
   intern/module.cc
-  intern/moviecache.cc
+  intern/partial_update.cc
+  intern/pixel_pool.cc
+  intern/pixel_pool.hh
   intern/readimage.cc
   intern/rectop.cc
   intern/rotate.cc
   intern/scaling.cc
   intern/stereoimbuf.cc
+  intern/svg.cc
   intern/thumbs.cc
   intern/thumbs_blend.cc
   intern/thumbs_font.cc
@@ -51,16 +54,17 @@ set(SRC
   intern/util_gpu.cc
   intern/writeimage.cc
 
+  IMB_cache.hh
   IMB_colormanagement.hh
   IMB_imbuf.hh
   IMB_imbuf_enums.h
   IMB_imbuf_types.hh
   IMB_interp.hh
   IMB_metadata.hh
-  IMB_moviecache.hh
   IMB_openexr.hh
+  IMB_partial_update.hh
+  IMB_svg.hh
   IMB_thumbs.hh
-  intern/IMB_allocimbuf.hh
   intern/IMB_colormanagement_intern.hh
   intern/IMB_filetype.hh
   intern/IMB_filter.hh
@@ -75,29 +79,18 @@ set(LIB
   PRIVATE bf::dna
   PRIVATE bf::gpu
   bf_imbuf_openimageio
-  PRIVATE bf::intern::atomic
+  bf_imbuf_openexr
   PRIVATE bf::intern::clog
   PRIVATE bf::intern::guardedalloc
   bf_intern_memutil
   PRIVATE bf::imbuf::opencolorio
-  PRIVATE bf::extern::nanosvg
+  PRIVATE bf::dependencies::thorvg
 
   PRIVATE bf::sequencer
   PRIVATE bf::dependencies::zlib
   PRIVATE bf::dependencies::openimageio
   PRIVATE bf::dependencies::jpeg
 )
-
-if(WITH_IMAGE_OPENEXR)
-  list(APPEND LIB
-    bf_imbuf_openexr
-  )
-  add_definitions(-DWITH_IMAGE_OPENEXR)
-else()
-  list(APPEND SRC
-    intern/openexr/openexr_stub.cpp
-  )
-endif()
 
 if(WITH_IMAGE_OPENJPEG)
   list(APPEND SRC
@@ -144,7 +137,11 @@ add_library(bf::imbuf ALIAS bf_imbuf)
 
 if(WITH_GTESTS)
   set(TEST_SRC
+    tests/IMB_colormanagement_test.cc
+    tests/IMB_partial_update_test.cc
+    tests/IMB_pixel_pool_test.cc
     tests/IMB_scaling_test.cc
+    tests/IMB_svg_test.cc
     tests/IMB_transform_test.cc
   )
   blender_add_test_suite_lib(imbuf "${TEST_SRC}" "${INC}" "${INC_SYS}" "${LIB}")

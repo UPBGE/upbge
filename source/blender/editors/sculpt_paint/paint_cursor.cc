@@ -11,13 +11,13 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_math_axis_angle.hh"
-#include "BLI_math_color.h"
-#include "BLI_math_rotation.h"
-#include "BLI_rect.h"
-#include "BLI_task.h"
-#include "BLI_utildefines.h"
+#include "BLI_math_color_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_rect.hh"
+#include "BLI_task_c.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_brush_types.h"
 #include "DNA_mesh_types.h"
@@ -38,6 +38,7 @@
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
 #include "BKE_screen.hh"
+#include "BKE_view3d_runtime.hh"
 
 #include "NOD_texture.h"
 
@@ -47,7 +48,7 @@
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf_types.hh"
 
-#include "ED_image.hh"
+#include "ED_paint.hh"
 #include "ED_view3d.hh"
 
 #include "GPU_immediate.hh"
@@ -55,6 +56,8 @@
 #include "GPU_matrix.hh"
 #include "GPU_state.hh"
 #include "GPU_texture.hh"
+
+#include "PRF_profile.hh"
 
 #include "UI_resources.hh"
 
@@ -71,48 +74,10 @@ namespace blender {
  * There is also some ugliness with sculpt-specific code.
  */
 
-struct TexSnapshot {
-  gpu::Texture *overlay_texture;
-  int winx;
-  int winy;
-  int old_size;
-  float old_zoom;
-  bool old_col;
-};
-
-struct CursorSnapshot {
-  gpu::Texture *overlay_texture;
-  int size;
-  int zoom;
-  int curve_preset;
-};
-
-static TexSnapshot primary_snap = {nullptr};
-static TexSnapshot secondary_snap = {nullptr};
-static CursorSnapshot cursor_snap = {nullptr};
-
-void paint_cursor_delete_textures()
-{
-  if (primary_snap.overlay_texture) {
-    GPU_texture_free(primary_snap.overlay_texture);
-  }
-  if (secondary_snap.overlay_texture) {
-    GPU_texture_free(secondary_snap.overlay_texture);
-  }
-  if (cursor_snap.overlay_texture) {
-    GPU_texture_free(cursor_snap.overlay_texture);
-  }
-
-  memset(&primary_snap, 0, sizeof(TexSnapshot));
-  memset(&secondary_snap, 0, sizeof(TexSnapshot));
-  memset(&cursor_snap, 0, sizeof(CursorSnapshot));
-
-  BKE_paint_invalidate_overlay_all();
-}
-
 namespace ed::sculpt_paint {
 
-static int same_tex_snap(TexSnapshot *snap, MTex *mtex, ViewContext *vc, bool col, float zoom)
+static int same_tex_snap(
+    bke::paint::TexSnapshot *snap, MTex *mtex, ViewContext *vc, bool col, float zoom)
 {
   return (/* make brush smaller shouldn't cause a resample */
           //(mtex->brush_map_mode != MTEX_MAP_MODE_VIEW ||
@@ -124,7 +89,7 @@ static int same_tex_snap(TexSnapshot *snap, MTex *mtex, ViewContext *vc, bool co
           snap->old_col == col);
 }
 
-static void make_tex_snap(TexSnapshot *snap, ViewContext *vc, float zoom)
+static void make_tex_snap(bke::paint::TexSnapshot *snap, ViewContext *vc, float zoom)
 {
   snap->old_zoom = zoom;
   snap->winx = vc->region->winx;
@@ -170,7 +135,7 @@ static void load_tex_task_cb_ex(void *__restrict userdata,
   if (mtex->tex && mtex->tex->type == TEX_IMAGE && mtex->tex->ima) {
     ImBuf *tex_ibuf = BKE_image_pool_acquire_ibuf(mtex->tex->ima, &mtex->tex->iuser, pool);
     /* For consistency, sampling always returns color in linear space. */
-    if (tex_ibuf && tex_ibuf->float_buffer.data == nullptr) {
+    if (tex_ibuf && tex_ibuf->float_data() == nullptr) {
       convert_to_linear = true;
       colorspace = tex_ibuf->byte_buffer.colorspace;
     }
@@ -250,20 +215,20 @@ static void load_tex_task_cb_ex(void *__restrict userdata,
 static int load_tex(Paint *paint, Brush *br, ViewContext *vc, float zoom, bool col, bool primary)
 {
   bool init;
-  TexSnapshot *target;
+  bke::paint::TexSnapshot *target;
 
   MTex *mtex = (primary) ? &br->mtex : &br->mask_mtex;
-  ePaintOverlayControlFlags overlay_flags = BKE_paint_get_overlay_flags();
+  bke::paint::eOverlayControlFlags overlay_flags = bke::paint::get_overlay_flags(*paint);
   uchar *buffer = nullptr;
 
   int size;
   bool refresh;
-  ePaintOverlayControlFlags invalid =
-      ((primary) ? (overlay_flags & PAINT_OVERLAY_INVALID_TEXTURE_PRIMARY) :
-                   (overlay_flags & PAINT_OVERLAY_INVALID_TEXTURE_SECONDARY));
-  target = (primary) ? &primary_snap : &secondary_snap;
+  bke::paint::eOverlayControlFlags invalid =
+      ((primary) ? overlay_flags & bke::paint::eOverlayControlFlags::InvalidTexturePrimary :
+                   overlay_flags & bke::paint::eOverlayControlFlags::InvalidTextureSecondary);
+  target = (primary) ? paint->runtime->primary_snap.get() : paint->runtime->secondary_snap.get();
 
-  refresh = !target->overlay_texture || (invalid != 0) ||
+  refresh = !target->overlay_texture || (invalid != bke::paint::eOverlayControlFlags{}) ||
             !same_tex_snap(target, mtex, vc, col, zoom);
 
   init = (target->overlay_texture != nullptr);
@@ -365,7 +330,7 @@ static int load_tex(Paint *paint, Brush *br, ViewContext *vc, float zoom, bool c
     size = target->old_size;
   }
 
-  BKE_paint_reset_overlay_invalid(invalid);
+  reset_overlay_flag(*paint, invalid);
 
   return 1;
 }
@@ -406,20 +371,23 @@ static int load_tex_cursor(Paint *paint, Brush *br, float zoom)
 {
   bool init;
 
-  ePaintOverlayControlFlags overlay_flags = BKE_paint_get_overlay_flags();
+  bke::paint::eOverlayControlFlags overlay_flags = bke::paint::get_overlay_flags(*paint);
   uchar *buffer = nullptr;
 
   int size;
-  const bool refresh = !cursor_snap.overlay_texture ||
-                       (overlay_flags & PAINT_OVERLAY_INVALID_CURVE) || cursor_snap.zoom != zoom ||
-                       cursor_snap.curve_preset != br->curve_distance_falloff_preset;
+  const bool refresh = !paint->runtime->cursor_snap->overlay_texture ||
+                       (flag_is_set(overlay_flags,
+                                    bke::paint::eOverlayControlFlags::InvalidCurve)) ||
+                       paint->runtime->cursor_snap->zoom != zoom ||
+                       paint->runtime->cursor_snap->curve_preset !=
+                           br->curve_distance_falloff_preset;
 
-  init = (cursor_snap.overlay_texture != nullptr);
+  init = (paint->runtime->cursor_snap->overlay_texture != nullptr);
 
   if (refresh) {
     int s, r;
 
-    cursor_snap.zoom = zoom;
+    paint->runtime->cursor_snap->zoom = zoom;
 
     s = BKE_brush_radius_get(paint, br);
     r = 1;
@@ -431,17 +399,17 @@ static int load_tex_cursor(Paint *paint, Brush *br, float zoom)
     size = (1 << r);
 
     size = std::max(size, 256);
-    size = std::max(size, cursor_snap.size);
+    size = std::max(size, paint->runtime->cursor_snap->size);
 
-    if (cursor_snap.size != size) {
-      if (cursor_snap.overlay_texture) {
-        GPU_texture_free(cursor_snap.overlay_texture);
-        cursor_snap.overlay_texture = nullptr;
+    if (paint->runtime->cursor_snap->size != size) {
+      if (paint->runtime->cursor_snap->overlay_texture) {
+        GPU_texture_free(paint->runtime->cursor_snap->overlay_texture);
+        paint->runtime->cursor_snap->overlay_texture = nullptr;
       }
 
       init = false;
 
-      cursor_snap.size = size;
+      paint->runtime->cursor_snap->size = size;
     }
     buffer = MEM_new_array_uninitialized<uchar>(size * size, "load_tex");
 
@@ -456,17 +424,17 @@ static int load_tex_cursor(Paint *paint, Brush *br, float zoom)
     BLI_parallel_range_settings_defaults(&settings);
     BLI_task_parallel_range(0, size, &data, load_tex_cursor_task_cb, &settings);
 
-    if (!cursor_snap.overlay_texture) {
+    if (!paint->runtime->cursor_snap->overlay_texture) {
       eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT;
-      cursor_snap.overlay_texture = GPU_texture_create_2d(
+      paint->runtime->cursor_snap->overlay_texture = GPU_texture_create_2d(
           "cursor_snap_overaly", size, size, 1, gpu::TextureFormat::UNORM_8, usage, nullptr);
-      GPU_texture_update(cursor_snap.overlay_texture, GPU_DATA_UBYTE, buffer);
+      GPU_texture_update(paint->runtime->cursor_snap->overlay_texture, GPU_DATA_UBYTE, buffer);
 
-      GPU_texture_swizzle_set(cursor_snap.overlay_texture, "rrrr");
+      GPU_texture_swizzle_set(paint->runtime->cursor_snap->overlay_texture, "rrrr");
     }
 
     if (init) {
-      GPU_texture_update(cursor_snap.overlay_texture, GPU_DATA_UBYTE, buffer);
+      GPU_texture_update(paint->runtime->cursor_snap->overlay_texture, GPU_DATA_UBYTE, buffer);
     }
 
     if (buffer) {
@@ -474,11 +442,11 @@ static int load_tex_cursor(Paint *paint, Brush *br, float zoom)
     }
   }
   else {
-    size = cursor_snap.size;
+    size = paint->runtime->cursor_snap->size;
   }
 
-  cursor_snap.curve_preset = br->curve_distance_falloff_preset;
-  BKE_paint_reset_overlay_invalid(PAINT_OVERLAY_INVALID_CURVE);
+  paint->runtime->cursor_snap->curve_preset = br->curve_distance_falloff_preset;
+  reset_overlay_flag(*paint, bke::paint::eOverlayControlFlags::InvalidCurve);
 
   return 1;
 }
@@ -605,8 +573,8 @@ static bool paint_draw_tex_overlay(Paint *paint,
     mul_v4_fl(final_color, overlay_alpha * 0.01f);
     immUniformColor4fv(final_color);
 
-    gpu::Texture *texture = (primary) ? primary_snap.overlay_texture :
-                                        secondary_snap.overlay_texture;
+    gpu::Texture *texture = (primary) ? paint->runtime->primary_snap->overlay_texture :
+                                        paint->runtime->secondary_snap->overlay_texture;
 
     GPUSamplerExtendMode extend_mode = (mtex->brush_map_mode == MTEX_MAP_MODE_VIEW) ?
                                            GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER :
@@ -697,7 +665,7 @@ static bool paint_draw_cursor_overlay(Paint *paint, Brush *brush, int x, int y, 
 
     /* Draw textured quad. */
     immBindTextureSampler("image",
-                          cursor_snap.overlay_texture,
+                          paint->runtime->cursor_snap->overlay_texture,
                           {GPU_SAMPLER_FILTERING_LINEAR,
                            GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER,
                            GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER});
@@ -713,7 +681,7 @@ static bool paint_draw_cursor_overlay(Paint *paint, Brush *brush, int x, int y, 
     immVertex2f(pos, quad.xmin, quad.ymax);
     immEnd();
 
-    GPU_texture_unbind(cursor_snap.overlay_texture);
+    GPU_texture_unbind(paint->runtime->cursor_snap->overlay_texture);
 
     immUnbindProgram();
 
@@ -733,7 +701,7 @@ static bool paint_draw_alpha_overlay(
 
   bool alpha_overlay_active = false;
 
-  ePaintOverlayControlFlags flags = BKE_paint_get_overlay_flags();
+  bke::paint::eOverlayControlFlags flags = bke::paint::get_overlay_flags(*paint);
   GPUBlend blend_state = GPU_blend_get();
   GPUDepthTest depth_test = GPU_depth_test_get();
 
@@ -745,24 +713,26 @@ static bool paint_draw_alpha_overlay(
 
   /* Colored overlay should be drawn separately. */
   if (col) {
-    if (!(flags & PAINT_OVERLAY_OVERRIDE_PRIMARY)) {
+    if (!flag_is_set(flags, bke::paint::eOverlayControlFlags::OverridePrimary)) {
       alpha_overlay_active = paint_draw_tex_overlay(
           paint, brush, vc, x, y, zoom, mode, true, true);
     }
-    if (!(flags & PAINT_OVERLAY_OVERRIDE_SECONDARY)) {
+    if (!flag_is_set(flags, bke::paint::eOverlayControlFlags::OverrideSecondary)) {
       alpha_overlay_active = paint_draw_tex_overlay(
           paint, brush, vc, x, y, zoom, mode, false, false);
     }
-    if (!(flags & PAINT_OVERLAY_OVERRIDE_CURSOR)) {
+    if (!flag_is_set(flags, bke::paint::eOverlayControlFlags::OverrideCursor)) {
       alpha_overlay_active = paint_draw_cursor_overlay(paint, brush, x, y, zoom);
     }
   }
   else {
-    if (!(flags & PAINT_OVERLAY_OVERRIDE_PRIMARY) && (mode != PaintMode::Weight)) {
+    if (!flag_is_set(flags, bke::paint::eOverlayControlFlags::OverridePrimary) &&
+        (mode != PaintMode::Weight))
+    {
       alpha_overlay_active = paint_draw_tex_overlay(
           paint, brush, vc, x, y, zoom, mode, false, true);
     }
-    if (!(flags & PAINT_OVERLAY_OVERRIDE_CURSOR)) {
+    if (!flag_is_set(flags, bke::paint::eOverlayControlFlags::OverrideCursor)) {
       alpha_overlay_active = paint_draw_cursor_overlay(paint, brush, x, y, zoom);
     }
   }
@@ -871,6 +841,7 @@ BLI_INLINE void draw_bezier_handle_lines(uint pos, const float sel_col[4], BezTr
 
 static void paint_draw_curve_cursor(Brush *brush, ViewContext *vc)
 {
+  PRF_scope(ProfileCategory::Draw);
   GPU_matrix_push();
   GPU_matrix_translate_2f(vc->region->winrct.xmin, vc->region->winrct.ymin);
 
@@ -948,7 +919,7 @@ static void paint_draw_curve_cursor(Brush *brush, ViewContext *vc)
   GPU_matrix_pop();
 }
 
-static bool paint_use_2d_cursor(PaintMode mode)
+static bool paint_use_2d_cursor(PaintMode mode, const Brush &brush)
 {
   switch (mode) {
     case PaintMode::Sculpt:
@@ -956,6 +927,10 @@ static bool paint_use_2d_cursor(PaintMode mode)
     case PaintMode::Weight:
       return false;
     case PaintMode::Texture3D:
+      if (!USER_EXPERIMENTAL_TEST(&U, use_3d_texture_paint)) {
+        return true;
+      }
+      return !bke::brush::implements_3d_texture_paint(brush);
     case PaintMode::Texture2D:
     case PaintMode::VertexGPencil:
     case PaintMode::SculptGPencil:
@@ -972,8 +947,9 @@ static bool paint_use_2d_cursor(PaintMode mode)
 static bool paint_cursor_context_init(bContext *C,
                                       const int2 &xy,
                                       const float2 &tilt,
-                                      PaintCursorContext &pcontext)
+                                      PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Editor);
   ARegion *region = CTX_wm_region(C);
   if (region && region->regiontype != RGN_TYPE_WINDOW) {
     return false;
@@ -1014,7 +990,7 @@ static bool paint_cursor_context_init(bContext *C,
   if (pcontext.brush->stroke_method == BRUSH_STROKE_CURVE) {
     pcontext.cursor_type = PaintCursorDrawingType::Curve;
   }
-  else if (paint_use_2d_cursor(pcontext.mode)) {
+  else if (paint_use_2d_cursor(pcontext.mode, *pcontext.brush)) {
     pcontext.cursor_type = PaintCursorDrawingType::Cursor2D;
   }
   else {
@@ -1033,7 +1009,7 @@ static bool paint_cursor_context_init(bContext *C,
   const bke::PaintRuntime &paint_runtime = *pcontext.paint->runtime;
   /* There is currently no way to check if the direction is inverted before starting the stroke,
    * so this does not reflect the state of the brush in the UI. */
-  if (((!paint_runtime.draw_inverted) ^ ((pcontext.brush->flag & BRUSH_DIR_IN) == 0)) &&
+  if ((pcontext.brush->flag & BRUSH_DIR_IN) &&
       bke::brush::supports_secondary_cursor_color(*pcontext.brush))
   {
     pcontext.outline_col = float3(pcontext.brush->sub_col);
@@ -1064,7 +1040,7 @@ static bool paint_cursor_context_init(bContext *C,
   return true;
 }
 
-static void paint_update_mouse_cursor(PaintCursorContext &pcontext)
+static void paint_update_mouse_cursor(PaintCursorOverlayContext &pcontext)
 {
   if (pcontext.win->grabcursor != 0 || pcontext.win->modalcursor != 0) {
     /* Don't set the cursor while it's grabbed, since this will show the cursor when interacting
@@ -1075,7 +1051,7 @@ static void paint_update_mouse_cursor(PaintCursorContext &pcontext)
 
   /* Don't set the cursor when a temporary popup is opened (e.g. a context menu, pie menu or
    * dialog), see: #137386. */
-  if (!BLI_listbase_is_empty(&pcontext.screen->regionbase) &&
+  if (!pcontext.screen->regionbase.is_empty() &&
       (BKE_screen_find_region_type(pcontext.screen, RGN_TYPE_TEMPORARY) != nullptr))
   {
     return;
@@ -1092,7 +1068,7 @@ static void paint_update_mouse_cursor(PaintCursorContext &pcontext)
   }
 }
 
-static void paint_draw_2D_view_brush_cursor_default(PaintCursorContext &pcontext)
+static void paint_draw_2D_view_brush_cursor_default(PaintCursorOverlayContext &pcontext)
 {
   immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha);
   const bke::PaintRuntime *paint_runtime = pcontext.paint->runtime;
@@ -1113,8 +1089,9 @@ static void paint_draw_2D_view_brush_cursor_default(PaintCursorContext &pcontext
       pcontext.pos, pcontext.translation[0], pcontext.translation[1], pcontext.final_radius, 40);
 }
 
-static void paint_draw_2D_view_brush_cursor(PaintCursorContext &pcontext)
+static void paint_draw_2D_view_brush_cursor(PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Draw);
   switch (pcontext.mode) {
     case PaintMode::GPencil:
     case PaintMode::VertexGPencil:
@@ -1125,15 +1102,16 @@ static void paint_draw_2D_view_brush_cursor(PaintCursorContext &pcontext)
   }
 }
 
-static void paint_draw_legacy_3D_view_brush_cursor(PaintCursorContext &pcontext)
+static void paint_draw_legacy_3D_view_brush_cursor(PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Draw);
   GPU_line_width(1.0f);
   immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha);
   imm_draw_circle_wire_3d(
       pcontext.pos, pcontext.translation[0], pcontext.translation[1], pcontext.final_radius, 40);
 }
 
-static void paint_cursor_draw_3D_view_brush_cursor(PaintCursorContext &pcontext)
+static void paint_cursor_draw_3D_view_brush_cursor(PaintCursorOverlayContext &pcontext)
 {
   BLI_assert(ELEM(pcontext.mode,
                   PaintMode::Sculpt,
@@ -1142,7 +1120,7 @@ static void paint_cursor_draw_3D_view_brush_cursor(PaintCursorContext &pcontext)
                   PaintMode::Texture3D));
   /* These paint tools are not using the SculptSession, so they need to use the default 2D brush
    * cursor in the 3D view. */
-  if (pcontext.mode == PaintMode::Texture3D) {
+  if (!USER_EXPERIMENTAL_TEST(&U, use_3d_texture_paint) && pcontext.mode == PaintMode::Texture3D) {
     paint_draw_legacy_3D_view_brush_cursor(pcontext);
     return;
   }
@@ -1171,13 +1149,13 @@ static void paint_cursor_draw_3D_view_brush_cursor(PaintCursorContext &pcontext)
   }
 }
 
-static bool paint_cursor_is_3d_view_navigating(const PaintCursorContext &pcontext)
+static bool paint_cursor_is_3d_view_navigating(const PaintCursorOverlayContext &pcontext)
 {
   const ViewContext *vc = &pcontext.vc;
-  return vc->rv3d && (vc->rv3d->rflag & RV3D_NAVIGATING);
+  return vc->rv3d && (vc->rv3d->runtime->tags & bke::RV3D_TAG_NAVIGATING);
 }
 
-static bool paint_cursor_is_brush_cursor_enabled(const PaintCursorContext &pcontext)
+static bool paint_cursor_is_brush_cursor_enabled(const PaintCursorOverlayContext &pcontext)
 {
   if (pcontext.paint->flags & PAINT_SHOW_BRUSH) {
     if (ELEM(pcontext.mode, PaintMode::Texture2D, PaintMode::Texture3D) &&
@@ -1190,20 +1168,27 @@ static bool paint_cursor_is_brush_cursor_enabled(const PaintCursorContext &pcont
   return false;
 }
 
-static void paint_cursor_update_rake_rotation(PaintCursorContext &pcontext)
+static void paint_cursor_update_rake_rotation(PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Editor);
   /* Don't calculate rake angles while a stroke is active because the rake variables are global
    * and we may get interference with the stroke itself.
    * For line strokes, such interference is visible. */
+
   const bke::PaintRuntime *paint_runtime = pcontext.paint->runtime;
+
+  ARegion *region = pcontext.vc.region;
+  float2 mouse = {pcontext.translation.x - region->winrct.xmin,
+                  pcontext.translation.y - region->winrct.ymin};
   if (!paint_runtime->stroke_active) {
-    paint_calculate_rake_rotation(
-        *pcontext.paint, *pcontext.brush, pcontext.translation, pcontext.mode, true);
+    BKE_paint_calculate_rake_rotation(
+        *pcontext.paint, *pcontext.brush, mouse, pcontext.mode, false, false);
   }
 }
 
-static void paint_cursor_check_and_draw_alpha_overlays(PaintCursorContext &pcontext)
+static void paint_cursor_check_and_draw_alpha_overlays(PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Draw);
   pcontext.alpha_overlay_drawn = pcontext.is_brush_active &&
                                  paint_draw_alpha_overlay(pcontext.paint,
                                                           pcontext.brush,
@@ -1214,7 +1199,7 @@ static void paint_cursor_check_and_draw_alpha_overlays(PaintCursorContext &pcont
                                                           pcontext.mode);
 }
 
-static void paint_cursor_update_anchored_location(PaintCursorContext &pcontext)
+static void paint_cursor_update_anchored_location(PaintCursorOverlayContext &pcontext)
 {
   bke::PaintRuntime *paint_runtime = pcontext.paint->runtime;
   if (paint_runtime->draw_anchored) {
@@ -1225,7 +1210,7 @@ static void paint_cursor_update_anchored_location(PaintCursorContext &pcontext)
   }
 }
 
-static void paint_cursor_setup_2D_drawing(PaintCursorContext &pcontext)
+static void paint_cursor_setup_2D_drawing(PaintCursorOverlayContext &pcontext)
 {
   GPU_line_width(2.0f);
   GPU_blend(GPU_BLEND_ALPHA);
@@ -1235,7 +1220,7 @@ static void paint_cursor_setup_2D_drawing(PaintCursorContext &pcontext)
   immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
 }
 
-static void paint_cursor_setup_3D_drawing(PaintCursorContext &pcontext)
+static void paint_cursor_setup_3D_drawing(PaintCursorOverlayContext &pcontext)
 {
   GPU_line_width(2.0f);
   GPU_blend(GPU_BLEND_ALPHA);
@@ -1254,7 +1239,8 @@ static void paint_cursor_restore_drawing_state()
 
 static void paint_draw_cursor(bContext *C, const int2 &xy, const float2 &tilt, void * /*unused*/)
 {
-  PaintCursorContext pcontext;
+  PRF_scope(ProfileCategory::Default);
+  PaintCursorOverlayContext pcontext;
   if (!paint_cursor_context_init(C, xy, tilt, pcontext)) {
     return;
   }
@@ -1313,12 +1299,14 @@ static void paint_draw_cursor(bContext *C, const int2 &xy, const float2 &tilt, v
 void ED_paint_cursor_start(Paint *paint, bool (*poll)(bContext *C))
 {
   if (paint && paint->runtime && !paint->runtime->paint_cursor) {
-    paint->runtime->paint_cursor = WM_paint_cursor_activate(
+    paint->runtime->paint_cursor = WM_cursor_overlay_activate(
         SPACE_TYPE_ANY, RGN_TYPE_ANY, poll, ed::sculpt_paint::paint_draw_cursor, nullptr);
   }
 
-  /* Invalidate the paint cursors. */
-  BKE_paint_invalidate_overlay_all();
+  if (paint) {
+    /* Invalidate the paint cursors. */
+    bke::paint::invalidate_overlay_all(*paint);
+  }
 }
 
 }  // namespace blender

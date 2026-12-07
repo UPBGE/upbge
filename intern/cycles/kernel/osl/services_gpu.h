@@ -21,6 +21,26 @@ CCL_NAMESPACE_BEGIN
 
 /* Closure */
 
+ccl_device_extern ccl_private void *rs_allocate_closure(ccl_private ShaderGlobals *sg,
+                                                        const size_t size,
+                                                        const size_t alignment)
+{
+  ccl_private uint8_t *closure_pool = sg->closure_pool;
+  /* Align pointer to closure struct requirement. */
+  closure_pool = reinterpret_cast<ccl_private uint8_t *>(
+      (reinterpret_cast<size_t>(closure_pool) + alignment - 1) & (-alignment));
+
+  if (closure_pool > sg->closure_pool_end || size > sg->closure_pool_end - closure_pool) {
+    return nullptr;
+  }
+
+  sg->closure_pool = closure_pool + size;
+
+  return closure_pool;
+}
+
+#if OSL_LIBRARY_VERSION_CODE < 11500
+
 ccl_device_extern ccl_private OSLClosure *osl_mul_closure_color(ccl_private ShaderGlobals *sg,
                                                                 ccl_private OSLClosure *a,
                                                                 const ccl_private float3 *weight)
@@ -32,19 +52,13 @@ ccl_device_extern ccl_private OSLClosure *osl_mul_closure_color(ccl_private Shad
     return a;
   }
 
-  ccl_private uint8_t *closure_pool = sg->closure_pool;
-  /* Align pointer to closure struct requirement */
-  closure_pool = reinterpret_cast<uint8_t *>(
-      (reinterpret_cast<size_t>(closure_pool) + alignof(OSLClosureMul) - 1) &
-      (-alignof(OSLClosureMul)));
-  sg->closure_pool = closure_pool + sizeof(OSLClosureMul);
-
   ccl_private OSLClosureMul *const closure = reinterpret_cast<ccl_private OSLClosureMul *>(
-      closure_pool);
-  closure->id = OSL_CLOSURE_MUL_ID;
-  closure->weight = *weight;
-  closure->closure = a;
-
+      rs_allocate_closure(sg, sizeof(OSLClosureMul), alignof(OSLClosureMul)));
+  if (closure != nullptr) {
+    closure->id = OSL_CLOSURE_MUL_ID;
+    closure->weight = *weight;
+    closure->closure = a;
+  }
   return closure;
 }
 
@@ -59,19 +73,13 @@ ccl_device_extern ccl_private OSLClosure *osl_mul_closure_float(ccl_private Shad
     return a;
   }
 
-  ccl_private uint8_t *closure_pool = sg->closure_pool;
-  /* Align pointer to closure struct requirement */
-  closure_pool = reinterpret_cast<uint8_t *>(
-      (reinterpret_cast<size_t>(closure_pool) + alignof(OSLClosureMul) - 1) &
-      (-alignof(OSLClosureMul)));
-  sg->closure_pool = closure_pool + sizeof(OSLClosureMul);
-
   ccl_private OSLClosureMul *const closure = reinterpret_cast<ccl_private OSLClosureMul *>(
-      closure_pool);
-  closure->id = OSL_CLOSURE_MUL_ID;
-  closure->weight = make_float3(weight, weight, weight);
-  closure->closure = a;
-
+      rs_allocate_closure(sg, sizeof(OSLClosureMul), alignof(OSLClosureMul)));
+  if (closure != nullptr) {
+    closure->id = OSL_CLOSURE_MUL_ID;
+    closure->weight = make_float3(weight, weight, weight);
+    closure->closure = a;
+  }
   return closure;
 }
 
@@ -86,57 +94,43 @@ ccl_device_extern ccl_private OSLClosure *osl_add_closure_closure(ccl_private Sh
     return a;
   }
 
-  ccl_private uint8_t *closure_pool = sg->closure_pool;
-  /* Align pointer to closure struct requirement */
-  closure_pool = reinterpret_cast<uint8_t *>(
-      (reinterpret_cast<size_t>(closure_pool) + alignof(OSLClosureAdd) - 1) &
-      (-alignof(OSLClosureAdd)));
-  sg->closure_pool = closure_pool + sizeof(OSLClosureAdd);
-
   ccl_private OSLClosureAdd *const closure = reinterpret_cast<ccl_private OSLClosureAdd *>(
-      closure_pool);
-  closure->id = OSL_CLOSURE_ADD_ID;
-  closure->closureA = a;
-  closure->closureB = b;
-
+      rs_allocate_closure(sg, sizeof(OSLClosureAdd), alignof(OSLClosureAdd)));
+  if (closure != nullptr) {
+    closure->id = OSL_CLOSURE_ADD_ID;
+    closure->closureA = a;
+    closure->closureB = b;
+  }
   return closure;
 }
 
 ccl_device_extern ccl_private OSLClosure *osl_allocate_closure_component(
     ccl_private ShaderGlobals *sg, const int id, const int size)
 {
-  ccl_private uint8_t *closure_pool = sg->closure_pool;
-  /* Align pointer to closure struct requirement */
-  closure_pool = reinterpret_cast<uint8_t *>(
-      (reinterpret_cast<size_t>(closure_pool) + alignof(OSLClosureComponent) - 1) &
-      (-alignof(OSLClosureComponent)));
-  sg->closure_pool = closure_pool + sizeof(OSLClosureComponent) + size;
-
   ccl_private OSLClosureComponent *const closure =
-      reinterpret_cast<ccl_private OSLClosureComponent *>(closure_pool);
-  closure->id = static_cast<OSLClosureType>(id);
-  closure->weight = one_float3();
-
+      reinterpret_cast<ccl_private OSLClosureComponent *>(rs_allocate_closure(
+          sg, sizeof(OSLClosureComponent) + size, alignof(OSLClosureComponent)));
+  if (closure != nullptr) {
+    closure->id = static_cast<OSLClosureType>(id);
+    closure->weight = one_float3();
+  }
   return closure;
 }
 
 ccl_device_extern ccl_private OSLClosure *osl_allocate_weighted_closure_component(
     ccl_private ShaderGlobals *sg, const int id, const int size, const ccl_private float3 *weight)
 {
-  ccl_private uint8_t *closure_pool = sg->closure_pool;
-  /* Align pointer to closure struct requirement */
-  closure_pool = reinterpret_cast<uint8_t *>(
-      (reinterpret_cast<size_t>(closure_pool) + alignof(OSLClosureComponent) - 1) &
-      (-alignof(OSLClosureComponent)));
-  sg->closure_pool = closure_pool + sizeof(OSLClosureComponent) + size;
-
   ccl_private OSLClosureComponent *const closure =
-      reinterpret_cast<ccl_private OSLClosureComponent *>(closure_pool);
-  closure->id = static_cast<OSLClosureType>(id);
-  closure->weight = *weight;
-
+      reinterpret_cast<ccl_private OSLClosureComponent *>(rs_allocate_closure(
+          sg, sizeof(OSLClosureComponent) + size, alignof(OSLClosureComponent)));
+  if (closure != nullptr) {
+    closure->id = static_cast<OSLClosureType>(id);
+    closure->weight = *weight;
+  }
   return closure;
 }
+
+#endif
 
 /* Utilities */
 
@@ -254,7 +248,7 @@ ccl_device_extern bool osl_get_attribute(ccl_private ShaderGlobals *sg,
   const int object = sd->object;
 
   const AttributeDescriptor desc = find_attribute(kg, object, sd->prim, name);
-  if (desc.offset != ATTR_STD_NOT_FOUND) {
+  if (is_attribute_found(desc)) {
     return osl_shared_get_object_attribute(kg, sd, desc, type, derivatives, res);
   }
   return osl_shared_get_object_standard_attribute(kg, sg, sd, name, type, derivatives, res);
@@ -332,7 +326,7 @@ ccl_device_extern bool rs_environment(ccl_private ShaderGlobals *sg,
                                       RSDeviceString /*filename*/,
                                       ccl_private void *texture_handle,
                                       ccl_private void * /*texture_thread_info*/,
-                                      ccl_private OSLTextureOptions * /*opt*/,
+                                      ccl_private OSLTextureOptions *opt,
                                       const ccl_private float3 *R,
                                       const ccl_private float3 *dRdx,
                                       const ccl_private float3 *dRdy,
@@ -342,7 +336,8 @@ ccl_device_extern bool rs_environment(ccl_private ShaderGlobals *sg,
                                       ccl_private float * /*dresultdt*/,
                                       ccl_private void * /*errormessage*/)
 {
-  return osl_shared_environment(nullptr, sg, texture_handle, *R, *dRdx, *dRdy, nchannels, result);
+  return osl_shared_environment(
+      nullptr, sg, texture_handle, opt, *R, *dRdx, *dRdy, nchannels, result);
 }
 
 ccl_device_extern bool rs_get_texture_info(ccl_private ShaderGlobals * /*sg*/,
@@ -533,15 +528,20 @@ ccl_device_extern void osl_texture_set_subimagename(ccl_private OSLTextureOption
 {
 }
 
-ccl_device_extern void osl_texture_set_missingcolor_arena(ccl_private OSLTextureOptions * /*opt*/,
-                                                          ccl_private float3 * /*color*/)
+ccl_device_extern void osl_texture_set_missingcolor_arena(ccl_private OSLTextureOptions *opt,
+                                                          ccl_private float *missing)
 {
+  opt->missingcolor = (const float *)missing;
 }
 
-ccl_device_extern void osl_texture_set_missingcolor_alpha(ccl_private OSLTextureOptions * /*opt*/,
-                                                          const int /*nchannels*/,
-                                                          const float /*alpha*/)
+ccl_device_extern void osl_texture_set_missingcolor_alpha(ccl_private OSLTextureOptions *opt,
+                                                          const int alphaindex,
+                                                          const float missingalpha)
 {
+  float *m = (float *)(opt)->missingcolor;
+  if (m) {
+    m[alphaindex] = missingalpha;
+  }
 }
 
 ccl_device_extern void osl_init_trace_options(ccl_private void * /*oec*/,

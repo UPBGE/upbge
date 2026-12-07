@@ -23,6 +23,7 @@
 
 #include "gpu_py_element.hh"
 #include "gpu_py_storagebuffer.hh"
+#include "gpu_py_texture.hh"
 #include "gpu_py_uniformbuffer.hh"
 #include "gpu_py_vertex_buffer.hh"
 
@@ -49,48 +50,20 @@ PyDoc_STRVAR(
     "   example using `bpy.app.timers.register` or from a modal operator) until the\n"
     "   VBOs are populated. This C API does not block or force the draw/cache to\n"
     "   populate VBOs synchronously.\n\n"
-    "   Parameters\n"
-    "   ----------\n"
-    "   obj\n"
-    "       Evaluated `bpy.types.Object` owning the mesh (use `obj.evaluated_get(depsgraph)`).\n"
-    "   ssbo_positions\n"
-    "       `gpu.types.GPUStorageBuf` containing `vec4` per vertex (object-space positions).\n"
-    "   transform (optional)\n"
-    "       `gpu.types.GPUStorageBuf` containing a `mat4` (used as `transform_mat[0]`). If "
-    "omitted\n"
-    "       an identity mat4 is used.\n\n"
-    "   Accepted buffer types (bindings passed to the high-level API):\n"
-    "     - `gpu.types.GPUStorageBuf` (SSBO)\n"
-    "     - `gpu.types.GPUVertBuf` (VBO wrapper)\n"
-    "     - `gpu.types.GPUUniformBuf` (bound as SSBO via `GPU_uniformbuf_bind_as_ssbo`)\n"
-    "     - `gpu.types.GPUIndexBuf` (bound as SSBO via `GPU_indexbuf_bind_as_ssbo`)\n"
-    "     - string tokens resolving mesh VBOs (e.g. `'Position'`, `'VBO::Position'`, "
-    "`'CornerNormal'`)\n"
-    "     - `None`\n\n"
-    "   GLSL helpers injected automatically (topology buffer bound as `int topo[]` at binding "
-    "15):\n"
-    "     int face_offsets(int i);\n"
-    "     int corner_to_face(int i);\n"
-    "     int corner_verts(int i);\n"
-    "     int corner_tri(int tri_idx, int vert_idx);\n"
-    "     int corner_tri_face(int i);\n"
-    "     int2 edges(int i);\n"
-    "     int corner_edges(int i);\n"
-    "     int vert_to_face_offsets(int i);\n"
-    "     int vert_to_face(int i);\n\n"
-    "   Specialization constants added automatically\n"
-    "     - `int normals_domain` : 0 = vertex normals, 1 = face normals (derived from mesh)\n"
-    "     - `int normals_hq`     : 0/1 high-quality normals flag (from scene perf_flag / "
-    "workarounds)\n\n"
-    "   Binding indices used by the builtin scatter shader (for reference):\n"
-    "     - binding=0 : `positions_out[]` (write, VBO::Position)\n"
-    "     - binding=1 : `normals_out[]` (write, VBO::CornerNormal)\n"
-    "     - binding=2 : `positions_in[]` (read, vec4 SSBO - provided by caller)\n"
-    "     - binding=3 : `transform_mat[]` (read, mat4 SSBO)\n"
-    "     - binding=15: `topo[]` (read, int SSBO injected automatically)\n\n"
-    "   Returns\n"
-    "   -------\n"
-    "   None or raises RuntimeError on failure.\n");
+    "   :arg obj: Evaluated :class:`bpy.types.Object` owning the mesh\n"
+    "      (use ``obj.evaluated_get(depsgraph)``).\n"
+    "   :type obj: :class:`bpy.types.Object`\n"
+    "   :arg ssbo_positions: :class:`gpu.types.GPUStorageBuf` containing ``vec4`` per\n"
+    "      vertex (object-space positions).\n"
+    "   :type ssbo_positions: :class:`gpu.types.GPUStorageBuf`\n"
+    "   :arg transform: Optional :class:`gpu.types.GPUStorageBuf` containing a ``mat4``\n"
+    "      (used as ``transform_mat[0]``). If omitted, an identity mat4 is used.\n"
+    "   :type transform: :class:`gpu.types.GPUStorageBuf` | None\n"
+    "\n"
+    "   :return: ``None``.\n"
+    "   :rtype: None\n"
+    "   :raises RuntimeError: On failure.\n"
+    "\n");
 PyObject *pygpu_mesh_scatter(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
   PyObject *py_obj = nullptr;
@@ -220,7 +193,13 @@ PyDoc_STRVAR(pygpu_mesh_compute_free_doc,
              "   `gpu.mesh.scatter_positions_to_corners` or `gpu.mesh.run_compute_mesh`.\n"
              "\n"
              "   This also resets internal flags like `mesh.is_using_gpu_deform`.\n"
-             "   `obj` may be an evaluated object or an original object (bpy.types.Object).\n");
+              "   `obj` may be an evaluated object or an original object (bpy.types.Object).\n"
+              "\n"
+              "   :arg obj: Mesh owner object, evaluated or original.\n"
+              "   :type obj: :class:`bpy.types.Object`\n"
+              "   :return: ``None``.\n"
+              "   :rtype: None\n"
+              "\n");
 PyObject *pygpu_mesh_compute_free(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
   PyObject *py_obj = nullptr;
@@ -304,54 +283,81 @@ static blender::gpu::VertBuf *resolve_vbo_token(MeshBatchCache *cache, const std
 
 PyDoc_STRVAR(
     pygpu_mesh_run_compute_doc,
-    "Run a custom compute shader on a mesh.\\n\\n"
-    "Signature: run_compute_mesh(obj, shader: str, bindings: Sequence[tuple], "
-    "config: callable|None = None, dispatch_count: int = 0)\\n\\n"
-    "Bindings: sequence of 5-tuples (binding_index:int, "
-    "buffer:GPUStorageBuf|GPUVertBuf|GPUUniformBuf|GPUIndexBuf|str|None, "
-    "qualifier:str('read'|'write'|'read_write'), type_name:str, bind_name:str).\\n\\n"
-    " - If `buffer` is a string token it is resolved against the mesh batch cache VBOs.\\n"
-    "   Supported tokens (examples): 'Position', 'VBO::Position', 'CornerNormal', "
-    "'VBO::CornerNormal'.\\n"
-    " - Accepted Python buffer wrappers: `gpu.types.GPUStorageBuf`, `gpu.types.GPUVertBuf`,\\n"
-    "   `gpu.types.GPUUniformBuf` (bound as SSBO), `gpu.types.GPUIndexBuf` (bound as SSBO), or "
-    "`None`.\\n\\n"
-    "Config callable: optional callable that returns a Python dict. Two usages are supported:\\n"
-    "  * Top-level entries with scalar values (int, float, bool) are treated as specialization\\n"
-    "    constants and declared as specialization_constant at shader creation time.\\n"
-    "  * A special key 'push_constants' whose value is a dict of uniform names -> value(s).\\n"
-    "    Values can be float/int/bool or a sequence of floats/ints for arrays; they are set as\\n"
-    "    uniforms immediately before dispatch (via GPU_shader_uniform_*).\\n\\n"
-    "Example config callable (Python):\\n"
-    "def config():\\n"
-    "    return {\\n"
-    "        'GRID_W': 128,                # specialization constant (int)\\n"
-    "        'GRID_H': 128,                # specialization constant (int)\\n"
-    "        'HEIGHT_SCALE': 1.0,          # specialization constant (float)\\n"
-    "        'push_constants': {           # uniforms set before dispatch\\n"
-    "            'u_time': 1.234,\\n"
-    "            'u_spiral_strength': 0.5,\\n"
-    "            'u_enabled': True,\\n"
-    "            'u_offsets': [0.0, 1.0, 2.0],\\n"
-    "        }\\n"
-    "    }\\n\\n"
-    "Builtins injected automatically (topology accessors bound as `int topo[]` at binding 15):\\n"
-    "  int face_offsets(int i);\\n"
-    "  int corner_to_face(int i);\\n"
-    "  int corner_verts(int i);\\n"
-    "  int corner_tri(int tri_idx, int vert_idx);\\n"
-    "  int corner_tri_face(int i);\\n"
-    "  int2 edges(int i);\\n"
-    "  int corner_edges(int i);\\n"
-    "  int vert_to_face_offsets(int i);\\n"
-    "  int vert_to_face(int i);\\n\\n"
-    "Automatic specialization constants added by the runtime:\\n"
-    "  - `int normals_domain` (mesh-derived): 0=vertex, 1=face.\\n"
-    "  - `int normals_hq` : high-quality normals flag (0/1).\\n\\n"
-    "dispatch_count: number of invocations (if 0, defaults to mesh vertex count).\\n\\n"
-    "Returns an integer status: 0=Success, 1=NotReady (deferred), 2=Error. The `obj` argument "
-    "must be an\\n"
-    "evaluated mesh object with a ready batch cache.");
+    ".. function:: run_compute_mesh(obj, shader, bindings, config=None, dispatch_count=0)\n"
+    "\n"
+    "   Run a custom compute shader on a mesh.\n"
+    "\n"
+    "   :arg obj: Evaluated mesh object with a ready batch cache.\n"
+    "   :type obj: :class:`bpy.types.Object`\n"
+    "   :arg shader: GLSL compute shader source code.\n"
+    "   :type shader: str\n"
+    "   :arg bindings: Sequence of 5-tuples ``(binding_index, buffer, qualifier, type_name, bind_name)``.\n"
+    "   :type bindings: Sequence[tuple]\n"
+    "   :arg config: Optional callable returning a Python dict for specialization constants\n"
+    "      and push constants.\n"
+    "   :type config: Callable | None\n"
+    "   :arg dispatch_count: Number of invocations. If ``0``, defaults to mesh vertex count.\n"
+    "   :type dispatch_count: int\n"
+    "\n"
+    "   Binding tuples use the form:\n"
+    "\n"
+    "   ``(binding_index:int, buffer:GPUStorageBuf|GPUVertBuf|GPUUniformBuf|GPUIndexBuf|GPUTexture|str|None, \n"
+    "   qualifier:str('read'|'write'|'read_write') (ignored for GPUTexture), \n"
+    "   type_name:str('int'|'float'|'mat4'|'sampler2D'...), bind_name:str)``\n"
+    "\n"
+    "   Notes about ``buffer``:\n"
+    "\n"
+    "   - If ``buffer`` is a string token, it is resolved against the mesh batch cache VBOs.\n"
+    "   - Supported tokens include ``'Position'``, ``'VBO::Position'``, ``'CornerNormal'``\n"
+    "     and ``'VBO::CornerNormal'``.\n"
+    "   - Accepted Python buffer wrappers are :class:`gpu.types.GPUStorageBuf`,\n"
+    "     :class:`gpu.types.GPUVertBuf`, :class:`gpu.types.GPUUniformBuf`, :class:`gpu.types.GPUIndexBuf`\n"
+    "     (bound as SSBO), \n"
+    "     :class:`gpu.types.GPUTexture` (bound as GPUTexture via ``GPU_texture_bind``), or ``None``.\n"
+    "\n"
+    "   ``config`` callable behavior:\n"
+    "\n"
+    "   - Top-level entries with scalar values (``int``, ``float``, ``bool``) are treated as\n"
+    "     specialization constants and declared at shader creation time.\n"
+    "   - A special key ``'push_constants'`` may contain a dict mapping uniform names to values.\n"
+    "   - Values can be ``float``/``int``/``bool`` or a sequence of floats/ints for arrays;\n"
+    "     they are applied immediately before dispatch via ``GPU_shader_uniform_*``.\n"
+    "\n"
+    "   Example config callable (Python)::\n"
+    "\n"
+    "      def config():\n"
+    "          return {\n"
+    "              'GRID_W': 128,\n"
+    "              'GRID_H': 128,\n"
+    "              'HEIGHT_SCALE': 1.0,\n"
+    "              'push_constants': {\n"
+    "                  'u_time': 1.234,\n"
+    "                  'u_spiral_strength': 0.5,\n"
+    "                  'u_enabled': True,\n"
+    "                  'u_offsets': [0.0, 1.0, 2.0],\n"
+    "              }\n"
+    "          }\n"
+    "\n"
+    "   Builtins injected automatically (topology accessors bound as ``int topo[]`` at binding 15)::\n"
+    "\n"
+    "      int face_offsets(int i);\n"
+    "      int corner_to_face(int i);\n"
+    "      int corner_verts(int i);\n"
+    "      int corner_tri(int tri_idx, int vert_idx);\n"
+    "      int corner_tri_face(int i);\n"
+    "      int2 edges(int i);\n"
+    "      int corner_edges(int i);\n"
+    "      int vert_to_face_offsets(int i);\n"
+    "      int vert_to_face(int i);\n"
+    "\n"
+    "   Automatic specialization constants added by the runtime:\n"
+    "\n"
+    "   - ``int normals_domain`` (mesh-derived): ``0`` = vertex, ``1`` = face.\n"
+    "   - ``int normals_hq``: high-quality normals flag (``0``/``1``).\n"
+    "\n"
+    "   :return: Integer status: ``0`` = Success, ``1`` = NotReady (deferred), ``2`` = Error.\n"
+    "   :rtype: int\n"
+    "\n");
 static PyObject *pygpu_mesh_run_compute(PyObject * /*self*/, PyObject *args, PyObject *kwds)
 {
   PyObject *py_obj = nullptr;
@@ -411,10 +417,10 @@ static PyObject *pygpu_mesh_run_compute(PyObject * /*self*/, PyObject *args, PyO
   /* Convert bindings sequence -> std::vector<GpuMeshComputeBinding>
    *
    * Expected Python binding tuple:
-   *   (binding_index:int, buffer:GPUStorageBuf|GPUVertBuf|str_token|None,
+   *   (binding_index:int, buffer:GPUStorageBuf|GPUVertBuf|GPUTexture|str_token|None,
    *    qualifier:str('read'|'write'|'read_write'), type_name:str, bind_name:str)
    *
-   * If buffer is a string token (e.g. "VBO:Position" or "Position") it will be resolved
+   * If buffer is a string token (e.g. "VBO::Position" or "Position") it will be resolved
    * to the cache's VBO after the MeshBatchCache is obtained.
    */
   std::vector<GpuMeshComputeBinding> local_bindings;
@@ -481,6 +487,7 @@ static PyObject *pygpu_mesh_run_compute(PyObject * /*self*/, PyObject *args, PyO
     blender::gpu::VertBuf *vb = nullptr;
     blender::gpu::UniformBuf *ub = nullptr;
     blender::gpu::IndexBuf *ib = nullptr;
+    blender::gpu::Texture *tex = nullptr;
     std::string token;
 
     if (py_buf == Py_None) {
@@ -488,6 +495,7 @@ static PyObject *pygpu_mesh_run_compute(PyObject * /*self*/, PyObject *args, PyO
       vb = nullptr;
       ub = nullptr;
       ib = nullptr;
+      tex = nullptr;
     }
     else if (PyUnicode_Check(py_buf)) {
       const char *s = PyUnicode_AsUTF8(py_buf);
@@ -500,26 +508,40 @@ static PyObject *pygpu_mesh_run_compute(PyObject * /*self*/, PyObject *args, PyO
       // defer resolution until we have the cache
     }
     else {
-      BPyGPUStorageBuf *py_sb = reinterpret_cast<BPyGPUStorageBuf *>(py_buf);
-      if (py_sb && py_sb->ssbo) {
-        sb = py_sb->ssbo;
+      if (PyObject_TypeCheck(py_buf, &BPyGPUStorageBuf_Type)) {
+        BPyGPUStorageBuf *py_sb = reinterpret_cast<BPyGPUStorageBuf *>(py_buf);
+        if (py_sb && py_sb->ssbo) {
+          sb = py_sb->ssbo;
+        }
       }
-      BPyGPUVertBuf *py_vb = reinterpret_cast<BPyGPUVertBuf *>(py_buf);
-      if (py_vb && py_vb->buf) {
-        vb = py_vb->buf;
+      if (PyObject_TypeCheck(py_buf, &BPyGPUVertBuf_Type)) {
+        BPyGPUVertBuf *py_vb = reinterpret_cast<BPyGPUVertBuf *>(py_buf);
+        if (py_vb && py_vb->buf) {
+          vb = py_vb->buf;
+        }
       }
-      BPyGPUUniformBuf *py_ubo = reinterpret_cast<BPyGPUUniformBuf *>(py_buf);
-      if (py_ubo && py_ubo->ubo) {
-        ub = py_ubo->ubo;
+      if (PyObject_TypeCheck(py_buf, &BPyGPUUniformBuf_Type)) {
+        BPyGPUUniformBuf *py_ubo = reinterpret_cast<BPyGPUUniformBuf *>(py_buf);
+        if (py_ubo && py_ubo->ubo) {
+          ub = py_ubo->ubo;
+        }
       }
-      BPyGPUIndexBuf *py_ibo = reinterpret_cast<BPyGPUIndexBuf *>(py_buf);
-      if (py_ibo && py_ibo->elem) {
-        ib = py_ibo->elem;
+      if (PyObject_TypeCheck(py_buf, &BPyGPUIndexBuf_Type)) {
+        BPyGPUIndexBuf *py_ibo = reinterpret_cast<BPyGPUIndexBuf *>(py_buf);
+        if (py_ibo && py_ibo->elem) {
+          ib = py_ibo->elem;
+        }
       }
-      if (!vb && !sb && !ub && !ib) {
+      if (PyObject_TypeCheck(py_buf, &BPyGPUTexture_Type)) {
+        BPyGPUTexture *py_tex = reinterpret_cast<BPyGPUTexture *>(py_buf);
+        if (py_tex && py_tex->tex) {
+          tex = py_tex->tex;
+        }
+      }
+      if (!vb && !sb && !ub && !ib && !tex) {
         PyErr_SetString(PyExc_TypeError,
                         "buffer must be a GPUStorageBuf, GPUVertBuf, GPUUniformBuf, "
-                        "GPUIndexBuf, a string token or None");
+                        "GPUIndexBuf, GPUTexture, a string token or None");
         Py_DECREF(py_item);
         return nullptr;
       }
@@ -538,6 +560,9 @@ static PyObject *pygpu_mesh_run_compute(PyObject * /*self*/, PyObject *args, PyO
     }
     else if (ib) {
       b.buffer = ib;
+    }
+    else if (tex) {
+      b.buffer = tex;
     }
     b.qualifiers = qual;
     b.type_name = strdup(type_name);

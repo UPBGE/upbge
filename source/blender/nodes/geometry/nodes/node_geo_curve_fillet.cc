@@ -36,13 +36,13 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Curve"_ustr)
       .supported_type({GeometryComponent::Type::Curve, GeometryComponent::Type::GreasePencil})
       .description("Curves to generate rounded corners on");
-  b.add_output<decl::Geometry>("Curve"_ustr).propagate_all().align_with_previous();
+  b.add_output<decl::Geometry>("Curve"_ustr).propagate_all_geometry().align_with_previous();
   b.add_input<decl::Float>("Radius"_ustr)
       .min(0.0f)
       .max(FLT_MAX)
       .subtype(PropertySubType::PROP_DISTANCE)
       .default_value(0.25f)
-      .field_on_all();
+      .evaluated_geometry_field();
   b.add_input<decl::Bool>("Limit Radius"_ustr)
       .description("Limit the maximum value of the radius in order to avoid overlapping fillets");
   b.add_input<decl::Menu>("Mode"_ustr)
@@ -53,7 +53,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(1)
       .min(1)
       .max(1000)
-      .field_on_all()
+      .evaluated_geometry_field()
       .usage_by_single_menu(GEO_NODE_CURVE_FILLET_POLY);
 }
 
@@ -174,13 +174,15 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeFilletCurve", GEO_NODE_FILLET_CURVE);
+  geo_node_type_base(&ntype, "GeometryNodeFilletCurve"_ustr, GEO_NODE_FILLET_CURVE);
   ntype.ui_name = "Fillet Curve";
   ntype.ui_description = "Round corners by generating circular arcs on each control point";
   ntype.enum_name_legacy = "FILLET_CURVE";
   ntype.nclass = NODE_CLASS_GEOMETRY;
-  bke::node_type_storage(
-      ntype, "NodeGeometryCurveFillet", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryCurveFillet",
+                         node_free_standard_storage<NodeGeometryCurveFillet>,
+                         node_copy_standard_storage<NodeGeometryCurveFillet>);
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
   ntype.geometry_node_execute = node_geo_exec;

@@ -38,6 +38,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(0.0f)
       .min(0.0f)
       .max(1.0f)
+      .is_default_link_socket()
       .structure_type(StructureType::Dynamic);
   b.add_input<decl::Float>("Value"_ustr)
       .subtype(PROP_FACTOR)
@@ -133,10 +134,12 @@ class BoxMaskOperation : public NodeOperation {
     GPU_shader_uniform_1f(shader, "sin_angle", std::sin(get_angle()));
 
     const Result &input_mask = get_input("Mask");
-    input_mask.bind_as_texture(shader, "base_mask_tx");
+    gpu::Texture *base_mask_texture = input_mask.bind_as_texture_or_single_value(shader,
+                                                                                 "base_mask_tx");
 
     const Result &value = get_input("Value");
-    value.bind_as_texture(shader, "mask_value_tx");
+    gpu::Texture *value_mask_texture = value.bind_as_texture_or_single_value(shader,
+                                                                             "mask_value_tx");
 
     Result &output_mask = get_result("Mask");
     output_mask.allocate_texture(domain);
@@ -144,8 +147,8 @@ class BoxMaskOperation : public NodeOperation {
 
     compute_dispatch_threads_at_least(shader, domain.data_size);
 
-    input_mask.unbind_as_texture();
-    value.unbind_as_texture();
+    input_mask.unbind_as_texture_or_single_value(base_mask_texture);
+    value.unbind_as_texture_or_single_value(value_mask_texture);
     output_mask.unbind_as_image();
     GPU_shader_unbind();
   }
@@ -206,7 +209,7 @@ class BoxMaskOperation : public NodeOperation {
   Domain compute_domain() override
   {
     if (get_input("Mask").is_single_value()) {
-      return context().get_compositing_domain();
+      return this->context().get_compositing_domain().realize_transformation();
     }
     return get_input("Mask").domain();
   }
@@ -242,7 +245,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeBoxMask", CMP_NODE_MASK_BOX);
+  cmp_node_type_base(&ntype, "CompositorNodeBoxMask"_ustr, CMP_NODE_MASK_BOX);
   ntype.ui_name = "Box Mask";
   ntype.ui_description = "Create rectangular mask suitable for use as a simple matte";
   ntype.enum_name_legacy = "BOXMASK";

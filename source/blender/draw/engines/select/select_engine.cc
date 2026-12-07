@@ -12,7 +12,10 @@
 
 #include "BKE_editmesh.hh"
 #include "BKE_mesh_types.hh"
-#include "BLI_math_matrix.h"
+#include "BKE_object.hh"
+#include "BKE_view3d_runtime.hh"
+
+#include "BLI_math_matrix_c.hh"
 
 #include "BLT_translation.hh"
 
@@ -39,6 +42,10 @@
 namespace blender {
 
 namespace draw::edit_select {
+
+/* -------------------------------------------------------------------- */
+/** \name Select Engine
+ * \{ */
 
 #define USE_CAGE_OCCLUSION
 
@@ -147,7 +154,7 @@ struct Instance : public DrawEngine {
     /* Note there might be less than 6 planes, but we always compute the 6 of them for simplicity.
      */
     int clipping_plane_count = RV3D_CLIPPING_ENABLED(draw_ctx->v3d, draw_ctx->rv3d) ? 6 : 0;
-    int plane_len = min((RV3D_LOCK_FLAGS(draw_ctx->rv3d) & RV3D_BOXCLIP) ? 4 : 6,
+    int plane_len = min((bke::region_view3d_lock_flags_get(draw_ctx->rv3d) & RV3D_BOXCLIP) ? 4 : 6,
                         clipping_plane_count);
 
     for (auto i : IndexRange(plane_len)) {
@@ -233,7 +240,7 @@ struct Instance : public DrawEngine {
   }
 
   ElemIndexRanges edit_mesh_sync(Object *ob,
-                                 BMEditMesh *em,
+                                 const BMesh *bm,
                                  ResourceHandleRange res_handle,
                                  short select_mode,
                                  bool draw_facedot,
@@ -245,27 +252,36 @@ struct Instance : public DrawEngine {
     ElemIndexRanges ranges{};
     ranges.total = IndexRange::from_begin_size(initial_index, 0);
 
-    BM_mesh_elem_table_ensure(em->bm, BM_VERT | BM_EDGE | BM_FACE);
+    /* Select IDs number the elements of the mesh being edited, so the counts have to come from
+     * before modifiers rather than from the evaluated mesh. */
+    const Mesh &mesh_orig = *BKE_object_get_pre_modified_mesh(ob);
+    const int verts_num = bm ? bm->totvert : mesh_orig.verts_num;
+    const int edges_num = bm ? bm->totedge : mesh_orig.edges_num;
+    const int faces_num = bm ? bm->totface : mesh_orig.faces_num;
+
+    if (bm) {
+      BM_mesh_elem_table_ensure(const_cast<BMesh *>(bm), BM_VERT | BM_EDGE | BM_FACE);
+    }
 
     if (select_mode & SCE_SELECT_FACE) {
-      ranges.face = alloc_range(ranges.total, em->bm->totface);
+      ranges.face = alloc_range(ranges.total, faces_num);
 
-      gpu::Batch *geom_faces = DRW_mesh_batch_cache_get_triangles_with_select_id(mesh);
+      Batch *geom_faces = DRW_mesh_batch_cache_get_triangles_with_select_id(mesh);
       PassSimple::Sub *face_sub = select_face_flat;
       face_sub->push_constant("offset", int(ranges.face.start()));
       face_sub->draw(geom_faces, res_handle);
 
       if (draw_facedot) {
-        gpu::Batch *geom_facedots = DRW_mesh_batch_cache_get_facedots_with_select_id(mesh);
+        Batch *geom_facedots = DRW_mesh_batch_cache_get_facedots_with_select_id(mesh);
         face_sub->draw(geom_facedots, res_handle);
       }
     }
     else {
       if (ob->dt >= OB_SOLID) {
 #ifdef USE_CAGE_OCCLUSION
-        gpu::Batch *geom_faces = DRW_mesh_batch_cache_get_triangles_with_select_id(mesh);
+        Batch *geom_faces = DRW_mesh_batch_cache_get_triangles_with_select_id(mesh);
 #else
-        gpu::Batch *geom_faces = DRW_mesh_batch_cache_get_surface(mesh);
+        Batch *geom_faces = DRW_mesh_batch_cache_get_surface(mesh);
 #endif
         select_face_uniform->draw(geom_faces, res_handle);
       }
@@ -273,18 +289,18 @@ struct Instance : public DrawEngine {
 
     /* Unlike faces, only draw edges if edge select mode. */
     if (select_mode & SCE_SELECT_EDGE) {
-      ranges.edge = alloc_range(ranges.total, em->bm->totedge);
+      ranges.edge = alloc_range(ranges.total, edges_num);
 
-      gpu::Batch *geom_edges = DRW_mesh_batch_cache_get_edges_with_select_id(mesh);
+      Batch *geom_edges = DRW_mesh_batch_cache_get_edges_with_select_id(mesh);
       select_edge->push_constant("offset", int(ranges.edge.start()));
       select_edge->draw(geom_edges, res_handle);
     }
 
     /* Unlike faces, only verts if vert select mode. */
     if (select_mode & SCE_SELECT_VERTEX) {
-      ranges.vert = alloc_range(ranges.total, em->bm->totvert);
+      ranges.vert = alloc_range(ranges.total, verts_num);
 
-      gpu::Batch *geom_verts = DRW_mesh_batch_cache_get_verts_with_select_id(mesh);
+      Batch *geom_verts = DRW_mesh_batch_cache_get_verts_with_select_id(mesh);
       select_vert->push_constant("offset", int(ranges.vert.start()));
       select_vert->draw(geom_verts, res_handle);
     }
@@ -302,7 +318,7 @@ struct Instance : public DrawEngine {
     ElemIndexRanges ranges{};
     ranges.total = IndexRange::from_begin_size(initial_index, 0);
 
-    gpu::Batch *geom_faces = DRW_mesh_batch_cache_get_triangles_with_select_id(mesh);
+    Batch *geom_faces = DRW_mesh_batch_cache_get_triangles_with_select_id(mesh);
     if (select_mode & SCE_SELECT_FACE) {
       ranges.face = alloc_range(ranges.total, mesh.faces_num);
 
@@ -317,7 +333,7 @@ struct Instance : public DrawEngine {
     if (select_mode & SCE_SELECT_EDGE) {
       ranges.edge = alloc_range(ranges.total, mesh.edges_num);
 
-      gpu::Batch *geom_edges = DRW_mesh_batch_cache_get_edges_with_select_id(mesh);
+      Batch *geom_edges = DRW_mesh_batch_cache_get_edges_with_select_id(mesh);
       select_edge->push_constant("offset", int(ranges.edge.start()));
       select_edge->draw(geom_edges, res_handle);
     }
@@ -325,7 +341,7 @@ struct Instance : public DrawEngine {
     if (select_mode & SCE_SELECT_VERTEX) {
       ranges.vert = alloc_range(ranges.total, mesh.verts_num);
 
-      gpu::Batch *geom_verts = DRW_mesh_batch_cache_get_verts_with_select_id(mesh);
+      Batch *geom_verts = DRW_mesh_batch_cache_get_verts_with_select_id(mesh);
       select_vert->push_constant("offset", int(ranges.vert.start()));
       select_vert->draw(geom_verts, res_handle);
     }
@@ -345,16 +361,18 @@ struct Instance : public DrawEngine {
          * because the evaluated mesh may not have an edit-mesh, see #138715.
          * Match edit-mesh access from #mesh_render_data_create. */
         const Mesh *orig_edit_mesh = is_editmode ? BKE_object_get_pre_modified_mesh(ob) : nullptr;
-        BMEditMesh *em = (orig_edit_mesh) ? orig_edit_mesh->runtime->edit_mesh.get() : nullptr;
+        const BMesh *bm = orig_edit_mesh ? BKE_editmesh_bmesh_get(orig_edit_mesh) : nullptr;
 
-        if (em) {
+        if (bm) {
           bool draw_facedot = check_ob_drawface_dot(select_mode, v3d, eDrawType(ob->dt));
-          return edit_mesh_sync(ob, em, res_handle, select_mode, draw_facedot, index_start);
+          return edit_mesh_sync(ob, bm, res_handle, select_mode, draw_facedot, index_start);
         }
         return mesh_sync(ob, res_handle, select_mode, index_start);
       }
       case OB_CURVES_LEGACY:
       case OB_SURF:
+        break;
+      default:
         break;
     }
     BLI_assert_unreachable();
@@ -371,7 +389,7 @@ struct Instance : public DrawEngine {
       if (ob->dt >= OB_SOLID) {
         /* This object is not selectable. It is here to participate in occlusion.
          * This is the case in retopology mode. */
-        gpu::Batch *geom_faces = DRW_mesh_batch_cache_get_surface(
+        Batch *geom_faces = DRW_mesh_batch_cache_get_surface(
             DRW_object_get_data_for_drawing<Mesh>(*ob));
 
         depth_occlude->draw(geom_faces, manager.unique_handle(ob_ref));

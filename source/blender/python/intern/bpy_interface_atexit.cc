@@ -20,7 +20,9 @@
 #include "WM_api.hh"
 
 #ifdef _WIN32
-#  include "BLI_winstuff.h"
+#  include <cstdio>
+
+#  include "BLI_winstuff.hh"
 #else
 #  include <cstdlib>
 #endif
@@ -61,6 +63,11 @@ static PyObject *bpy_atexit(PyObject * /*self*/, PyObject * /*args*/, PyObject *
   std::optional<int> exit_code = PyC_ExceptionSystemExitCode();
   BLI_assert(exit_code.has_value());
   if (exit_code.has_value()) {
+    /* Flush Python & C streams as terminating skips the flushing otherwise
+     * performed by `Py_FinalizeEx` & the CRT at exit, see: #161830. */
+    PyC_StdFilesFlush();
+    fflush(stdout);
+    fflush(stderr);
 #  ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), exit_code.value_or(0));
 #  else
@@ -93,7 +100,8 @@ static PyMethodDef meth_bpy_atexit = {
 #  endif
 #endif
 
-static PyObject *func_bpy_atregister = nullptr; /* borrowed reference, `atexit` holds. */
+/** Owned reference, `atexit` holds its own. */
+static PyObject *func_bpy_atregister = nullptr;
 
 static void atexit_func_call(const char *func_name, PyObject *atexit_func_arg)
 {
@@ -106,7 +114,7 @@ static void atexit_func_call(const char *func_name, PyObject *atexit_func_arg)
   PyObject *ret;
 
   PyTuple_SET_ITEM(args, 0, atexit_func_arg);
-  Py_INCREF(atexit_func_arg); /* only incref so we don't dec'ref along with 'args' */
+  Py_INCREF(atexit_func_arg); /* only incref so we don't decref along with 'args' */
 
   ret = PyObject_CallObject(atexit_func, args);
 
@@ -124,7 +132,6 @@ static void atexit_func_call(const char *func_name, PyObject *atexit_func_arg)
 
 void BPY_atexit_register()
 {
-  /* atexit module owns this new function reference */
   BLI_assert(func_bpy_atregister == nullptr);
 
   func_bpy_atregister = static_cast<PyObject *>(PyCFunction_New(&meth_bpy_atexit, nullptr));
@@ -136,7 +143,7 @@ void BPY_atexit_unregister()
   BLI_assert(func_bpy_atregister != nullptr);
 
   atexit_func_call("unregister", func_bpy_atregister);
-  func_bpy_atregister = nullptr; /* don't really need to set but just in case */
+  Py_CLEAR(func_bpy_atregister);
 }
 
 }  // namespace blender

@@ -8,11 +8,14 @@
  * \ingroup bli
  */
 
+#include <atomic>
 #include <sstream>
 
+#include "BLI_bytes_type.hh"
 #include "BLI_cpp_type.hh"
 #include "BLI_index_mask.hh"
-#include "BLI_utildefines.h"
+#include "BLI_unique_hash.hh"
+#include "BLI_utildefines.hh"
 
 namespace blender {
 
@@ -321,6 +324,15 @@ template<typename T> uint64_t hash_cb(const void *value)
   return get_default_hash(value_);
 }
 
+template<typename T> void hash_unique_cb(const void *value, UniqueHashBytes &hash)
+{
+  BLI_assert(pointer_can_point_to_instance<T>(value));
+  const T &value_ = *static_cast<const T *>(value);
+  return hash_unique_default(value_, hash);
+}
+
+inline std::atomic<int> type_index_counter{0};
+
 }  // namespace cpp_type_util
 
 template<typename T, CPPTypeFlags Flags>
@@ -335,13 +347,18 @@ CPPType::CPPType(TypeTag<T> /*type*/,
   this->alignment = int64_t(alignof(T));
   this->is_trivial = std::is_trivial_v<T>;
   this->is_trivially_destructible = std::is_trivially_destructible_v<T>;
+  /* Callbacks that only deal with memory (construction, destruction, copying, etc.) are shared by
+   * all types with the same #bytes_type::BytesType, which reduces binary size. */
+  using MemT = bytes_type::to_copy_type<T>;
+  /* Default construction can only be shared if the default constructor is trivial too. */
+  using ConstructT = std::conditional_t<std::is_trivially_default_constructible_v<T>, MemT, T>;
   if constexpr (std::is_default_constructible_v<T>) {
-    default_construct_ = default_construct_cb<T>;
-    default_construct_n_ = default_construct_n_cb<T>;
-    default_construct_indices_ = default_construct_indices_cb<T>;
-    value_initialize_ = value_initialize_cb<T>;
-    value_initialize_n_ = value_initialize_n_cb<T>;
-    value_initialize_indices_ = value_initialize_indices_cb<T>;
+    default_construct_ = default_construct_cb<ConstructT>;
+    default_construct_n_ = default_construct_n_cb<ConstructT>;
+    default_construct_indices_ = default_construct_indices_cb<ConstructT>;
+    value_initialize_ = value_initialize_cb<ConstructT>;
+    value_initialize_n_ = value_initialize_n_cb<ConstructT>;
+    value_initialize_indices_ = value_initialize_indices_cb<ConstructT>;
     if constexpr (bool(Flags & CPPTypeFlags::IdentityDefaultValue)) {
       static const T default_value = T::identity();
       default_value_ = &default_value;
@@ -352,15 +369,15 @@ CPPType::CPPType(TypeTag<T> /*type*/,
     }
   }
   if constexpr (std::is_destructible_v<T>) {
-    destruct_ = destruct_cb<T>;
-    destruct_n_ = destruct_n_cb<T>;
-    destruct_indices_ = destruct_indices_cb<T>;
+    destruct_ = destruct_cb<MemT>;
+    destruct_n_ = destruct_n_cb<MemT>;
+    destruct_indices_ = destruct_indices_cb<MemT>;
   }
   if constexpr (std::is_copy_assignable_v<T>) {
-    copy_assign_ = copy_assign_cb<T>;
-    copy_assign_n_ = copy_assign_n_cb<T>;
-    copy_assign_indices_ = copy_assign_indices_cb<T>;
-    copy_assign_compressed_ = copy_assign_compressed_cb<T>;
+    copy_assign_ = copy_assign_cb<MemT>;
+    copy_assign_n_ = copy_assign_n_cb<MemT>;
+    copy_assign_indices_ = copy_assign_indices_cb<MemT>;
+    copy_assign_compressed_ = copy_assign_compressed_cb<MemT>;
   }
   if constexpr (std::is_copy_constructible_v<T>) {
     if constexpr (std::is_trivially_copy_constructible_v<T>) {
@@ -427,8 +444,8 @@ CPPType::CPPType(TypeTag<T> /*type*/,
     }
   }
   if constexpr (std::is_copy_assignable_v<T>) {
-    fill_assign_n_ = fill_assign_n_cb<T>;
-    fill_assign_indices_ = fill_assign_indices_cb<T>;
+    fill_assign_n_ = fill_assign_n_cb<MemT>;
+    fill_assign_indices_ = fill_assign_indices_cb<MemT>;
   }
   if constexpr (std::is_copy_constructible_v<T>) {
     if constexpr (std::is_trivially_constructible_v<T>) {
@@ -442,6 +459,7 @@ CPPType::CPPType(TypeTag<T> /*type*/,
   }
   if constexpr (bool(Flags & CPPTypeFlags::Hashable)) {
     hash_ = hash_cb<T>;
+    hash_unique_ = hash_unique_cb<T>;
   }
   if constexpr (bool(Flags & CPPTypeFlags::Printable)) {
     print_ = print_cb<T>;
@@ -459,18 +477,38 @@ CPPType::CPPType(TypeTag<T> /*type*/,
   this->is_destructible = destruct_ != nullptr;
   this->is_copy_assignable = copy_assign_ != nullptr;
   this->is_move_assignable = move_assign_ != nullptr;
+
+  if constexpr (requires { typename T::base_type; }) {
+    this->base_type = CPPType::get_pre_register<typename T::base_type>();
+  }
+  if constexpr (requires { typename T::generic_type; }) {
+    this->generic_type = CPPType::get_pre_register<typename T::generic_type>();
+  }
+  this->type_index = type_index_counter++;
 }
 
-/** Create a new #CPPType that can be accessed through `CPPType::get<T>()`. */
-#define BLI_CPP_TYPE_MAKE(TYPE_NAME, FLAGS) \
-  template<> const CPPType &CPPType::get_impl<TYPE_NAME>() \
-  { \
-    static CPPType type{ \
-        TypeTag<TYPE_NAME>(), TypeForValue<CPPTypeFlags, FLAGS>(), STRINGIFY(TYPE_NAME)}; \
-    return type; \
-  }
+namespace detail {
+template<typename T, CPPTypeFlags FLAGS> inline void register_cpp_type(const StringRef type_name)
+{
+  /* Check that it was not registered before already. */
+  BLI_assert(!is_cpp_type_registered<T>);
+  is_cpp_type_registered<T> = true;
+  static CPPType *cpp_type = new (detail::cpp_type_impl<T>.ptr())
+      CPPType(TypeTag<T>(), TypeForValue<CPPTypeFlags, FLAGS>(), type_name);
 
-/** Register a #CPPType created with #BLI_CPP_TYPE_MAKE. */
-#define BLI_CPP_TYPE_REGISTER(TYPE_NAME) CPPType::get<TYPE_NAME>()
+  /* Call destructor on exit. */
+  struct CPPTypeDestructor {
+    ~CPPTypeDestructor()
+    {
+      std::destroy_at(cpp_type);
+    }
+  };
+  static CPPTypeDestructor cpp_type_destructor;
+}
+}  // namespace detail
+
+/** Register a #CPPType created with #CPPType::get<T>(). */
+#define BLI_CPP_TYPE_REGISTER(TYPE_NAME, FLAGS) \
+  blender::detail::register_cpp_type<TYPE_NAME, FLAGS>(STRINGIFY(TYPE_NAME))
 
 }  // namespace blender

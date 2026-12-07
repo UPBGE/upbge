@@ -9,14 +9,14 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_fileops.h"
-#include "BLI_ghash.h"
+#include "BLI_fileops.hh"
+#include "BLI_ghash.hh"
 #include "BLI_map.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_rand.h"
-#include "BLI_string.h"
+#include "BLI_rand_c.hh"
+#include "BLI_string.hh"
 #include "BLI_timeit.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 namespace blender {
 
@@ -63,10 +63,8 @@ static char *read_text_corpus()
   char *data = nullptr;
 
 #ifdef TEXT_CORPUS_PATH
-  size_t data_size;
-  data = BLI_file_read_text_as_mem(TEXT_CORPUS_PATH, 1, &data_size);
-  if (data != nullptr) {
-    data[data_size] = 0;
+  if (const std::optional<Vector<char>> buffer = BLI_file_read_text_as_mem(TEXT_CORPUS_PATH, 0)) {
+    data = BLI_strdupn(buffer->data(), buffer->size());
   }
 #endif
 

@@ -31,22 +31,22 @@
  * No globals - keep threadsafe.
  */
 
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include <algorithm>
 #include <cstdlib>
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_alloca.h"
+#include "BLI_alloca.hh"
 #include "BLI_enum_flags.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_vector.h"
-#include "BLI_memarena.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_memarena.hh"
 
-#include "BLI_polyfill_2d.h" /* own include */
+#include "BLI_polyfill_2d.hh" /* own include */
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -76,7 +76,7 @@ namespace blender {
 
 // #define DEBUG_TIME
 #ifdef DEBUG_TIME
-#  include "BLI_time_utildefines.h"
+#  include "BLI_time_utildefines.hh"
 #endif
 
 namespace {
@@ -103,13 +103,7 @@ using eSign = int8_t;
  * - the KDTree is only built & used when the polygon is concave.
  */
 
-using axis_t = bool;
-
-/* use for sorting */
-struct KDTreeNode2D_head {
-  uint32_t neg, pos;
-  uint32_t index;
-};
+using axis_t = uint8_t;
 
 struct KDTreeNode2D {
   uint32_t neg, pos;
@@ -243,7 +237,7 @@ BLI_INLINE eSign signum_enum(float a)
   if (a > 0.0f) {
     return CONVEX;
   }
-  if (UNLIKELY(a == 0.0f)) {
+  if (a == 0.0f) [[unlikely]] {
     return TANGENTIAL;
   }
   return CONCAVE;
@@ -312,7 +306,6 @@ static uint32_t kdtree2d_balance_recursive(KDTreeNode2D *nodes,
                                            const uint32_t ofs)
 {
   KDTreeNode2D *node;
-  uint32_t neg, pos, median, i, j;
 
   if (node_num <= 0) {
     return KDNODE_UNSET;
@@ -321,36 +314,13 @@ static uint32_t kdtree2d_balance_recursive(KDTreeNode2D *nodes,
     return 0 + ofs;
   }
 
-  /* Quick-sort style sorting around median. */
-  neg = 0;
-  pos = node_num - 1;
-  median = node_num / 2;
-
-  while (pos > neg) {
-    const float co = coords[nodes[pos].index][axis];
-    i = neg - 1;
-    j = pos;
-
-    while (true) {
-      while (coords[nodes[++i].index][axis] < co) { /* pass */
-      }
-      while (coords[nodes[--j].index][axis] > co && j > neg) { /* pass */
-      }
-
-      if (i >= j) {
-        break;
-      }
-      SWAP(KDTreeNode2D_head, *(KDTreeNode2D_head *)&nodes[i], *(KDTreeNode2D_head *)&nodes[j]);
-    }
-
-    SWAP(KDTreeNode2D_head, *(KDTreeNode2D_head *)&nodes[i], *(KDTreeNode2D_head *)&nodes[pos]);
-    if (i >= median) {
-      pos = i - 1;
-    }
-    if (i <= median) {
-      neg = i + 1;
-    }
-  }
+  const uint32_t median = node_num / 2;
+  std::nth_element(nodes,
+                   nodes + median,
+                   nodes + node_num,
+                   [coords, axis](const KDTreeNode2D &a, const KDTreeNode2D &b) {
+                     return coords[a.index][axis] < coords[b.index][axis];
+                   });
 
   /* Set node and sort sub-nodes. */
   node = &nodes[median];
@@ -619,7 +589,7 @@ static void pf_coord_remove(PolyFill *pf, PolyIndex *pi)
   pi->next->prev = pi->prev;
   pi->prev->next = pi->next;
 
-  if (UNLIKELY(pf->indices == pi)) {
+  if (pf->indices == pi) [[unlikely]] {
     pf->indices = pi->next;
   }
 #ifndef NDEBUG
@@ -873,7 +843,7 @@ static bool pf_ear_tip_check(PolyFill *pf, PolyIndex *pi_ear_tip, const eSign si
   }
 #endif
 
-  if (UNLIKELY(pi_ear_tip->sign != sign_accept)) {
+  if (pi_ear_tip->sign != sign_accept) [[unlikely]] {
     return false;
   }
 
@@ -1117,7 +1087,7 @@ void BLI_polyfill_calc(const float (*coords)[2],
   /* Fall back to heap memory for large allocations.
    * Avoid running out of stack memory on systems with 512kb stack (macOS).
    * This happens at around 13,000 points, use a much lower value to be safe. */
-  if (UNLIKELY(coords_num > 8192)) {
+  if (coords_num > 8192) [[unlikely]] {
     /* The buffer size only accounts for the index allocation,
      * worst case we do two allocations when concave, while we should try to be efficient,
      * any caller that relies on this frequently should use #BLI_polyfill_calc_arena directly. */

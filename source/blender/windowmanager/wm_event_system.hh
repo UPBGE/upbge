@@ -118,6 +118,8 @@ struct wmEventHandler_Op {
 
   /** Workaround: special case for file-select. */
   bool is_fileselect;
+  /** File-select was invoked from an operator popup, which must remain open. */
+  bool is_fileselect_keep_popup;
 
   /** Store context for this handler for derived/modal handlers. */
   struct {
@@ -205,7 +207,7 @@ void wm_drop_end(bContext *C, wmDrag *drag, wmDropBox *drop);
 /**
  * Called in inner handler loop, region context.
  */
-void wm_drags_check_ops(bContext *C, const wmEvent *event);
+void wm_drags_handle_events(bContext *C, const wmEvent *event);
 /**
  * The operator of a dropbox should always be executed in the context determined by the mouse
  * coordinates. The dropbox poll should check the context area and region as needed.

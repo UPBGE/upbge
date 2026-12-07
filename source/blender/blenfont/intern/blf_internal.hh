@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "BLI_array.hh"
 #include "BLI_bounds_types.hh"
 #include "BLI_function_ref.hh"
@@ -39,7 +41,7 @@ enum class BLFWrapMode;
 #define BLF_SUBPIXEL_POSITION
 
 /**
- * If enabled, glyphs are rendered at multiple horizontal subpixel positions.
+ * If enabled, glyphs are rendered at multiple horizontal sub-pixel positions.
  */
 #define BLF_SUBPIXEL_AA
 
@@ -66,6 +68,18 @@ enum class BLFWrapMode;
 
 /** Font array. */
 extern FontBLF *global_font[BLF_MAX_FONT];
+
+/**
+ * Global mutex lock for the freetype library. Functions like
+ * `FTC_Manager_LookupSize` are not safe to call from multiple threads
+ * and cache lookups can free the face or size of a different font.
+ *
+ * Recursive since locked functions call each other, for example glyph rendering
+ * changing the size of a fallback font.
+ *
+ * Lock order: #FontBLF::glyph_cache_mutex before this, never the other way around.
+ */
+extern std::recursive_mutex ft_lib_mutex;
 
 void blf_batch_draw_begin(FontBLF *font);
 void blf_batch_draw();
@@ -133,7 +147,7 @@ Vector<StringRef> blf_font_string_wrap(FontBLF *font,
  * Use fixed column width, but an UTF8 character may occupy multiple columns.
  */
 int blf_font_draw_mono(
-    FontBLF *font, const char *str, size_t str_len, int cwidth, int tab_columns);
+    FontBLF *font, const char *str, size_t str_len, int char_width, int tab_columns);
 void blf_font_draw_buffer(FontBLF *font, const char *str, size_t str_len, ResultBLF *r_info);
 void blf_font_draw_buffer__wrap(FontBLF *font, const char *str, size_t str_len, ResultBLF *r_info);
 size_t blf_font_width_to_strlen(
@@ -160,7 +174,7 @@ int blf_font_descender(FontBLF *font);
 int blf_font_ascender(FontBLF *font);
 bool blf_font_bounds_max(FontBLF *font, rctf *r_bounds);
 
-char *blf_display_name(FontBLF *font);
+[[nodiscard]] char *blf_display_name(FontBLF *font) ATTR_MALLOC;
 
 void blf_font_boundbox_foreach_glyph(
     FontBLF *font,
@@ -168,6 +182,12 @@ void blf_font_boundbox_foreach_glyph(
     size_t str_len,
     bool (*user_fn)(const char *str, size_t str_step_ofs, const rcti *bounds, void *user_data),
     void *user_data);
+
+void blf_font_info_foreach_glyph(
+    FontBLF *font,
+    const char *str,
+    size_t str_len,
+    FunctionRef<void(int index, size_t byte_offset, int byte_len, int advance_x)> callback);
 
 size_t blf_str_offset_from_cursor_position(FontBLF *font,
                                            const char *str,
@@ -228,7 +248,8 @@ bool blf_character_to_curves(FontBLF *font,
                              ListBaseT<Nurb> *nurbsbase,
                              const float scale,
                              bool use_fallback,
-                             float *r_advance);
+                             float *r_advance,
+                             rctf *r_bounds);
 
 }  // namespace blender
 

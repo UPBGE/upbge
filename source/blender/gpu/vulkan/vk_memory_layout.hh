@@ -10,8 +10,10 @@
 
 #include "gpu_shader_create_info.hh"
 
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_math_vector_types.hh"
+
+#include "vk_common.hh"
 
 namespace blender::gpu {
 
@@ -30,7 +32,7 @@ struct Std140 {
   /**
    * After how many input values do we expect row padding.
    *
-   * Mat3 in Std430 needs to be padded so every row would contain 4 floats.
+   * Mat3 in Std140 needs to be padded so every row would contain 4 floats.
    * inner_row_padding would contain `3` in this case, otherwise this is set to 0.
    */
   static uint32_t inner_row_padding(const shader::Type type);
@@ -80,13 +82,7 @@ template<typename LayoutT>
 static void align(const shader::Type &type, const int32_t array_size, uint32_t *r_offset)
 {
   uint32_t alignment = LayoutT::element_alignment(type, array_size != 0);
-  uint32_t alignment_mask = alignment - 1;
-  uint32_t offset = *r_offset;
-  if ((offset & alignment_mask) != 0) {
-    offset &= ~alignment_mask;
-    offset += alignment;
-    *r_offset = offset;
-  }
+  *r_offset = ceil_to_multiple_ul(*r_offset, alignment);
 }
 
 /**

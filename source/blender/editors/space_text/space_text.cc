@@ -13,13 +13,14 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BKE_context.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_lib_remap.hh"
 #include "BKE_screen.hh"
+#include "BKE_text.h"
 
 #include "ED_screen.hh"
 #include "ED_space_api.hh"
@@ -41,7 +42,9 @@
 
 namespace blender {
 
-/* ******************** default callbacks for text space ***************** */
+/* -------------------------------------------------------------------- */
+/** \name Default Callbacks for Text Space
+ * \{ */
 
 static SpaceLink *text_create(const ScrArea * /*area*/, const Scene * /*scene*/)
 {
@@ -51,7 +54,7 @@ static SpaceLink *text_create(const ScrArea * /*area*/, const Scene * /*scene*/)
   stext = MEM_new<SpaceText>("inittext");
   stext->spacetype = SPACE_TEXT;
 
-  stext->lheight = 12;
+  stext->line_height = 12;
   stext->tabnumber = 4;
   stext->margin_column = 80;
   stext->showsyntax = true;
@@ -112,11 +115,55 @@ static SpaceLink *text_duplicate(SpaceLink *sl)
   return reinterpret_cast<SpaceLink *>(stextn);
 }
 
+#ifdef WITH_INPUT_IME
+static std::optional<ARegionIMECursorState> text_main_region_cursor_ime(wmWindow * /*win*/,
+                                                                        const ScrArea *area,
+                                                                        const ARegion *region,
+                                                                        ARegionIMECursor *r_cursor)
+{
+  SpaceText *st = area->spacedata.first_as<SpaceText>();
+  /* Pending while scrolling, since the position is valid again once it ends.
+   * This must *not* cancel the composition. */
+  if (st->flags & ST_SCROLL_SELECT) {
+    return ARegionIMECursorState::PositionPending;
+  }
+
+  /* Font metrics are cached during draw; zero means the region hasn't been drawn yet. */
+  if (st->runtime->line_height_px == 0) {
+    return ARegionIMECursorState::PositionPending;
+  }
+
+  const std::optional<int2> cursor_xy = space_text_cursor_region_xy_get(st, region);
+  if (!cursor_xy) {
+    return std::nullopt;
+  }
+  const int x = (*cursor_xy)[0];
+  const int y = (*cursor_xy)[1];
+
+  /* Report the glyph extent, not the line cell: the preview sits its baseline a descender
+   * above `ymin` (see #wm_window_IME_region_preview_draw) while the editor draws text one
+   * line height below the cell top, both use the same font & size so the descender matches. */
+  const int line_height = st->runtime->line_height_px;
+  const int baseline_y = y - line_height;
+  const int ymin = baseline_y + st->runtime->descender_px;
+
+  r_cursor->rect = {
+      .xmin = x,
+      .xmax = x,
+      .ymin = ymin,
+      .ymax = ymin + line_height,
+  };
+  r_cursor->font_size = line_height;
+  return ARegionIMECursorState::PositionSet;
+}
+
+#endif
+
 static void text_listener(const wmSpaceTypeListenerParams *params)
 {
   ScrArea *area = params->area;
   const wmNotifier *wmn = params->notifier;
-  SpaceText *st = static_cast<SpaceText *>(area->spacedata.first);
+  SpaceText *st = area->spacedata.first_as<SpaceText>();
 
   /* context changes. */
   switch (wmn->category) {
@@ -248,7 +295,11 @@ static int /*eContextResult*/ text_context(const bContext *C,
   return CTX_RESULT_MEMBER_NOT_FOUND;
 }
 
-/********************* main region ********************/
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Main Region
+ * \{ */
 
 /* Add handlers, stuff you only do once or on area/region changes. */
 static void text_main_region_init(wmWindowManager *wm, ARegion *region)
@@ -292,7 +343,7 @@ static void text_main_region_draw(const bContext *C, ARegion *region)
 
 static void text_cursor(wmWindow *win, ScrArea *area, ARegion *region)
 {
-  SpaceText *st = static_cast<SpaceText *>(area->spacedata.first);
+  SpaceText *st = area->spacedata.first_as<SpaceText>();
   int wmcursor = WM_CURSOR_TEXT_EDIT;
 
   if (st->text && BLI_rcti_isect_pt(&st->runtime->scroll_region_handle,
@@ -305,7 +356,11 @@ static void text_cursor(wmWindow *win, ScrArea *area, ARegion *region)
   WM_cursor_set(win, wmcursor);
 }
 
-/* ************* dropboxes ************* */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Drop Boxes
+ * \{ */
 
 static bool text_drop_path_poll(bContext * /*C*/, wmDrag *drag, const wmEvent * /*event*/)
 {
@@ -360,9 +415,11 @@ static void text_dropboxes()
       lb, "TEXT_OT_insert", text_drop_string_poll, text_drop_string_copy, nullptr, nullptr);
 }
 
-/* ************* end drop *********** */
+/** \} */
 
-/****************** header region ******************/
+/* -------------------------------------------------------------------- */
+/** \name Header Region
+ * \{ */
 
 /* Add handlers, stuff you only do once or on area/region changes. */
 static void text_header_region_init(wmWindowManager * /*wm*/, ARegion *region)
@@ -375,7 +432,11 @@ static void text_header_region_draw(const bContext *C, ARegion *region)
   ED_region_header(C, region);
 }
 
-/****************** properties region ******************/
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Properties Region
+ * \{ */
 
 /* Add handlers, stuff you only do once or on area/region changes. */
 static void text_properties_region_init(wmWindowManager *wm, ARegion *region)
@@ -414,14 +475,26 @@ static void text_space_blend_read_data(BlendDataReader * /*reader*/, SpaceLink *
 {
   SpaceText *st = reinterpret_cast<SpaceText *>(sl);
   st->runtime = MEM_new<ed::text::SpaceText_Runtime>(__func__);
+
+  /* Live edit runs scripts, don't keep this setting on file load since it's
+   * not obvious editing the text has this consequence. */
+  st->live_edit = false;
 }
 
-static void text_space_blend_write(BlendWriter *writer, SpaceLink *sl)
+static void text_space_blend_write(ScreenBlendWriteData &screen_writer, SpaceLink *sl)
 {
-  writer->write_struct_cast<SpaceText>(sl);
+  screen_writer.writer->write_struct_cast<SpaceText>(
+      sl, [](BlendStructWriter<SpaceText> &struct_writer) {
+        struct_writer.shallow_data.runtime = nullptr;
+        struct_writer.shallow_data.live_edit = false;
+      });
 }
 
-/********************* registration ********************/
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Registration
+ * \{ */
 
 void ED_spacetype_text()
 {
@@ -430,6 +503,7 @@ void ED_spacetype_text()
 
   st->spaceid = SPACE_TEXT;
   STRNCPY_UTF8(st->name, "Text");
+  st->struct_size = sizeof(SpaceText);
 
   st->create = text_create;
   st->free = text_free;
@@ -453,12 +527,16 @@ void ED_spacetype_text()
   art->draw = text_main_region_draw;
   art->cursor = text_cursor;
   art->event_cursor = true;
+#ifdef WITH_INPUT_IME
+  art->cursor_ime = text_main_region_cursor_ime;
+#endif
 
   BLI_addhead(&st->regiontypes, art);
 
   /* Regions: properties. */
   art = MEM_new_zeroed<ARegionType>("spacetype text region");
   art->regionid = RGN_TYPE_UI;
+  art->flag = ARegionTypeFlag::UsePanelCategoriesSearch;
   art->prefsizex = UI_COMPACT_PANEL_WIDTH;
   art->keymapflag = ED_KEYMAP_UI;
 
@@ -497,5 +575,7 @@ void ED_spacetype_text()
   ED_text_format_register_pov_ini();
   ED_text_format_register_glsl();
 }
+
+/** \} */
 
 }  // namespace blender

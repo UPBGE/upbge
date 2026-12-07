@@ -42,14 +42,14 @@
 #include "DNA_world_types.h"
 
 #include "BLI_function_ref.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_base.h"
-#include "BLI_math_rotation.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_base_c.hh"
+#include "BLI_math_rotation_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
-#include "BLI_threads.h"
-#include "BLI_utildefines.h"
+#include "BLI_threads.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLO_readfile.hh"
 
@@ -57,7 +57,7 @@
 
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
 #include "BKE_bpath.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_collection.hh"
@@ -80,6 +80,7 @@
 #include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_paint.hh"
+#include "BKE_paint_types.hh"
 #include "BKE_pointcache.h"
 #include "BKE_preview_image.hh"
 #include "BKE_rigidbody.h"
@@ -96,6 +97,8 @@
 #include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_debug.hh"
 #include "DEG_depsgraph_query.hh"
+
+#include "NOD_eval_log.hh"
 
 #include "RE_engine.h"
 
@@ -115,6 +118,10 @@
 #include "versioning_common.hh"
 
 namespace blender {
+
+/* -------------------------------------------------------------------- */
+/** \name Scene Data-Block
+ * \{ */
 
 using bke::CompositorRuntime;
 using bke::SceneRuntime;
@@ -156,6 +163,15 @@ CurveMapping *BKE_paint_default_curve()
   return cumap;
 }
 
+CurveMapping *BKE_paint_default_curve_inverted()
+{
+  CurveMapping *cumap = BKE_curvemapping_add(1, 0, 0, 1, 1);
+  BKE_curvemap_reset(cumap->cm, &cumap->clipr, CURVE_PRESET_LINE, CurveMapSlopeType::Negative);
+  BKE_curvemapping_init(cumap);
+
+  return cumap;
+}
+
 static void scene_init_data(ID *id)
 {
   Scene *scene = id_cast<Scene *>(id);
@@ -176,8 +192,12 @@ static void scene_init_data(ID *id)
                      CurveMapSlopeType::PositiveNegative);
 
   scene->toolsettings = MEM_new<ToolSettings>(__func__);
+  /* Unlike other Paint structs, the `ImagePaintSettings` is default allocated, so it needs to be
+   * explicitly initialized when a new scene is created to ensure runtime data is in a consistent
+   * state. */
+  BKE_paint_init(nullptr, scene, PaintMode::Texture2D, false);
 
-  scene->toolsettings->autokey_mode = uchar(U.autokey_mode);
+  scene->toolsettings->autokey_mode = U.autokey_mode;
 
   scene->toolsettings->unified_paint_settings.curve_rand_hue = BKE_paint_default_curve();
   scene->toolsettings->unified_paint_settings.curve_rand_saturation = BKE_paint_default_curve();
@@ -226,11 +246,11 @@ static void scene_init_data(ID *id)
 
   /* multiview - stereo */
   BKE_scene_add_render_view(scene, STEREO_LEFT_NAME);
-  srv = static_cast<SceneRenderView *>(scene->r.views.first);
+  srv = scene->r.views.first();
   STRNCPY(srv->suffix, STEREO_LEFT_SUFFIX);
 
   BKE_scene_add_render_view(scene, STEREO_RIGHT_NAME);
-  srv = static_cast<SceneRenderView *>(scene->r.views.last);
+  srv = scene->r.views.last();
   STRNCPY(srv->suffix, STEREO_RIGHT_SUFFIX);
 
   /* color management */
@@ -238,7 +258,8 @@ static void scene_init_data(ID *id)
 
   BKE_color_managed_display_settings_init(&scene->display_settings);
   BKE_color_managed_view_settings_init(&scene->view_settings, &scene->display_settings, "AgX");
-  STRNCPY_UTF8(scene->sequencer_colorspace_settings.name, colorspace_name);
+  IMB_colormanagement_colorspace_settings_set(&scene->sequencer_colorspace_settings,
+                                              colorspace_name);
 
   BKE_image_format_init(&scene->r.im_format);
   BKE_image_format_init(&scene->r.bake.im_format);
@@ -295,8 +316,8 @@ static void scene_copy_data(Main *bmain,
     }
   }
   BLI_duplicatelist(&scene_dst->view_layers, &scene_src->view_layers);
-  for (ViewLayer *view_layer_src = static_cast<ViewLayer *>(scene_src->view_layers.first),
-                 *view_layer_dst = static_cast<ViewLayer *>(scene_dst->view_layers.first);
+  for (ViewLayer *view_layer_src = scene_src->view_layers.first(),
+                 *view_layer_dst = scene_dst->view_layers.first();
        view_layer_src;
        view_layer_src = view_layer_src->next, view_layer_dst = view_layer_dst->next)
   {
@@ -361,18 +382,9 @@ static void scene_copy_data(Main *bmain,
 
   BKE_scene_copy_data_eevee(scene_dst, scene_src);
 
-  scene_dst->runtime = MEM_new<SceneRuntime>(__func__);
-}
+  bke::compositor::copy_effects(*scene_dst, *scene_src, flag_subdata);
 
-static void scene_free_markers(Scene *scene, bool do_id_user)
-{
-  for (TimeMarker &marker : scene->markers.items_mutable()) {
-    if (marker.prop != nullptr) {
-      IDP_FreePropertyContent_ex(marker.prop, do_id_user);
-      MEM_delete(marker.prop);
-    }
-    MEM_delete(&marker);
-  }
+  scene_dst->runtime = MEM_new<SceneRuntime>(__func__);
 }
 
 static void scene_free_data(ID *id)
@@ -384,7 +396,7 @@ static void scene_free_data(ID *id)
 
   BKE_keyingsets_free(&scene->keyingsets);
 
-  BLI_assert_msg(scene->nodetree == nullptr,
+  BLI_assert_msg(!scene->nodetree && !scene->compositing_node_group,
                  "Pointer should not be valid after blend file reading.");
 
   if (scene->rigidbody_world) {
@@ -396,9 +408,9 @@ static void scene_free_data(ID *id)
     BKE_rigidbody_free_world(scene);
   }
 
-  scene_free_markers(scene, do_id_user);
-  BLI_freelistN(&scene->transform_spaces);
-  BLI_freelistN(&scene->r.views);
+  BKE_free_time_markers(scene->markers, do_id_user);
+  scene->transform_spaces.free_no_destruct();
+  scene->r.views.free_no_destruct();
 
   BKE_toolsettings_free(scene->toolsettings);
   scene->toolsettings = nullptr;
@@ -437,6 +449,8 @@ static void scene_free_data(ID *id)
     IDP_FreeProperty(scene->display.shading.prop);
     scene->display.shading.prop = nullptr;
   }
+
+  bke::compositor::free_effects(*scene);
 
   /* These are freed on `do_versions`. */
   BLI_assert(scene->layer_properties == nullptr);
@@ -696,7 +710,7 @@ static void scene_foreach_toolsettings(LibraryForeachIDData *data,
         do_undo_restore,
         scene_foreach_paint(data, paint, do_undo_restore, reader, paint_old));
 
-    /* WARNING: Handling this object pointer is fairly intricated, to support both 'regular'
+    /* WARNING: Handling this object pointer is fairly intricate, to support both 'regular'
      * foreach_id processing (in which case both sets of data, current and old, are the same), and
      * the restore-after-undo cases. It does not have a helper, because so far it is the only case
      * of having to deal with non-'paint' data in a sub-toolsett struct. */
@@ -824,6 +838,9 @@ static bool strip_foreach_member_id_cb(Strip *strip, void *user_data)
   if (strip->type == STRIP_TYPE_COMPOSITOR && strip->effectdata) {
     CompositorEffectVars *comp_data = static_cast<CompositorEffectVars *>(strip->effectdata);
     FOREACHID_PROCESS_IDSUPER(data, comp_data->node_group, IDWALK_CB_USER);
+    IDP_foreach_property(comp_data->system_properties, IDP_TYPE_FILTER_ID, [&](IDProperty *prop) {
+      BKE_lib_query_idpropertiesForeachIDLink_callback(prop, data);
+    });
   }
   /* TODO: This could use `seq::foreach_strip_modifier_id`, but because `FOREACHID_PROCESS_IDSUPER`
    * doesn't take IDs but "ID supers", it makes it a bit more cumbersome. */
@@ -833,6 +850,9 @@ static bool strip_foreach_member_id_cb(Strip *strip, void *user_data)
       auto *modifier_data = reinterpret_cast<SequencerCompositorModifierData *>(&smd);
       FOREACHID_PROCESS_IDSUPER(data, modifier_data->node_group, IDWALK_CB_USER);
     }
+    IDP_foreach_property(smd.system_properties, IDP_TYPE_FILTER_ID, [&](IDProperty *prop) {
+      BKE_lib_query_idpropertiesForeachIDLink_callback(prop, data);
+    });
   }
 
   if (strip->type == STRIP_TYPE_TEXT && strip->effectdata) {
@@ -844,6 +864,26 @@ static bool strip_foreach_member_id_cb(Strip *strip, void *user_data)
 #undef FOREACHID_PROCESS_ID_NOCHECK
 
   return true;
+}
+
+static void scene_foreach_embedded_id(ID *id, IDTypeForeachEmbeddedIDFunctionCallback fn)
+{
+  Scene *scene = id_cast<Scene *>(id);
+
+  /* Only used in files. When there is a compositing node group, the node tree was written for
+   * forward compatibility only and is ignored, see #scene_blend_read_data. Pass a null slot
+   * pointer then, to keep the same slots for all scenes.
+   *
+   * Within readfile context, the only case when this pointer should be processed is for versioning
+   * of older blendfiles, i.e. when there is a legacy embedded `nodetree`, but no modern
+   * `compositing_node_group`. */
+  const bool do_embedded_nodetree = (scene->compositing_node_group == nullptr &&
+                                     scene->nodetree != nullptr);
+  fn(do_embedded_nodetree ? reinterpret_cast<ID **>(&scene->nodetree) : nullptr,
+     ID_NT,
+     "node_tree");
+
+  fn(reinterpret_cast<ID **>(&scene->master_collection), ID_GR, "collection");
 }
 
 static void scene_foreach_id(ID *id, LibraryForeachIDData *data)
@@ -858,6 +898,8 @@ static void scene_foreach_id(ID *id, LibraryForeachIDData *data)
   BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, scene->gpd, IDWALK_CB_USER);
   BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, scene->r.bake.cage_object, IDWALK_CB_NOP);
   BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, scene->compositing_node_group, IDWALK_CB_USER);
+
+  bke::compositor::for_each_id_in_effects(*scene, *data);
 
   if (scene->nodetree) {
     /* nodetree **are owned by IDs**, treat them as mere sub-data and not real ID! */
@@ -977,15 +1019,11 @@ static bool strip_foreach_path_callback(Strip *strip, void *user_data)
     BPathForeachPathData *bpath_data = static_cast<BPathForeachPathData *>(user_data);
 
     if (ELEM(strip->type, STRIP_TYPE_MOVIE, STRIP_TYPE_SOUND) && se) {
-      BKE_bpath_foreach_path_dirfile_fixed_process(bpath_data,
-                                                   strip->data->dirpath,
-                                                   sizeof(strip->data->dirpath),
-                                                   se->filename,
-                                                   sizeof(se->filename));
+      BKE_bpath_foreach_path_dirfile_fixed_process(bpath_data, strip->data->dirpath, se->filename);
     }
     else if ((strip->type == STRIP_TYPE_IMAGE) && se) {
       /* NOTE: An option not to loop over all strips could be useful? */
-      uint len = uint(MEM_allocN_len(se)) / uint(sizeof(*se));
+      uint len = uint(strip->data->stripdata_num);
       uint i;
 
       if (bpath_data->flag & BKE_BPATH_FOREACH_PATH_SKIP_MULTIFILE) {
@@ -994,17 +1032,13 @@ static bool strip_foreach_path_callback(Strip *strip, void *user_data)
       }
 
       for (i = 0; i < len; i++, se++) {
-        BKE_bpath_foreach_path_dirfile_fixed_process(bpath_data,
-                                                     strip->data->dirpath,
-                                                     sizeof(strip->data->dirpath),
-                                                     se->filename,
-                                                     sizeof(se->filename));
+        BKE_bpath_foreach_path_dirfile_fixed_process(
+            bpath_data, strip->data->dirpath, se->filename);
       }
     }
     else {
       /* simple case */
-      BKE_bpath_foreach_path_fixed_process(
-          bpath_data, strip->data->dirpath, sizeof(strip->data->dirpath));
+      BKE_bpath_foreach_path_fixed_process(bpath_data, strip->data->dirpath);
     }
   }
   return true;
@@ -1022,9 +1056,18 @@ static void scene_foreach_working_space_color(ID *id, const IDTypeForeachColorFu
 {
   Scene *scene = id_cast<Scene *>(id);
 
-  BKE_paint_settings_foreach_mode(scene->toolsettings, [&fn](Paint *paint) {
-    fn.single(paint->unified_paint_settings.color);
-    fn.single(paint->unified_paint_settings.secondary_color);
+  BKE_paint_settings_foreach_mode(scene->toolsettings, [&fn](Paint &paint) {
+    fn.single(paint.unified_paint_settings.color);
+    fn.single(paint.unified_paint_settings.secondary_color);
+  });
+}
+
+static void scene_foreach_asset_weak_reference(ID *id, FunctionRef<void(AssetWeakReference &)> fn)
+{
+  Scene *scene = id_cast<Scene *>(id);
+
+  BKE_paint_settings_foreach_mode(scene->toolsettings, [&fn](Paint &paint) {
+    BKE_paint_foreach_asset_weak_reference(paint, fn);
   });
 }
 
@@ -1052,7 +1095,8 @@ static void scene_blend_write_compositor_forward_compat(Scene &scene,
 
   temp_nodetree_copy->id.flag |= ID_FLAG_EMBEDDED_DATA;
   temp_nodetree_copy->owner_id = &scene.id;
-  temp_nodetree_copy->id.lib = scene.id.lib;
+  bke::id::id_lib_set(temp_nodetree_copy->id, scene.id.lib);
+  BKE_libblock_owner_bmain_set(temp_nodetree_copy->id, scene.id.owner_bmain_for_write(), false);
   /* Set deprecated chunksize for forward compatibility. */
   temp_nodetree_copy->chunksize = 256;
 
@@ -1063,7 +1107,7 @@ static void scene_blend_write_compositor_forward_compat(Scene &scene,
   bNodeSocket *composite_input = nullptr;
   bke::bNodeType ntype;
   for (bNode &node : temp_nodetree_copy->nodes.items_mutable()) {
-    if (node.is_type("NodeGroupOutput") && (node.flag & NODE_DO_OUTPUT)) {
+    if (node.is_type("NodeGroupOutput"_ustr) && (node.flag & NODE_DO_OUTPUT)) {
       composite_node = &version_node_add_unknown(*temp_nodetree_copy,
                                                  ntype,
                                                  "CompositorNodeComposite",
@@ -1072,13 +1116,15 @@ static void scene_blend_write_compositor_forward_compat(Scene &scene,
                                                  "Final render output",
                                                  "COMPOSITE",
                                                  NODE_CLASS_OUTPUT,
-                                                 false);
+                                                 140.0f,
+                                                 100.0f,
+                                                 true);
       composite_input = &version_node_add_socket(
           *temp_nodetree_copy, *composite_node, SOCK_IN, "NodeSocketColor", "Image");
 
       composite_node->location[0] = node.location[0] - 20.0f;
       composite_node->location[1] = node.location[1];
-      group_output_first_input = static_cast<bNodeSocket *>(node.inputs.first);
+      group_output_first_input = node.inputs.first();
       break;
     }
   }
@@ -1100,7 +1146,7 @@ static void scene_blend_write_compositor_forward_compat(Scene &scene,
 
   BLO_Write_IDBuffer temp_embedded_id_buffer{temp_nodetree_copy->id, writer};
   bNodeTree *temp_nodetree = reinterpret_cast<bNodeTree *>(temp_embedded_id_buffer.get());
-  writer->write_struct_at_address(scene.nodetree, temp_nodetree);
+  writer->write_embedded_id_struct(scene.nodetree, temp_nodetree);
 
   /* Todo(#140111): Forward compatibility support will be removed in 6.0. Do not write an embedded
    * nodetree at `scene->nodetree` anymore. */
@@ -1111,17 +1157,28 @@ static void scene_blend_write_compositor_forward_compat(Scene &scene,
   temp_nodetree_copy = nullptr;
   MEM_delete_void(reinterpret_cast<void *>(scene.nodetree));
   scene.nodetree = nullptr;
+  scene.compositing_node_group = nullptr;
 }
 
 static void scene_blend_write(BlendWriter *writer, ID *id, const void *id_address)
 {
   Scene *sce = id_cast<Scene *>(id);
-  const bool is_write_undo = BLO_write_is_undo(writer);
+  const bool is_write_undo = writer->is_undo();
 
   if (is_write_undo) {
     /* Clean up, important in undo case to reduce false detection of changed data-blocks. */
     /* XXX This UI data should not be stored in Scene at all... */
     sce->cursor = View3DCursor{};
+  }
+
+  /* Todo(#140111): Forward compatibility support will be removed in 6.0. */
+  if (!is_write_undo) {
+    for (const SceneCompositorEffect &effect : sce->compositor_effects) {
+      if (bke::compositor::is_effect_enabled(effect, bke::compositor::ExecutionMode::Render)) {
+        sce->compositing_node_group = effect.node_group;
+        break;
+      }
+    }
   }
 
   /* Todo(#140111): Forward compatibility support will be removed in 6.0. Do not initialize the
@@ -1286,11 +1343,13 @@ static void scene_blend_write(BlendWriter *writer, ID *id, const void *id_addres
     BLO_Write_IDBuffer temp_embedded_id_buffer{sce->master_collection->id, writer};
     Collection *temp_collection = reinterpret_cast<Collection *>(temp_embedded_id_buffer.get());
     BKE_collection_blend_write_prepare_nolib(writer, temp_collection);
-    writer->write_struct_at_address(sce->master_collection, temp_collection);
+    writer->write_embedded_id_struct(sce->master_collection, temp_collection);
     BKE_collection_blend_write_nolib(writer, temp_collection);
   }
 
   BKE_screen_view3d_shading_blend_write(writer, &sce->display.shading);
+
+  bke::compositor::write_effects(*sce, *writer);
 
   /* Freed on `do_versions()`. */
   BLI_assert(sce->layer_properties == nullptr);
@@ -1316,7 +1375,7 @@ static void link_recurs_seq(BlendDataReader *reader, ListBaseT<Strip> *lb)
       BLI_freelinkN(lb, &strip);
       BLO_read_data_reports(reader)->count.sequence_strips_skipped++;
     }
-    else if (strip.seqbase.first) {
+    else if (strip.seqbase.first()) {
       link_recurs_seq(reader, &strip.seqbase);
     }
   }
@@ -1325,6 +1384,13 @@ static void link_recurs_seq(BlendDataReader *reader, ListBaseT<Strip> *lb)
 static void scene_blend_read_data(BlendDataReader *reader, ID *id)
 {
   Scene *sce = id_cast<Scene *>(id);
+
+  if (sce->compositing_node_group) {
+    /* The blend file was created by a version that wrote the compositing node group as its own
+     * ID data-block. Since `scene->nodetree` was written for forward compatibility only, it was
+     * not read and can be ignored. */
+    sce->nodetree = nullptr;
+  }
 
   sce->depsgraph_hash = nullptr;
   sce->fps_info = nullptr;
@@ -1345,6 +1411,10 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   BLO_read_struct(reader, Base, &sce->basact);
 
   BLO_read_struct(reader, ToolSettings, &sce->toolsettings);
+  /* Tool settings are required, except in old files where versioning adds them. */
+  if (sce->toolsettings == nullptr && BLO_read_fileversion_get(reader) > 238) [[unlikely]] {
+    BLO_read_data_invalidate(reader, "Corrupt .blend file, missing scene tool settings");
+  }
   if (sce->toolsettings) {
     UnifiedPaintSettings *ups = &sce->toolsettings->unified_paint_settings;
 
@@ -1407,8 +1477,6 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
                                     sce->toolsettings->sculpt->automasking_cavity_curve_op);
         BKE_curvemapping_init(sce->toolsettings->sculpt->automasking_cavity_curve_op);
       }
-
-      BKE_sculpt_cavity_curves_ensure(sce->toolsettings->sculpt);
     }
 
     /* Relink grease pencil interpolation curves. */
@@ -1433,7 +1501,7 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
       BKE_curveprofile_blend_read(reader, sce->toolsettings->custom_bevel_profile_preset);
     }
 
-    BLO_read_data_address(reader, &sce->toolsettings->paint_mode.canvas_image);
+    BLO_read_raw_address(reader, &sce->toolsettings->paint_mode.canvas_image);
     BLO_read_struct(reader, SequencerToolSettings, &sce->toolsettings->sequencer_tool_settings);
   }
 
@@ -1441,10 +1509,8 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
     BLO_read_struct(reader, Editing, &sce->ed);
     Editing *ed = sce->ed;
 
-    ed->act_strip = static_cast<Strip *>(
-        BLO_read_get_new_data_address_no_us(reader, ed->act_strip, sizeof(Strip)));
-    ed->current_meta_strip = static_cast<Strip *>(
-        BLO_read_get_new_data_address_no_us(reader, ed->current_meta_strip, sizeof(Strip)));
+    BLO_read_struct_no_us(reader, Strip, &ed->act_strip);
+    BLO_read_struct_no_us(reader, Strip, &ed->current_meta_strip);
     ed->runtime = MEM_new<seq::EditingRuntime>(__func__);
 
     /* recursive link sequences, lb will be correctly initialized */
@@ -1460,8 +1526,7 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
     for (MetaStack &ms : ed->metastack) {
       BLO_read_struct(reader, Strip, &ms.parent_strip);
 
-      ms.old_strip = static_cast<Strip *>(
-          BLO_read_get_new_data_address_no_us(reader, ms.old_strip, sizeof(Strip)));
+      BLO_read_struct_no_us(reader, Strip, &ms.old_strip);
     }
   }
 
@@ -1529,7 +1594,7 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   BKE_curvemapping_blend_read(reader, &sce->r.mblur_shutter_curve);
 
   /* insert into global old-new map for reading without UI (link_global accesses it again) */
-  BLO_read_glob_list(reader, &sce->view_layers);
+  BLO_read_glob_list(reader, ViewLayer, &sce->view_layers);
   for (ViewLayer &view_layer : sce->view_layers) {
     BKE_view_layer_blend_read_data(reader, &view_layer);
   }
@@ -1538,6 +1603,8 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
 
   BLO_read_struct(reader, IDProperty, &sce->layer_properties);
   IDP_BlendDataRead(reader, &sce->layer_properties);
+
+  bke::compositor::read_effects(*sce, *reader);
 }
 
 /* patch for missing scene IDs, can't be in do-versions */
@@ -1615,7 +1682,7 @@ IDTypeInfo IDType_ID_SCE = {
     .main_listbase_index = INDEX_ID_SCE,
     .struct_size = sizeof(Scene),
     .name = "Scene",
-    .name_plural = "scenes",
+    .name_plural = N_("scenes"),
     .translation_context = BLT_I18NCONTEXT_ID_SCENE,
     .flags = IDTYPE_FLAGS_NEVER_UNUSED,
     .asset_type_info = nullptr,
@@ -1623,6 +1690,7 @@ IDTypeInfo IDType_ID_SCE = {
     .init_data = scene_init_data,
     .copy_data = scene_copy_data,
     .free_data = scene_free_data,
+    .sanitize_data = nullptr,
     /* For now default `BKE_lib_id_make_local_generic()` should work, may need more work though to
      * support all possible corner cases. */
     .make_local = nullptr,
@@ -1630,7 +1698,9 @@ IDTypeInfo IDType_ID_SCE = {
     .foreach_cache = scene_foreach_cache,
     .foreach_path = scene_foreach_path,
     .foreach_working_space_color = scene_foreach_working_space_color,
+    .foreach_asset_weak_reference = scene_foreach_asset_weak_reference,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = scene_foreach_embedded_id,
 
     .blend_write = scene_blend_write,
     .blend_read_data = scene_blend_read_data,
@@ -1645,11 +1715,27 @@ IDTypeInfo IDType_ID_SCE = {
 
 /* -------------------------------------------------------------------- */
 /** \name Scene member functions
- */
+ * \{ */
 
 double Scene::frames_per_second() const
 {
   return double(this->r.frs_sec) / double(this->r.frs_sec_base);
+}
+
+int Scene::playback_start() const
+{
+  if (this->r.flag & SCER_PRV_RANGE) {
+    return this->r.psfra;
+  }
+  return this->r.sfra;
+}
+
+int Scene::playback_end() const
+{
+  if (this->r.flag & SCER_PRV_RANGE) {
+    return this->r.pefra;
+  }
+  return this->r.efra;
 }
 
 /** \} */
@@ -1678,7 +1764,7 @@ static void remove_sequencer_fcurves(Scene *sce)
   Vector<FCurve *> fcurves = channelbag->fcurves();
 
   for (FCurve *fcurve : fcurves) {
-    if ((fcurve->rna_path) && strstr(fcurve->rna_path, "sequence_editor.strips_all")) {
+    if (strstr(fcurve->rna_path().c_str(), "sequence_editor.strips_all")) {
       channelbag->fcurve_remove(*fcurve);
     }
   }
@@ -1963,8 +2049,10 @@ Scene *BKE_scene_duplicate(Main *bmain,
    * compositing node tree with a Render Layers node that referred to the new scene.
    * To preserve this behavior, we make a full copy when creating a linked copy as well as a full
    * copy of the scene.*/
-  BKE_id_copy_for_duplicate(
-      bmain, reinterpret_cast<ID *>(sce->compositing_node_group), duplicate_flags, copy_flags);
+  for (SceneCompositorEffect &effect : sce->compositor_effects) {
+    BKE_id_copy_for_duplicate(
+        bmain, reinterpret_cast<ID *>(effect.node_group), duplicate_flags, copy_flags);
+  }
 
   if (type == SCE_COPY_FULL) {
     /* Copy Freestyle LineStyle datablocks. */
@@ -2010,6 +2098,35 @@ Scene *BKE_scene_duplicate(Main *bmain,
                                  LIB_ID_DUPLICATE_IS_SUBPROCESS);
       }
     }
+
+    /* Duplicate receiver and blocker collections from the light linking settings.
+     * If light linking used a collection from a scene collection, the light linking will end up
+     * using the same duplicated collection as the scene collection.
+     * If light linking used its own collection (outside any scene collection), the collection
+     * will be duplicated, and the objects inside this collection will be remapped to the objects
+     * from the duplicated scene. */
+    FOREACH_SCENE_OBJECT_BEGIN (sce_copy, object) {
+      if (!object->light_linking) {
+        continue;
+      }
+      if (object->light_linking->receiver_collection) {
+        BKE_collection_duplicate(bmain,
+                                 nullptr,
+                                 nullptr,
+                                 object->light_linking->receiver_collection,
+                                 duplicate_flags,
+                                 LIB_ID_DUPLICATE_IS_SUBPROCESS);
+      }
+      if (object->light_linking->blocker_collection) {
+        BKE_collection_duplicate(bmain,
+                                 nullptr,
+                                 nullptr,
+                                 object->light_linking->blocker_collection,
+                                 duplicate_flags,
+                                 LIB_ID_DUPLICATE_IS_SUBPROCESS);
+      }
+    }
+    FOREACH_SCENE_OBJECT_END;
   }
   else {
     /* Remove sequencer if not full copy */
@@ -2147,7 +2264,7 @@ void BKE_scene_set_background(Main *bmain, Scene *scene)
 
   /* Deselect objects (for data select). */
   for (Object &ob : bmain->objects) {
-    ob.flag &= ~SELECT;
+    ob.flag &= ~OB_SELECT;
   }
 
   /* copy layers and flags from bases to objects */
@@ -2205,7 +2322,7 @@ int BKE_scene_base_iter_next(
         else {
           BLI_assert(BKE_view_layer_is_synced(*view_layer));
         }
-        *base = static_cast<Base *>(BKE_view_layer_object_bases_get(view_layer)->first);
+        *base = BKE_view_layer_object_bases_get(view_layer)->first();
         if (*base) {
           *ob = (*base)->object;
           iter->phase = F_SCENE;
@@ -2222,8 +2339,8 @@ int BKE_scene_base_iter_next(
               BLI_assert(BKE_view_layer_is_synced(*view_layer_set));
             }
             ListBaseT<Base> *object_bases = BKE_view_layer_object_bases_get(view_layer_set);
-            if (object_bases->first) {
-              *base = static_cast<Base *>(object_bases->first);
+            if (object_bases->first()) {
+              *base = object_bases->first();
               *ob = (*base)->object;
               iter->phase = F_SCENE;
               break;
@@ -2250,8 +2367,8 @@ int BKE_scene_base_iter_next(
                   BLI_assert(BKE_view_layer_is_synced(*view_layer_set));
                 }
                 ListBaseT<Base> *object_bases = BKE_view_layer_object_bases_get(view_layer_set);
-                if (object_bases->first) {
-                  *base = static_cast<Base *>(object_bases->first);
+                if (object_bases->first()) {
+                  *base = object_bases->first();
                   *ob = (*base)->object;
                   break;
                 }
@@ -2404,11 +2521,7 @@ const char *BKE_scene_find_marker_name(const Scene *scene, int frame)
   const TimeMarker *m1, *m2;
 
   /* search through markers for match */
-  for (m1 = static_cast<const TimeMarker *>(markers->first),
-      m2 = static_cast<const TimeMarker *>(markers->last);
-       m1 && m2;
-       m1 = m1->next, m2 = m2->prev)
-  {
+  for (m1 = markers->first(), m2 = markers->last(); m1 && m2; m1 = m1->next, m2 = m2->prev) {
     if (m1->frame == frame) {
       return m1->name;
     }
@@ -2478,7 +2591,7 @@ bool BKE_scene_validate_setscene(Main *bmain, Scene *sce)
   if (sce->set == nullptr) {
     return true;
   }
-  totscene = BLI_listbase_count(&bmain->scenes);
+  totscene = bmain->scenes.count();
 
   for (a = 0, sce_iter = sce; sce_iter->set; sce_iter = sce_iter->set, a++) {
     /* more iterations than scenes means we have a cycle */
@@ -2518,7 +2631,7 @@ void BKE_scene_frame_set(Scene *scene, float frame)
   scene->r.cfra = int(intpart);
 }
 
-int2 BKE_scene_get_playback_range(const Scene *scene)
+ScenePlaybackRange BKE_scene_get_playback_range(const Scene *scene)
 {
   if (scene->r.flag & SCER_PRV_RANGE) {
     return {scene->r.psfra, scene->r.pefra};
@@ -2528,21 +2641,21 @@ int2 BKE_scene_get_playback_range(const Scene *scene)
 
 void BKE_scene_frame_clamp_for_playback(Scene *scene, const bool is_playing_forward)
 {
-  const int2 range = BKE_scene_get_playback_range(scene);
+  const ScenePlaybackRange range = BKE_scene_get_playback_range(scene);
   /* To avoid a flicker to the last frame, reset the current frame to the start of the playback
    * range relative to the playback direction. */
   if (is_playing_forward) {
-    if (scene->r.cfra > range[1]) {
-      scene->r.cfra = range[0];
+    if (scene->r.cfra > range.end_frame) {
+      scene->r.cfra = range.start_frame;
     }
   }
   else {
-    if (scene->r.cfra < range[0]) {
-      scene->r.cfra = range[1];
+    if (scene->r.cfra < range.start_frame) {
+      scene->r.cfra = range.end_frame;
     }
   }
   if (!(scene->r.flag & SCER_ALLOW_PREROLL)) {
-    scene->r.cfra = clamp_i(scene->r.cfra, range[0], range[1]);
+    scene->r.cfra = clamp_i(scene->r.cfra, range.start_frame, range.end_frame);
   }
 }
 
@@ -2605,18 +2718,18 @@ int BKE_scene_orientation_get_index_from_flag(Scene *scene, int flag)
 
 static bool check_rendered_viewport_visible(Main *bmain)
 {
-  wmWindowManager *wm = static_cast<wmWindowManager *>(bmain->wm.first);
+  wmWindowManager *wm = bmain->wm.first();
   for (const wmWindow &window : wm->windows) {
     const bScreen *screen = BKE_workspace_active_screen_get(window.workspace_hook);
     Scene *scene = window.scene;
     RenderEngineType *type = RE_engines_find(scene->r.engine);
 
-    if (type->draw_engine || !type->render) {
+    if ((type->flag & RE_INTERNAL) || !type->render) {
       continue;
     }
 
     for (ScrArea &area : screen->areabase) {
-      View3D *v3d = static_cast<View3D *>(area.spacedata.first);
+      View3D *v3d = area.spacedata.first_as<View3D>();
       if (area.spacetype != SPACE_VIEW3D) {
         continue;
       }
@@ -2650,7 +2763,7 @@ static void prepare_mesh_for_viewport_render(Main *bmain,
     {
       if (check_rendered_viewport_visible(bmain)) {
         Mesh *mesh = id_cast<Mesh *>(obedit->data);
-        BMesh *bm = mesh->runtime->edit_mesh->bm;
+        BMesh *bm = BKE_editmesh_bmesh_ensure(mesh);
         BMeshToMeshParams params{};
         params.calc_object_remap = true;
         params.update_shapekey_indices = true;
@@ -2665,15 +2778,20 @@ void BKE_scene_update_sound(Depsgraph *depsgraph, Main *bmain)
 {
   Scene *scene = DEG_get_evaluated_scene(depsgraph);
   const int recalc = scene->id.recalc;
+  const bool volume_update_needed = (recalc & ID_RECALC_AUDIO_VOLUME) != 0 ||
+                                    scene->runtime->audio.volume_update_needed;
   BKE_sound_ensure_scene(scene);
+  BKE_sound_discard_outdated_audio_animation(bmain, depsgraph);
   if (recalc & ID_RECALC_FRAME_CHANGE) {
     BKE_sound_seek_scene(bmain, scene);
   }
   if (recalc & ID_RECALC_AUDIO_FPS) {
     BKE_sound_update_fps(bmain, scene);
   }
-  if (recalc & ID_RECALC_AUDIO_VOLUME) {
-    BKE_sound_set_scene_volume(scene, scene->audio.volume);
+  if (volume_update_needed) {
+    BKE_sound_set_scene_volume_at_frame(
+        scene, BKE_sound_scene_audio_frame(depsgraph, scene), scene->audio.volume);
+    scene->runtime->audio.volume_update_needed = false;
   }
   if (recalc & ID_RECALC_AUDIO_MUTE) {
     const bool is_mute = (DEG_get_mode(depsgraph) == DAG_EVAL_VIEWPORT) &&
@@ -2689,9 +2807,7 @@ void BKE_scene_update_sound(Depsgraph *depsgraph, Main *bmain)
 void BKE_scene_update_tag_audio_volume(Depsgraph * /*depsgraph*/, Scene *scene)
 {
   BLI_assert(DEG_is_evaluated(scene));
-  /* The volume is actually updated in BKE_scene_update_sound(), from either
-   * scene_graph_update_tagged() or from BKE_scene_graph_update_for_newframe(). */
-  scene->id.recalc |= ID_RECALC_AUDIO_VOLUME;
+  scene->runtime->audio.volume_update_needed = true;
 }
 
 /* TODO(sergey): This actually should become view_layer_graph or so.
@@ -2714,6 +2830,13 @@ static void scene_graph_update_tagged(Depsgraph *depsgraph, Main *bmain, bool on
   if (run_callbacks) {
     BKE_callback_exec_id(bmain, &scene->id, BKE_CB_EVT_DEPSGRAPH_UPDATE_PRE);
   }
+
+  /* Cannot limit this to the currently evaluated scene/view layer, as the depsgraph may have
+   * dependencies on others, see e.g. #158225, which pulls in another scene. */
+  /* TODO: If this becomes a performance issue, we'll likely have to find a way in the depsgraph
+   * itself to gather all 'known' scenes, and ensure that their view layers / collections
+   * hierarchies are in sync. */
+  BKE_main_view_layers_synced_ensure(bmain);
 
   for (int pass = 0; pass < 2; pass++) {
     /* (Re-)build dependency graph if needed. */
@@ -2789,6 +2912,13 @@ void BKE_scene_graph_update_for_newframe_ex(Depsgraph *depsgraph, const bool cle
 
   /* Keep this first. */
   BKE_callback_exec_id(bmain, &scene->id, BKE_CB_EVT_FRAME_CHANGE_PRE);
+
+  /* Cannot limit this to the currently evaluated scene/view layer, as the depsgraph may have
+   * dependencies on others, see e.g. #158225, which pulls in another scene. */
+  /* TODO: If this becomes a performance issue, we'll likely have to find a way in the depsgraph
+   * itself to gather all 'known' scenes, and ensure that their view layers / collections
+   * hierarchies are in sync. */
+  BKE_main_view_layers_synced_ensure(bmain);
 
   for (int pass = 0; pass < 2; pass++) {
     /* Update animated image textures for particles, modifiers, gpu, etc,
@@ -2888,7 +3018,7 @@ bool BKE_scene_remove_render_view(Scene *scene, SceneRenderView *srv)
   if (act == -1) {
     return false;
   }
-  if (scene->r.views.first == scene->r.views.last) {
+  if (scene->r.views.first() == scene->r.views.last()) {
     /* ensure 1 view is kept */
     return false;
   }
@@ -2940,8 +3070,8 @@ Base *_setlooper_base_step(const Main &bmain, Scene **sce_iter, ViewLayer *view_
     /* For the first loop we should get the layer from workspace when available. */
     BKE_view_layer_synced_ensure(bmain, *sce_iter, view_layer);
     ListBaseT<Base> *object_bases = BKE_view_layer_object_bases_get(view_layer);
-    if (object_bases->first) {
-      return static_cast<Base *>(object_bases->first);
+    if (object_bases->first()) {
+      return object_bases->first();
     }
     /* No base on this scene layer. */
     goto next_set;
@@ -2951,7 +3081,7 @@ Base *_setlooper_base_step(const Main &bmain, Scene **sce_iter, ViewLayer *view_
     /* Reached the end, get the next base in the set. */
     while ((*sce_iter = (*sce_iter)->set)) {
       ViewLayer *view_layer_set = BKE_view_layer_default_render(*sce_iter);
-      base = static_cast<Base *>(BKE_view_layer_object_bases_get(view_layer_set)->first);
+      base = BKE_view_layer_object_bases_get(view_layer_set)->first();
 
       if (base) {
         return base;
@@ -3218,7 +3348,7 @@ SceneRenderView *BKE_scene_multiview_render_view_findindex(const RenderData *rd,
     return nullptr;
   }
 
-  for (srv = static_cast<SceneRenderView *>(rd->views.first), nr = 0; srv; srv = srv->next) {
+  for (srv = rd->views.first(), nr = 0; srv; srv = srv->next) {
     if (BKE_scene_multiview_is_render_view_active(rd, srv)) {
       if (nr++ == view_id) {
         return srv;
@@ -3252,7 +3382,7 @@ int BKE_scene_multiview_view_id_get(const RenderData *rd, const char *viewname)
     return 0;
   }
 
-  for (srv = static_cast<SceneRenderView *>(rd->views.first), nr = 0; srv; srv = srv->next) {
+  for (srv = rd->views.first(), nr = 0; srv; srv = srv->next) {
     if (BKE_scene_multiview_is_render_view_active(rd, srv)) {
       if (STREQ(viewname, srv->name)) {
         return nr;
@@ -3270,7 +3400,7 @@ void BKE_scene_multiview_filepath_get(const SceneRenderView *srv,
                                       char *r_filepath)
 {
   BLI_strncpy(r_filepath, filepath, FILE_MAX);
-  BLI_path_suffix(r_filepath, FILE_MAX, srv->suffix, "");
+  BLI_path_suffix(MutableCStr(r_filepath, FILE_MAX), srv->suffix, "");
 }
 
 void BKE_scene_multiview_view_filepath_get(const RenderData *rd,
@@ -3291,7 +3421,7 @@ void BKE_scene_multiview_view_filepath_get(const RenderData *rd,
   }
 
   BLI_strncpy(r_filepath, filepath, FILE_MAX);
-  BLI_path_suffix(r_filepath, FILE_MAX, suffix, "");
+  BLI_path_suffix(MutableCStr(r_filepath, FILE_MAX), suffix, "");
 }
 
 const char *BKE_scene_multiview_view_suffix_get(const RenderData *rd, const char *viewname)
@@ -3394,7 +3524,7 @@ int BKE_scene_multiview_num_videos_get(const RenderData *rd, const ImageFormatDa
 void BKE_scene_ppm_get(const RenderData *rd, double r_ppm[2])
 {
   /* Should not be zero, prevent divide by zero if it is. */
-  if (UNLIKELY(rd->ppm_base == 0.0f)) {
+  if (rd->ppm_base == 0.0f) [[unlikely]] {
     /* Zero PPM should be ignored. */
     r_ppm[0] = 0.0;
     r_ppm[1] = 0.0;

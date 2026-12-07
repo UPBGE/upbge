@@ -148,17 +148,19 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeMeshToVolume", GEO_NODE_MESH_TO_VOLUME);
+  geo_node_type_base(&ntype, "GeometryNodeMeshToVolume"_ustr, GEO_NODE_MESH_TO_VOLUME);
   ntype.ui_name = "Mesh to Volume";
   ntype.ui_description = "Create a fog volume with the shape of the input mesh's surface";
   ntype.enum_name_legacy = "MESH_TO_VOLUME";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.declare = node_declare;
-  bke::node_type_size(ntype, 200, 120, 700);
+  ntype.default_width = bke::NodeWidth::_200;
   ntype.initfunc = node_init;
   ntype.geometry_node_execute = node_geo_exec;
-  bke::node_type_storage(
-      ntype, "NodeGeometryMeshToVolume", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryMeshToVolume",
+                         node_free_standard_storage<NodeGeometryMeshToVolume>,
+                         node_copy_standard_storage<NodeGeometryMeshToVolume>);
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)

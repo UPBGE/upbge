@@ -11,10 +11,10 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_set.hh"
 
 #include "BKE_context.hh"
@@ -24,6 +24,7 @@
 
 #include "ED_anim_api.hh"
 #include "ED_keyframes_edit.hh"
+#include "ED_space_graph.hh"
 
 #include "UI_view2d.hh"
 
@@ -165,8 +166,8 @@ static void enable_autolock(TransInfo *t, SpaceGraph *space_graph)
   }
 
   /* These flags are set when using tweak mode on handles. */
-  if ((space_graph->runtime.flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_LEFT) ||
-      (space_graph->runtime.flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_RIGHT))
+  if ((space_graph->runtime->flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_LEFT) ||
+      (space_graph->runtime->flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_RIGHT))
   {
     return;
   }
@@ -185,16 +186,16 @@ static void graph_bezt_get_transform_selection(const TransInfo *t,
                                                bool *r_key,
                                                bool *r_right_handle)
 {
-  SpaceGraph *sipo = static_cast<SpaceGraph *>(t->area->spacedata.first);
+  SpaceGraph *sipo = t->area->spacedata.first_as<SpaceGraph>();
   bool key = (bezt->f2 & SELECT) != 0;
   bool left = use_handle ? ((bezt->f1 & SELECT) != 0) : key;
   bool right = use_handle ? ((bezt->f3 & SELECT) != 0) : key;
 
   if (use_handle && t->is_launch_event_drag) {
-    if (sipo->runtime.flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_LEFT) {
+    if (sipo->runtime->flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_LEFT) {
       key = right = false;
     }
-    else if (sipo->runtime.flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_RIGHT) {
+    else if (sipo->runtime->flag & SIPO_RUNTIME_FLAG_TWEAK_HANDLES_RIGHT) {
       left = key = false;
     }
   }
@@ -223,7 +224,7 @@ static float graph_key_shortest_dist(
       graph_bezt_get_transform_selection(t, bezt, use_handle, &sel_left, &sel_key, &sel_right);
 
       if (sel_left || sel_key || sel_right) {
-        dist = min_fff(dist, td->dist, fabs(td_iter->center[0] - td->center[0]));
+        dist = std::min({dist, td->dist, fabs(td_iter->center[0] - td->center[0])});
       }
 
       td_iter += 3;
@@ -244,7 +245,7 @@ static float graph_key_shortest_dist(
  */
 static void createTransGraphEditData(bContext *C, TransInfo *t)
 {
-  SpaceGraph *sipo = static_cast<SpaceGraph *>(t->area->spacedata.first);
+  SpaceGraph *sipo = t->area->spacedata.first_as<SpaceGraph>();
   Scene *scene = t->scene;
   ARegion *region = t->region;
   View2D *v2d = &region->v2d;
@@ -402,7 +403,6 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
   for (bAnimListElem *ale : unique_fcu_anim_list_elements) {
     FCurve *fcu = static_cast<FCurve *>(ale->key_data);
     bool intvals = (fcu->flag & FCURVE_INT_VALUES) != 0;
-    float unit_scale, offset;
 
     /* F-Curve may not have any keyframes. */
     if (fcu->bezt == nullptr || (is_prop_edit && ale->tag == 0)) {
@@ -413,8 +413,8 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
      * higher scaling ratios, but is faster than converting all points). */
     const float cfra = ANIM_nla_tweakedit_remap(ale, float(scene->r.cfra), NLATIME_CONVERT_UNMAP);
 
-    unit_scale = ANIM_unit_mapping_get_factor(
-        ac.scene, ale->id, static_cast<FCurve *>(ale->key_data), anim_map_flag, &offset);
+    const UnitMapping unit_mapping = ANIM_unit_mapping_get(
+        ac.scene, ale->id, static_cast<FCurve *>(ale->key_data), anim_map_flag);
 
     for (i = 0, bezt = fcu->bezt; i < fcu->totvert; i++, bezt++) {
       /* Ensure temp flag is cleared for all triples, we use it. */
@@ -445,8 +445,8 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
                             intvals,
                             mtx,
                             smtx,
-                            unit_scale,
-                            offset);
+                            unit_mapping.scale,
+                            unit_mapping.offset);
           initTransDataCurveHandles(td, bezt);
           bezt_to_transdata(td++,
                             td2d++,
@@ -459,8 +459,8 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
                             intvals,
                             mtx,
                             smtx,
-                            unit_scale,
-                            offset);
+                            unit_mapping.scale,
+                            unit_mapping.offset);
           initTransDataCurveHandles(td, bezt);
           bezt_to_transdata(td++,
                             td2d++,
@@ -473,8 +473,8 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
                             intvals,
                             mtx,
                             smtx,
-                            unit_scale,
-                            offset);
+                            unit_mapping.scale,
+                            unit_mapping.offset);
 
           if (is_sel) {
             bezt->f1 |= BEZT_FLAG_TEMP_TAG;
@@ -498,8 +498,8 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
                               intvals,
                               mtx,
                               smtx,
-                              unit_scale,
-                              offset);
+                              unit_mapping.scale,
+                              unit_mapping.offset);
             bezt->f1 |= BEZT_FLAG_TEMP_TAG;
           }
 
@@ -518,8 +518,8 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
                               intvals,
                               mtx,
                               smtx,
-                              unit_scale,
-                              offset);
+                              unit_mapping.scale,
+                              unit_mapping.offset);
             bezt->f3 |= BEZT_FLAG_TEMP_TAG;
           }
 
@@ -553,8 +553,8 @@ static void createTransGraphEditData(bContext *C, TransInfo *t)
                               intvals,
                               mtx,
                               smtx,
-                              unit_scale,
-                              offset);
+                              unit_mapping.scale,
+                              unit_mapping.offset);
             bezt->f2 |= BEZT_FLAG_TEMP_TAG;
           }
           /* Special hack (must be done after #initTransDataCurveHandles(),
@@ -677,6 +677,16 @@ static void flushTransGraphData(TransInfo *t)
   eSnapMode snap_mode = t->tsnap.mode;
 
   TransDataContainer *tc = TRANS_DATA_CONTAINER_FIRST_SINGLE(t);
+
+  /* Snapping only affects keyframes, never their handles (handles carry #TD_NOTIMESNAP). To keep
+   * the handles at the same time-offset from their key, the snapping offset applied to each key is
+   * collected here and added to that key's handles in a second pass below. The second pass is
+   * needed because a handle's final (scaled/rotated) position may be flushed after its key.
+   * This way, things stay independent of the order of the rest of the code (there's a difference
+   * between the proportional editing and the regular editing, for example). */
+  const bool may_snap = (t->tsnap.flag & SCE_SNAP) && (t->state != TRANS_CANCEL);
+  Vector<float> key_snap_time_offset(may_snap ? tc->data_len : 0, 0.0f);
+
   /* Flush to 2d vector from internally used 3d vector. */
   for (a = 0,
       td = tc->data,
@@ -695,7 +705,9 @@ static void flushTransGraphData(TransInfo *t)
      * - Only apply to keyframes (but never to handles).
      * - Don't do this when canceling, or else these changes won't go away.
      */
-    if ((t->tsnap.flag & SCE_SNAP) && (t->state != TRANS_CANCEL) && !(td->flag & TD_NOTIMESNAP)) {
+    const bool do_snap = may_snap && !(td->flag & TD_NOTIMESNAP);
+    const float presnap_loc = td2d->loc[0];
+    if (do_snap) {
       transform_snap_anim_flush_data(t, td, snap_mode, td->loc);
     }
 
@@ -707,6 +719,15 @@ static void flushTransGraphData(TransInfo *t)
       td2d->loc2d[0] = td2d->loc[0];
     }
 
+    if (do_snap) {
+      /* Record the snapping offset in the same (un-mapped) space as the handle coordinates, so it
+       * can be applied to this key's handles in the second pass below. */
+      const float presnap_loc2d = adt ? BKE_nla_tweakedit_remap(
+                                            adt, presnap_loc, NLATIME_CONVERT_UNMAP) :
+                                        presnap_loc;
+      key_snap_time_offset[a] = td2d->loc2d[0] - presnap_loc2d;
+    }
+
     /* If int-values only, truncate to integers. */
     if (td->flag & TD_INTVALUES) {
       td2d->loc2d[1] = floorf(td2d->loc[1] * inv_unit_scale - tdg->offset + 0.5f);
@@ -716,6 +737,26 @@ static void flushTransGraphData(TransInfo *t)
     }
 
     transform_convert_flush_handle2D(td, td2d, inv_unit_scale);
+  }
+
+  if (may_snap) {
+    /* Second pass of snapping handling for handles: shift each key's handles by the snapping
+     * offset applied to that key, so their position relative to the key is maintained. Handles
+     * flagged with #TD_MOVEHANDLE1 / #TD_MOVEHANDLE2 are already moved by the full key delta
+     * (including snapping) during translation, so they are skipped here to avoid applying the
+     * offset twice. */
+    for (a = 0, td = tc->data, td2d = tc->data_2d; a < tc->data_len; a++, td++, td2d++) {
+      const float offset = key_snap_time_offset[a];
+      if (offset == 0.0f) {
+        continue;
+      }
+      if (td2d->h1 && !(td->flag & TD_MOVEHANDLE1)) {
+        td2d->h1[0] += offset;
+      }
+      if (td2d->h2 && !(td->flag & TD_MOVEHANDLE2)) {
+        td2d->h2[0] += offset;
+      }
+    }
   }
 }
 
@@ -864,7 +905,7 @@ static void update_transdata_bezt_pointers(TransDataContainer *tc,
  */
 static void remake_graph_transdata(TransInfo *t, const Span<FCurve *> fcurves)
 {
-  SpaceGraph *sipo = static_cast<SpaceGraph *>(t->area->spacedata.first);
+  SpaceGraph *sipo = t->area->spacedata.first_as<SpaceGraph>();
   const bool use_handle = (sipo->flag & SIPO_NOHANDLES) == 0;
 
   TransDataContainer *tc = TRANS_DATA_CONTAINER_FIRST_SINGLE(t);
@@ -904,7 +945,7 @@ static void remake_graph_transdata(TransInfo *t, const Span<FCurve *> fcurves)
 
 static void recalcData_graphedit(TransInfo *t)
 {
-  SpaceGraph *sipo = static_cast<SpaceGraph *>(t->area->spacedata.first);
+  SpaceGraph *sipo = t->area->spacedata.first_as<SpaceGraph>();
   ViewLayer *view_layer = t->view_layer;
 
   ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
@@ -921,7 +962,7 @@ static void recalcData_graphedit(TransInfo *t)
   ac.obact = BKE_view_layer_active_object_get(view_layer);
   ac.area = t->area;
   ac.region = t->region;
-  ac.sl = static_cast<SpaceLink *>((t->area) ? t->area->spacedata.first : nullptr);
+  ac.sl = t->area ? t->area->spacedata.first_as<SpaceLink>() : nullptr;
   ac.spacetype = eSpace_Type((t->area) ? t->area->spacetype : 0);
   ac.regiontype = eRegion_Type((t->region) ? t->region->regiontype : 0);
 
@@ -978,7 +1019,7 @@ static void recalcData_graphedit(TransInfo *t)
 
 static void special_aftertrans_update__graph(bContext *C, TransInfo *t)
 {
-  SpaceGraph *sipo = static_cast<SpaceGraph *>(t->area->spacedata.first);
+  SpaceGraph *sipo = t->area->spacedata.first_as<SpaceGraph>();
   bAnimContext ac;
   const bool use_handle = (sipo->flag & SIPO_NOHANDLES) == 0;
 

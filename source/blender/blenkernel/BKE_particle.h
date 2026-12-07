@@ -11,8 +11,11 @@
 
 #include <optional>
 
-#include "BLI_compiler_attrs.h"
+#include "BLI_array.hh"
+#include "BLI_compiler_attrs.hh"
+#include "BLI_kdtree_new.hh"
 #include "BLI_map.hh"
+#include "BLI_math_vector_types.hh"
 #include "BLI_ordered_edge.hh"
 #include "BLI_vector.hh"
 
@@ -131,6 +134,21 @@ struct ParticleCacheKey {
   int segments;
 };
 
+namespace bke {
+
+struct ParticleKDTree {
+  /** Indexed by particle. Only the positions of the particles in the tree are set. */
+  Array<float3> positions;
+  KDTree<float3> tree;
+
+  ParticleKDTree(Array<float3> positions_, const Span<int> indices)
+      : positions(std::move(positions_)), tree(positions, indices)
+  {
+  }
+};
+
+}  // namespace bke
+
 struct ParticleThreadContext {
   /* shared */
   struct ParticleSimulationData sim;
@@ -138,7 +156,9 @@ struct ParticleThreadContext {
   struct Material *ma;
 
   /* distribution */
-  KDTree3d *tree;
+  KDTree<float3> *tree;
+  /** The coordinates referenced by #tree. */
+  float3 *tree_positions;
 
   struct ParticleSeam *seams;
   int totseam;
@@ -251,7 +271,7 @@ extern unsigned int PSYS_FRAND_SEED_OFFSET[PSYS_FRAND_COUNT];
 extern unsigned int PSYS_FRAND_SEED_MULTIPLIER[PSYS_FRAND_COUNT];
 extern float PSYS_FRAND_BASE[PSYS_FRAND_COUNT];
 
-void BKE_particle_init_rng(void);
+void BKE_particle_init_rng();
 
 BLI_INLINE float psys_frand(ParticleSystem *psys, unsigned int seed)
 {

@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.2.0 Alpha (b'227100a72567')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'62e45a516c66')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-03-30 09:56+0000\n"
+"POT-Creation-Date: 2026-11-30 08:37+0000\n"
 "PO-Revision-Date: 2025-07-23 15:20+0000\n"
 "Last-Translator: Anonymous <noreply@weblate.org>\n"
 "Language-Team: Kyrgyz <https://translate.blender.org/projects/blender-ui/ui/ky/>\n"
@@ -438,10 +438,6 @@ msgid "Use Curves"
 msgstr "Ийрилерди колдонуу"
 
 
-msgid "View"
-msgstr "Көрүнүш"
-
-
 msgid "RGB"
 msgstr "RGB"
 
@@ -537,6 +533,10 @@ msgstr "Метод"
 
 msgid "Plane"
 msgstr "Тегиздик"
+
+
+msgid "View"
+msgstr "Көрүнүш"
 
 
 msgid "Render"
@@ -1302,20 +1302,20 @@ msgid "Import"
 msgstr "Импорттоо"
 
 
-msgid "Mirror"
-msgstr "Чагылтуу"
-
-
 msgid "UV"
 msgstr "UV"
 
 
-msgid "Apply"
-msgstr "Колдонуу"
+msgid "Mirror"
+msgstr "Чагылтуу"
 
 
 msgid "Tracking"
 msgstr "Трекинг"
+
+
+msgid "Apply"
+msgstr "Колдонуу"
 
 
 msgctxt "MovieClip"
@@ -1525,10 +1525,6 @@ msgid "ITU 709"
 msgstr "ITU 709"
 
 
-msgid "To"
-msgstr "Кимге"
-
-
 msgid "Render Layers"
 msgstr "Визуалдаштыруу каттары"
 
@@ -1636,6 +1632,10 @@ msgid "Move"
 msgstr "Ташуу"
 
 
+msgid "Search"
+msgstr "Издөө"
+
+
 msgctxt "Operator"
 msgid "Hide Selected"
 msgstr "Тандалганын жашыруу"
@@ -1647,8 +1647,8 @@ msgstr "Бөлүү"
 
 
 msgctxt "Operator"
-msgid "Accept"
-msgstr "Кабыл алуу"
+msgid "Select Directory"
+msgstr "Каталогду тандоо"
 
 
 msgctxt "Operator"
@@ -1712,6 +1712,10 @@ msgstr "Чоңойтуу"
 msgctxt "Operator"
 msgid "Zoom Out"
 msgstr "Кичирейтүү"
+
+
+msgid "Filepath"
+msgstr "Файлга жол"
 
 
 msgid "History"
@@ -1861,11 +1865,6 @@ msgstr "Кийинки папка"
 msgctxt "Operator"
 msgid "Previous Folder"
 msgstr "Мурунку папка"
-
-
-msgctxt "Operator"
-msgid "Select Directory"
-msgstr "Каталогду тандоо"
 
 
 msgid "Previous"
@@ -2335,6 +2334,10 @@ msgid "Refresh Sequencer"
 msgstr "Секвенсорду жаңылоо"
 
 
+msgid "Movie"
+msgstr "Тасма"
+
+
 msgid "Effect"
 msgstr "Эффект"
 
@@ -2409,10 +2412,6 @@ msgstr "Кийинкисин табуу"
 msgctxt "Operator"
 msgid "Jump"
 msgstr "Өтүү"
-
-
-msgid "Filepath"
-msgstr "Файлга жол"
 
 
 msgctxt "Operator"
@@ -2495,6 +2494,10 @@ msgid "Remove"
 msgstr "Өчүрүү"
 
 
+msgid "Trusted Source"
+msgstr "Ишеничтүү булак"
+
+
 msgctxt "Operator"
 msgid "Memory Statistics"
 msgstr "Эс статистикасы"
@@ -2502,10 +2505,6 @@ msgstr "Эс статистикасы"
 
 msgid "Open a Blender file"
 msgstr "Blender файлын ачуу"
-
-
-msgid "Trusted Source"
-msgstr "Ишеничтүү булак"
 
 
 msgctxt "Operator"
@@ -2601,8 +2600,8 @@ msgid "Development"
 msgstr "Иштетүү"
 
 
-msgid "Styles"
-msgstr "Стилдер"
+msgid "Font Style"
+msgstr "Арип стили"
 
 
 msgctxt "Operator"
@@ -2618,6 +2617,10 @@ msgstr "Тегерек"
 msgctxt "Operator"
 msgid "Line"
 msgstr "Түз сызык"
+
+
+msgid "Styles"
+msgstr "Стилдер"
 
 
 msgid "Add/Replace"
@@ -2845,18 +2848,6 @@ msgid "Selected Marker"
 msgstr "Тандалган маркер"
 
 
-msgid "Selected File"
-msgstr "Тандалган файл"
-
-
-msgid "Font Style"
-msgstr "Арип стили"
-
-
-msgid "Shadow Size"
-msgstr "Көлөкө өлчөмү"
-
-
 msgid "Window Background"
 msgstr "Терезе фону"
 
@@ -2889,8 +2880,8 @@ msgid "Radians"
 msgstr "Радиандар"
 
 
-msgid "Search"
-msgstr "Издөө"
+msgid "Cancel"
+msgstr "Жокко чыгаруу"
 
 
 msgctxt "WindowManager"
@@ -2999,8 +2990,8 @@ msgstr "Баары"
 
 
 msgctxt "Operator"
-msgid "Report a Bug"
-msgstr "Ката жөнүндө маалымдоо"
+msgid "Clear"
+msgstr "Тазалоо"
 
 
 msgid "Description:"
@@ -3024,13 +3015,13 @@ msgid "Documentation"
 msgstr "Документация"
 
 
+msgctxt "Operator"
+msgid "Report a Bug"
+msgstr "Ката жөнүндө маалымдоо"
+
+
 msgid "File:"
 msgstr "Файлы:"
-
-
-msgctxt "Operator"
-msgid "Apply"
-msgstr "Колдонуу"
 
 
 msgid "Options:"
@@ -3072,11 +3063,6 @@ msgstr "Тартуу:"
 
 msgid "Transform:"
 msgstr "Өзгөртүү:"
-
-
-msgctxt "Operator"
-msgid "Clear"
-msgstr "Тазалоо"
 
 
 msgctxt "Operator"
@@ -3133,6 +3119,11 @@ msgstr "Үн"
 
 
 msgctxt "Operator"
+msgid "Text"
+msgstr "Текст"
+
+
+msgctxt "Operator"
 msgid "Left"
 msgstr "Солдон"
 
@@ -3145,11 +3136,6 @@ msgstr "Оңдон"
 msgctxt "Operator"
 msgid "Color"
 msgstr "Түс"
-
-
-msgctxt "Operator"
-msgid "Text"
-msgstr "Текст"
 
 
 msgctxt "Text"
@@ -3294,16 +3280,17 @@ msgstr "Эсептөө"
 
 
 msgctxt "Operator"
-msgid "Quick Edit"
-msgstr "Тез оңдоо"
+msgid "Apply"
+msgstr "Колдонуу"
 
 
 msgid "Untitled"
 msgstr "Аты жок"
 
 
-msgid "Cancel"
-msgstr "Жокко чыгаруу"
+msgctxt "Key"
+msgid "Key"
+msgstr "Ачкыч"
 
 
 msgctxt "Curve"
@@ -3321,10 +3308,6 @@ msgstr "Hex"
 
 msgid "OK"
 msgstr "ООБА"
-
-
-msgid "Movie"
-msgstr "Тасма"
 
 
 msgid "Zoom in"
@@ -3616,21 +3599,8 @@ msgid "Size:"
 msgstr "Өлчөмү:"
 
 
-msgid "fps: %.2f"
-msgstr "FPS: %.2f"
-
-
-msgid "fps: %i"
-msgstr "FPS: %i"
-
-
 msgid "(Smooth)"
 msgstr "(тегиз)"
-
-
-msgctxt "Key"
-msgid "Key"
-msgstr "Ачкыч"
 
 
 msgid "Modify"

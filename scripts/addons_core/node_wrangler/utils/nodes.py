@@ -8,6 +8,9 @@ from math import hypot, inf
 from bpy.app.translations import pgettext_tip as tip_
 
 
+collapsed_node_offset = 10
+
+
 def force_update(context):
     context.space_data.node_tree.update_tag()
 
@@ -22,14 +25,60 @@ def prefs_line_width():
     return prefs.pixel_size
 
 
-def node_mid_pt(node, axis):
-    if axis == 'x':
-        d = node.location.x + (node.dimensions.x / 2)
-    elif axis == 'y':
-        d = node.location.y - (node.dimensions.y / 2)
+def get_width(node):
+    return node.width
+
+
+def get_height(node):
+    if node.type == "FRAME":
+        return node.height
     else:
-        d = 0
-    return d
+        return node.dimensions.y / dpi_fac()
+
+
+def get_left(node):
+    return node.location_absolute.x
+
+
+def get_center(node):
+    if node.type == "REROUTE":
+        return node.location_absolute.x
+    else:
+        return node.location_absolute.x + (0.5 * node.width)
+
+
+def get_right(node):
+    if node.type == "REROUTE":
+        return node.location_absolute.x
+    else:
+        return node.location_absolute.x + node.width
+
+
+def get_top(node):
+    if node.type == "REROUTE":
+        return node.location_absolute.y
+    elif node.hide:
+        return node.location_absolute.y + (0.5 * get_height(node)) - collapsed_node_offset
+    else:
+        return node.location_absolute.y
+
+
+def get_middle(node):
+    if node.type == "REROUTE":
+        return node.location_absolute.y
+    elif node.hide:
+        return node.location_absolute.y - collapsed_node_offset
+    else:
+        return node.location_absolute.y - (0.5 * get_height(node))
+
+
+def get_bottom(node):
+    if node.type == "REROUTE":
+        return node.location_absolute.y
+    elif node.hide:
+        return node.location_absolute.y - (0.5 * get_height(node)) - collapsed_node_offset
+    else:
+        return node.location_absolute.y - get_height(node)
 
 
 def autolink(node1, node2, links):
@@ -129,7 +178,6 @@ def node_at_pos(nodes, context, event):
 
 def store_mouse_cursor(context, event):
     space = context.space_data
-    v2d = context.region.view2d
     tree = space.edit_tree
 
     # convert mouse position to the View2D for later node placement
@@ -137,11 +185,6 @@ def store_mouse_cursor(context, event):
         space.cursor_location_from_region(event.mouse_region_x, event.mouse_region_y)
     else:
         space.cursor_location = tree.view_center
-
-
-def get_nodes_links(context):
-    tree = context.space_data.edit_tree
-    return tree.nodes, tree.links
 
 
 def get_internal_socket(socket):
@@ -273,15 +316,66 @@ def nw_check_viewer_node(cls):
 
 
 def get_first_enabled_output(node):
-    for output in node.outputs:
-        if output.enabled:
-            return output
+    for output_socket in node.outputs:
+        if output_socket.enabled:
+            return output_socket
     else:
         return node.outputs[0]
 
 
 def is_visible_socket(socket):
     return not socket.hide and socket.enabled and socket.type != 'CUSTOM'
+
+
+def transfer_links(tree, old_node, new_node):
+    for inp in old_node.inputs:
+        for link in sorted(inp.links, key=lambda link: link.multi_input_sort_id):
+            is_muted = link.is_muted
+
+            try:
+                new_socket = new_node.inputs[inp.name]
+            except KeyError:
+                continue
+
+            if new_socket.enabled and not new_socket.hide:
+                new_link = tree.links.new(link.from_socket, new_socket)
+                new_link.is_muted = is_muted
+
+    for outp in old_node.outputs:
+        for link in outp.links[:]:
+            is_muted = link.is_muted
+
+            try:
+                new_socket = new_node.outputs[outp.name]
+            except KeyError:
+                continue
+
+            if new_socket.enabled and not new_socket.hide:
+                is_multi_input = link.to_socket.is_multi_input
+                new_link = tree.links.new(new_socket, link.to_socket)
+                if is_multi_input:
+                    new_link.swap_multi_input_sort_id(link)
+                new_link.is_muted = is_muted
+
+
+def is_valid_socket(socket, socket_types=None):
+    if not socket.enabled or not socket.is_icon_visible:
+        return False
+
+    if (socket_types is None):
+        return True
+
+    return (socket.type in socket_types)
+
+
+def get_input_by_name(node, name, socket_types=None):
+    if (socket := node.inputs.get(name)):
+        if is_valid_socket(socket, socket_types):
+            return socket
+
+    for socket in node.inputs:
+        if (socket.name == name) and is_valid_socket(socket, socket_types):
+            return socket
 
 
 class NWBase:
@@ -297,3 +391,11 @@ class NWBaseMenu:
         return (space.type == 'NODE_EDITOR'
                 and space.node_tree is not None
                 and space.node_tree.library is None)
+
+
+def get_node_description(node_type):
+    bl_rna = bpy.types.Node.bl_rna_get_subclass(node_type)
+    if bl_rna is not None:
+        return tip_(bl_rna.description)
+    else:
+        return ""

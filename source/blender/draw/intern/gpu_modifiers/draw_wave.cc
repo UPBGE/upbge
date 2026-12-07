@@ -15,7 +15,7 @@
 
 #include "draw_wave.hh"
 
-#include "BLI_hash.h"
+#include "BLI_hash_c.hh"
 
 #include "BKE_deform.hh"
 #include "BKE_image.hh"
@@ -50,7 +50,7 @@ struct WaveManager::Impl {
 
   struct MeshStaticData {
     std::vector<float> vgroup_weights;
-    std::vector<float3> tex_coords;
+    std::vector<float4> tex_coords;
     int verts_num = 0;
 
     Object *deformed = nullptr;
@@ -333,7 +333,7 @@ void WaveManager::ensure_static_resources(const WaveModifierData *wmd, Object *d
   msd.tex_coords.clear();
   if (wmd->texture) {
     const int verts_num = orig_mesh->verts_num;
-    float(*tex_co)[3] = MEM_new_array_uninitialized<float[3]>(verts_num, "wave_tex_coords");
+    float(*tex_co)[3] = MEM_new_array_zeroed<float[3]>(verts_num, "wave_tex_coords");
 
     MOD_get_texture_coords(
         reinterpret_cast<MappingInfoModifierData *>(const_cast<WaveModifierData *>(wmd)),
@@ -345,7 +345,7 @@ void WaveManager::ensure_static_resources(const WaveModifierData *wmd, Object *d
 
     msd.tex_coords.resize(verts_num);
     for (int v = 0; v < verts_num; ++v) {
-      msd.tex_coords[v] = float3(tex_co[v]);
+      msd.tex_coords[v] = float4(tex_co[v][0], tex_co[v][1], tex_co[v][2], 1.0f);
     }
 
     MEM_delete(tex_co);
@@ -409,7 +409,6 @@ gpu::StorageBuf *WaveManager::dispatch_deform(const WaveModifierData *wmd,
   gpu::Texture *gpu_texture = nullptr;
 
   /* Use shared helper to prepare texture and texcoords (handles image user frame, ImBuf upload and caching). */
-  const bool is_uv_mapping = (wmd->texmapping == MOD_DISP_MAP_UV);
   gpu_texture = modifier_gpu_helpers::prepare_gpu_texture_and_texcoords(
       mesh_owner,
       deformed_eval,
@@ -421,8 +420,7 @@ gpu::StorageBuf *WaveManager::dispatch_deform(const WaveModifierData *wmd,
       msd.tex_channels,
       msd.tex_metadata_cached,
       key_prefix,
-      &ssbo_texcoords,
-      is_uv_mapping);
+      &ssbo_texcoords);
 
   /* Create output SSBO (use get -> ensure pattern to avoid unnecessary allocations). */
   const size_t size_out = msd.verts_num * sizeof(float) * 4;
@@ -575,8 +573,19 @@ gpu::StorageBuf *WaveManager::dispatch_deform(const WaveModifierData *wmd,
   }
 
   /* Set uniforms (push constants) */
-  GPU_shader_uniform_1f(shader, "u_startx", wmd->startx);
-  GPU_shader_uniform_1f(shader, "u_starty", wmd->starty);
+  float wmd_startx = wmd->startx;
+  float wmd_starty = wmd->starty;
+  if (wmd->objectcenter != nullptr) {
+    float mat[4][4];
+    /* get the control object's location in local coordinates */
+    invert_m4_m4(deformed_eval->runtime->world_to_object.ptr(), deformed_eval->object_to_world().ptr());
+    mul_m4_m4m4(mat, deformed_eval->runtime->world_to_object.ptr(), wmd->objectcenter->object_to_world().ptr());
+
+    wmd_startx = mat[3][0];
+    wmd_starty = mat[3][1];
+  }
+  GPU_shader_uniform_1f(shader, "u_startx", wmd_startx);
+  GPU_shader_uniform_1f(shader, "u_starty", wmd_starty);
   GPU_shader_uniform_1f(shader, "u_time", ctime);
   GPU_shader_uniform_1f(shader, "u_timeoffs", wmd->timeoffs);
   GPU_shader_uniform_1f(shader, "u_speed", wmd->speed);

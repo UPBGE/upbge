@@ -12,7 +12,7 @@
  */
 
 #include "BLI_bounds.hh"
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_math_matrix.hh"
 
 #include "BKE_curve.hh"
@@ -20,7 +20,7 @@
 #include "BKE_mesh.h"
 #include "BKE_object.hh"
 #include "BKE_volume.hh"
-#include "BLI_hash.h"
+#include "BLI_hash_c.hh"
 #include "DNA_curve_types.h"
 #include "DNA_layer_types.h"
 #include "DNA_meta_types.h"
@@ -62,6 +62,16 @@ inline std::ostream &operator<<(std::ostream &stream, const ObjectMatrices &matr
 /** \name ObjectInfos
  * \{ */
 
+inline float shadow_terminator_normal_offset_get(const Object &object,
+                                                 const float4x4 &object_to_world)
+{
+  if (object.shadow_terminator_normal_offset == 0.0f) {
+    return 0.0f;
+  }
+  using namespace blender::math;
+  return object.shadow_terminator_normal_offset * reduce_max(to_scale(object_to_world));
+}
+
 inline void ObjectInfos::sync()
 {
   object_attrs_len = 0;
@@ -85,12 +95,8 @@ inline void ObjectInfos::sync(const draw::ObjectRef ref,
   object_attrs_len = 0;
   object_attrs_offset = 0;
   light_and_shadow_set_membership = 0;
-
-  LightLinking *light_linking = ref.light_linking();
-  if (light_linking) {
-    light_and_shadow_set_membership |= light_linking->runtime.receiver_light_set;
-    light_and_shadow_set_membership |= light_linking->runtime.blocker_shadow_set << 8;
-  }
+  light_and_shadow_set_membership |= ref.get_receiver_light_set();
+  light_and_shadow_set_membership |= ref.get_blocker_shadow_set() << 8;
 
   bool is_holdout = (ref.object->base_flag & BASE_HOLDOUT) ||
                     (ref.object->visibility_flag & OB_HOLDOUT);
@@ -110,17 +116,20 @@ inline void ObjectInfos::sync(const draw::ObjectRef ref,
   SET_FLAG_FROM_TEST(flag, is_active_edit_mode, eObjectInfoFlag::OBJECT_ACTIVE_EDIT_MODE);
 
   if (ref.object->shadow_terminator_normal_offset > 0.0f) {
-    using namespace blender::math;
     shadow_terminator_geometry_offset = ref.object->shadow_terminator_geometry_offset;
-    shadow_terminator_normal_offset = ref.object->shadow_terminator_normal_offset *
-                                      reduce_max(to_scale(ref.object->object_to_world()));
+    shadow_terminator_normal_offset = 0.0f;
+    if (!ref.is_dupli()) {
+      /* Normal offset is scaled by world transform, so it must be computed per instance. */
+      shadow_terminator_normal_offset = shadow_terminator_normal_offset_get(
+          *ref.object, ref.object->object_to_world());
+    }
   }
   else {
     shadow_terminator_geometry_offset = 0.0f;
     shadow_terminator_normal_offset = 0.0f;
   }
 
-  random = ref.random();
+  random = ref.random(0);
 
   if (ref.object->data == nullptr) {
     orco_add = float3(0.0f);

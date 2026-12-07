@@ -15,8 +15,8 @@
 #include "DNA_windowmanager_types.h"
 #include "RNA_types.hh"
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 
 #include "../generic/py_capi_rna.hh"
 #include "../generic/py_capi_utils.hh"
@@ -205,7 +205,7 @@ static PyObject *bpy_op_fn_poll_impl(const char *opname, const char *context_str
 PyDoc_STRVAR(
     /* Wrap. */
     bpy_op_fn_poll_doc,
-    ".. method:: poll(context='EXEC_DEFAULT')\n"
+    ".. method:: poll(context='EXEC_DEFAULT', /)\n"
     "\n"
     "Test if the operator can be executed in the current context.\n"
     "\n"
@@ -335,7 +335,7 @@ static std::optional<wmOperatorStatus> bpy_op_fn_call_impl(const char *opname,
       error_val = BPy_reports_to_error(reports, PyExc_RuntimeError, false);
 
       /* operator output is nice to have in the terminal/console too */
-      if (!BLI_listbase_is_empty(&reports->list)) {
+      if (!reports->list.is_empty()) {
         /* Restore the print level as this is owned by the operator now. */
         eReportType level = eReportType(reports->printlevel);
         BKE_report_print_level_set(reports, CLG_quiet_get() ? RPT_WARNING : RPT_DEBUG);
@@ -387,7 +387,7 @@ static std::optional<wmOperatorStatus> bpy_op_fn_call_impl(const char *opname,
 static PyObject *bpy_op_fn_call(BPyOpFunction *self, PyObject *args, PyObject *kwargs)
 {
   bContext *C = BPY_context_get();
-  if (UNLIKELY(C == nullptr)) {
+  if (C == nullptr) [[unlikely]] {
     PyErr_SetString(PyExc_RuntimeError, "Context is None, cannot call an operator");
     return nullptr;
   }
@@ -556,7 +556,9 @@ static PyObject *bpy_op_fn_get_bl_options_impl(const char *opname)
 PyDoc_STRVAR(
     /* Wrap. */
     bpy_op_fn_get_bl_options_doc,
-    "Set of option flags for this operator (e.g. 'REGISTER', 'UNDO')");
+    "Set of option flags for this operator (e.g. 'REGISTER', 'UNDO').\n"
+    "\n"
+    ":type: set[str]\n");
 static PyObject *bpy_op_fn_get_bl_options(BPyOpFunction *self, void * /*closure*/)
 {
   return bpy_op_fn_get_bl_options_impl(self->idname);
@@ -581,25 +583,15 @@ static PyObject *bpy_op_fn_str(BPyOpFunction *self)
   char idname_py[OP_MAX_TYPENAME];
   WM_operator_py_idname(idname_py, self->idname);
 
-  /* Extract module and function from idname_py. */
-  const char *dot_pos = strchr(idname_py, '.');
+  /* Split module and function in-place. */
+  char *dot_pos = strchr(idname_py, '.');
   if (!dot_pos) {
     return PyUnicode_FromFormat(
         "<function bpy.ops.%s at %p>", idname_py, static_cast<void *>(self));
   }
-
-  size_t op_mod_str_len = dot_pos - idname_py;
-  char op_mod_str[OP_MAX_TYPENAME];
-  char op_fn_str[OP_MAX_TYPENAME];
-
-  /* Copy with bounds checking. */
-  if (op_mod_str_len >= sizeof(op_mod_str)) {
-    /* Truncate if necessary. */
-    op_mod_str_len = sizeof(op_mod_str) - 1;
-  }
-  memcpy(op_mod_str, idname_py, op_mod_str_len);
-  op_mod_str[op_mod_str_len] = '\0';
-  STRNCPY(op_fn_str, dot_pos + 1);
+  *dot_pos = '\0';
+  const char *op_mod_str = idname_py;
+  const char *op_fn_str = dot_pos + 1;
 
   return PyUnicode_FromFormat(
       "<function bpy.ops.%s.%s at %p>", op_mod_str, op_fn_str, static_cast<void *>(self));
@@ -658,7 +650,7 @@ static PyObject *bpy_op_fn_idname_py(BPyOpFunction *self, PyObject * /*args*/)
 static PyObject *bpy_op_fn_get_doc_impl(BPyOpFunction *self)
 {
   /* Get operator signature using Blender format idname:
-   * `_op_as_string(self.idname())` where `idname()` returns Blender format). */
+   * `_op_as_string(self.idname())` where `idname()` returns Blender format. */
   PyObject *sig_result = bpy_op_fn_as_string(self);
 
   if (!sig_result) {
@@ -731,7 +723,7 @@ static PyGetSetDef bpy_op_fn_getsetters[] = {
      nullptr,
      bpy_op_fn_get_bl_options_doc,
      nullptr},
-    /* No doc-string, as this is standard part of the Python spec. */
+    /* No docstring, as this is standard part of the Python spec. */
     {"__doc__", reinterpret_cast<getter>(bpy_op_fn_get_doc), nullptr, nullptr, nullptr},
     {nullptr, nullptr, nullptr, nullptr, nullptr}};
 
@@ -825,13 +817,21 @@ PyObject *pyop_create_function(PyObject * /*self*/, PyObject *args)
 {
   const char *op_mod_str, *op_fn_str;
 
-  if (!PyArg_ParseTuple(args, "ss", &op_mod_str, &op_fn_str)) {
+  if (!PyArg_ParseTuple(args,
+                        "s" /* `module` */
+                        "s" /* `operator` */
+                        ":create_function",
+                        &op_mod_str,
+                        &op_fn_str))
+  {
     return nullptr;
   }
 
   /* Validate operator name lengths before constructing strings. */
-  size_t bl_len = strlen(op_mod_str) + 4 + strlen(op_fn_str) + 1; /* "_OT_" + null terminator */
-  if (bl_len > OP_MAX_TYPENAME) {
+  const size_t op_mod_str_len = strlen(op_mod_str);
+  const size_t op_fn_str_len = strlen(op_fn_str);
+  /* "_OT_" + null terminator. */
+  if (op_mod_str_len + 4 + op_fn_str_len + 1 > OP_MAX_TYPENAME) {
     PyErr_Format(PyExc_ValueError, "Operator name too long: %s.%s", op_mod_str, op_fn_str);
     return nullptr;
   }
@@ -843,15 +843,15 @@ PyObject *pyop_create_function(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  /* Construct the Blender `idname` (e.g., `OBJECT_OT_select_all`). */
-  char op_mod_str_upper[OP_MAX_TYPENAME];
-  STRNCPY(op_mod_str_upper, op_mod_str);
-  BLI_str_toupper_ascii(op_mod_str_upper, sizeof(op_mod_str_upper));
-
-  const size_t idname_len = SNPRINTF(op_fn->idname, "%s_OT_%s", op_mod_str_upper, op_fn_str);
-  /* Prevented by the #OP_MAX_TYPENAME check. */
-  BLI_assert(idname_len < sizeof(op_fn->idname));
-  UNUSED_VARS_NDEBUG(idname_len);
+  /* Construct the Blender `idname` (e.g., `OBJECT_OT_select_all`),
+   * the #OP_MAX_TYPENAME check prevents overflow. */
+  char *idname = op_fn->idname;
+  memcpy(idname, op_mod_str, op_mod_str_len);
+  BLI_str_toupper_ascii(idname, op_mod_str_len);
+  idname += op_mod_str_len;
+  memcpy(idname, "_OT_", 4);
+  idname += 4;
+  memcpy(idname, op_fn_str, op_fn_str_len + 1);
   return reinterpret_cast<PyObject *>(op_fn);
 }
 

@@ -10,16 +10,20 @@
 
 #include "CLG_log.h"
 
+#include "BKE_camera.h"
 #include "BKE_global.hh"
 #include "BKE_object.hh"
+#include "BKE_scene.hh"
 
-#include "BLI_rect.h"
-#include "BLI_time.h"
+#include "BLI_rect.hh"
+#include "BLI_time.hh"
+#include "BLI_timecode.hh"
 
 #include "BLT_translation.hh"
 
 #include "DEG_depsgraph_query.hh"
 
+#include "DNA_camera_types.h"
 #include "DNA_lightprobe_types.h"
 #include "DNA_modifier_types.h"
 
@@ -27,6 +31,7 @@
 #include "ED_view3d.hh"
 #include "GPU_context.hh"
 #include "GPU_pass.hh"
+#include "GPU_work_in_flight.hh"
 #include "IMB_imbuf_types.hh"
 
 #include "RE_pipeline.h"
@@ -82,41 +87,45 @@ void Instance::init()
     if (rv3d && (rv3d->persp == RV3D_CAMOB)) {
       camera = v3d->camera;
     }
+    /* Panoramic camera need the full film, none of the border resize below apply.
+     * TODO: passepartout crop is unsupported for panoramic camera.
+     * Could reuse the uv_scale/uv_bias remap already used for camera shift (see Camera::sync). */
+    const bool is_panoramic_camera =
+        camera && camera->type == OB_CAMERA &&
+        reinterpret_cast<const blender::Camera *>(camera->data)->type == CAM_PANO;
 
-    if (camera) {
-      if (scene->r.mode & R_BORDER) {
-        if (draw_ctx->is_viewport_image_render()) {
+    if (draw_ctx->is_viewport_image_render() || draw_ctx->is_viewport_xr()) {
+      if (camera) {
+        if (!is_panoramic_camera && (scene->r.mode & R_BORDER)) {
           rect.xmin = scene->r.border.xmin * size[0];
           rect.ymin = scene->r.border.ymin * size[1];
           rect.xmax = scene->r.border.xmax * size[0];
           rect.ymax = scene->r.border.ymax * size[1];
         }
-        else {
-          rctf viewborder;
-          /* TODO(fclem) Might be better to get it from DRW. */
-          ED_view3d_calc_camera_border(scene, depsgraph, region, v3d, rv3d, false, &viewborder);
-          float viewborder_sizex = BLI_rctf_size_x(&viewborder);
-          float viewborder_sizey = BLI_rctf_size_y(&viewborder);
-          rect.xmin = floorf(viewborder.xmin + (scene->r.border.xmin * viewborder_sizex));
-          rect.ymin = floorf(viewborder.ymin + (scene->r.border.ymin * viewborder_sizey));
-          rect.xmax = floorf(viewborder.xmin + (scene->r.border.xmax * viewborder_sizex));
-          rect.ymax = floorf(viewborder.ymin + (scene->r.border.ymax * viewborder_sizey));
-          /* Clamp it to the viewport area. */
-          rect.xmin = max(rect.xmin, 0);
-          rect.ymin = max(rect.ymin, 0);
-          rect.xmax = min(rect.xmax, size.x);
-          rect.ymax = min(rect.ymax, size.y);
-        }
+      }
+      else if (v3d->flag2 & V3D_RENDER_BORDER) {
+        rect.xmin = v3d->render_border.xmin * size[0];
+        rect.ymin = v3d->render_border.ymin * size[1];
+        rect.xmax = v3d->render_border.xmax * size[0];
+        rect.ymax = v3d->render_border.ymax * size[1];
       }
     }
-    else if (v3d->flag2 & V3D_RENDER_BORDER) {
-      rect.xmin = v3d->render_border.xmin * size[0];
-      rect.ymin = v3d->render_border.ymin * size[1];
-      rect.xmax = v3d->render_border.xmax * size[0];
-      rect.ymax = v3d->render_border.ymax * size[1];
+    else {
+      rctf border;
+      if (rv3d && !is_panoramic_camera &&
+          BKE_camera_view_render_border(
+              scene, depsgraph, v3d, rv3d, size[0], size[1], &border, nullptr))
+      {
+        BLI_rcti_rctf_copy_floor(&rect, &border);
+      }
     }
+    /* Clamp it to the viewport area. */
+    rect.xmin = max(rect.xmin, 0);
+    rect.ymin = max(rect.ymin, 0);
+    rect.xmax = min(rect.xmax, size.x);
+    rect.ymax = min(rect.ymax, size.y);
 
-    if (draw_ctx->is_viewport_image_render()) {
+    if (draw_ctx->is_viewport_image_render() || draw_ctx->is_viewport_xr()) {
       const float2 vp_size = draw_ctx->viewport_size_get();
       visible_rect.xmax = vp_size[0];
       visible_rect.ymax = vp_size[1];
@@ -168,8 +177,7 @@ void Instance::init(const int2 &output_res,
     if (depsgraph_last_update_ != DEG_get_update_count(depsgraph)) {
       sampling.reset();
     }
-    if (assign_if_different(is_viewport_compositor_enabled,
-                            draw_ctx->is_viewport_compositor_enabled()))
+    if (assign_if_different(is_viewport_compositor_used, draw_ctx->is_viewport_compositor_used()))
     {
       sampling.reset();
     }
@@ -196,11 +204,29 @@ void Instance::init(const int2 &output_res,
       sampling.reset();
     }
     if (is_playback) {
-      sampling.reset();
+      /* UPBGE: Allow sampling accum in playback mode for Samples per frame option */
+      //sampling.reset();
     }
   }
   else {
     is_image_render = true;
+  }
+
+  rcti lookdev_rect = *visible_rect;
+  if (is_viewport() && v3d && rv3d && rv3d->persp == RV3D_CAMOB && v3d->camera &&
+      !draw_ctx->is_viewport_image_render() && !draw_ctx->is_viewport_xr())
+  {
+    /* Anchor reference spheres to camera border. */
+    const rctf camera_border = BKE_camera_view_border(scene,
+                                                      depsgraph,
+                                                      v3d,
+                                                      rv3d,
+                                                      draw_ctx->region->winx,
+                                                      draw_ctx->region->winy,
+                                                      false,
+                                                      false,
+                                                      false);
+    BLI_rcti_rctf_copy(&lookdev_rect, &camera_border);
   }
 
   anisotropic_filtering = GPU_anisotropic_filtering_flags(scene->r.anisotropic_filter);
@@ -222,7 +248,7 @@ void Instance::init(const int2 &output_res,
   sphere_probes.init();
   volume_probes.init();
   volume.init();
-  lookdev.init(visible_rect);
+  lookdev.init(&lookdev_rect);
 
   /* Request static shaders */
   ShaderGroups shader_request = DEFERRED_LIGHTING_SHADERS | SHADOW_SHADERS | FILM_SHADERS |
@@ -232,7 +258,7 @@ void Instance::init(const int2 &output_res,
   SET_FLAG_FROM_TEST(shader_request, needs_planar_probe_passes(), DEFERRED_PLANAR_SHADERS);
   SET_FLAG_FROM_TEST(shader_request, needs_lightprobe_sphere_passes(), DEFERRED_CAPTURE_SHADERS);
   SET_FLAG_FROM_TEST(shader_request, motion_blur.postfx_enabled(), MOTION_BLUR_SHADERS);
-  SET_FLAG_FROM_TEST(shader_request, raytracing.use_fast_gi(), HORIZON_SCAN_SHADERS);
+  SET_FLAG_FROM_TEST(shader_request, raytracing.use_fast_gi(), FAST_GI_SHADERS);
   SET_FLAG_FROM_TEST(shader_request, raytracing.use_raytracing(), RAYTRACING_SHADERS);
 
   loaded_shaders = ShaderGroups::NONE;
@@ -264,6 +290,11 @@ void Instance::init(const int2 &output_res,
   needed_shaders = shader_request | DEFAULT_MATERIALS;
 
   skip_render_ = !is_loaded(needed_shaders) || !film.is_valid_render_extent();
+
+  if (!samples_in_flight) {
+    /** Allow up to 3 samples in flight on the GPU. */
+    samples_in_flight = gpu::WorkInFlight::create(3);
+  }
 }
 
 void Instance::init_light_bake(Depsgraph *depsgraph, draw::Manager *manager)
@@ -404,39 +435,32 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager & /*manager*/)
     return;
   }
 
-  ObjectHandle &ob_handle = sync.sync_object(ob_ref);
-
   if (partsys_is_visible && ob != draw_ctx->object_edit) {
-    auto sync_hair =
-        [&](ObjectHandle hair_handle, ModifierData &md, ParticleSystem &particle_sys) {
-          ResourceHandleRange _res_handle = manager->resource_handle_for_psys(
-              ob_ref, ob->object_to_world());
-          sync.sync_curves(ob, hair_handle, ob_ref, _res_handle, &md, &particle_sys);
-        };
-    foreach_hair_particle_handle(*this, ob_ref, ob_handle, sync_hair);
+    auto sync_hair = [&](const HairParticleInfo &info) { sync.sync_curves(ob_ref, &info); };
+    foreach_hair_particle(*this, ob_ref, sync_hair);
   }
 
   if (object_is_visible) {
     switch (ob->type) {
       case OB_LAMP:
-        lights.sync_light(ob, ob_handle);
+        lights.sync_light(ob_ref);
         break;
       case OB_MESH:
-        if (!sync.sync_sculpt(ob, ob_handle, ob_ref)) {
-          sync.sync_mesh(ob, ob_handle, ob_ref);
+        if (!sync.sync_sculpt(ob_ref)) {
+          sync.sync_mesh(ob_ref);
         }
         break;
       case OB_POINTCLOUD:
-        sync.sync_pointcloud(ob, ob_handle, ob_ref);
+        sync.sync_pointcloud(ob_ref);
         break;
       case OB_VOLUME:
-        sync.sync_volume(ob, ob_handle, ob_ref);
+        sync.sync_volume(ob_ref);
         break;
       case OB_CURVES:
-        sync.sync_curves(ob, ob_handle, ob_ref);
+        sync.sync_curves(ob_ref);
         break;
       case OB_LIGHTPROBE:
-        light_probes.sync_probe(ob, ob_handle);
+        light_probes.sync_probe(ob_ref);
         break;
       default:
         break;
@@ -465,7 +489,11 @@ void Instance::end_sync()
     loaded_shaders |= shaders.static_shaders_wait_ready(request_bits);
   }
 
-  materials.end_sync();
+  /* Reset temporal accumulation if new textures will be loaded this frame to avoid ghosting. */
+  if (is_viewport() && manager->has_deferred_textures()) {
+    sampling.reset();
+  }
+
   velocity.end_sync();
   volume.end_sync();  /* Needs to be before shadows. */
   shadows.end_sync(); /* Needs to be before lights. */
@@ -478,8 +506,6 @@ void Instance::end_sync()
   light_probes.end_sync();
   sphere_probes.end_sync();
   planar_probes.end_sync();
-
-  uniform_data.push_update();
 
   depsgraph_last_update_ = DEG_get_update_count(depsgraph);
 }
@@ -534,6 +560,7 @@ void Instance::render_sample()
 {
   if (sampling.finished_viewport()) {
     DRW_submission_start();
+    uniform_data.push_update();
     film.display();
     lookdev.display();
     DRW_submission_end();
@@ -561,6 +588,8 @@ void Instance::render_sample()
     DRW_submission_start();
 
     sampling.step();
+    film.update_sample_table();
+    uniform_data.push_update();
 
     capture_view.render_world();
     lookdev.rotate_world();
@@ -575,7 +604,9 @@ void Instance::render_sample()
   motion_blur.step();
 }
 
-void Instance::render_read_result(RenderLayer *render_layer, const char *view_name)
+void Instance::render_read_result(RenderEngine *engine,
+                                  RenderLayer *render_layer,
+                                  const char *view_name)
 {
   eViewLayerEEVEEPassType pass_bits = film.enabled_passes_get();
 
@@ -595,13 +626,13 @@ void Instance::render_read_result(RenderLayer *render_layer, const char *view_na
       float *result = film.read_pass(pass_type, pass_offset);
 
       if (result) {
-        BLI_mutex_lock(&render->update_render_passes_mutex);
+        RE_AcquireResultWrite(engine->re);
         /* WORKAROUND: We use texture read to avoid using a frame-buffer to get the render result.
          * However, on some implementation, we need a buffer with a few extra bytes for the read to
          * happen correctly (see #GLTexture::read()). So we need a custom memory allocation. */
         /* Avoid `memcpy()`, replace the pointer directly. */
         RE_pass_set_buffer_data(rp, result);
-        BLI_mutex_unlock(&render->update_render_passes_mutex);
+        RE_ReleaseResult(engine->re);
       }
     }
   }
@@ -618,13 +649,13 @@ void Instance::render_read_result(RenderLayer *render_layer, const char *view_na
     float *result = film.read_aov(&aov);
 
     if (result) {
-      BLI_mutex_lock(&render->update_render_passes_mutex);
+      RE_AcquireResultWrite(engine->re);
       /* WORKAROUND: We use texture read to avoid using a frame-buffer to get the render result.
        * However, on some implementation, we need a buffer with a few extra bytes for the read to
        * happen correctly (see #GLTexture::read()). So we need a custom memory allocation. */
       /* Avoid #memcpy(), replace the pointer directly. */
       RE_pass_set_buffer_data(rp, result);
-      BLI_mutex_unlock(&render->update_render_passes_mutex);
+      RE_ReleaseResult(engine->re);
     }
   }
 
@@ -636,7 +667,7 @@ void Instance::render_read_result(RenderLayer *render_layer, const char *view_na
       RenderPass *vector_rp = RE_pass_find_by_name(
           render_layer, vector_pass_name.c_str(), view_name);
       if (vector_rp) {
-        memset(vector_rp->ibuf->float_buffer.data,
+        memset(vector_rp->ibuf->float_data_for_write(),
                0,
                sizeof(float) * 4 * vector_rp->rectx * vector_rp->recty);
       }
@@ -665,7 +696,9 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
   DebugScope debug_scope(debug_scope_render_frame, "EEVEE.render_frame");
 
   /* TODO: Break on RE_engine_test_break(engine) */
+  double start_time = BLI_time_now_seconds();
   while (!sampling.finished()) {
+    samples_in_flight->begin_work();
     this->render_sample();
 
     if ((sampling.sample_index() == 1) || ((sampling.sample_index() % 25) == 0) ||
@@ -677,14 +710,9 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
       RE_engine_update_stats(engine, nullptr, re_info.c_str());
     }
 
-    /* Metal: Perform render step between samples to allow flushing of freed GPUBackend resources.
-     * Vulkan: Perform render step between samples to avoid allocation of a high amount of command
-     * buffer memory that can eventually result in out-of-memory errors or a TDR when submitted as
-     * one large command buffer. */
-    if (ELEM(GPU_backend_get_type(), GPU_BACKEND_METAL, GPU_BACKEND_VULKAN)) {
-      GPU_flush();
-    }
+    samples_in_flight->end_work();
     GPU_render_step();
+    sampling.update_time();
 
 #if 0
     /* TODO(fclem) print progression. */
@@ -705,7 +733,14 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
 
   this->film.cryptomatte_sort();
 
-  this->render_read_result(render_layer, view_name);
+  this->render_read_result(engine, render_layer, view_name);
+
+  if (!is_viewport()) {
+    double time_elapsed = BLI_time_now_seconds() - start_time;
+    std::string message = fmt::format(
+        "Rendered {} samples in {:.6f} seconds", sampling.sample_index(), time_elapsed);
+    CLOG_INFO(&Instance::log, "%s", message.c_str());
+  }
 
   if (!info_.empty()) {
     RE_engine_set_error_message(
@@ -737,7 +772,7 @@ void Instance::draw_viewport()
   render_sample();
   velocity.step_swap();
 
-  if (is_viewport_compositor_enabled) {
+  if (is_viewport_compositor_used) {
     this->film.write_viewport_compositor_passes();
   }
 
@@ -780,11 +815,14 @@ void Instance::draw_viewport_image_render()
 
   do {
     /* Render at least once to blit the finished image. */
+    samples_in_flight->begin_work();
     this->render_sample();
+    samples_in_flight->end_work();
+    sampling.update_time();
   } while (!sampling.finished_viewport());
   velocity.step_swap();
 
-  if (is_viewport_compositor_enabled) {
+  if (is_viewport_compositor_used) {
     this->film.write_viewport_compositor_passes();
   }
 }
@@ -826,6 +864,12 @@ void Instance::update_passes(RenderEngine *engine, Scene *scene, ViewLayer *view
         engine, scene, view_layer, RE_PASSNAME_##name, channels, chanid, type); \
   } \
   ((void)0)
+#define CHECK_PASS_DENOISING(name, type, channels, chanid) \
+  if (view_layer->eevee.denoising_pass_flags & (EEVEE_DENOISING_PASS_STORE)) { \
+    RE_engine_register_pass( \
+        engine, scene, view_layer, RE_PASSNAME_##name, channels, chanid, type); \
+  } \
+  ((void)0)
 
   CHECK_PASS_LEGACY(DEPTH, SOCK_FLOAT, 1, "Z");
   CHECK_PASS_LEGACY(MIST, SOCK_FLOAT, 1, "Z");
@@ -842,6 +886,11 @@ void Instance::update_passes(RenderEngine *engine, Scene *scene, ViewLayer *view
   CHECK_PASS_LEGACY(SHADOW, SOCK_RGBA, 3, "RGB");
   CHECK_PASS_LEGACY(AO, SOCK_RGBA, 3, "RGB");
   CHECK_PASS_EEVEE(TRANSPARENT, SOCK_RGBA, 4, "RGBA");
+  CHECK_PASS_DENOISING(DENOISING_DEPTH, SOCK_FLOAT, 1, "X");
+  CHECK_PASS_DENOISING(DENOISING_NORMAL, SOCK_VECTOR, 3, "XYZ");
+  CHECK_PASS_DENOISING(DENOISING_ROUGHNESS, SOCK_FLOAT, 1, "X");
+  CHECK_PASS_DENOISING(DENOISING_DIFFUSE_ALBEDO, SOCK_RGBA, 3, "RGB");
+  CHECK_PASS_DENOISING(DENOISING_SPECULAR_ALBEDO, SOCK_RGBA, 3, "RGB");
 
   for (ViewLayerAOV &aov : view_layer->aovs) {
     if ((aov.flag & AOV_CONFLICT) != 0) {
@@ -921,6 +970,7 @@ void Instance::light_bake_irradiance(
     /* Sampling module needs to be initialized to computing lighting. */
     sampling.init(probe);
     sampling.step();
+    uniform_data.push_update();
 
     {
       /* Critical section. Potential gpu::Shader concurrent usage. */
@@ -968,7 +1018,7 @@ void Instance::light_bake_irradiance(
       /* Batch ray cast. Avoids too much overhead of the context switch. */
       int sample_count_in_batch = ceilf(time_budget_ms / max(0.1f, time_per_sample_ms_smooth));
       /* Avoid batching too many rays, keep system responsive in case of bad values. */
-      sample_count_in_batch = min_iii(32, sample_count_in_batch, remaining_samples);
+      sample_count_in_batch = std::min({32, sample_count_in_batch, remaining_samples});
 
       CLOG_INFO(&Instance::log, "IrradianceBake: Casting %d rays.", sample_count_in_batch);
 

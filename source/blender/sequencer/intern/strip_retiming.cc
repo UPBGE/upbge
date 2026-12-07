@@ -14,10 +14,10 @@
 #include "DNA_sequence_types.h"
 
 #include "BLI_bounds.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_span.hh"
 #include "BLI_vector.hh"
@@ -38,7 +38,7 @@
 
 namespace blender::seq {
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Get
  * \{ */
 
@@ -84,7 +84,7 @@ static int content_frame_index_get(const Scene *scene, const Strip *strip, const
   const float scene_fps = float(scene->frames_per_second());
   const int sound_offset = strip->rounded_sound_offset(scene_fps);
   return (frame - strip->content_start() - sound_offset) *
-         strip->media_playback_rate_factor(scene_fps);
+         strip->source_playback_rate_factor(scene_fps);
 }
 
 SeqRetimingKey *retiming_key_get_by_frame(const Scene *scene, const Strip *strip, const int frame)
@@ -154,7 +154,7 @@ bool retiming_keys_are_selected(const Scene *scene)
 bool retiming_is_allowed(const Strip *strip)
 {
   /* Note that this disallows non-sequence image strips. */
-  if (strip->len <= 1) {
+  if (strip->source_duration() <= 1) {
     return false;
   }
 
@@ -198,7 +198,7 @@ int retiming_key_frame_get(const Scene *scene, const Strip *strip, const SeqReti
   const float scene_fps = float(scene->frames_per_second());
   const int sound_offset = strip->rounded_sound_offset(scene_fps);
   return round_fl_to_int(strip->content_start() + sound_offset +
-                         key->strip_frame_index / strip->media_playback_rate_factor(scene_fps));
+                         key->strip_frame_index / strip->source_playback_rate_factor(scene_fps));
 }
 
 float retiming_key_speed_get(const Strip *strip, const SeqRetimingKey *key)
@@ -209,7 +209,7 @@ float retiming_key_speed_get(const Strip *strip, const SeqRetimingKey *key)
 
   BLI_assert(retiming_key_index_get(strip, key) > 0);
   const SeqRetimingKey *key_prev = key - 1;
-  const int frame_index_max = strip->len;
+  const int frame_index_max = strip->source_duration();
   const float frame_index_start = round_fl_to_int(key_prev->retiming_factor * frame_index_max);
   const float frame_index_end = round_fl_to_int(key->retiming_factor * frame_index_max);
   const float segment_content_frame_count = frame_index_end - frame_index_start;
@@ -229,13 +229,13 @@ static std::optional<float> retiming_key_new_frame_from_speed_get(const Scene *s
 
   const SeqRetimingKey *key_prev = key - 1;
 
-  const int frame_index_max = strip->len;
+  const int frame_index_max = strip->source_duration();
   const float frame_index_prev = round_fl_to_int(key_prev->retiming_factor * frame_index_max);
   const float frame_index = round_fl_to_int(key->retiming_factor * frame_index_max);
 
   const float scene_fps = float(scene->frames_per_second());
   const float segment_duration = (frame_index - frame_index_prev) /
-                                 strip->media_playback_rate_factor(scene_fps);
+                                 strip->source_playback_rate_factor(scene_fps);
   const float new_duration = segment_duration / speed;
 
   return std::round(retiming_key_frame_get(scene, strip, key_prev) + new_duration);
@@ -257,7 +257,7 @@ void retiming_key_speed_set(const Scene *scene,
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Freeze Frame
  * \{ */
 
@@ -282,7 +282,7 @@ static std::pair<SeqRetimingKey *, SeqRetimingKey *> freeze_key_pair_create(cons
   if (retiming_is_last_key(strip, key)) {
     const float scene_fps = float(scene->frames_per_second());
     const float frame_index_offset = tml_frame_offset *
-                                     strip->media_playback_rate_factor(scene_fps);
+                                     strip->source_playback_rate_factor(scene_fps);
     key->strip_frame_index += frame_index_offset;
     SeqRetimingKey *freeze_start = retiming_add_key(scene, strip, orig_frame);
 
@@ -344,7 +344,7 @@ static void strip_retiming_cleanup_freeze_frame(SeqRetimingKey *key)
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Edit
  * \{ */
 
@@ -360,7 +360,7 @@ void retiming_data_ensure(Strip *strip)
 
   strip->retiming_keys = MEM_new_array<SeqRetimingKey>(2, __func__);
   SeqRetimingKey *key = strip->retiming_keys + 1;
-  key->strip_frame_index = strip->len;
+  key->strip_frame_index = strip->source_duration();
   key->retiming_factor = 1.0f;
   strip->retiming_keys_num = 2;
 }
@@ -385,8 +385,8 @@ SeqRetimingKey fake_retiming_key_init(const Scene *scene, const Strip *strip, in
   const int sound_offset = strip->rounded_sound_offset(scene_fps);
   SeqRetimingKey fake_key = {0};
   fake_key.strip_frame_index = (frame - strip->content_start() - sound_offset) *
-                               strip->media_playback_rate_factor(scene_fps);
-  fake_key.flag = 0;
+                               strip->source_playback_rate_factor(scene_fps);
+  fake_key.flag = SEQ_RETIMING_FLAG_NONE;
   return fake_key;
 }
 
@@ -405,21 +405,38 @@ static void retiming_key_overlap(Scene *scene, Strip *strip)
   VectorSet<Strip *> strips;
   VectorSet<Strip *> dependant;
   dependant.add(strip);
-  iterator_set_expand(seqbase, dependant, query_strip_effect_chain);
+  expand_strips(editing_get(scene), dependant, StripRelation::EffectChain);
   strips.add_multiple(dependant);
   dependant.remove(strip);
-  transform_handle_overlap(scene, seqbase, strips, dependant, true);
+  transform_handle_overlap(scene, seqbase, strips, true, dependant);
 }
 
 void retiming_reset(Scene *scene, Strip *strip)
 {
-  if (!retiming_is_allowed(strip)) {
+  if (!retiming_is_allowed(strip) || !retiming_has_keys(strip)) {
     return;
   }
 
+  /* Keep showing the same content, otherwise a cut strip is extended to its full content length.
+   * The left handle stays in place. */
+  const int left_handle = strip->left_handle();
+  const int right_handle = strip->right_handle(scene);
+  const float left_index = give_frame_index(scene, strip, left_handle);
+  /* The frame index is clamped to the last frame, so use the content length at the content end. */
+  const float right_index = right_handle < strip->content_end(scene) ?
+                                give_frame_index(scene, strip, right_handle) :
+                                strip->source_duration();
+
   retiming_data_clear(strip);
 
-  Span<Strip *> effects = SEQ_lookup_effects_by_strip(scene->ed, strip);
+  if (!(strip->flag & SEQ_REVERSE_FRAMES)) {
+    const float rate = strip->source_playback_rate_factor(scene->frames_per_second());
+    strip->content_start_set(scene, round_fl_to_int(left_handle - left_index / rate));
+    const int new_right_handle = round_fl_to_int(left_handle + (right_index - left_index) / rate);
+    strip->handles_set(scene, left_handle, max_ii(new_right_handle, left_handle + 1));
+  }
+
+  Span<Strip *> effects = lookup_effects_by_strip(scene->ed, strip);
   strip_time_update_effects_strip_range(scene, effects);
   time_update_meta_strip_range(scene, lookup_meta_by_strip(scene->ed, strip));
 
@@ -472,6 +489,7 @@ static SeqRetimingKey *strip_retiming_add_key(Strip *strip, float frame_index)
   MEM_delete(keys);
   strip->retiming_keys = new_keys;
   strip->retiming_keys_num++;
+  strip->flag |= SEQ_SHOW_RETIMING;
 
   SeqRetimingKey *added_key = (new_keys + new_key_index);
   added_key->strip_frame_index = frame_index;
@@ -493,7 +511,7 @@ SeqRetimingKey *retiming_key_add_new_for_strip(const Scene *scene,
     return nullptr;
   }
 
-  const float end_frame = strip->start + strip->length(scene);
+  const float end_frame = strip->start + strip->content_duration(scene);
   if (strip->start > frame || end_frame < frame) {
     return nullptr;
   }
@@ -619,7 +637,7 @@ void retiming_remove_key(Strip *strip, SeqRetimingKey *key)
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Transition
  * \{ */
 
@@ -821,7 +839,7 @@ SeqRetimingKey *retiming_add_transition(const Scene *scene,
 static float strip_retiming_clamp_transition_offset(const Scene *scene,
                                                     const Strip *strip,
                                                     SeqRetimingKey *start_key,
-                                                    float offset)
+                                                    float media_offset)
 {
   SeqRetimingKey *end_key = start_key + 1;
   SeqRetimingKey *prev_key = start_key - 1;
@@ -829,20 +847,20 @@ static float strip_retiming_clamp_transition_offset(const Scene *scene,
   const float prev_max_offset = prev_key->strip_frame_index - start_key->strip_frame_index;
   const float next_max_offset = next_key->strip_frame_index - end_key->strip_frame_index;
   const float scene_fps = float(scene->frames_per_second());
-  const float min_step = strip->media_playback_rate_factor(scene_fps);
+  const float min_step = strip->source_playback_rate_factor(scene_fps);
 
-  return std::clamp(offset, prev_max_offset + min_step, next_max_offset - min_step);
+  return std::clamp(media_offset, prev_max_offset + min_step, next_max_offset - min_step);
 }
 
 static void strip_retiming_transition_offset(const Scene *scene,
                                              Strip *strip,
                                              SeqRetimingKey *key,
-                                             const float offset)
+                                             const float media_offset)
 {
-  float clamped_offset = strip_retiming_clamp_transition_offset(scene, strip, key, offset);
+  float clamped_offset = strip_retiming_clamp_transition_offset(scene, strip, key, media_offset);
   const float scene_fps = float(scene->frames_per_second());
   const float duration = (key->original_strip_frame_index - key->strip_frame_index) /
-                         strip->media_playback_rate_factor(scene_fps);
+                         strip->source_playback_rate_factor(scene_fps);
   const bool was_selected = retiming_selection_contains(editing_get(scene), key);
 
   SeqRetimingKey *original_key = strip_retiming_remove_transition(strip, key);
@@ -865,7 +883,7 @@ static void strip_retiming_fix_transition(const Scene *scene, Strip *strip, SeqR
   const int keys_num = strip->retiming_keys_num;
   const float scene_fps = float(scene->frames_per_second());
   const float transition_duration = (key->original_strip_frame_index - key->strip_frame_index) /
-                                    strip->media_playback_rate_factor(scene_fps);
+                                    strip->source_playback_rate_factor(scene_fps);
   SeqRetimingKey *orig_key = strip_retiming_remove_transition(strip, key);
   retiming_add_transition(scene, strip, orig_key, transition_duration);
   BLI_assert(keys_num == strip->retiming_keys_num);
@@ -895,20 +913,21 @@ static void strip_retiming_fix_transitions(const Scene *scene, Strip *strip, Seq
 static void strip_retiming_key_offset(const Scene *scene,
                                       Strip *strip,
                                       SeqRetimingKey *key,
-                                      const float offset)
+                                      const float media_offset)
 {
   if ((key->flag & SEQ_SPEED_TRANSITION_IN) != 0) {
-    strip_retiming_transition_offset(scene, strip, key, offset);
+    strip_retiming_transition_offset(scene, strip, key, media_offset);
   }
   else {
-    key->strip_frame_index += offset;
+    /* NOTE: Strip frame indices are in source media frames, not timeline frames. */
+    key->strip_frame_index += media_offset;
     strip_retiming_fix_transitions(scene, strip, key);
   }
 }
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Set
  * \{ */
 
@@ -948,40 +967,40 @@ void retiming_key_frame_set(const Scene *scene, Strip *strip, SeqRetimingKey *ke
     return;
   }
 
-  const int orig_frame = retiming_key_frame_get(scene, strip, key);
-  const float scene_fps = float(scene->frames_per_second());
+  const int frame_old = retiming_key_frame_get(scene, strip, key);
+  const int timeline_offset = strip_retiming_clamp_offset(scene, strip, key, frame - frame_old);
 
-  const float offset = (frame - orig_frame) * strip->media_playback_rate_factor(scene_fps);
+  const float scene_fps = float(scene->frames_per_second());
+  const float media_offset = timeline_offset * strip->source_playback_rate_factor(scene_fps);
 
   const int key_count = retiming_keys_get(strip).size();
   const int key_index = retiming_key_index_get(strip, key);
 
-  if (orig_frame == strip->right_handle(scene)) {
+  if (frame_old == strip->right_handle(scene)) {
     for (int i = key_index; i < key_count; i++) {
       SeqRetimingKey *key_iter = &retiming_keys_get(strip)[i];
-      strip_retiming_key_offset(scene, strip, key_iter, offset);
+      strip_retiming_key_offset(scene, strip, key_iter, media_offset);
     }
   }
-  else if (orig_frame == strip->left_handle() || key->strip_frame_index == 0) {
-    strip->start += offset;
+  else if (frame_old == strip->left_handle() || key->strip_frame_index == 0) {
+    strip->start += timeline_offset;
     for (int i = key_index + 1; i < key_count; i++) {
       SeqRetimingKey *key_iter = &retiming_keys_get(strip)[i];
-      strip_retiming_key_offset(scene, strip, key_iter, -offset);
+      strip_retiming_key_offset(scene, strip, key_iter, -media_offset);
     }
   }
   else {
-    strip_retiming_key_offset(
-        scene, strip, key, strip_retiming_clamp_offset(scene, strip, key, offset));
+    strip_retiming_key_offset(scene, strip, key, media_offset);
   }
 
-  Span<Strip *> effects = SEQ_lookup_effects_by_strip(scene->ed, strip);
+  Span<Strip *> effects = lookup_effects_by_strip(scene->ed, strip);
   strip_time_update_effects_strip_range(scene, effects);
   time_update_meta_strip_range(scene, lookup_meta_by_strip(scene->ed, strip));
 }
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Range
  * \{ */
 
@@ -1017,15 +1036,6 @@ class RetimingRange {
   RetimingRange(int start_frame, int end_frame, float speed, eRangeType type)
       : start(start_frame), end(end_frame), speed(speed), type(type)
   {
-  }
-
-  RetimingRange duplicate()
-  {
-    RetimingRange new_range = RetimingRange(start, end, speed, type);
-    for (int i = 0; i < speed_table.size(); i++) {
-      new_range.speed_table.append(speed_table[i]);
-    }
-    return new_range;
   }
 
   /* Create new range representing overlap of 2 ranges.
@@ -1094,7 +1104,7 @@ class RetimingRange {
   {
     for (int frame = start; frame <= end; frame++) {
       /* We need number actual number of frames here. */
-      const double normal_step = 1 / double(strip->len - 1);
+      const double normal_step = 1 / double(max_ii(strip->source_duration(), 1));
 
       const int frame_index = frame - strip->content_start();
       /* Who needs calculus, when you can have slow code? */
@@ -1175,7 +1185,7 @@ class RetimingRangeData {
           range.end = rhs_range.start;
         }
         else if (range.intersect_type(rhs_range) == INSIDE) {
-          RetimingRange left_range = range.duplicate();
+          RetimingRange left_range = range;
           left_range.end = rhs_range.start;
           range.start = rhs_range.end + 1;
 
@@ -1225,7 +1235,7 @@ void retiming_sound_animation_data_set(const Scene *scene, const Strip *strip)
   if (correct_pitch) {
     sound_handle = BKE_sound_ensure_time_stretch_effect(strip, scene_fps);
     BKE_sound_set_scene_sound_pitch_constant_range(
-        strip->runtime->scene_sound, 0, strip->start + strip->len, 1.0f);
+        scene, strip->runtime->scene_sound, 0, strip->start + strip->source_duration(), 1.0f);
   }
   else {
     strip->runtime->clear_sound_time_stretch();
@@ -1236,7 +1246,7 @@ void retiming_sound_animation_data_set(const Scene *scene, const Strip *strip)
   if (strip->anim_startofs > 0) {
     const int strip_start = strip->content_start();
     BKE_sound_set_scene_sound_pitch_constant_range(
-        strip->runtime->scene_sound, strip_start - strip->anim_startofs, strip_start, 1.0f);
+        scene, strip->runtime->scene_sound, strip_start - strip->anim_startofs, strip_start, 1.0f);
   }
 
   const int sound_offset = strip->rounded_sound_offset(scene_fps);
@@ -1248,11 +1258,11 @@ void retiming_sound_animation_data_set(const Scene *scene, const Strip *strip)
         const int frame = range.start + i;
         if (correct_pitch) {
           BKE_sound_set_scene_sound_time_stretch_at_frame(
-              sound_handle, frame - strip->start, 1.0 / range.speed_table[i], true);
+              scene, sound_handle, frame - strip->start, 1.0 / range.speed_table[i]);
         }
         else {
           BKE_sound_set_scene_sound_pitch_at_frame(
-              strip->runtime->scene_sound, frame + sound_offset, range.speed_table[i], true);
+              scene, strip->runtime->scene_sound, frame + sound_offset, range.speed_table[i]);
         }
       }
     }
@@ -1260,10 +1270,11 @@ void retiming_sound_animation_data_set(const Scene *scene, const Strip *strip)
       if (correct_pitch) {
         const float speed = range.speed == 0.0f ? 1.0f : 1.0f / range.speed;
         BKE_sound_set_scene_sound_time_stretch_constant_range(
-            sound_handle, range.start - strip->start, range.end - strip->start, speed);
+            scene, sound_handle, range.start - strip->start, range.end - strip->start, speed);
       }
       else {
-        BKE_sound_set_scene_sound_pitch_constant_range(strip->runtime->scene_sound,
+        BKE_sound_set_scene_sound_pitch_constant_range(scene,
+                                                       strip->runtime->scene_sound,
                                                        range.start + sound_offset,
                                                        range.end + sound_offset,
                                                        range.speed);
@@ -1272,13 +1283,13 @@ void retiming_sound_animation_data_set(const Scene *scene, const Strip *strip)
   }
 
   if (correct_pitch) {
-    BKE_sound_update_sequence_handle(strip->runtime->scene_sound, sound_handle);
+    BKE_sound_update_sequence_handle(scene, strip->runtime->scene_sound, sound_handle);
   }
 }
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Selection
  * \{ */
 

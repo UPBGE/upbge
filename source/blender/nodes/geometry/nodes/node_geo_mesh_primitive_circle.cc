@@ -223,14 +223,16 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeMeshCircle", GEO_NODE_MESH_PRIMITIVE_CIRCLE);
+  geo_node_type_base(&ntype, "GeometryNodeMeshCircle"_ustr, GEO_NODE_MESH_PRIMITIVE_CIRCLE);
   ntype.ui_name = "Mesh Circle";
   ntype.ui_description = "Generate a circular ring of edges";
   ntype.enum_name_legacy = "MESH_PRIMITIVE_CIRCLE";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeGeometryMeshCircle", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryMeshCircle",
+                         node_free_standard_storage<NodeGeometryMeshCircle>,
+                         node_copy_standard_storage<NodeGeometryMeshCircle>);
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;
   ntype.declare = node_declare;

@@ -6,9 +6,9 @@
  * \ingroup spseq
  */
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_set.hh"
 
 #include "DNA_scene_types.h"
@@ -38,7 +38,7 @@
 
 namespace blender::ed::vse {
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Generic Functions
  * \{ */
 
@@ -65,7 +65,7 @@ static bool retiming_poll(bContext *C)
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Data Show
  * \{ */
 
@@ -77,11 +77,13 @@ static wmOperatorStatus sequencer_retiming_data_show_exec(bContext *C, wmOperato
   VectorSet<Strip *> selected = seq::query_selected_strips(seq::active_seqbase_get(ed));
   selected.remove_if([](Strip *strip) { return !seq::retiming_is_allowed(strip); });
 
+  bool keys_selected = false;
   Map<SeqRetimingKey *, Strip *> retiming_sel = seq::retiming_selection_get(ed);
   for (Strip *retiming_strip : retiming_sel.values()) {
     if (seq::retiming_show_keys(retiming_strip)) {
       selected.add(retiming_strip);
     }
+    keys_selected |= selected.contains(retiming_strip);
   }
 
   if (selected.is_empty()) {
@@ -89,9 +91,8 @@ static wmOperatorStatus sequencer_retiming_data_show_exec(bContext *C, wmOperato
   }
 
   /* If all strips show retiming keys, hide keys for all strips, otherwise, show for all. */
-  const bool all_show = std::all_of(selected.begin(), selected.end(), [](Strip *strip) {
-    return seq::retiming_show_keys(strip);
-  });
+  const bool all_show = std::ranges::all_of(
+      selected, [](Strip *strip) { return seq::retiming_show_keys(strip); });
 
   for (Strip *strip : selected) {
     if (all_show) {
@@ -102,8 +103,10 @@ static wmOperatorStatus sequencer_retiming_data_show_exec(bContext *C, wmOperato
     }
     else {
       strip->flag |= SEQ_SHOW_RETIMING;
-      /* Deselect the strip so only retiming keys are selected. */
-      strip->flag &= ~SEQ_SELECT;
+      /* If any retiming keys are selected, deselect all strips, since both can't happen. */
+      if (keys_selected) {
+        strip->flag &= ~SEQ_SELECT;
+      }
     }
   }
 
@@ -128,7 +131,7 @@ void SEQUENCER_OT_retiming_show(wmOperatorType *ot)
 
 /** \} */
 
-/*-------------------------------------------------------------------- */
+/* -------------------------------------------------------------------- */
 /** \name Retiming Reset
  * \{ */
 
@@ -179,6 +182,7 @@ static wmOperatorStatus retiming_key_add_from_selection(const Scene *scene,
     }
     if (seq::retiming_key_add_new_for_strip(scene, op->reports, strip, frame)) {
       inserted = true;
+      strip->flag |= SEQ_SHOW_RETIMING;
     }
   }
 
@@ -200,6 +204,7 @@ static wmOperatorStatus retiming_key_add_to_editable_strips(const Scene *scene,
   for (Strip *strip : selection.values()) {
     if (seq::retiming_key_add_new_for_strip(scene, op->reports, strip, frame)) {
       inserted = true;
+      strip->flag |= SEQ_SHOW_RETIMING;
     }
   }
 
@@ -482,7 +487,7 @@ void SEQUENCER_OT_retiming_transition_add(wmOperatorType *ot)
               0,
               INT_MAX,
               "Duration",
-              "Duration of freeze frame segment",
+              "Duration of speed transition segment",
               0,
               INT_MAX);
 }
@@ -535,7 +540,7 @@ static wmOperatorStatus sequencer_retiming_key_delete_invoke(bContext *C,
   Scene *scene = CTX_data_sequencer_scene(C);
   ListBaseT<TimeMarker> *markers = &scene->markers;
 
-  if (!BLI_listbase_is_empty(markers)) {
+  if (!markers->is_empty()) {
     ARegion *region = CTX_wm_region(C);
     if (region && (region->regiontype == RGN_TYPE_WINDOW)) {
       /* Bounding box of 30 pixels is used for markers shortcuts,
@@ -612,11 +617,6 @@ static void strip_speed_set(Scene *scene, Strip *strip, const float speed)
 
   /* TODO: it would be nice to multiply speed with complex retiming by a factor. */
   seq::retiming_key_speed_set(scene, strip, right_key, speed / 100.0f);
-
-  ListBaseT<Strip> *seqbase = seq::active_seqbase_get(seq::editing_get(scene));
-  if (seq::transform_test_overlap(scene, seqbase, strip)) {
-    seq::transform_seqbase_shuffle(seqbase, strip, scene);
-  }
 }
 
 static void segment_speed_set(Scene *scene,
@@ -625,15 +625,16 @@ static void segment_speed_set(Scene *scene,
 {
   ListBaseT<Strip> *seqbase = seq::active_seqbase_get(seq::editing_get(scene));
 
+  VectorSet<Strip *> retimed_strips;
   for (auto item : selection.items()) {
     seq::relations_invalidate_cache_raw(scene, item.value);
 
     seq::retiming_key_speed_set(scene, item.value, item.key, speed / 100.0f);
 
-    if (seq::transform_test_overlap(scene, seqbase, item.value)) {
-      seq::transform_seqbase_shuffle(seqbase, item.value, scene);
-    }
+    retimed_strips.add(item.value);
   }
+
+  seq::transform_handle_overlap(scene, seqbase, retimed_strips, false);
 }
 
 static wmOperatorStatus sequencer_retiming_segment_speed_set_exec(bContext *C, wmOperator *op)
@@ -648,6 +649,8 @@ static wmOperatorStatus sequencer_retiming_segment_speed_set_exec(bContext *C, w
     for (Strip *strip : strips) {
       strip_speed_set(scene, strip, speed);
     }
+    ListBaseT<Strip> *seqbase = seq::active_seqbase_get(seq::editing_get(scene));
+    seq::transform_handle_overlap(scene, seqbase, strips, false);
     WM_event_add_notifier(C, NC_SCENE | ND_SEQUENCER, scene);
     return OPERATOR_FINISHED;
   }
@@ -753,7 +756,7 @@ SeqRetimingKey *retiming_mouseover_key_get(const Scene *scene,
                                            Strip **r_strip)
 {
   for (Strip *strip : sequencer_visible_strips_get(scene, v2d)) {
-    if (!seq::retiming_show_keys(strip)) {
+    if (!seq::retiming_show_keys(strip) || strip_is_too_small_for_retiming(scene, v2d, strip)) {
       continue;
     }
 
@@ -805,7 +808,9 @@ bool is_mouse_over_retiming_keys_box(const Scene *scene,
                                      const SpaceSeq *sseq,
                                      int mouse_co_region[2])
 {
-  if (!seq::retiming_show_keys(strip) || !retiming_overlay_enabled(sseq)) {
+  if (!seq::retiming_show_keys(strip) || !retiming_overlay_enabled(sseq) ||
+      strip_is_too_small_for_retiming(scene, v2d, strip))
+  {
     return false;
   }
 
@@ -958,7 +963,7 @@ wmOperatorStatus sequencer_retiming_box_select_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
-  const eSelectOp sel_op = eSelectOp(RNA_enum_get(op->ptr, "mode"));
+  const eSelectOp sel_op = RNA_enum_get<eSelectOp>(op->ptr, "mode");
   bool changed = false;
 
   if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
@@ -975,7 +980,7 @@ wmOperatorStatus sequencer_retiming_box_select_exec(bContext *C, wmOperator *op)
     if (strip->channel < rectf.ymin || strip->channel > rectf.ymax) {
       continue;
     }
-    if (!seq::retiming_show_keys(strip)) {
+    if (!seq::retiming_show_keys(strip) || strip_is_too_small_for_retiming(scene, v2d, strip)) {
       continue;
     }
     realize_fake_keys_in_rect(scene, strip, rectf);
@@ -1055,6 +1060,19 @@ wmOperatorStatus sequencer_retiming_select_all_exec(bContext *C, wmOperator *op)
 
   if (action == SEL_DESELECT) {
     seq::retiming_selection_clear(seq::editing_get(scene));
+  }
+
+  ARegion *region = CTX_wm_region(C);
+  if (region && (region->regiontype == RGN_TYPE_WINDOW)) {
+    strips.remove_if([&](Strip *strip) {
+      if (!strip_is_too_small_for_retiming(scene, &region->v2d, strip)) {
+        return false;
+      }
+      for (SeqRetimingKey &key : seq::retiming_keys_get(strip)) {
+        key.flag &= ~SEQ_KEY_SELECTED;
+      }
+      return true;
+    });
   }
 
   for (Strip *strip : strips) {

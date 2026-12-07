@@ -142,13 +142,13 @@ PyDoc_STRVAR(
     "\n"
     "   Blend two colors according to a ramp blend type.\n"
     "\n"
-    "   :arg type: Ramp blend type.\n"
+    "   :param type: Ramp blend type.\n"
     "   :type type: int\n"
-    "   :arg color1: 1st color.\n"
+    "   :param color1: 1st color.\n"
     "   :type color1: :class:`mathutils.Vector` | tuple[float, float, float] | list[float]\n"
-    "   :arg fac: Blend factor.\n"
+    "   :param fac: Blend factor.\n"
     "   :type fac: float\n"
-    "   :arg color2: 1st color.\n"
+    "   :param color2: 1st color.\n"
     "   :type color2: :class:`mathutils.Vector` | tuple[float, float, float] | list[float]\n"
     "   :return: Blended color in RGB format.\n"
     "   :rtype: :class:`mathutils.Vector`\n");
@@ -159,7 +159,17 @@ static PyObject *Freestyle_blendRamp(PyObject * /*self*/, PyObject *args)
   int type;
   float a[4], fac, b[4];
 
-  if (!PyArg_ParseTuple(args, "sOfO", &s, &obj1, &fac, &obj2)) {
+  if (!PyArg_ParseTuple(args,
+                        "s" /* `type` */
+                        "O" /* `color1` */
+                        "f" /* `fac` */
+                        "O" /* `color2` */
+                        ":blendRamp",
+                        &s,
+                        &obj1,
+                        &fac,
+                        &obj2))
+  {
     return nullptr;
   }
   type = ramp_blend_type(s);
@@ -196,9 +206,9 @@ PyDoc_STRVAR(
     "\n"
     "   Evaluate a color ramp at a point in the interval 0 to 1.\n"
     "\n"
-    "   :arg ramp: Color ramp object.\n"
+    "   :param ramp: Color ramp object.\n"
     "   :type ramp: :class:`bpy.types.ColorRamp`\n"
-    "   :arg in: Value in the interval 0 to 1.\n"
+    "   :param in: Value in the interval 0 to 1.\n"
     "   :type in: float\n"
     "   :return: color in RGBA format.\n"
     "   :rtype: :class:`mathutils.Vector`\n");
@@ -208,7 +218,14 @@ static PyObject *Freestyle_evaluateColorRamp(PyObject * /*self*/, PyObject *args
   blender::ColorBand *coba;
   float in, out[4];
 
-  if (!PyArg_ParseTuple(args, "O!f", &blender::pyrna_struct_Type, &py_srna, &in)) {
+  if (!PyArg_ParseTuple(args,
+                        "O!" /* `ramp` */
+                        "f"  /* `in` */
+                        ":evaluateColorRamp",
+                        &blender::pyrna_struct_Type,
+                        &py_srna,
+                        &in))
+  {
     return nullptr;
   }
   if (!RNA_struct_is_a(py_srna->ptr->type, blender::RNA_ColorRamp)) {
@@ -232,11 +249,11 @@ PyDoc_STRVAR(
     "\n"
     "   Evaluate a curve mapping at a point in the interval 0 to 1.\n"
     "\n"
-    "   :arg cumap: Curve mapping object.\n"
+    "   :param cumap: Curve mapping object.\n"
     "   :type cumap: :class:`bpy.types.CurveMapping`\n"
-    "   :arg cur: Index of the curve to be used (0 <= cur <= 3).\n"
+    "   :param cur: Index of the curve to be used (0 <= cur <= 3).\n"
     "   :type cur: int\n"
-    "   :arg value: Input value in the interval 0 to 1.\n"
+    "   :param value: Input value in the interval 0 to 1.\n"
     "   :type value: float\n"
     "   :return: Mapped output value.\n"
     "   :rtype: float\n");
@@ -247,7 +264,16 @@ static PyObject *Freestyle_evaluateCurveMappingF(PyObject * /*self*/, PyObject *
   int cur;
   float value;
 
-  if (!PyArg_ParseTuple(args, "O!if", &blender::pyrna_struct_Type, &py_srna, &cur, &value)) {
+  if (!PyArg_ParseTuple(args,
+                        "O!" /* `cumap` */
+                        "i"  /* `cur` */
+                        "f"  /* `value` */
+                        ":evaluateCurveMappingF",
+                        &blender::pyrna_struct_Type,
+                        &py_srna,
+                        &cur,
+                        &value))
+  {
     return nullptr;
   }
   if (!RNA_struct_is_a(py_srna->ptr->type, blender::RNA_CurveMapping)) {
@@ -564,7 +590,7 @@ PyObject *Freestyle_Init()
                                                                "freestyle");
   if (path.has_value()) {
     char modpath[FILE_MAX];
-    blender::BLI_path_join(modpath, sizeof(modpath), path->c_str(), "modules");
+    blender::BLI_path_join(modpath, path->c_str(), "modules");
     PyObject *sys_path = PySys_GetObject("path"); /* borrow */
     PyObject *py_modpath = blender::PyC_UnicodeFromBytes(modpath);
     PyList_Append(sys_path, py_modpath);

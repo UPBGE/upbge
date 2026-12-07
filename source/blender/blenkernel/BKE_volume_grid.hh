@@ -19,6 +19,7 @@
 #  include "BKE_volume_grid_type_traits.hh"
 
 #  include "BLI_cache_mutex.hh"
+#  include "BLI_cpp_type.hh"
 #  include "BLI_implicit_sharing_ptr.hh"
 #  include "BLI_mutex.hh"
 #  include "BLI_string_ref.hh"
@@ -140,10 +141,18 @@ class VolumeGridData : public ImplicitSharingMixin {
 
   friend class VolumeTreeAccessToken;
 
-  /** Private default constructor for internal purposes. */
-  VolumeGridData();
+  /**
+   * Only constructible by #VolumeGridData itself, so the constructor taking it can be public
+   * (allowing it to be used with #MEM_new) while still only being usable internally.
+   */
+  struct PrivateTag {
+    explicit PrivateTag() = default;
+  };
 
  public:
+  /** Constructs a grid without any data, for internal purposes. */
+  explicit VolumeGridData(PrivateTag);
+
   /**
    * Constructs a new volume grid of the given type where all voxels are inactive and the
    * background value is the default value (generally zero).
@@ -238,6 +247,11 @@ class VolumeGridData : public ImplicitSharingMixin {
    * True if the grid is fully loaded (including the meta-data, transform and tree).
    */
   bool is_loaded() const;
+
+  /**
+   * Standard Blender CPPType for the value type (e.g. float3 instead of openvdb::Vec3f).
+   */
+  const CPPType *cpp_type() const;
 
   void count_memory(MemoryCounter &memory) const;
 
@@ -364,26 +378,40 @@ class GVolumeGrid {
   operator bool() const;
 
   /** Converts to a typed VolumeGrid. This asserts if the type is wrong. */
-  template<typename T> VolumeGrid<T> typed() const;
+  template<typename T> const VolumeGrid<T> &typed() const;
+  template<typename T> VolumeGrid<T> &typed();
 };
 
 /**
  * Same as #GVolumeGrid but makes it easier to work with the grid if the type is known at compile
  * time.
  */
-template<typename T> class VolumeGrid : public GVolumeGrid {
+template<typename T> class VolumeGrid {
  public:
   using base_type = T;
+  using generic_type = GVolumeGrid;
 
+ private:
+  GVolumeGrid grid_;
+
+  friend GVolumeGrid;
+
+ public:
   VolumeGrid() = default;
   explicit VolumeGrid(const VolumeGridData *data);
   explicit VolumeGrid(std::shared_ptr<OpenvdbGridType<T>> grid);
+
+  operator const GVolumeGrid &() const;
+  operator GVolumeGrid &();
 
   /**
    * Wraps the same methods on #VolumeGridData but casts to the correct OpenVDB type.
    */
   const OpenvdbGridType<T> &grid(VolumeTreeAccessToken &r_token) const;
   OpenvdbGridType<T> &grid_for_write(VolumeTreeAccessToken &r_token);
+  operator bool() const;
+  const VolumeGridData *operator->() const;
+  const VolumeGridData &get() const;
 
  private:
   void assert_correct_type() const;
@@ -410,6 +438,11 @@ inline const VolumeGridData &GVolumeGrid::get() const
   return *data_;
 }
 
+template<typename T> inline const VolumeGridData &VolumeGrid<T>::get() const
+{
+  return grid_.get();
+}
+
 inline const VolumeGridData *GVolumeGrid::release()
 {
   return data_.release();
@@ -420,12 +453,35 @@ inline GVolumeGrid::operator bool() const
   return bool(data_);
 }
 
-template<typename T> inline VolumeGrid<T> GVolumeGrid::typed() const
+template<typename T> inline VolumeGrid<T>::operator bool() const
 {
-  if (data_) {
-    data_->add_user();
-  }
-  return VolumeGrid<T>(data_.get());
+  return bool(grid_);
+}
+
+template<typename T> inline const VolumeGrid<T> &GVolumeGrid::typed() const
+{
+  static_assert(sizeof(GVolumeGrid) == sizeof(VolumeGrid<T>));
+  const auto &typed_grid = reinterpret_cast<const VolumeGrid<T> &>(*this);
+  typed_grid.assert_correct_type();
+  return typed_grid;
+}
+
+template<typename T> inline VolumeGrid<T> &GVolumeGrid::typed()
+{
+  static_assert(sizeof(GVolumeGrid) == sizeof(VolumeGrid<T>));
+  auto &typed_grid = reinterpret_cast<VolumeGrid<T> &>(*this);
+  typed_grid.assert_correct_type();
+  return typed_grid;
+}
+
+template<typename T> inline VolumeGrid<T>::operator const GVolumeGrid &() const
+{
+  return grid_;
+}
+
+template<typename T> inline VolumeGrid<T>::operator GVolumeGrid &()
+{
+  return grid_;
 }
 
 inline const VolumeGridData *GVolumeGrid::operator->() const
@@ -434,15 +490,19 @@ inline const VolumeGridData *GVolumeGrid::operator->() const
   return data_.get();
 }
 
-template<typename T>
-inline VolumeGrid<T>::VolumeGrid(const VolumeGridData *data) : GVolumeGrid(data)
+template<typename T> inline const VolumeGridData *VolumeGrid<T>::operator->() const
+{
+  BLI_assert(*this);
+  return grid_.GVolumeGrid::operator->();
+}
+
+template<typename T> inline VolumeGrid<T>::VolumeGrid(const VolumeGridData *data) : grid_(data)
 {
   this->assert_correct_type();
 }
 
 template<typename T>
-inline VolumeGrid<T>::VolumeGrid(std::shared_ptr<OpenvdbGridType<T>> grid)
-    : GVolumeGrid(std::move(grid))
+inline VolumeGrid<T>::VolumeGrid(std::shared_ptr<OpenvdbGridType<T>> grid) : grid_(std::move(grid))
 {
   this->assert_correct_type();
 }
@@ -450,21 +510,21 @@ inline VolumeGrid<T>::VolumeGrid(std::shared_ptr<OpenvdbGridType<T>> grid)
 template<typename T>
 inline const OpenvdbGridType<T> &VolumeGrid<T>::grid(VolumeTreeAccessToken &r_token) const
 {
-  return static_cast<const OpenvdbGridType<T> &>(data_->grid(r_token));
+  return static_cast<const OpenvdbGridType<T> &>(grid_->grid(r_token));
 }
 
 template<typename T>
 inline OpenvdbGridType<T> &VolumeGrid<T>::grid_for_write(VolumeTreeAccessToken &r_token)
 {
-  return static_cast<OpenvdbGridType<T> &>(this->get_for_write().grid_for_write(r_token));
+  return static_cast<OpenvdbGridType<T> &>(grid_.get_for_write().grid_for_write(r_token));
 }
 
 template<typename T> inline void VolumeGrid<T>::assert_correct_type() const
 {
 #  ifndef NDEBUG
-  if (data_) {
+  if (grid_) {
     const VolumeGridType expected_type = VolumeGridTraits<T>::EnumType;
-    if (const std::optional<VolumeGridType> actual_type = data_->grid_type_without_load()) {
+    if (const std::optional<VolumeGridType> actual_type = grid_->grid_type_without_load()) {
       BLI_assert(expected_type == *actual_type);
     }
   }

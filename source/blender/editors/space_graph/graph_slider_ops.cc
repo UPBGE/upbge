@@ -17,8 +17,8 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_base.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_base_c.hh"
 
 #include "DEG_depsgraph.hh"
 #include "DNA_anim_types.h"
@@ -120,7 +120,7 @@ static void apply_fcu_segment_function(bAnimContext *ac,
     }
 
     ale.update |= ANIM_UPDATE_DEFAULT;
-    BLI_freelistN(&segments);
+    segments.free_no_destruct();
   }
 
   ANIM_animdata_update(ac, &anim_data);
@@ -198,11 +198,7 @@ static void reset_bezts(tGraphSliderOp *gso)
       ac, &anim_data, OPERATOR_DATA_FILTER, ac->data, eAnimCont_Types(ac->datatype));
 
   /* Loop through filtered data and reset bezts. */
-  for (ale = static_cast<bAnimListElem *>(anim_data.first),
-      link_bezt = static_cast<LinkData *>(gso->bezt_arr_list.first);
-       ale;
-       ale = ale->next)
-  {
+  for (ale = anim_data.first(), link_bezt = gso->bezt_arr_list.first(); ale; ale = ale->next) {
     FCurve *fcu = static_cast<FCurve *>(ale->key_data);
 
     if (fcu->bezt == nullptr) {
@@ -262,15 +258,13 @@ static void graph_slider_exit(bContext *C, wmOperator *op)
 
   ED_slider_destroy(C, gso->slider);
 
-  for (link = static_cast<LinkData *>(gso->bezt_arr_list.first); link != nullptr;
-       link = link->next)
-  {
+  for (link = gso->bezt_arr_list.first(); link != nullptr; link = link->next) {
     tBeztCopyData *copy = static_cast<tBeztCopyData *>(link->data);
     MEM_delete(copy->bezt);
-    MEM_delete_void(link->data);
+    MEM_delete(copy);
   }
 
-  BLI_freelistN(&gso->bezt_arr_list);
+  gso->bezt_arr_list.free_no_destruct();
   MEM_delete(gso);
 
   /* Return to normal cursor and header status. */
@@ -410,7 +404,7 @@ static wmOperatorStatus graph_slider_invoke(bContext *C, wmOperator *op, const w
   gso->slider = ED_slider_create(C);
   ED_slider_init(gso->slider, event);
 
-  if (gso->bezt_arr_list.first == nullptr) {
+  if (gso->bezt_arr_list.first_ == nullptr) {
     BKE_report(op->reports, RPT_ERROR, "Cannot find keys to operate on");
     graph_slider_exit(C, op);
     return OPERATOR_CANCELLED;
@@ -514,7 +508,7 @@ static wmOperatorStatus decimate_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
-  tDecimModes mode = tDecimModes(RNA_enum_get(op->ptr, "mode"));
+  tDecimModes mode = RNA_enum_get<tDecimModes>(op->ptr, "mode");
   /* We want to be able to work on all available keyframes. */
   float factor = 1.0f;
   /* We don't want to limit the decimation to a certain error margin. */
@@ -606,7 +600,7 @@ void GRAPH_OT_decimate(wmOperatorType *ot)
   ot->poll = graphop_editable_keyframes_poll;
 
   /* Flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_BLOCKING | OPTYPE_GRAB_CURSOR_X;
 
   /* Properties */
   RNA_def_enum(ot->srna,
@@ -938,7 +932,7 @@ static void ease_graph_keys(bAnimContext *ac, const float factor, const float wi
     }
 
     ale.update |= ANIM_UPDATE_DEFAULT;
-    BLI_freelistN(&segments);
+    segments.free_no_destruct();
   }
 
   ANIM_animdata_update(ac, &anim_data);
@@ -1278,7 +1272,7 @@ void GRAPH_OT_blend_to_ease(wmOperatorType *ot)
   ot->poll = graphop_editable_keyframes_poll;
 
   /* Flags. */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_BLOCKING | OPTYPE_GRAB_CURSOR_X;
 
   RNA_def_float_factor(ot->srna,
                        "factor",
@@ -1314,7 +1308,7 @@ static void match_slope_graph_keys(bAnimContext *ac, const float factor)
     }
 
     ale.update |= ANIM_UPDATE_DEFAULT;
-    BLI_freelistN(&segments);
+    segments.free_no_destruct();
   }
 
   if (!all_segments_valid) {
@@ -1403,7 +1397,7 @@ void GRAPH_OT_match_slope(wmOperatorType *ot)
   ot->poll = graphop_editable_keyframes_poll;
 
   /* Flags. */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_BLOCKING | OPTYPE_GRAB_CURSOR_X;
 
   RNA_def_float_factor(ot->srna,
                        "factor",
@@ -1415,6 +1409,8 @@ void GRAPH_OT_match_slope(wmOperatorType *ot)
                        -1.0f,
                        1.0f);
 }
+
+/** \} */
 
 /* -------------------------------------------------------------------- */
 /** \name Time Offset
@@ -1545,7 +1541,7 @@ static void shear_graph_keys(bAnimContext *ac, const float factor, tShearDirecti
     }
 
     ale.update |= ANIM_UPDATE_DEFAULT;
-    BLI_freelistN(&segments);
+    segments.free_no_destruct();
   }
 
   ANIM_animdata_update(ac, &anim_data);
@@ -1580,7 +1576,7 @@ static void shear_modal_update(bContext *C, wmOperator *op)
   /* Reset keyframes to the state at invoke. */
   reset_bezts(gso);
   const float factor = slider_factor_get_and_remember(op);
-  const tShearDirection direction = tShearDirection(RNA_enum_get(op->ptr, "direction"));
+  const tShearDirection direction = RNA_enum_get<tShearDirection>(op->ptr, "direction");
 
   shear_draw_status_header(C, gso, direction);
 
@@ -1596,7 +1592,7 @@ static wmOperatorStatus shear_modal(bContext *C, wmOperator *op, const wmEvent *
 
   switch (event->type) {
     case EVT_DKEY: {
-      tShearDirection direction = tShearDirection(RNA_enum_get(op->ptr, "direction"));
+      tShearDirection direction = RNA_enum_get<tShearDirection>(op->ptr, "direction");
       RNA_enum_set(op->ptr,
                    "direction",
                    (direction == SHEAR_FROM_LEFT) ? SHEAR_FROM_RIGHT : SHEAR_FROM_LEFT);
@@ -1622,7 +1618,7 @@ static wmOperatorStatus shear_invoke(bContext *C, wmOperator *op, const wmEvent 
   tGraphSliderOp *gso = static_cast<tGraphSliderOp *>(op->customdata);
   gso->modal_update = shear_modal_update;
   gso->factor_prop = RNA_struct_find_property(op->ptr, "factor");
-  const tShearDirection direction = tShearDirection(RNA_enum_get(op->ptr, "direction"));
+  const tShearDirection direction = RNA_enum_get<tShearDirection>(op->ptr, "direction");
 
   shear_draw_status_header(C, gso, direction);
   ED_slider_factor_bounds_set(gso->slider, -1, 1);
@@ -1641,7 +1637,7 @@ static wmOperatorStatus shear_exec(bContext *C, wmOperator *op)
   }
 
   const float factor = RNA_float_get(op->ptr, "factor");
-  const tShearDirection direction = tShearDirection(RNA_enum_get(op->ptr, "direction"));
+  const tShearDirection direction = RNA_enum_get<tShearDirection>(op->ptr, "direction");
 
   shear_graph_keys(&ac, factor, direction);
 
@@ -1686,6 +1682,8 @@ void GRAPH_OT_shear(wmOperatorType *ot)
                "Direction",
                "Which end of the segment to use as a reference to shear from");
 }
+
+/** \} */
 
 /* -------------------------------------------------------------------- */
 /** \name Scale Average Operator
@@ -1861,7 +1859,7 @@ static void gaussian_smooth_free_operator_data(void *operator_data)
     MEM_delete(segment_link.original_y_values);
   }
   MEM_delete(gauss_data->kernel);
-  BLI_freelistN(&gauss_data->segment_links);
+  gauss_data->segment_links.free_no_destruct();
   ANIM_animdata_freelist(&gauss_data->anim_data);
   MEM_delete(gauss_data);
 }
@@ -1954,7 +1952,7 @@ static void gaussian_smooth_graph_keys(bAnimContext *ac,
       MEM_delete(original_y_values);
     }
 
-    BLI_freelistN(&segments);
+    segments.free_no_destruct();
     ale.update |= ANIM_UPDATE_DEFAULT;
   }
 
@@ -1999,7 +1997,7 @@ void GRAPH_OT_gaussian_smooth(wmOperatorType *ot)
   ot->poll = graphop_editable_keyframes_poll;
 
   /* Flags. */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_BLOCKING | OPTYPE_GRAB_CURSOR_X;
 
   RNA_def_float_factor(ot->srna,
                        "factor",
@@ -2105,7 +2103,7 @@ static void btw_smooth_free_operator_data(void *operator_data)
     MEM_delete(segment_link.segment);
   }
   ED_anim_free_butterworth_coefficients(btw_data->coefficients);
-  BLI_freelistN(&btw_data->segment_links);
+  btw_data->segment_links.free_no_destruct();
   ANIM_animdata_freelist(&btw_data->anim_data);
   MEM_delete(btw_data);
 }
@@ -2220,7 +2218,7 @@ static void btw_smooth_graph_keys(bAnimContext *ac,
       MEM_delete(samples);
     }
 
-    BLI_freelistN(&segments);
+    segments.free_no_destruct();
     ale.update |= ANIM_UPDATE_DEFAULT;
   }
 
@@ -2432,7 +2430,7 @@ static void scale_from_neighbor_graph_keys(bAnimContext *ac,
     }
 
     ale.update |= ANIM_UPDATE_DEFAULT;
-    BLI_freelistN(&segments);
+    segments.free_no_destruct();
   }
 
   ANIM_animdata_update(ac, &anim_data);
@@ -2455,7 +2453,7 @@ static void scale_from_neighbor_draw_status_header(bContext *C, wmOperator *op)
   else {
     ED_slider_status_get(gso->slider, status);
     /* Operator specific functionality that extends beyond the slider. */
-    const FCurveSegmentAnchor anchor = FCurveSegmentAnchor(RNA_enum_get(op->ptr, "anchor"));
+    const FCurveSegmentAnchor anchor = RNA_enum_get<FCurveSegmentAnchor>(op->ptr, "anchor");
     ED_slider_status_get(gso->slider, status);
     status.item(fmt::format("{} ({})",
                             IFACE_("Direction"),
@@ -2474,7 +2472,7 @@ static void scale_from_neighbor_modal_update(bContext *C, wmOperator *op)
   /* Reset keyframes to the state at invoke. */
   reset_bezts(gso);
   const float factor = slider_factor_get_and_remember(op);
-  const FCurveSegmentAnchor anchor = FCurveSegmentAnchor(RNA_enum_get(op->ptr, "anchor"));
+  const FCurveSegmentAnchor anchor = RNA_enum_get<FCurveSegmentAnchor>(op->ptr, "anchor");
   scale_from_neighbor_graph_keys(&gso->ac, factor, anchor);
   WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_EDITED, nullptr);
 }
@@ -2489,14 +2487,14 @@ static wmOperatorStatus scale_from_neighbor_modal(bContext *C,
 
   switch (event->type) {
     case EVT_DKEY: {
-      FCurveSegmentAnchor anchor = FCurveSegmentAnchor(RNA_enum_get(op->ptr, "anchor"));
+      FCurveSegmentAnchor anchor = RNA_enum_get<FCurveSegmentAnchor>(op->ptr, "anchor");
       switch (anchor) {
         case FCurveSegmentAnchor::LEFT:
-          RNA_enum_set(op->ptr, "anchor", int(FCurveSegmentAnchor::RIGHT));
+          RNA_enum_set(op->ptr, "anchor", FCurveSegmentAnchor::RIGHT);
           break;
 
         case FCurveSegmentAnchor::RIGHT:
-          RNA_enum_set(op->ptr, "anchor", int(FCurveSegmentAnchor::LEFT));
+          RNA_enum_set(op->ptr, "anchor", FCurveSegmentAnchor::LEFT);
           break;
       }
       scale_from_neighbor_modal_update(C, op);
@@ -2540,7 +2538,7 @@ static wmOperatorStatus scale_from_neighbor_exec(bContext *C, wmOperator *op)
 
   const float factor = RNA_float_get(op->ptr, "factor");
 
-  const FCurveSegmentAnchor anchor = FCurveSegmentAnchor(RNA_enum_get(op->ptr, "anchor"));
+  const FCurveSegmentAnchor anchor = RNA_enum_get<FCurveSegmentAnchor>(op->ptr, "anchor");
   scale_from_neighbor_graph_keys(&ac, factor, anchor);
 
   /* Set notifier that keyframes have changed. */

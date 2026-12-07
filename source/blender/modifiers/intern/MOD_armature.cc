@@ -8,8 +8,8 @@
 
 #include <cstring>
 
-#include "BLI_listbase.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -21,6 +21,7 @@
 #include "BKE_action.hh"
 #include "BKE_armature.hh"
 #include "BKE_deform.hh"
+#include "BKE_editmesh.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_mesh.hh"
 #include "BKE_modifier.hh"
@@ -143,11 +144,11 @@ static void deform_verts(ModifierData *md,
 
 static void deform_verts_EM(ModifierData *md,
                             const ModifierEvalContext *ctx,
-                            const BMEditMesh *em,
                             Mesh *mesh,
                             MutableSpan<float3> positions)
 {
-  if (mesh->runtime->wrapper_type == ME_WRAPPER_TYPE_MDATA) {
+  const BMesh *bm = BKE_editmesh_bmesh_get(mesh);
+  if (!bm) {
     deform_verts(md, ctx, mesh, positions);
     return;
   }
@@ -168,7 +169,7 @@ static void deform_verts_EM(ModifierData *md,
                                            std::nullopt,
                                            amd->deformflag,
                                            amd->defgrp_name,
-                                           *em);
+                                           *bm);
 
   /* free cache */
   MEM_SAFE_DELETE(amd->vert_coords_prev);
@@ -176,8 +177,7 @@ static void deform_verts_EM(ModifierData *md,
 
 static void deform_matrices_EM(ModifierData *md,
                                const ModifierEvalContext *ctx,
-                               const BMEditMesh *em,
-                               Mesh * /*mesh*/,
+                               Mesh *mesh,
                                MutableSpan<float3> positions,
                                MutableSpan<float3x3> matrices)
 {
@@ -189,7 +189,7 @@ static void deform_matrices_EM(ModifierData *md,
                                            matrices,
                                            amd->deformflag,
                                            amd->defgrp_name,
-                                           *em);
+                                           *BKE_editmesh_bmesh_get(mesh));
 }
 
 static void deform_matrices(ModifierData *md,

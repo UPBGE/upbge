@@ -2,9 +2,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
 
 #include "BKE_curves.hh"
 
@@ -370,7 +370,7 @@ static void node_rna(StructRNA *srna)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeCurveArc", GEO_NODE_CURVE_PRIMITIVE_ARC);
+  geo_node_type_base(&ntype, "GeometryNodeCurveArc"_ustr, GEO_NODE_CURVE_PRIMITIVE_ARC);
   ntype.ui_name = "Arc";
   ntype.ui_description = "Generate a poly spline arc";
   ntype.enum_name_legacy = "CURVE_PRIMITIVE_ARC";
@@ -378,8 +378,8 @@ static void node_register()
   ntype.initfunc = node_init;
   bke::node_type_storage(ntype,
                          "NodeGeometryCurvePrimitiveArc",
-                         node_free_standard_storage,
-                         node_copy_standard_storage);
+                         node_free_standard_storage<NodeGeometryCurvePrimitiveArc>,
+                         node_copy_standard_storage<NodeGeometryCurvePrimitiveArc>);
   ntype.declare = node_declare;
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;

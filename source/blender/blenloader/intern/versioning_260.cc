@@ -12,13 +12,13 @@
 #define DNA_DEPRECATED_ALLOW
 
 /* Define macros in `DNA_genfile.h`. */
-#define DNA_GENFILE_VERSIONING_MACROS
+#define DNA_GENFILE_VERSIONING_MACROS_LEGACY
 
 #include "BKE_idprop.hh"
-#include "BLI_listbase.h"
-#include "BLI_utildefines.h"
-#include "DNA_actuator_types.h"
+#include "BLI_listbase.hh"
+#include "BLI_utildefines.hh"
 
+#include "DNA_actuator_types.h"
 #include "DNA_anim_types.h"
 #include "DNA_brush_types.h"
 #include "DNA_camera_types.h"
@@ -44,16 +44,16 @@
 #include "DNA_view3d_types.h"
 #include "DNA_world_types.h"
 
-#undef DNA_GENFILE_VERSIONING_MACROS
+#undef DNA_GENFILE_VERSIONING_MACROS_LEGACY
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
 
 #include "BKE_anim_visualization.h"
@@ -104,7 +104,7 @@ static void do_versions_nodetree_image_default_alpha_output(bNodeTree *ntree)
   for (bNode &node : ntree->nodes) {
     if (ELEM(node.type_legacy, CMP_NODE_IMAGE, CMP_NODE_R_LAYERS)) {
       /* default Image output value should have 0 alpha */
-      bNodeSocket *sock = static_cast<bNodeSocket *>(node.outputs.first);
+      bNodeSocket *sock = node.outputs.first();
       (static_cast<bNodeSocketValueRGBA *>(sock->default_value))->value[3] = 0.0f;
     }
   }
@@ -115,7 +115,7 @@ static void do_versions_nodetree_convert_angle(bNodeTree *ntree)
   for (bNode &node : ntree->nodes) {
     if (node.type_legacy == CMP_NODE_ROTATE) {
       /* Convert degrees to radians. */
-      bNodeSocket *sock = static_cast<bNodeSocket *>(node.inputs.first)->next;
+      bNodeSocket *sock = node.inputs.first()->next;
       (static_cast<bNodeSocketValueFloat *>(sock->default_value))->value = DEG2RADF(
           ((bNodeSocketValueFloat *)sock->default_value)->value);
     }
@@ -194,7 +194,7 @@ static void do_versions_image_settings_2_60(Scene *sce)
 
   /* we know no data loss happens here, the old values were in char range */
   imf->imtype = char(rd->imtype);
-  imf->planes = char(rd->planes);
+  imf->color_mode = ImColorMode(rd->color_mode);
   imf->compress = char(rd->quality);
   imf->quality = char(rd->quality);
 
@@ -298,8 +298,7 @@ static void ntreeCompositOutputFileUniquePath(ListBaseT<bNodeSocket> *list,
       [&](const StringRef check_name) { return unique_path_unique_check(list, sock, check_name); },
       defname,
       delim,
-      sockdata->path,
-      sizeof(sockdata->path));
+      sockdata->path);
 }
 
 /* find unique EXR layer */
@@ -335,8 +334,7 @@ static void ntreeCompositOutputFileUniqueLayer(ListBaseT<bNodeSocket> *list,
       },
       defname,
       delim,
-      sockdata->layer,
-      sizeof(sockdata->layer));
+      sockdata->layer);
 }
 
 static bNodeSocket *ntreeCompositOutputFileAddSocket(bNodeTree *ntree,
@@ -397,7 +395,7 @@ static void do_versions_nodetree_multi_file_output_format_2_62_1(Scene *sce, bNo
        * checks when adding new sockets.
        * sock->storage is expected to contain path info in ntreeCompositOutputFileAddSocket.
        */
-      BLI_listbase_clear(&node.inputs);
+      node.inputs.clear_no_delete();
 
       node.storage = nimf;
 
@@ -406,8 +404,7 @@ static void do_versions_nodetree_multi_file_output_format_2_62_1(Scene *sce, bNo
         char basepath[FILE_MAXDIR];
 
         /* split off filename from the old path, to be used as socket sub-path */
-        BLI_path_split_dir_file(
-            old_data->name, basepath, sizeof(basepath), filename, sizeof(filename));
+        BLI_path_split_dir_file(old_data->name, basepath, filename);
 
         STRNCPY(nimf->directory, basepath);
         nimf->format = old_data->im_format;
@@ -1006,7 +1003,7 @@ static const char *node_get_static_idname(int type, int treetype)
   return "";
 }
 
-static StringRefNull node_socket_get_static_idname(bNodeSocket *sock)
+static UString node_socket_get_static_idname(bNodeSocket *sock)
 {
   switch (sock->type) {
     case SOCK_FLOAT: {
@@ -1034,8 +1031,11 @@ static StringRefNull node_socket_get_static_idname(bNodeSocket *sock)
     case SOCK_SHADER: {
       return *bke::node_static_socket_type(SOCK_SHADER, PROP_NONE);
     }
+    default: {
+      return ""_ustr;
+    }
   }
-  return "";
+  return ""_ustr;
 }
 
 static void do_versions_nodetree_customnodes(bNodeTree *ntree, int /*is_group*/)
@@ -1054,6 +1054,8 @@ static void do_versions_nodetree_customnodes(bNodeTree *ntree, int /*is_group*/)
         break;
       case NTREE_TEXTURE:
         STRNCPY(ntree->idname, "TextureNodeTree");
+        break;
+      default:
         break;
     }
 
@@ -1111,6 +1113,7 @@ static void do_versions_nodetree_customnodes(bNodeTree *ntree, int /*is_group*/)
                        '.',
                        offsetof(bNodeSocket, identifier),
                        sizeof(sock.identifier));
+        sock.runtime->identifier_ustr = UString(sock.identifier);
       }
       for (bNodeSocket &sock : node.outputs) {
         version_node_socket_identifier_set(sock, sock.name);
@@ -1120,6 +1123,7 @@ static void do_versions_nodetree_customnodes(bNodeTree *ntree, int /*is_group*/)
                        '.',
                        offsetof(bNodeSocket, identifier),
                        sizeof(sock.identifier));
+        sock.runtime->identifier_ustr = UString(sock.identifier);
       }
     }
     for (bNodeSocket &sock : ntree->inputs_legacy) {
@@ -1199,7 +1203,7 @@ static bool strip_colorbalance_update_cb(Strip *strip, void * /*user_data*/)
 
 static bool strip_set_alpha_mode_cb(Strip *strip, void * /*user_data*/)
 {
-  enum { SEQ_MAKE_PREMUL = (1 << 6) };
+  constexpr eStripFlag SEQ_MAKE_PREMUL = eStripFlag(1 << 6);
   if (strip->flag & SEQ_MAKE_PREMUL) {
     strip->alpha_mode = SEQ_ALPHA_STRAIGHT;
   }
@@ -1230,8 +1234,8 @@ static bNodeSocket *version_make_socket_stub(const char *idname,
   bNodeSocket *socket = MEM_new<bNodeSocket>(__func__);
   socket->runtime = MEM_new<bke::bNodeSocketRuntime>(__func__);
   STRNCPY_UTF8(socket->idname, idname);
-  socket->type = int(type);
-  socket->in_out = int(in_out);
+  socket->type = type;
+  socket->in_out = in_out;
 
   socket->limit = (in_out == SOCK_IN ? 1 : 0xFFF);
 
@@ -1241,9 +1245,8 @@ static bNodeSocket *version_make_socket_stub(const char *idname,
   socket->flag |= SOCK_COLLAPSED;
 
   /* NOTE: technically socket values can store ref-counted ID pointers, but at this stage the
-   * refcount can be ignored. It gets recomputed after lib-linking for all ID pointers. Socket
-   * values don't have allocated data, so a simple duplication works here. */
-  socket->default_value = default_value ? MEM_dupalloc_void(default_value) : nullptr;
+   * refcount can be ignored. It gets recomputed after lib-linking for all ID pointers. */
+  socket->default_value = bke::socket_value_copy(type, default_value, false);
   socket->prop = prop ? IDP_CopyProperty(prop) : nullptr;
 
   return socket;
@@ -1289,7 +1292,7 @@ static bNode *version_add_group_in_out_node(bNodeTree *ntree, const int type)
      * These are stubs for links, full typeinfo is defined later. */
     for (bNodeSocket &tree_socket : *ntree_socket_list) {
       bNodeSocket *node_socket = version_make_socket_stub(tree_socket.idname,
-                                                          eNodeSocketDatatype(tree_socket.type),
+                                                          tree_socket.type,
                                                           socket_in_out,
                                                           tree_socket.identifier,
                                                           tree_socket.name,
@@ -1316,7 +1319,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
         /* there are files with invalid audio_channels value, the real cause
          * is unknown, but we fix it here anyway to avoid crashes */
         if (sce.r.ffcodecdata.audio_channels == 0) {
-          sce.r.ffcodecdata.audio_channels = 2;
+          sce.r.ffcodecdata.audio_channels = eFFMpegAudioChannels(2);
         }
 
         if (sce.nodetree) {
@@ -1433,10 +1436,8 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
           clip.aspy = 1.0f;
         }
 
-        clip.proxy.build_tc_flag = IMB_TC_RECORD_RUN;
-
         if (clip.proxy.build_size_flag == 0) {
-          clip.proxy.build_size_flag = IMB_PROXY_25;
+          clip.proxy.build_size_flag = MCLIP_PROXY_SIZE_25;
         }
 
         if (clip.proxy.quality == 0) {
@@ -1448,7 +1449,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
         }
 
         MovieTrackingTrack *track = static_cast<MovieTrackingTrack *>(
-            clip.tracking.tracks_legacy.first);
+            clip.tracking.tracks_legacy.first());
         while (track) {
           if (track->minimum_correlation == 0.0f) {
             track->minimum_correlation = 0.75f;
@@ -1555,15 +1556,13 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
       for (MovieClip &clip : bmain->movieclips) {
         MovieTracking *tracking = &clip.tracking;
         MovieTrackingObject *tracking_object = static_cast<MovieTrackingObject *>(
-            tracking->objects.first);
-
-        clip.proxy.build_tc_flag |= IMB_TC_RECORD_RUN_NO_GAPS;
+            tracking->objects.first());
 
         if (!tracking->settings.object_distance) {
           tracking->settings.object_distance = 1.0f;
         }
 
-        if (BLI_listbase_is_empty(&tracking->objects)) {
+        if (tracking->objects.is_empty()) {
           BKE_tracking_object_add(tracking, "Camera");
         }
 
@@ -1600,7 +1599,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
         ups->size = ts->sculpt_paint_unified_size;
         ups->unprojected_size = ts->sculpt_paint_unified_unprojected_radius;
         ups->alpha = ts->sculpt_paint_unified_alpha;
-        ups->flag = ts->sculpt_paint_settings;
+        ups->flag = eUnifiedPaintSettingsFlags(ts->sculpt_paint_settings);
       }
     }
   }
@@ -1631,7 +1630,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
             DynamicPaintModifierData *pmd = reinterpret_cast<DynamicPaintModifierData *>(&md);
             if (pmd->canvas) {
               DynamicPaintSurface *surface = static_cast<DynamicPaintSurface *>(
-                  pmd->canvas->surfaces.first);
+                  pmd->canvas->surfaces.first());
               for (; surface; surface = static_cast<DynamicPaintSurface *>(surface->next)) {
                 surface->color_dry_threshold = 1.0f;
                 surface->influence_scale = 1.0f;
@@ -1764,7 +1763,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
       ToolSettings *ts = scene.toolsettings;
       if (ts) {
         ts->unified_paint_settings.weight = ts->vgroup_weight;
-        ts->unified_paint_settings.flag |= UNIFIED_PAINT_WEIGHT;
+        ts->unified_paint_settings.flag |= UNIFIED_PAINT_WEIGHT_DEPRECATED;
       }
     }
 
@@ -1877,7 +1876,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
         if (md.type == eModifierType_Fluid) {
           FluidModifierData *fmd = reinterpret_cast<FluidModifierData *>(&md);
           if ((fmd->type & MOD_FLUID_TYPE_DOMAIN) && fmd->domain) {
-            int maxres = max_iii(fmd->domain->res[0], fmd->domain->res[1], fmd->domain->res[2]);
+            int maxres = std::max({fmd->domain->res[0], fmd->domain->res[1], fmd->domain->res[2]});
             fmd->domain->scale = fmd->domain->dx * maxres;
             fmd->domain->dx = 1.0f / fmd->domain->scale;
           }
@@ -1951,7 +1950,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 263, 11)) {
     for (MovieClip &clip : bmain->movieclips) {
       MovieTrackingTrack *track = static_cast<MovieTrackingTrack *>(
-          clip.tracking.tracks_legacy.first);
+          clip.tracking.tracks_legacy.first());
       while (track) {
         do_versions_affine_tracker_track(track);
 
@@ -2093,7 +2092,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
     for (Object &ob : bmain->objects) {
       if (ob.pose) {
         if (ob.pose->avs.path_step == 0) {
-          animviz_settings_init(&ob.pose->avs);
+          bke::animviz::settings_init(&ob.pose->avs);
         }
       }
     }
@@ -2240,7 +2239,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
             }
             case SPACE_SEQ: {
               SpaceSeq *sseq = reinterpret_cast<SpaceSeq *>(&sl);
-              sseq->flag |= SEQ_PREVIEW_SHOW_GPENCIL;
+              sseq->preview_overlay.flag |= SEQ_PREVIEW_SHOW_GPENCIL;
               break;
             }
             case SPACE_IMAGE: {
@@ -2286,7 +2285,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
             blo_do_versions_newlibadr(fd, &tex.id, ID_IS_LINKED(&tex), tex.ima));
 
         if (image && (image->flag & IMA_DO_PREMUL) == 0) {
-          enum { IMA_IGNORE_ALPHA = (1 << 12) };
+          constexpr eImage_Flag IMA_IGNORE_ALPHA = eImage_Flag(1 << 12);
           image->flag |= IMA_IGNORE_ALPHA;
         }
       }
@@ -2449,11 +2448,11 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
       // const float offsety = 0.0f;
 
       if (create_io_nodes) {
-        if (ntree->inputs_legacy.first) {
+        if (ntree->inputs_legacy.first()) {
           input_node = version_add_group_in_out_node(ntree, NODE_GROUP_INPUT);
         }
 
-        if (ntree->outputs_legacy.first) {
+        if (ntree->outputs_legacy.first()) {
           output_node = version_add_group_in_out_node(ntree, NODE_GROUP_OUTPUT);
         }
       }
@@ -2462,8 +2461,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
        * If the fromnode/tonode pointers are nullptr, this means a link from/to
        * the ntree interface sockets, which need to be redirected to new interface nodes.
        */
-      for (link = static_cast<bNodeLink *>(ntree->links.first); link != nullptr; link = next_link)
-      {
+      for (link = ntree->links.first(); link != nullptr; link = next_link) {
         bool free_link = false;
         next_link = link->next;
 
@@ -2527,8 +2525,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
     FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
       bNodeLink *link, *next_link;
 
-      for (link = static_cast<bNodeLink *>(ntree->links.first); link != nullptr; link = next_link)
-      {
+      for (link = ntree->links.first(); link != nullptr; link = next_link) {
         next_link = link->next;
         if (link->fromnode == nullptr || link->tonode == nullptr) {
           bke::node_remove_link(ntree, *link);
@@ -2552,7 +2549,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
 #define BRUSH_TEXTURE_OVERLAY (1 << 21)
 
     for (Brush &brush : bmain->brushes) {
-      brush.overlay_flags = 0;
+      brush.overlay_flags = eOverlayFlags{};
       if (brush.flag & BRUSH_TEXTURE_OVERLAY) {
         brush.overlay_flags |= (BRUSH_OVERLAY_PRIMARY | BRUSH_OVERLAY_CURSOR);
       }
@@ -2657,7 +2654,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
         for (SpaceLink &sl : area.spacedata) {
           if (sl.spacetype == SPACE_NODE) {
             SpaceNode *snode = reinterpret_cast<SpaceNode *>(&sl);
-            bNodeTreePath *path = static_cast<bNodeTreePath *>(snode->treepath.last);
+            bNodeTreePath *path = snode->treepath.last();
             if (!path) {
               continue;
             }
@@ -2708,7 +2705,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
   }
 
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 268, 2)) {
-#define BRUSH_FIXED (1 << 6)
+    constexpr eBrushFlags BRUSH_FIXED = eBrushFlags(1 << 6);
     for (Brush &brush : bmain->brushes) {
       brush.flag &= ~BRUSH_FIXED;
 
@@ -3043,7 +3040,7 @@ void blo_do_versions_260(FileData *fd, Library * /*lib*/, Main *bmain)
           if (space_link.spacetype == SPACE_IMAGE) {
             ListBaseT<ARegion> *lb;
 
-            if (&space_link == area.spacedata.first) {
+            if (&space_link == area.spacedata.first_) {
               lb = &area.regionbase;
             }
             else {

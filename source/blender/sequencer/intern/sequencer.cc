@@ -21,11 +21,12 @@
 #include "DNA_sequence_types.h"
 #include "DNA_sound_types.h"
 
-#include "BLI_assert.h"
-#include "BLI_listbase.h"
+#include "BLI_assert.hh"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BKE_duplilist.hh"
 #include "BKE_fcurve.hh"
@@ -38,6 +39,7 @@
 #include "BKE_sound.hh"
 
 #include "DEG_depsgraph.hh"
+#include "DEG_depsgraph_query.hh"
 
 #include "MOV_read.hh"
 
@@ -56,7 +58,11 @@
 #include "SEQ_transform.hh"
 #include "SEQ_utils.hh"
 
+#include "cache/movie_reader_cache.hh"
+
 #include "BLO_read_write.hh"
+
+#include "WM_api.hh"
 
 #include "cache/compositor_cache.hh"
 #include "cache/final_image_cache.hh"
@@ -79,9 +85,6 @@ namespace seq {
 StripProxy *seq_strip_proxy_alloc()
 {
   StripProxy *strip_proxy = MEM_new<StripProxy>("StripProxy");
-  strip_proxy->quality = 50;
-  strip_proxy->build_tc_flags = SEQ_PROXY_TC_RECORD_RUN | SEQ_PROXY_TC_RECORD_RUN_NO_GAPS;
-  strip_proxy->tc = SEQ_PROXY_TC_RECORD_RUN;
   return strip_proxy;
 }
 
@@ -91,11 +94,6 @@ static StripData *strip_data_alloc(StripType type)
 
   if (type != STRIP_TYPE_SOUND) {
     data->transform = MEM_new<StripTransform>("StripTransform");
-    data->transform->scale_x = 1;
-    data->transform->scale_y = 1;
-    data->transform->origin[0] = 0.5f;
-    data->transform->origin[1] = 0.5f;
-    data->transform->filter = SEQ_TRANSFORM_FILTER_AUTO;
     data->crop = MEM_new<StripCrop>("StripCrop");
   }
   return data;
@@ -136,20 +134,11 @@ Strip *strip_alloc(ListBaseT<Strip> *lb, int timeline_frame, int channel, StripT
 
   strip->flag = SEQ_SELECT;
   strip->start = timeline_frame;
-  strip_channel_set(strip, channel);
-  strip->sat = 1.0;
-  strip->mul = 1.0;
-  strip->blend_opacity = 100.0;
-  strip->volume = 1.0f;
+  strip->channel_set(channel);
   strip->type = type;
-  strip->media_playback_rate = 0.0f;
-  strip->speed_factor = 1.0f;
 
   if (strip->type == STRIP_TYPE_ADJUSTMENT) {
     strip->blend_mode = STRIP_BLEND_CROSS;
-  }
-  else {
-    strip->blend_mode = STRIP_BLEND_ALPHAOVER;
   }
 
   strip->data = strip_data_alloc(type);
@@ -174,8 +163,6 @@ static void seq_strip_free_ex(Scene *scene,
     strip_data_free(strip->data);
     strip->data = nullptr;
   }
-
-  strip_free_movie_readers(strip);
 
   if (strip->is_effect()) {
     EffectHandle sh = strip_effect_handle_get(strip);
@@ -217,12 +204,10 @@ static void seq_strip_free_ex(Scene *scene,
   }
 
   if (strip->prop) {
-    IDP_FreePropertyContent_ex(strip->prop, do_id_user);
-    MEM_delete(strip->prop);
+    IDP_FreeProperty_ex(strip->prop, do_id_user);
   }
   if (strip->system_properties) {
-    IDP_FreePropertyContent_ex(strip->system_properties, do_id_user);
-    MEM_delete(strip->system_properties);
+    IDP_FreeProperty_ex(strip->system_properties, do_id_user);
   }
 
   /* free modifiers */
@@ -255,6 +240,8 @@ static void seq_strip_free_ex(Scene *scene,
     strip->retiming_keys_num = 0;
   }
 
+  MEM_SAFE_DELETE(strip->scene_view_layer_name);
+
   MEM_SAFE_DELETE(strip->runtime);
   MEM_delete(strip);
 }
@@ -266,11 +253,8 @@ void strip_free(Scene *scene, Strip *strip)
 
 void seq_free_strip_recurse(Scene *scene, Strip *strip, const bool do_id_user)
 {
-  Strip *istrip_next;
-
-  for (Strip *istrip = static_cast<Strip *>(strip->seqbase.first); istrip; istrip = istrip_next) {
-    istrip_next = istrip->next;
-    seq_free_strip_recurse(scene, istrip, do_id_user);
+  for (Strip &istrip : strip->seqbase.items_mutable()) {
+    seq_free_strip_recurse(scene, &istrip, do_id_user);
   }
 
   seq_strip_free_ex(scene, strip, false, do_id_user);
@@ -278,6 +262,9 @@ void seq_free_strip_recurse(Scene *scene, Strip *strip, const bool do_id_user)
 
 StripRuntime::~StripRuntime()
 {
+  if (movie_metadata != nullptr) {
+    IDP_FreeProperty(movie_metadata);
+  }
   clear_sound_time_stretch();
 }
 
@@ -304,8 +291,6 @@ Editing *editing_ensure(Scene *scene)
 {
   if (scene->ed == nullptr) {
     Editing *ed = scene->ed = MEM_new<Editing>("addseq");
-    ed->cache_flag = (SEQ_CACHE_PREFETCH_ENABLE | SEQ_CACHE_STORE_FINAL_OUT | SEQ_CACHE_STORE_RAW);
-    ed->show_missing_media_flag = SEQ_EDIT_SHOW_MISSING_MEDIA;
     channels_ensure(&ed->channels);
   }
 
@@ -327,7 +312,7 @@ void editing_free(Scene *scene, const bool do_id_user)
     seq_free_strip_recurse(scene, &strip, do_id_user);
   }
 
-  BLI_freelistN(&ed->metastack);
+  ed->metastack.free_no_destruct();
   strip_lookup_free(ed);
   media_presence_free(scene);
   thumbnail_cache_destroy(scene);
@@ -369,16 +354,6 @@ static void seq_new_fix_links_recursive(Strip *strip, Map<Strip *, Strip *> stri
 SequencerToolSettings *tool_settings_init()
 {
   SequencerToolSettings *tool_settings = MEM_new<SequencerToolSettings>("Sequencer tool settings");
-  tool_settings->fit_method = SEQ_SCALE_TO_FIT;
-  tool_settings->snap_mode = SEQ_SNAP_TO_STRIPS | SEQ_SNAP_TO_CURRENT_FRAME |
-                             SEQ_SNAP_TO_STRIP_HOLD | SEQ_SNAP_TO_MARKERS | SEQ_SNAP_TO_RETIMING |
-                             SEQ_SNAP_TO_PREVIEW_BORDERS | SEQ_SNAP_TO_PREVIEW_CENTER |
-                             SEQ_SNAP_TO_STRIPS_PREVIEW | SEQ_SNAP_TO_FRAME_RANGE;
-  tool_settings->snap_flag = SEQ_SNAP_TO_ALL_CHANNEL_STRIPS;
-  tool_settings->snap_distance = 15;
-  tool_settings->overlap_mode = SEQ_OVERLAP_SHUFFLE;
-  tool_settings->pivot_point = V3D_AROUND_LOCAL_ORIGINS;
-
   return tool_settings;
 }
 
@@ -428,10 +403,22 @@ void tool_settings_fit_method_set(Scene *scene, eSeqImageFitMethod fit_method)
   tool_settings->fit_method = fit_method;
 }
 
+void tool_settings_overlap_mode_set(Scene *scene, eSeqOverlapMode overlap_mode)
+{
+  SequencerToolSettings *tool_settings = tool_settings_ensure(scene);
+  tool_settings->overlap_mode = overlap_mode;
+}
+
 eSeqOverlapMode tool_settings_overlap_mode_get(Scene *scene)
 {
   const SequencerToolSettings *tool_settings = tool_settings_ensure(scene);
   return eSeqOverlapMode(tool_settings->overlap_mode);
+}
+
+eSeqRippleFlag tool_settings_ripple_flag_get(Scene *scene)
+{
+  const SequencerToolSettings *tool_settings = tool_settings_ensure(scene);
+  return eSeqRippleFlag(tool_settings->ripple_flag);
 }
 
 int tool_settings_pivot_point_get(Scene *scene)
@@ -467,14 +454,14 @@ MetaStack *meta_stack_active_get(const Editing *ed)
     return nullptr;
   }
 
-  return static_cast<MetaStack *>(ed->metastack.last);
+  return ed->metastack.last();
 }
 
 void meta_stack_set(const Scene *scene, Strip *dst)
 {
   Editing *ed = editing_get(scene);
   /* Clear metastack */
-  BLI_freelistN(&ed->metastack);
+  ed->metastack.free_no_destruct();
 
   if (dst != nullptr) {
     /* Allocate meta stack in a way, that represents meta hierarchy in timeline. */
@@ -629,6 +616,7 @@ static Strip *strip_duplicate(StripDuplicateContext &ctx,
                               Strip *strip)
 {
   Strip *strip_new = MEM_new<Strip>(__func__, *strip);
+  strip_new->scene_view_layer_name = BLI_strdup_null(strip->scene_view_layer_name);
   strip_new->runtime = MEM_new<StripRuntime>(__func__);
   strip_new->runtime->flag = strip->runtime->flag;
 
@@ -667,23 +655,23 @@ static Strip *strip_duplicate(StripDuplicateContext &ctx,
     strip_new->system_properties = IDP_CopyProperty_ex(strip->system_properties, ctx.copy_flag);
   }
 
-  if (strip_new->modifiers.first) {
-    BLI_listbase_clear(&strip_new->modifiers);
+  if (strip_new->modifiers.first_) {
+    strip_new->modifiers.clear_no_delete();
 
-    modifier_list_copy(strip_new, strip);
+    modifier_list_copy(strip_new, strip, ctx.copy_flag);
   }
   BLI_assert(modifier_persistent_uids_are_valid(*strip));
 
   if (is_strip_connected(strip)) {
-    BLI_listbase_clear(&strip_new->connections);
+    strip_new->connections.clear_no_delete();
     connections_duplicate(&strip_new->connections, &strip->connections);
   }
 
   if (strip->type == STRIP_TYPE_META) {
     strip_new->data->stripdata = nullptr;
 
-    BLI_listbase_clear(&strip_new->seqbase);
-    BLI_listbase_clear(&strip_new->channels);
+    strip_new->seqbase.clear_no_delete();
+    strip_new->channels.clear_no_delete();
     channels_duplicate(&strip_new->channels, &strip->channels);
   }
   else if (strip->type == STRIP_TYPE_SCENE) {
@@ -871,6 +859,7 @@ static bool strip_write_data_cb(Strip *strip, void *userdata)
 {
   BlendWriter *writer = static_cast<BlendWriter *>(userdata);
   writer->write_struct(strip);
+  writer->write_string(strip->scene_view_layer_name);
   if (strip->data) {
     /* TODO this doesn't depend on the `Strip` data to be present? */
     if (strip->effectdata) {
@@ -892,18 +881,26 @@ static bool strip_write_data_cb(Strip *strip, void *userdata)
           break;
         case STRIP_TYPE_TEXT: {
           TextVars *text = static_cast<TextVars *>(strip->effectdata);
-          if (!BLO_write_is_undo(writer)) {
+          if (!writer->is_undo()) {
             /* Copy current text into legacy buffer. */
             STRNCPY_UTF8(text->text_legacy, text->text_ptr);
           }
           writer->write_struct(text);
           writer->write_string(text->text_ptr);
-        } break;
+          break;
+        }
         case STRIP_TYPE_COLORMIX:
           writer->write_struct_cast<ColorMixVars>(strip->effectdata);
           break;
-        case STRIP_TYPE_COMPOSITOR:
+        case STRIP_TYPE_COMPOSITOR: {
+          CompositorEffectVars *comp = static_cast<CompositorEffectVars *>(strip->effectdata);
+          if (comp->system_properties) {
+            IDP_BlendWrite(writer, comp->system_properties);
+          }
           writer->write_struct_cast<CompositorEffectVars>(strip->effectdata);
+          break;
+        }
+        default:
           break;
       }
     }
@@ -922,8 +919,7 @@ static bool strip_write_data_cb(Strip *strip, void *userdata)
       writer->write_struct(data->proxy);
     }
     if (strip->type == STRIP_TYPE_IMAGE) {
-      writer->write_struct_array(MEM_allocN_len(data->stripdata) / sizeof(StripElem),
-                                 data->stripdata);
+      writer->write_struct_array(data->stripdata_num, data->stripdata);
     }
     else if (ELEM(strip->type, STRIP_TYPE_MOVIE, STRIP_TYPE_SOUND)) {
       writer->write_struct(data->stripdata);
@@ -970,43 +966,53 @@ static bool strip_read_data_cb(Strip *strip, void *user_data)
 
   BLO_read_struct(reader, Strip, &strip->input1);
   BLO_read_struct(reader, Strip, &strip->input2);
+  BLO_read_string(reader, &strip->scene_view_layer_name);
 
   if (strip->effectdata) {
     switch (strip->type) {
       case STRIP_TYPE_COLOR:
-        BLO_read_struct(reader, SolidColorVars, &strip->effectdata);
+        BLO_read_struct_nonnull(reader, SolidColorVars, &strip->effectdata);
         break;
       case STRIP_TYPE_SPEED: {
-        BLO_read_struct(reader, SpeedControlVars, &strip->effectdata);
-        SpeedControlVars *speed = static_cast<SpeedControlVars *>(strip->effectdata);
-        speed->frameMap = nullptr;
-      } break;
+        if (BLO_read_struct_nonnull(reader, SpeedControlVars, &strip->effectdata)) {
+          SpeedControlVars *speed = static_cast<SpeedControlVars *>(strip->effectdata);
+          speed->frameMap = nullptr;
+        }
+        break;
+      }
       case STRIP_TYPE_WIPE:
-        BLO_read_struct(reader, WipeVars, &strip->effectdata);
+        BLO_read_struct_nonnull(reader, WipeVars, &strip->effectdata);
         break;
       case STRIP_TYPE_GLOW:
-        BLO_read_struct(reader, GlowVars, &strip->effectdata);
+        BLO_read_struct_nonnull(reader, GlowVars, &strip->effectdata);
         break;
       case STRIP_TYPE_TRANSFORM_LEGACY:
-        BLO_read_struct(reader, TransformVarsLegacy, &strip->effectdata);
+        BLO_read_struct_nonnull(reader, TransformVarsLegacy, &strip->effectdata);
         break;
       case STRIP_TYPE_GAUSSIAN_BLUR:
-        BLO_read_struct(reader, GaussianBlurVars, &strip->effectdata);
+        BLO_read_struct_nonnull(reader, GaussianBlurVars, &strip->effectdata);
         break;
       case STRIP_TYPE_TEXT: {
-        BLO_read_struct(reader, TextVars, &strip->effectdata);
-        TextVars *text = static_cast<TextVars *>(strip->effectdata);
-        BLO_read_string(reader, &text->text_ptr);
-        text->text_len_bytes = text->text_ptr ? strlen(text->text_ptr) : 0;
-        text->text_blf_id = STRIP_FONT_NOT_LOADED;
-        text->runtime = nullptr;
-      } break;
+        if (BLO_read_struct_nonnull(reader, TextVars, &strip->effectdata)) {
+          TextVars *text = static_cast<TextVars *>(strip->effectdata);
+          BLO_read_string(reader, &text->text_ptr);
+          text->text_len_bytes = text->text_ptr ? strlen(text->text_ptr) : 0;
+          text->text_blf_id = STRIP_FONT_NOT_LOADED;
+          text->runtime = nullptr;
+        }
+        break;
+      }
       case STRIP_TYPE_COLORMIX:
-        BLO_read_struct(reader, ColorMixVars, &strip->effectdata);
+        BLO_read_struct_nonnull(reader, ColorMixVars, &strip->effectdata);
         break;
-      case STRIP_TYPE_COMPOSITOR:
-        BLO_read_struct(reader, CompositorEffectVars, &strip->effectdata);
+      case STRIP_TYPE_COMPOSITOR: {
+        if (BLO_read_struct_nonnull(reader, CompositorEffectVars, &strip->effectdata)) {
+          CompositorEffectVars *comp = static_cast<CompositorEffectVars *>(strip->effectdata);
+          BLO_read_struct(reader, IDProperty, &comp->system_properties);
+          IDP_BlendDataRead(reader, &comp->system_properties);
+        }
         break;
+      }
       default:
         BLI_assert_unreachable();
         strip->effectdata = nullptr;
@@ -1023,25 +1029,29 @@ static bool strip_read_data_cb(Strip *strip, void *user_data)
 
   BLO_read_struct(reader, StripData, &strip->data);
   if (strip->data) {
-    /* `STRIP_TYPE_SOUND_HD` case needs to be kept here, for backward compatibility. */
-    if (ELEM(strip->type,
-             STRIP_TYPE_IMAGE,
-             STRIP_TYPE_MOVIE,
-             STRIP_TYPE_SOUND,
-             STRIP_TYPE_SOUND_HD))
-    {
-      /* FIXME In #STRIP_TYPE_IMAGE case, there is currently no available information about the
-       * length of the stored array of #StripElem.
-       *
-       * This is 'not a problem' because the reading code only checks that the loaded buffer is at
-       * least large enough for the requested data (here a single #StripElem item), and always
-       * assign the whole read memory (without any truncating). But relying on this behavior is
-       * weak and should be addressed. */
-      BLO_read_struct(reader, StripElem, &strip->data->stripdata);
+    switch (strip->type) {
+      case STRIP_TYPE_IMAGE: {
+        /* Avoid using `strip->data->stripdata_num` since it is initialized by versioning code. */
+        const int count = strip->data->stripdata_num == 0 ?
+                              strip->anim_startofs + strip->len + strip->anim_endofs :
+                              strip->data->stripdata_num;
+        if (!BLO_read_array(reader, &strip->data->stripdata, count)) {
+          strip->data->stripdata_num = 0;
+        }
+        break;
+      }
+      case STRIP_TYPE_MOVIE:
+      case STRIP_TYPE_SOUND:
+      case STRIP_TYPE_SOUND_HD: {
+        /* `STRIP_TYPE_SOUND_HD` case needs to be kept here, for backward compatibility. */
+        BLO_read_struct(reader, StripElem, &strip->data->stripdata);
+        break;
+      }
+      default:
+        strip->data->stripdata = nullptr;
+        break;
     }
-    else {
-      strip->data->stripdata = nullptr;
-    }
+
     BLO_read_struct(reader, StripCrop, &strip->data->crop);
     BLO_read_struct(reader, StripTransform, &strip->data->transform);
     BLO_read_struct(reader, StripProxy, &strip->data->proxy);
@@ -1068,8 +1078,9 @@ static bool strip_read_data_cb(Strip *strip, void *user_data)
   BLO_read_struct_list(reader, SeqTimelineChannel, &strip->channels);
 
   if (strip->retiming_keys != nullptr) {
-    const int size = retiming_keys_count(strip);
-    BLO_read_struct_array(reader, SeqRetimingKey, size, &strip->retiming_keys);
+    if (!BLO_read_array(reader, &strip->retiming_keys, retiming_keys_count(strip))) {
+      strip->retiming_keys_num = 0;
+    }
   }
 
   return true;
@@ -1084,10 +1095,7 @@ static bool strip_doversion_250_sound_proxy_update_cb(Strip *strip, void *user_d
   Main *bmain = static_cast<Main *>(user_data);
   if (strip->type == STRIP_TYPE_SOUND_HD) {
     char filepath_abs[FILE_MAX];
-    BLI_path_join(filepath_abs,
-                  sizeof(filepath_abs),
-                  strip->data->dirpath,
-                  strip->data->stripdata->filename);
+    BLI_path_join(filepath_abs, strip->data->dirpath, strip->data->stripdata->filename);
     BLI_path_abs(filepath_abs, BKE_main_blendfile_path(bmain));
     strip->sound = BKE_sound_new_file(bmain, filepath_abs);
     strip->type = STRIP_TYPE_SOUND;
@@ -1128,14 +1136,22 @@ static void strip_update_mix_sounds(Scene *scene, Strip *strip)
   }
 }
 
-static void strip_update_sound_properties(const Scene *scene, const Strip *strip)
+static void strip_update_sound_properties(const Depsgraph *depsgraph,
+                                          const Scene *scene,
+                                          const Strip *strip)
 {
   const Strip *meta = lookup_meta_by_strip(editing_get(scene), strip);
   float output_volume = strip->volume;
   if (meta != nullptr) {
     output_volume *= meta->volume;
   }
-  const int frame = BKE_scene_frame_get(scene);
+  int frame = BKE_sound_scene_audio_frame(depsgraph, scene);
+  const Bounds<int> sound_frames = sound_bounds_get(scene, strip);
+  if (frame < sound_frames.min - 2 || frame > sound_frames.max + 2) {
+    /* Audio of the strip reads values from two frames before its start to two frames after its
+     * end (interpolation). Other values are not used, don't store them. */
+    frame = -1;
+  }
   BKE_sound_set_scene_sound_volume_at_frame(strip->runtime->scene_sound,
                                             frame,
                                             output_volume,
@@ -1145,7 +1161,7 @@ static void strip_update_sound_properties(const Scene *scene, const Strip *strip
       strip->runtime->scene_sound, frame, strip->pan, (strip->flag & SEQ_AUDIO_PAN_ANIMATED) != 0);
 }
 
-static void strip_update_sound_modifiers(Strip *strip)
+static void strip_update_sound_modifiers(const Scene *scene, Strip *strip)
 {
   AUD_Sound sound_handle = BKE_sound_playback_handle_get(strip->sound);
   bool needs_update = false;
@@ -1166,7 +1182,7 @@ static void strip_update_sound_modifiers(Strip *strip)
 
   if (needs_update) {
     /* Assign modified sound back to `strip`. */
-    BKE_sound_update_sequence_handle(strip->runtime->scene_sound, sound_handle);
+    BKE_sound_update_sequence_handle(scene, strip->runtime->scene_sound, sound_handle);
   }
 }
 
@@ -1183,18 +1199,18 @@ static void seq_update_sound_strips(Scene *scene, Strip *strip)
   }
 
   /* Ensure strip is playing correct sound. */
-  if (BLI_listbase_is_empty(&strip->modifiers)) {
+  if (strip->modifiers.is_empty()) {
     /* No modifiers: ensure we are playing the sound ID. However do not do this
      * if we are pitch correcting, as the proper playback handle will be assigned there.
      * Changing between original file sound and the pitch correction sound produces garbage
      * audio in renders. */
     if (strip->runtime->sound_time_stretch == nullptr) {
-      BKE_sound_update_scene_sound(strip->runtime->scene_sound, strip->sound);
+      BKE_sound_update_scene_sound(scene, strip->runtime->scene_sound, strip->sound);
     }
   }
   else {
     /* Use Playback handle from sound ID as input for modifier stack. */
-    strip_update_sound_modifiers(strip);
+    strip_update_sound_modifiers(scene, strip);
   }
 }
 
@@ -1213,7 +1229,9 @@ static bool scene_sequencer_is_used(const Scene *scene, ListBaseT<Strip> *seqbas
   return sequencer_is_used;
 }
 
-static void seq_update_scene_strip_sound(const Scene *scene, Strip *strip)
+static void seq_update_scene_strip_sound(const Depsgraph *depsgraph,
+                                         const Scene *scene,
+                                         Strip *strip)
 {
   if (strip->type != STRIP_TYPE_SCENE || strip->scene == nullptr) {
     return;
@@ -1226,7 +1244,9 @@ static void seq_update_scene_strip_sound(const Scene *scene, Strip *strip)
    *
    * Ideally, the entire `BKE_scene_update_sound()` will happen from a dependency graph, so
    * then it is no longer needed to do such manual forced updates. */
-  BKE_sound_set_scene_volume(strip->scene, strip->scene->audio.volume);
+  BKE_sound_set_scene_volume_at_frame(strip->scene,
+                                      BKE_sound_scene_audio_frame(depsgraph, strip->scene),
+                                      strip->scene->audio.volume);
 
   /* Mute sound when all scene strips using particular scene are not rendering sequencer strips. */
   bool sequencer_is_used = scene_sequencer_is_used(strip->scene, &scene->ed->seqbase);
@@ -1238,9 +1258,15 @@ static void seq_update_scene_strip_sound(const Scene *scene, Strip *strip)
   }
 }
 
+struct StripSoundUpdateData {
+  const Depsgraph *depsgraph;
+  Scene *scene;
+};
+
 static bool strip_sound_update_cb(Strip *strip, void *user_data)
 {
-  Scene *scene = static_cast<Scene *>(user_data);
+  const StripSoundUpdateData *data = static_cast<const StripSoundUpdateData *>(user_data);
+  Scene *scene = data->scene;
 
   strip_update_mix_sounds(scene, strip);
 
@@ -1249,24 +1275,32 @@ static bool strip_sound_update_cb(Strip *strip, void *user_data)
   }
 
   seq_update_sound_strips(scene, strip);
-  seq_update_scene_strip_sound(scene, strip);
-  strip_update_sound_properties(scene, strip);
+  seq_update_scene_strip_sound(data->depsgraph, scene, strip);
+  strip_update_sound_properties(data->depsgraph, scene, strip);
   return true;
 }
 
 void eval_strips(Depsgraph *depsgraph, Scene *scene, ListBaseT<Strip> *seqbase)
 {
   DEG_debug_print_eval(depsgraph, __func__, scene->id.name, scene);
+
+  /* Note: sequencer caches are stored on the original scene, not the evaluated copy. */
+  relations_invalidate_temporary_animation_frame(DEG_get_original(scene));
+
   BKE_sound_ensure_scene(scene);
 
-  foreach_strip(seqbase, strip_sound_update_cb, scene);
+  StripSoundUpdateData data = {depsgraph, scene};
+  foreach_strip(seqbase, strip_sound_update_cb, &data);
 
-  edit_update_muting(scene->ed);
+  edit_update_muting(scene);
   sound_update_bounds_all(scene);
 }
 
+EditingRuntime::EditingRuntime() : movie_reader_cache(movie_reader_cache_create()) {}
+
 EditingRuntime::~EditingRuntime()
 {
+  movie_reader_cache_destroy(this->movie_reader_cache);
   MEM_delete(this->compositor_cache);
 }
 
@@ -1324,9 +1358,23 @@ ListBaseT<SeqTimelineChannel> *Editing::current_channels() const
   return &const_cast<ListBaseT<SeqTimelineChannel> &>(this->channels);
 }
 
+std::optional<int> Editing::edit_point() const
+{
+  return this->runtime->edit_point;
+}
+
+void Editing::edit_point_set(Scene *scene, const std::optional<int> frame)
+{
+  if (this->runtime->edit_point == frame) {
+    return;
+  }
+  this->runtime->edit_point = frame;
+  WM_main_add_notifier(NC_SCENE | ND_SEQUENCER, scene);
+}
+
 bool Strip::is_effect() const
 {
-  return blender::seq::strip_type_is_effect(StripType(this->type));
+  return blender::seq::strip_type_is_effect(this->type);
 }
 
 int Strip::effect_num_inputs_get() const
@@ -1335,7 +1383,16 @@ int Strip::effect_num_inputs_get() const
   if (this->type == STRIP_TYPE_COMPOSITOR) {
     return this->input1 && this->input2 ? 2 : this->input1 ? 1 : 0;
   }
-  return blender::seq::effect_type_get_min_num_inputs(StripType(this->type));
+  return blender::seq::effect_type_get_min_num_inputs(this->type);
+}
+
+bool StripModifierData::is_type_sound() const
+{
+  return ELEM(this->type,
+              eSeqModifierType_SoundEqualizer,
+              eSeqModifierType_Echo,
+              eSeqModifierType_Pitch,
+              eSeqModifierType_Compressor);
 }
 
 }  // namespace blender

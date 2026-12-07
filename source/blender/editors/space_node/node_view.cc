@@ -8,8 +8,8 @@
 
 #include "DNA_node_types.h"
 
-#include "BLI_rect.h"
-#include "BLI_utildefines.h"
+#include "BLI_rect.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
 #include "BKE_image.hh"
@@ -87,16 +87,11 @@ bool space_node_view_flag(
   BLI_rctf_init_minmax(&cur_new);
 
   int tot = 0;
-  bool has_frame = false;
   if (snode.edittree) {
     for (const bNode *node : snode.edittree->all_nodes()) {
       if ((node->flag & node_flag) == node_flag) {
         BLI_rctf_union(&cur_new, &node->runtime->draw_bounds);
         tot++;
-
-        if (node->is_frame()) {
-          has_frame = true;
-        }
       }
     }
   }
@@ -109,27 +104,19 @@ bool space_node_view_flag(
   const float height = BLI_rctf_size_y(&cur_new);
   const float new_aspect = width / height;
 
-  /* for single non-frame nodes, don't zoom in, just pan view,
-   * but do allow zooming out, this allows for big nodes to be zoomed out */
-  if ((tot == 1) && (has_frame == false) && ((oldwidth * oldheight) > (width * height))) {
-    /* center, don't zoom */
-    BLI_rctf_resize(&cur_new, oldwidth, oldheight);
+  if (old_aspect < new_aspect) {
+    const float height_new = width / old_aspect;
+    cur_new.ymin = cur_new.ymin - height_new / 4.0f;
+    cur_new.ymax = cur_new.ymax + height_new / 4.0f;
   }
   else {
-    if (old_aspect < new_aspect) {
-      const float height_new = width / old_aspect;
-      cur_new.ymin = cur_new.ymin - height_new / 4.0f;
-      cur_new.ymax = cur_new.ymax + height_new / 4.0f;
-    }
-    else {
-      const float width_new = height * old_aspect;
-      cur_new.xmin = cur_new.xmin - width_new / 4.0f;
-      cur_new.xmax = cur_new.xmax + width_new / 4.0f;
-    }
-
-    /* add some padding */
-    BLI_rctf_scale(&cur_new, 1.1f);
+    const float width_new = height * old_aspect;
+    cur_new.xmin = cur_new.xmin - width_new / 4.0f;
+    cur_new.xmax = cur_new.xmax + width_new / 4.0f;
   }
+
+  /* add some padding */
+  BLI_rctf_scale(&cur_new, 1.1f);
 
   ui::view2d_smooth_view(&C, &region, &cur_new, smooth_viewtx);
 
@@ -555,6 +542,11 @@ bool ED_space_node_get_position(
   fpos[1] = (bufy > 0.0f ? (float(mval[1]) - 0.5f * region->winy - snode->yof) / bufy + 0.5f :
                            0.0f);
 
+  if (flag_is_set(ibuf->flags, ImBufFlags::HasDisplayWindow)) {
+    const float2 normalized_offset = float2(ibuf->display_offset) / float2(ibuf->x, ibuf->y);
+    sub_v2_v2(fpos, normalized_offset);
+  }
+
   BKE_image_release_ibuf(ima, ibuf, lock);
   return true;
 }
@@ -587,22 +579,27 @@ bool ED_space_node_color_sample(
   fx = (bufx > 0.0f ? (float(mval[0]) - 0.5f * region->winx - snode->xof) / bufx + 0.5f : 0.0f);
   fy = (bufy > 0.0f ? (float(mval[1]) - 0.5f * region->winy - snode->yof) / bufy + 0.5f : 0.0f);
 
+  if (flag_is_set(ibuf->flags, ImBufFlags::HasDisplayWindow)) {
+    const float2 normalized_offset = float2(ibuf->display_offset) / float2(ibuf->x, ibuf->y);
+    fx -= normalized_offset.x;
+    fy -= normalized_offset.y;
+  }
+
   if (fx >= 0.0f && fy >= 0.0f && fx < 1.0f && fy < 1.0f) {
     const float *fp;
-    uchar *cp;
+    const uchar *cp;
     int x = int(fx * ibuf->x), y = int(fy * ibuf->y);
 
     CLAMP(x, 0, ibuf->x - 1);
     CLAMP(y, 0, ibuf->y - 1);
 
-    if (ibuf->float_buffer.data) {
-      fp = (ibuf->float_buffer.data + (ibuf->channels) * (y * ibuf->x + x));
-      /* #IB_PROFILE_NONE is default but in fact its linear. */
+    if (const float *float_data = ibuf->float_data()) {
+      fp = (float_data + (ibuf->channels) * (y * ibuf->x + x));
       copy_v3_v3(r_col, fp);
       ret = true;
     }
-    else if (ibuf->byte_buffer.data) {
-      cp = ibuf->byte_buffer.data + 4 * (y * ibuf->x + x);
+    else if (const uchar *byte_data = ibuf->byte_data()) {
+      cp = byte_data + 4 * (y * ibuf->x + x);
       rgb_uchar_to_float(r_col, cp);
       IMB_colormanagement_colorspace_to_scene_linear_v3(r_col, ibuf->byte_buffer.colorspace);
       ret = true;
@@ -634,7 +631,7 @@ static void sample_apply(bContext *C, wmOperator *op, const wmEvent *event)
     return;
   }
 
-  if (!ibuf->byte_buffer.data) {
+  if (!ibuf->byte_data()) {
     IMB_byte_from_float(ibuf);
   }
 
@@ -646,9 +643,15 @@ static void sample_apply(bContext *C, wmOperator *op, const wmEvent *event)
   fy = (bufy > 0.0f ? (float(event->mval[1]) - 0.5f * region->winy - snode->yof) / bufy + 0.5f :
                       0.0f);
 
+  if (flag_is_set(ibuf->flags, ImBufFlags::HasDisplayWindow)) {
+    const float2 normalized_offset = float2(ibuf->display_offset) / float2(ibuf->x, ibuf->y);
+    fx -= normalized_offset.x;
+    fy -= normalized_offset.y;
+  }
+
   if (fx >= 0.0f && fy >= 0.0f && fx < 1.0f && fy < 1.0f) {
     const float *fp;
-    uchar *cp;
+    const uchar *cp;
     int x = int(fx * ibuf->x), y = int(fy * ibuf->y);
 
     CLAMP(x, 0, ibuf->x - 1);
@@ -659,8 +662,8 @@ static void sample_apply(bContext *C, wmOperator *op, const wmEvent *event)
     info->draw = 1;
     info->channels = ibuf->channels;
 
-    if (ibuf->byte_buffer.data) {
-      cp = ibuf->byte_buffer.data + 4 * (y * ibuf->x + x);
+    if (const uchar *byte_data = ibuf->byte_data()) {
+      cp = byte_data + 4 * (y * ibuf->x + x);
 
       info->col[0] = cp[0];
       info->col[1] = cp[1];
@@ -678,8 +681,8 @@ static void sample_apply(bContext *C, wmOperator *op, const wmEvent *event)
 
       info->color_manage = true;
     }
-    if (ibuf->float_buffer.data) {
-      fp = (ibuf->float_buffer.data + (ibuf->channels) * (y * ibuf->x + x));
+    if (const float *float_data = ibuf->float_data()) {
+      fp = float_data + (ibuf->channels) * (y * ibuf->x + x);
 
       info->colf[0] = fp[0];
       info->colf[1] = fp[1];

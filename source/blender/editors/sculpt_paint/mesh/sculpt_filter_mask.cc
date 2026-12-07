@@ -278,19 +278,19 @@ static bool increase_contrast_mask_mesh(const Depsgraph &depsgraph,
                                         const Object &object,
                                         const Span<bool> hide_vert,
                                         bke::pbvh::MeshNode &node,
-                                        FilterLocalData &tls,
                                         MutableSpan<float> mask)
 {
-  const Span<int> verts = hide::node_visible_verts(node, hide_vert, tls.visible_verts);
+  Vector<int, bke::pbvh::MESH_LEAF_LIMIT> index_data;
+  const Span<int> verts = hide::node_visible_verts(node, hide_vert, index_data);
 
-  const Span<float> node_mask = gather_data_mesh(mask.as_span(), verts, tls.node_mask);
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> node_mask(verts.size());
+  gather_data_mesh(mask.as_span(), verts, node_mask.as_mutable_span());
 
-  tls.new_mask.resize(verts.size());
-  const MutableSpan<float> new_mask = tls.new_mask;
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> new_mask(verts.size());
   mask_increase_contrast(node_mask, new_mask);
   copy_old_hidden_mask_mesh(verts, hide_vert, mask, new_mask);
 
-  if (node_mask == new_mask.as_span()) {
+  if (node_mask.as_span() == new_mask.as_span()) {
     return false;
   }
 
@@ -304,19 +304,19 @@ static bool decrease_contrast_mask_mesh(const Depsgraph &depsgraph,
                                         const Object &object,
                                         const Span<bool> hide_vert,
                                         bke::pbvh::MeshNode &node,
-                                        FilterLocalData &tls,
                                         MutableSpan<float> mask)
 {
-  const Span<int> verts = hide::node_visible_verts(node, hide_vert, tls.visible_verts);
+  Vector<int, bke::pbvh::MESH_LEAF_LIMIT> index_data;
+  const Span<int> verts = hide::node_visible_verts(node, hide_vert, index_data);
 
-  const Span<float> node_mask = gather_data_mesh(mask.as_span(), verts, tls.node_mask);
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> node_mask(verts.size());
+  gather_data_mesh(mask.as_span(), verts, node_mask.as_mutable_span());
 
-  tls.new_mask.resize(verts.size());
-  const MutableSpan<float> new_mask = tls.new_mask;
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> new_mask(verts.size());
   mask_decrease_contrast(node_mask, new_mask);
   copy_old_hidden_mask_mesh(verts, hide_vert, mask, new_mask);
 
-  if (node_mask == new_mask.as_span()) {
+  if (node_mask.as_span() == new_mask.as_span()) {
     return false;
   }
 
@@ -740,7 +740,7 @@ static wmOperatorStatus sculpt_mask_filter_exec(bContext *C, wmOperator *op)
   const Scene &scene = *CTX_data_scene(C);
   Object &ob = *CTX_data_active_object(C);
   Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
-  const FilterType filter_type = FilterType(RNA_enum_get(op->ptr, "filter_type"));
+  const FilterType filter_type = RNA_enum_get<FilterType>(op->ptr, "filter_type");
 
   const View3D *v3d = CTX_wm_view3d(C);
   const Base *base = CTX_data_active_base(C);
@@ -753,7 +753,7 @@ static wmOperatorStatus sculpt_mask_filter_exec(bContext *C, wmOperator *op)
 
   ed::sculpt_paint::mask_overlay_check(*C, *op);
 
-  BKE_sculpt_update_object_for_edit(depsgraph, &ob, false);
+  BKE_sculptsession_update_for_edit(depsgraph, &ob, false);
 
   SculptSession &ss = *ob.runtime->sculpt_session;
   bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(ob);
@@ -868,9 +868,8 @@ static wmOperatorStatus sculpt_mask_filter_exec(bContext *C, wmOperator *op)
             Array<bool> node_changed(node_mask.min_array_size(), false);
             node_mask.foreach_index(
                 [&](const int i) {
-                  FilterLocalData &tls = all_tls.local();
                   node_changed[i] = increase_contrast_mask_mesh(
-                      *depsgraph, ob, hide_vert, nodes[i], tls, mask.span);
+                      *depsgraph, ob, hide_vert, nodes[i], mask.span);
                 },
                 exec_mode::grain_size(1));
             IndexMaskMemory memory;
@@ -881,9 +880,8 @@ static wmOperatorStatus sculpt_mask_filter_exec(bContext *C, wmOperator *op)
             Array<bool> node_changed(node_mask.min_array_size(), false);
             node_mask.foreach_index(
                 [&](const int i) {
-                  FilterLocalData &tls = all_tls.local();
                   node_changed[i] = decrease_contrast_mask_mesh(
-                      *depsgraph, ob, hide_vert, nodes[i], tls, mask.span);
+                      *depsgraph, ob, hide_vert, nodes[i], mask.span);
                 },
                 exec_mode::grain_size(1));
             IndexMaskMemory memory;

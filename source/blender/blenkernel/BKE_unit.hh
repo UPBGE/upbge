@@ -4,7 +4,8 @@
 
 #pragma once
 
-#include "BLI_sys_types.h"
+#include "BLI_span.hh"
+#include "BLI_sys_types.hh"
 
 namespace blender {
 
@@ -29,40 +30,40 @@ struct UnitSettings;
  * especially with mono-spaced fonts. However, the values will take up more space,
  * so the default is good when there is little movement (e.g. numerical input or mesh overlays).
  */
-size_t BKE_unit_value_as_string(char *str,
-                                int str_maxncpy,
+size_t BKE_unit_value_as_string(MutableCStr str,
                                 double value,
                                 int prec,
                                 int type,
                                 const UnitSettings &settings,
-                                bool pad);
+                                bool pad,
+                                bool do_unit_suffix);
 
 /**
  * Humanly readable representation of a value in units (used for button drawing).
  *
  * \copydoc #BKE_unit_value_as_string.
  */
-size_t BKE_unit_value_as_string_adaptive(char *str,
-                                         int str_maxncpy,
+size_t BKE_unit_value_as_string_adaptive(MutableCStr str,
                                          double value,
                                          int prec,
                                          int system,
                                          int type,
                                          bool split,
-                                         bool pad);
+                                         bool pad,
+                                         bool do_unit_suffix);
 
 /**
  * A version of #BKE_unit_value_as_string with the `value` scaled by #BKE_unit_value_scale.
  *
  * \copydoc #BKE_unit_value_as_string.
  */
-size_t BKE_unit_value_as_string_scaled(char *str,
-                                       int str_maxncpy,
+size_t BKE_unit_value_as_string_scaled(MutableCStr str,
                                        double value,
                                        int prec,
                                        int type,
                                        const UnitSettings &settings,
-                                       bool pad);
+                                       bool pad,
+                                       bool do_unit_suffix);
 
 /**
  * Replace units with values, used before python button evaluation.
@@ -82,7 +83,7 @@ size_t BKE_unit_value_as_string_scaled(char *str,
  * \return True of a change was made.
  */
 bool BKE_unit_replace_string(
-    char *str, int str_maxncpy, const char *str_prev, double scale_pref, int system, int type);
+    MutableCStr str, const char *str_prev, double scale_pref, int system, int type);
 
 /**
  * \return true if the string contains any valid unit for the given type.
@@ -97,7 +98,7 @@ double BKE_unit_apply_preferred_unit(const UnitSettings &settings, int type, dou
 /**
  * Make string keyboard-friendly, e.g: `10µm -> 10um`.
  */
-void BKE_unit_name_to_alt(char *str, int str_maxncpy, const char *orig_str, int system, int type);
+void BKE_unit_name_to_alt(MutableCStr str, const char *orig_str, int system, int type);
 
 /**
  * The size of the unit used for this value (used for calculating the click-step).
@@ -115,6 +116,11 @@ double BKE_unit_base_scalar(int system, int type);
 bool BKE_unit_is_valid(int system, int type);
 
 /**
+ * \return true if the unit system has units for this type.
+ */
+bool BKE_unit_system_has_type(int system, int type);
+
+/**
  * Apply the needed correction factor to value, based on unit_type
  * (only length-related are affected currently) and `unit->scale_length`.
  */
@@ -128,11 +134,34 @@ double BKE_unit_value_scale(const UnitSettings &settings, int unit_type, double 
 void BKE_unit_system_get(int system, int type, const void **r_usys_pt, int *r_len);
 int BKE_unit_base_get(const void *usys_pt);
 int BKE_unit_base_of_type_get(int system, int type);
+/**
+ * Gets the preffered units of this type if available otherwise returns the
+ * base unit using `BKE_unit_base_of_type_get`.
+ */
+int BKE_preffered_unit_of_type_or_base_get(const UnitSettings &settings, int type);
 const char *BKE_unit_name_get(const void *usys_pt, int index);
 const char *BKE_unit_display_name_get(const void *usys_pt, int index);
+const char *BKE_unit_display_name_short_get(const void *usys_pt, int index);
 const char *BKE_unit_identifier_get(const void *usys_pt, int index);
 double BKE_unit_scalar_get(const void *usys_pt, int index);
 bool BKE_unit_is_suppressed(const void *usys_pt, int index);
+bool BKE_unit_is_adaptive(const UnitSettings &settings, int type);
+
+/**
+ * The linear coefficients that convert between raw values and the unit `settings` prefer for
+ * `unit_type`, i.e. `raw = (value + bias) * scalar`.
+ */
+class UnitConversion final {
+ public:
+  double scalar = 1.0;
+  double bias = 0.0;
+};
+
+/**
+ * Get the linear coefficients that convert between raw values and the unit `settings` prefer for
+ * `unit_type`. When the preferred unit is adaptive, the unit system's base unit is used.
+ */
+UnitConversion BKE_unit_preferred_conversion_get(const UnitSettings &settings, int unit_type);
 
 /** Aligned with #PropertyUnit and `bpyunits_ucategories_items` in `bpy_utils_units.cc`. */
 enum {
@@ -152,7 +181,9 @@ enum {
   B_UNIT_WAVELENGTH = 13,
   B_UNIT_COLOR_TEMPERATURE = 14,
   B_UNIT_FREQUENCY = 15,
-  B_UNIT_TYPE_TOT = 16,
+  B_UNIT_WAVELENGTH_UM = 16,
+  B_UNIT_AUDIO_LEVEL = 17,
+  B_UNIT_TYPE_TOT = 18,
 };
 
 }  // namespace blender

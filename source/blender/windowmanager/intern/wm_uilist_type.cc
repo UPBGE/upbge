@@ -11,15 +11,15 @@
 #include <cstdio>
 #include <cstring>
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 
 #include "DNA_space_types.h"
 #include "DNA_windowmanager_types.h"
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 #include "BLI_vector_set.hh"
 
 #include "BKE_main.hh"
@@ -79,7 +79,7 @@ static void wm_uilisttype_unlink_from_region(const uiListType *ult, ARegion *reg
 static void wm_uilisttype_unlink_from_area(const uiListType *ult, ScrArea *area)
 {
   for (SpaceLink &space_link : area->spacedata) {
-    ListBaseT<ARegion> *regionbase = (&space_link == area->spacedata.first) ?
+    ListBaseT<ARegion> *regionbase = (&space_link == area->spacedata.first_) ?
                                          &area->regionbase :
                                          &space_link.regionbase;
     for (ARegion &region : *regionbase) {
@@ -100,7 +100,7 @@ static void wm_uilisttype_unlink_from_area(const uiListType *ult, ScrArea *area)
  */
 static void wm_uilisttype_unlink(Main *bmain, const uiListType *ult)
 {
-  for (wmWindowManager *wm = static_cast<wmWindowManager *>(bmain->wm.first); wm != nullptr;
+  for (wmWindowManager *wm = bmain->wm.first(); wm != nullptr;
        wm = static_cast<wmWindowManager *>(wm->id.next))
   {
     for (wmWindow &win : wm->windows) {
@@ -110,7 +110,7 @@ static void wm_uilisttype_unlink(Main *bmain, const uiListType *ult)
     }
   }
 
-  for (bScreen *screen = static_cast<bScreen *>(bmain->screens.first); screen != nullptr;
+  for (bScreen *screen = bmain->screens.first(); screen != nullptr;
        screen = static_cast<bScreen *>(screen->id.next))
   {
     for (ScrArea &area : screen->areabase) {
@@ -151,12 +151,19 @@ void WM_uilisttype_free()
   get_list_type_map().clear();
 }
 
-void WM_uilisttype_to_full_list_id(const uiListType *ult,
+void WM_uilisttype_to_full_list_id(const char *type_idname,
                                    const char *list_id,
                                    char r_full_list_id[/*UI_MAX_NAME_STR*/])
 {
   /* We tag the list id with the list type... */
-  BLI_snprintf_utf8(r_full_list_id, UI_MAX_NAME_STR, "%s_%s", ult->idname, list_id ? list_id : "");
+  BLI_snprintf_utf8(r_full_list_id, UI_MAX_NAME_STR, "%s_%s", type_idname, list_id ? list_id : "");
+}
+
+void WM_uilisttype_to_full_list_id(const uiListType *ult,
+                                   const char *list_id,
+                                   char r_full_list_id[/*UI_MAX_NAME_STR*/])
+{
+  WM_uilisttype_to_full_list_id(ult->idname, list_id, r_full_list_id);
 }
 
 const char *WM_uilisttype_list_id_get(const uiListType *ult, uiList *list)

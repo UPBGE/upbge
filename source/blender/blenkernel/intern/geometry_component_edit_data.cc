@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup bke
+ */
+
 #include "BKE_curves.hh"
 #include "BKE_geometry_nodes_gizmos_transforms.hh"
 #include "BKE_geometry_set.hh"
@@ -24,6 +28,9 @@ GeometryComponentPtr GeometryComponentEditData::copy() const
     new_component->grease_pencil_edit_hints_ = std::make_unique<GreasePencilEditHints>(
         *grease_pencil_edit_hints_);
   }
+  if (mesh_edit_hints_) {
+    new_component->mesh_edit_hints_ = std::make_unique<MeshEditHints>(*mesh_edit_hints_);
+  }
   return GeometryComponentPtr(new_component);
 }
 
@@ -43,10 +50,14 @@ void GeometryComponentEditData::clear()
   curves_edit_hints_.reset();
   grease_pencil_edit_hints_.reset();
   gizmo_edit_hints_.reset();
+  mesh_edit_hints_.reset();
 }
 
 static ImplicitSharingPtrAndData save_shared_attribute(const GAttributeReader &attribute)
 {
+  if (!attribute) {
+    return {};
+  }
   if (attribute.sharing_info && attribute.varray.is_span()) {
     const void *data = attribute.varray.get_internal_span().data();
     attribute.sharing_info->add_user();
@@ -120,6 +131,10 @@ static void remember_deformed_grease_pencil_if_necessary(const GreasePencil *gre
       continue;
     }
     drawing_hints.positions_data = save_shared_attribute(curves.attributes().lookup("position"));
+    drawing_hints.handle_positions_left_data = save_shared_attribute(
+        curves.attributes().lookup("handle_left"));
+    drawing_hints.handle_positions_right_data = save_shared_attribute(
+        curves.attributes().lookup("handle_right"));
   }
 }
 

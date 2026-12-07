@@ -13,6 +13,9 @@
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 
+#include "COM_bundle_item.hh"
+#include "COM_node_operation.hh"
+
 namespace blender::nodes::node_geo_store_bundle_item_cc {
 
 NODE_STORAGE_FUNCS(NodeStoreBundleItem)
@@ -25,29 +28,21 @@ static void node_declare(NodeDeclarationBuilder &b)
   const bNode *node = b.node_or_null();
 
   b.add_input<decl::Bundle>("Bundle"_ustr);
-  b.add_output<decl::Bundle>("Bundle"_ustr)
-      .align_with_previous()
-      .propagate_all()
-      .reference_pass_all();
+  b.add_output<decl::Bundle>("Bundle"_ustr).align_with_previous().propagate_all();
   b.add_input<decl::String>("Path"_ustr).optional_label();
 
   if (node != nullptr) {
     const NodeStoreBundleItem &storage = node_storage(*node);
-    const eNodeSocketDatatype socket_type = eNodeSocketDatatype(storage.socket_type);
+    const eNodeSocketDatatype socket_type = storage.socket_type;
     auto &decl = b.add_input(socket_type, "Item"_ustr);
-    if (ELEM(storage.structure_type,
-             NODE_INTERFACE_SOCKET_STRUCTURE_TYPE_DYNAMIC,
-             NODE_INTERFACE_SOCKET_STRUCTURE_TYPE_FIELD,
-             NODE_INTERFACE_SOCKET_STRUCTURE_TYPE_AUTO))
-    {
-      decl.supports_field();
-    }
-    if (storage.structure_type == NODE_INTERFACE_SOCKET_STRUCTURE_TYPE_AUTO) {
+    if (storage.structure_type == NodeSocketInterfaceStructureType::Auto) {
       decl.structure_type(StructureType::Dynamic);
     }
     else {
       decl.structure_type(StructureType(storage.structure_type));
     }
+
+    decl.compositor_realization_mode(CompositorInputRealizationMode::None);
   }
 }
 
@@ -60,6 +55,7 @@ static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 
 static void node_layout_ex(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 {
+  layout.prop(ptr, "socket_type", UI_ITEM_NONE, "", ICON_NONE);
   layout.use_property_split_set(true);
   layout.use_property_decorate_set(false);
   layout.prop(ptr, "structure_type", UI_ITEM_NONE, IFACE_("Shape"), ICON_NONE);
@@ -84,7 +80,8 @@ static void node_geo_exec(GeoNodeExecParams params)
   Bundle &bundle = bundle_ptr.ensure_mutable_inplace();
 
   const std::string path = params.extract_input<std::string>("Path"_ustr);
-  if (!Bundle::is_valid_path(path)) {
+  const std::optional<Vector<BundleKey>> split_path = Bundle::split_path(path);
+  if (!split_path) {
     if (!path.empty()) {
       params.error_message_add(NodeWarningType::Warning, "Invalid bundle path");
     }
@@ -105,9 +102,51 @@ static void node_geo_exec(GeoNodeExecParams params)
     return;
   }
 
-  bundle.add_path_override(path, BundleItemSocketValue{stype, std::move(value)});
+  bundle.add_path_override(*split_path, BundleItemSocketValue{stype, std::move(value)});
 
   params.set_output("Bundle"_ustr, std::move(bundle_ptr));
+}
+
+using namespace blender::compositor;
+
+class StoreBundleItemOperation : public NodeOperation {
+ public:
+  using NodeOperation::NodeOperation;
+
+  void execute() override
+  {
+    const Result &input_bundle = this->get_input("Bundle");
+    BundlePtr bundle_ptr = input_bundle.get_single_value<nodes::BundlePtr>();
+    Bundle &bundle = bundle_ptr.ensure_mutable_inplace();
+
+    Result &output_bundle = this->get_result("Bundle");
+
+    const std::string path = this->get_input("Path").get_single_value<std::string>();
+    const std::optional<Vector<BundleKey>> split_path = Bundle::split_path(path);
+    if (!split_path.has_value()) {
+      if (!path.empty()) {
+        this->add_warning(NodeWarningType::Warning, "Invalid bundle path");
+      }
+      output_bundle.share_data(input_bundle);
+      return;
+    }
+
+    Result &input_item = this->get_input("Item");
+    bundle.add_path_override(*split_path,
+                             BundleItem::new_bundle_item_value(this->context(), input_item));
+    output_bundle.allocate_single_value();
+    output_bundle.set_single_value(bundle_ptr);
+  }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
+  }
+};
+
+static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
+{
+  return new StoreBundleItemOperation(context, node);
 }
 
 static void node_rna(StructRNA *srna)
@@ -140,7 +179,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "NodeStoreBundleItem");
+  geo_cmp_node_type_base(&ntype, "NodeStoreBundleItem"_ustr);
   ntype.ui_name = "Store Bundle Item";
   ntype.ui_description = "Store a bundle item by path and data type.";
   ntype.nclass = NODE_CLASS_CONVERTER;
@@ -149,8 +188,11 @@ static void node_register()
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;
   ntype.draw_buttons_ex = node_layout_ex;
-  bke::node_type_storage(
-      ntype, "NodeStoreBundleItem", node_free_standard_storage, node_copy_standard_storage);
+  ntype.get_compositor_operation = get_compositor_operation;
+  bke::node_type_storage(ntype,
+                         "NodeStoreBundleItem",
+                         node_free_standard_storage<NodeStoreBundleItem>,
+                         node_copy_standard_storage<NodeStoreBundleItem>);
   bke::node_register_type(ntype);
 
   node_rna(ntype.rna_ext.srna);

@@ -123,7 +123,8 @@ class PHY_IPhysicsEnvironment {
   /// Perform an integration step of duration 'timeStep'.
   virtual bool ProceedDeltaTime(double curTime, float timeStep, float interval) = 0;
 
-  virtual void UpdateSoftBodies() = 0;
+  /// Update SoftBodies rendered mesh from bullet softbody simulation.
+  virtual void UpdateSoftBodiesRenderedMesh() = 0;
 
   /// draw debug lines (make sure to call this during the render phase, otherwise lines are not
   /// drawn properly)
@@ -241,17 +242,6 @@ class PHY_IPhysicsEnvironment {
                                           float toX,
                                           float toY,
                                           float toZ) = 0;
-
-  // culling based on physical broad phase
-  // the plane number must be set as follow: near, far, left, right, top, bottom
-  // the near plane must be the first one and must always be present, it is used to get the
-  // direction of the view
-  virtual bool CullingTest(PHY_CullingCallback callback,
-                           void *userData,
-                           const std::array<MT_Vector4, 6> &planes,
-                           int occlusionRes,
-                           const int *viewport,
-                           const MT_Matrix4x4 &matrix) = 0;
 
   // Methods for gamelogic collision/physics callbacks
   virtual void AddSensor(PHY_IPhysicsController *ctrl) = 0;

@@ -14,10 +14,14 @@
 
 #include "GHOST_Context.hh"
 
-#ifdef _WIN32
+#if defined(WITH_GHOST_SDL)
+/* Required to be first as other platforms defines would take precedent otherwise. */
+struct SDL_Window; /* Avoid pulling in the full SDL3 headers. */
+#elif defined(_WIN32)
 #  include "GHOST_SystemWin32.hh"
 #elif defined(__APPLE__)
 #  include "GHOST_SystemCocoa.hh"
+#  include <vulkan/vulkan_metal.h>
 #else
 #  ifdef WITH_GHOST_X11
 #    include "GHOST_SystemX11.hh"
@@ -33,6 +37,7 @@
 #  endif
 #endif
 
+#include <deque>
 #include <map>
 #include <optional>
 #include <vector>
@@ -50,6 +55,9 @@ class StringRefNull;
 #ifndef GHOST_OPENGL_VK_RESET_NOTIFICATION_STRATEGY
 #  define GHOST_OPENGL_VK_RESET_NOTIFICATION_STRATEGY 0
 #endif
+namespace volk {
+struct VolkDeviceTable;
+}
 
 enum GHOST_TVulkanPlatformType {
   GHOST_kVulkanPlatformHeadless = 0,
@@ -69,7 +77,7 @@ struct GHOST_FrameDiscard {
   std::vector<VkSwapchainKHR> swapchains;
   std::vector<VkSemaphore> semaphores;
 
-  void destroy(VkDevice vk_device);
+  void destroy(VkDevice vk_device, const volk::VolkDeviceTable &functions);
 };
 
 struct GHOST_SwapchainImage {
@@ -81,7 +89,7 @@ struct GHOST_SwapchainImage {
    */
   VkSemaphore present_semaphore = VK_NULL_HANDLE;
 
-  void destroy(VkDevice vk_device);
+  void destroy(VkDevice vk_device, const volk::VolkDeviceTable &functions);
 };
 
 struct GHOST_Frame {
@@ -95,7 +103,7 @@ struct GHOST_Frame {
 
   GHOST_FrameDiscard discard_pile;
 
-  void destroy(VkDevice vk_device);
+  void destroy(VkDevice vk_device, const volk::VolkDeviceTable &functions);
 };
 
 class GHOST_ContextVK : public GHOST_Context {
@@ -107,7 +115,10 @@ class GHOST_ContextVK : public GHOST_Context {
    * Constructor.
    */
   GHOST_ContextVK(const GHOST_ContextParams &context_params,
-#ifdef _WIN32
+#if defined(WITH_GHOST_SDL)
+                  /* SDL */
+                  SDL_Window *sdl_window,
+#elif defined(_WIN32)
                   HWND hwnd,
 #elif defined(__APPLE__)
                   /* FIXME CAMetalLayer but have issue with linking. */
@@ -180,6 +191,16 @@ class GHOST_ContextVK : public GHOST_Context {
       std::function<void(GHOST_VulkanOpenXRData *)> openxr_release_framebuffer_image_callback)
       override;
 
+#ifdef WITH_GHOST_WAYLAND
+  /**
+   * \brief Check if the active driver supports wayland color management.
+   *
+   * NVIDIA driver before 595 don't support wayland color management protocol as expected resulting
+   * in to bright output.
+   */
+  static GHOST_TSuccess supportsWaylandColorManagement();
+#endif
+
   /**
    * Sets the swap interval for `swapBuffers`.
    * \param interval: The swap interval to use.
@@ -232,7 +253,10 @@ class GHOST_ContextVK : public GHOST_Context {
   static bool is_device_extension_enabled(blender::StringRefNull extension_name);
 
  private:
-#ifdef _WIN32
+#if defined(WITH_GHOST_SDL)
+  /* SDL */
+  SDL_Window *sdl_window_;
+#elif defined(_WIN32)
   HWND hwnd_;
 #elif defined(__APPLE__)
   /* Is CAMetalLayer* */
@@ -259,7 +283,8 @@ class GHOST_ContextVK : public GHOST_Context {
   VkSurfaceKHR surface_;
   VkSwapchainKHR swapchain_;
   std::vector<GHOST_SwapchainImage> swapchain_images_;
-  std::vector<GHOST_Frame> frame_data_;
+  /** Deque so growing it keeps references to existing frames valid. */
+  std::deque<GHOST_Frame> frame_data_;
   uint64_t render_frame_;
   uint64_t image_count_;
 
@@ -267,6 +292,12 @@ class GHOST_ContextVK : public GHOST_Context {
   VkExtent2D render_extent_min_;
   VkSurfaceFormatKHR surface_format_;
   bool use_hdr_swapchain_;
+
+  /* Image usages the surface supports on its swapchain images.
+   *
+   * HDR capable swapchains require support of storage usage.
+   */
+  VkImageUsageFlags supported_swapchain_usage_ = 0;
 
   std::optional<uint32_t> acquired_swapchain_image_index_;
 
@@ -279,7 +310,7 @@ class GHOST_ContextVK : public GHOST_Context {
   std::map<VkSwapchainKHR, std::vector<VkFence>> present_fences_;
   std::atomic<bool> upbge_vsync_override_ = false;
 
-  const char *getPlatformSpecificSurfaceExtension() const;
+  std::vector<const char *> getPlatformSpecificSurfaceExtensions() const;
   GHOST_TSuccess recreateSwapchain(bool use_hdr_swapchain, bool upbge_vsync_override = false);
   GHOST_TSuccess initializeFrameData();
   GHOST_TSuccess destroySwapchain();

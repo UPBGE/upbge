@@ -1,4 +1,4 @@
-/* SPDX-FileCopyrightText: 2023 Blender Authors
+/* SPDX-FileCopyrightText: 2026 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
@@ -14,15 +14,7 @@
  * based on its position.
  *
  * Fields can be built, composed and evaluated at run-time. They are stored in a directed tree
- * graph data structure, whereby each node is a #FieldNode and edges are dependencies. A #FieldNode
- * has an arbitrary number of inputs and at least one output and a #Field references a specific
- * output of a #FieldNode. The inputs of a #FieldNode are other fields.
- *
- * There are two different types of field nodes:
- *  - #FieldInput: Has no input and exactly one output. It represents an input to the entire field
- *    when it is evaluated. During evaluation, the value of this input is based on a #FieldContext.
- *  - #FieldOperation: Has an arbitrary number of field inputs and at least one output. Its main
- *    use is to compose multiple existing fields into new fields.
+ * graph data structure. A field may generally depend on other fields.
  *
  * When fields are evaluated, they are converted into a multi-function procedure which allows
  * efficient computation. In the future, we might support different field evaluation mechanisms for
@@ -34,301 +26,272 @@
  * they share common sub-fields and a common context.
  */
 
-#include "BLI_function_ref.hh"
-#include "BLI_generic_virtual_array.hh"
-#include "BLI_string_ref.hh"
-#include "BLI_vector.hh"
+#include "BLI_cache_mutex.hh"
+#include "BLI_implicit_sharing_ptr.hh"
+#include "BLI_map.hh"
 #include "BLI_vector_set.hh"
 
 #include "FN_multi_function.hh"
 
 namespace blender::fn {
 
+class GField;
 class FieldInput;
-struct FieldInputs;
+class FieldOperation;
+class FieldInputs;
+class FieldContext;
+
+using FieldInputPtr = ImplicitSharingPtr<FieldInput>;
+using FieldOperationPtr = ImplicitSharingPtr<FieldOperation>;
+using FieldInputsPtr = ImplicitSharingPtr<FieldInputs>;
 template<typename T> class Field;
 
 /**
- * Have a fixed set of base node types, because all code that works with field nodes has to
- * understand those.
+ * A field with a type that is only known at runtime which can be accessed through the #cpp_type
+ * method. If the type is known at compile time, it is recommended to use #Field<T> instead.
+ *
+ * It is designed to support various internal storage representations to avoid unnecessary
+ * allocations or reference counting in many common cases.
  */
-enum class FieldNodeType {
-  Input,
-  Operation,
-  Constant,
-};
+class GField {
+ public:
+  struct Input {
+    FieldInputPtr node;
+  };
 
-/**
- * A node in a field-tree. It has at least one output that can be referenced by fields.
- */
-class FieldNode {
- private:
-  FieldNodeType node_type_;
+  struct MultiFn {
+    FieldOperationPtr node;
+    int output_i = 0;
+  };
 
- protected:
   /**
-   * Keeps track of the inputs that this node depends on. This avoids recomputing it every time the
-   * data is required. It is a shared pointer, because very often multiple nodes depend on the same
-   * inputs.
-   * Might contain null.
+   * Allows referencing another field without owning it. This helps with fields that are highly
+   * reused like the position field because it avoids reference counting..
    */
-  std::shared_ptr<const FieldInputs> field_inputs_;
+  struct FieldRef {
+    const GField *field_ref = nullptr;
+  };
+
+  struct ConstantRef {
+    const CPPType *type = nullptr;
+    /** This value is not owned. Typically it has static lifetime. */
+    const void *value = nullptr;
+  };
+
+  /**
+   * Allows storing constants inside of #GField without any additional memory allocation.
+   */
+  struct TrivialInlineConstant {
+    static constexpr int64_t inline_size = 16;
+    static constexpr int64_t inline_alignment = 8;
+
+    template<typename T>
+    static constexpr bool type_supported_v = std::is_trivially_destructible_v<T> &&
+                                             std::is_trivially_copyable_v<T> &&
+                                             sizeof(T) <= inline_size &&
+                                             alignof(T) <= inline_alignment;
+
+    static bool cpp_type_supported(const CPPType &type);
+
+    const CPPType *type = nullptr;
+    AlignedBuffer<inline_size, inline_alignment> value;
+  };
+
+  /** Used for storing constants that can't be inlined. */
+  struct OwnedConstant {
+    const CPPType *type = nullptr;
+    /* This value is owned by the #GField. */
+    void *value = nullptr;
+  };
+
+  template<typename T>
+  static constexpr bool is_constant_value_v =
+      is_same_any_v<T, ConstantRef, TrivialInlineConstant, OwnedConstant>;
+
+  using Variant =
+      std::variant<Input, MultiFn, FieldRef, ConstantRef, TrivialInlineConstant, OwnedConstant>;
+
+ private:
+  Variant variant_;
 
  public:
-  FieldNode(FieldNodeType node_type);
-  virtual ~FieldNode();
+  /**
+   * #GField is expected to always have a valid #CPPType. Therefore, it can't be default
+   * constructed.
+   */
+  GField() = delete;
+  /** Construct a field that just outputs the default value of the given type. */
+  explicit GField(const CPPType &type) noexcept;
+  /** Construct a field owning a field input. */
+  explicit GField(FieldInputPtr node) noexcept;
+  /** Construct a field that owns a field operation and outputs one of its outputs. */
+  explicit GField(FieldOperationPtr node, int output_i = 0) noexcept;
+  /** Construct directly from a #Variant, mostly for internal use. */
+  explicit GField(Variant variant) noexcept;
 
-  virtual const CPPType &output_cpp_type(int output_index) const = 0;
+  /**
+   * Wraps the given field in a new field. This is used to avoid reference counting for some field
+   * fields which have static lifetime.
+   */
+  static GField from_non_owning_ref(const GField &field);
 
-  FieldNodeType node_type() const;
+  /** Construct a field that just outputs the given constant value. */
+  static GField from_constant(const CPPType &type, const void *value);
+
+  /** Construct a field that just outputs the given constant value without owning it. */
+  static GField from_non_owning_constant(const CPPType &type, const void *value);
+
+  /** Build a new #FieldInput with the given arguments. */
+  template<typename InputT, typename... Args> static GField from_input(Args &&...args);
+
+  /**
+   * #GField requires manual memory management due to inlined values and to support move semantics
+   * without making #GField nullable.
+   */
+  GField(const GField &other);
+  GField(GField &&other) noexcept;
+  GField &operator=(const GField &other);
+  GField &operator=(GField &&other) noexcept;
+  ~GField();
+
+  /** The value type the field outputs for each element, e.g. float. */
+  const CPPType &cpp_type() const;
+
+  /** Root #FieldInput nodes that this field depends on. */
+  const FieldInputsPtr &field_inputs() const;
+
+  /**
+   * This "normalizes" the field. Specifically, if this field is just a non-owning reference to
+   * some other field, the referenced field is returned.
+   */
+  const GField &deref_field_ref() const;
+
+  /** Get the underlying #Variant. */
+  const Variant &variant() const;
+
+  /** Returns true when the field depends on some input. */
   bool depends_on_input() const;
 
-  const std::shared_ptr<const FieldInputs> &field_inputs() const;
+  /** Utility to access a specific input type if this field is just an input. */
+  template<typename InputT> const InputT *get_input_if() const;
 
-  virtual uint64_t hash() const;
-  virtual bool is_equal_to(const FieldNode &other) const;
+  const void *get_if_constant() const;
 
   /**
-   * Calls the callback for every field input that the current field depends on. This is recursive,
-   * so if a field input depends on other field inputs, those are taken into account as well.
+   * This only implements shallow comparison. A more deep comparison could reveal that two fields
+   * are semantically the same even if this comparison is false. Deep comparison is much more
+   * expensive though.
    */
-  virtual void for_each_field_input_recursive(FunctionRef<void(const FieldInput &)> fn) const;
+  friend bool operator==(const GField &a, const GField &b);
+  uint64_t hash() const;
+
+  /**
+   * Get a typed reference to this field. Note that #Field<T> happens to be identical to #GField on
+   * a bit-level. So this is just a cast.
+   */
+  template<typename T> const Field<T> &typed() const;
+  template<typename T> Field<T> &typed();
+
+  /**
+   * Attempts to take ownership of a FieldOperation stored in this field, leaving the field input.
+   * It's expected to be deleted shortly after. This is necessary to avoid deep recursion when
+   * destructing a field tree.
+   */
+  FieldOperationPtr try_extract_operation();
 };
 
-/**
- * Common base class for fields to avoid declaring the same methods for #GField and #GFieldRef.
- */
-template<typename NodePtr> class GFieldBase {
- protected:
-  NodePtr node_ = nullptr;
-  int node_output_index_ = 0;
-
-  GFieldBase(NodePtr node, const int node_output_index)
-      : node_(std::move(node)), node_output_index_(node_output_index)
-  {
-  }
-
+/** A version of #GField that should be used when the field type is known at compile time. */
+template<typename T> class Field {
  public:
-  GFieldBase() = default;
+  using base_type = T;
+  using generic_type = GField;
 
-  operator bool() const
-  {
-    return node_ != nullptr;
-  }
-
-  friend bool operator==(const GFieldBase &a, const GFieldBase &b)
-  {
-    /* Two nodes can compare equal even when their pointer is not the same. For example, two
-     * "Position" nodes are the same. */
-    return *a.node_ == *b.node_ && a.node_output_index_ == b.node_output_index_;
-  }
-
-  uint64_t hash() const
-  {
-    return get_default_hash(*node_, node_output_index_);
-  }
-
-  const CPPType &cpp_type() const
-  {
-    return node_->output_cpp_type(node_output_index_);
-  }
-
-  const FieldNode &node() const
-  {
-    return *node_;
-  }
-
-  int node_output_index() const
-  {
-    return node_output_index_;
-  }
-};
-
-/**
- * A field whose output type is only known at run-time.
- */
-class GField : public GFieldBase<std::shared_ptr<FieldNode>> {
- public:
-  GField() = default;
-
-  GField(std::shared_ptr<FieldNode> node, const int node_output_index = 0)
-      : GFieldBase<std::shared_ptr<FieldNode>>(std::move(node), node_output_index)
-  {
-  }
-
-  template<typename T> Field<T> typed() const &;
-  template<typename T> Field<T> typed() &&;
-};
-
-/**
- * Same as #GField but is cheaper to copy/move around, because it does not contain a
- * #std::shared_ptr.
- */
-class GFieldRef : public GFieldBase<const FieldNode *> {
- public:
-  GFieldRef() = default;
-
-  GFieldRef(const GField &field)
-      : GFieldBase<const FieldNode *>(&field.node(), field.node_output_index())
-  {
-  }
-
-  GFieldRef(const FieldNode &node, const int node_output_index = 0)
-      : GFieldBase<const FieldNode *>(&node, node_output_index)
-  {
-  }
-};
-
-namespace detail {
-/* Utility class to make #is_field_v work. */
-struct TypedFieldBase {};
-}  // namespace detail
-
-/**
- * A typed version of #GField. It has the same memory layout as #GField.
- */
-template<typename T> class Field : public GField, detail::TypedFieldBase {
  private:
-  Field(GField field) : GField(std::move(field))
-  {
-    BLI_assert(this->cpp_type().template is<T>());
-  }
+  /**
+   * #Field<T> just stores a #GField. This makes converting between the two types easy.
+   */
+  GField field_;
 
   friend GField;
 
  public:
-  using base_type = T;
-
-  Field() = default;
-
   /**
-   * Generally, the constructor above would be sufficient, but this additional constructor ensures
-   * that trying to create e.g. a `Field<int>` from a `Field<float>` does not compile (instead of
-   * only failing at run-time).
+   * Unlike #GField, default construction is allowed here, because the type is known without extra
+   * arguments.
    */
-  template<typename U> Field(Field<U> field) : GField(std::move(field))
-  {
-    static_assert(std::is_same_v<T, U>);
-  }
+  Field();
 
-  Field(std::shared_ptr<FieldNode> node, const int node_output_index = 0)
-      : Field(GField(std::move(node), node_output_index))
-  {
-  }
+  /** Same as corresponding #GField constructors. */
+  explicit Field(FieldInputPtr node);
+  explicit Field(FieldOperationPtr node, int output_i = 0);
+
+  /** Construct a field that just outputs the given value. */
+  explicit Field(T value);
+
+  /** This is implicitly cast to #GField which is always valid. */
+  operator const GField &() const;
+
+  /** Easily check if the field has a specific constant value. */
+  bool is_constant(const T &value) const;
+  const T *get_if_constant() const;
+
+  /** These are the same as the corresponding #GField methods. */
+  bool depends_on_input() const;
+  template<typename InputT, typename... Args> static Field from_input(Args &&...args);
+  template<typename InputT> const InputT *get_input_if() const;
+  uint64_t hash() const;
+  static Field from_non_owning_ref(const Field &field);
 };
-
-template<typename T> inline Field<T> GField::typed() const &
-{
-  return Field<T>(*this);
-}
-
-template<typename T> inline Field<T> GField::typed() &&
-{
-  return Field<T>(std::move(*this));
-}
-
-/** True when T is any Field<...> type. */
-template<typename T>
-static constexpr bool is_field_v = std::is_base_of_v<detail::TypedFieldBase, T> &&
-                                   !std::is_same_v<detail::TypedFieldBase, T>;
 
 /**
- * A #FieldNode that allows composing existing fields into new fields.
+ * A version of #GField that only references data from other fields but does not own any data
+ * itself. This allows it to be smaller and trivially copyable making it more efficient in some
+ * contexts. This is mainly used during field evaluation.
  */
-class FieldOperation : public FieldNode {
-  /**
-   * The multi-function used by this node. It is optionally owned.
-   * Multi-functions with mutable or vector parameters are not supported currently.
-   */
-  std::shared_ptr<const mf::MultiFunction> owned_function_;
-  const mf::MultiFunction *function_;
-
-  /** Inputs to the operation. */
-  Vector<GField> inputs_;
-
+class GFieldRef {
  public:
-  FieldOperation(std::shared_ptr<const mf::MultiFunction> function, Vector<GField> inputs = {});
-  FieldOperation(const mf::MultiFunction &function, Vector<GField> inputs = {});
-  ~FieldOperation() override;
+  struct Value {
+    const CPPType *type = nullptr;
+    const void *value = nullptr;
+  };
+  struct Input {
+    const FieldInput *node = nullptr;
+  };
+  struct MultiFn {
+    const FieldOperation *node = nullptr;
+    int output_i = 0;
+  };
 
-  Span<GField> inputs() const;
-  const mf::MultiFunction &multi_function() const;
+  using Variant = std::variant<Value, Input, MultiFn>;
 
-  const CPPType &output_cpp_type(int output_index) const override;
-
-  static std::shared_ptr<FieldOperation> from(std::shared_ptr<const mf::MultiFunction> function,
-                                              Vector<GField> inputs = {})
-  {
-    return std::make_shared<FieldOperation>(FieldOperation(std::move(function), inputs));
-  }
-  static std::shared_ptr<FieldOperation> from(const mf::MultiFunction &function,
-                                              Vector<GField> inputs = {})
-  {
-    return std::make_shared<FieldOperation>(FieldOperation(function, inputs));
-  }
-};
-
-class FieldContext;
-
-/**
- * A #FieldNode that represents an input to the entire field-tree.
- */
-class FieldInput : public FieldNode {
- protected:
-  const CPPType *type_;
-  std::string debug_name_;
-
- public:
-  FieldInput(const CPPType &type, std::string debug_name = "");
-  ~FieldInput() override;
-
-  /**
-   * Get the value of this specific input based on the given context. The returned virtual array,
-   * should live at least as long as the passed in #scope. May return null.
-   */
-  virtual GVArray get_varray_for_context(const FieldContext &context,
-                                         const IndexMask &mask,
-                                         ResourceScope &scope) const = 0;
-
-  virtual std::string socket_inspection_name() const;
-  StringRef debug_name() const;
-  const CPPType &cpp_type() const;
-
-  const CPPType &output_cpp_type(int output_index) const override;
-};
-
-class FieldConstant : public FieldNode {
  private:
-  const CPPType &type_;
-  void *value_;
+  Variant variant_;
 
  public:
-  FieldConstant(const CPPType &type, const void *value);
-  ~FieldConstant() override;
-
-  const CPPType &output_cpp_type(int output_index) const override;
-  const CPPType &type() const;
-  GPointer value() const;
-
-  uint64_t hash() const override;
-  bool is_equal_to(const FieldNode &other) const override;
-};
-
-/**
- * Keeps track of the inputs of a field.
- */
-struct FieldInputs {
-  /** All #FieldInput nodes that a field (possibly indirectly) depends on. */
-  VectorSet<const FieldInput *> nodes;
   /**
-   * Same as above but the inputs are deduplicated. For example, when there are two separate index
-   * input nodes, only one will show up in this list.
+   * Create a reference to the given fields. The caller is responsible for making sure that the
+   * referenced data stays valid.
    */
-  VectorSet<std::reference_wrapper<const FieldInput>> deduplicated_nodes;
+  GFieldRef(const GField &field);
+  template<typename T> GFieldRef(const Field<T> &field);
+  explicit GFieldRef(const FieldInput &field_input);
+  explicit GFieldRef(const FieldOperation &field_multi_fn, int output_i = 0);
+  explicit GFieldRef(Variant variant);
+
+  /** Get access to the underlying #Variant. */
+  const Variant &variant() const;
+
+  /** These are the same as the corresponding #GField methods. */
+  const CPPType &cpp_type() const;
+  const FieldInputsPtr &field_inputs() const;
+  uint64_t hash() const;
+
+  static GFieldRef from_constant(const CPPType &type, const void *value);
 };
 
 /**
- * Provides inputs for a specific field evaluation.
+ * A field is always evaluated in some context. This context determines the value of the field
+ * inputs.
  */
 class FieldContext {
  public:
@@ -340,214 +303,134 @@ class FieldContext {
 };
 
 /**
- * Utility class that makes it easier to evaluate fields.
+ * "Deep" hashing for fields that considers the operation and inputs semantically, rather than
+ * just the shallow data (i.e. memory address) of the field data, like the default "hash()"
+ * implementation. Because common field reuse would give this potentially exponential cost, this
+ * struct caches the hashes of intermediate fields.
  */
-class FieldEvaluator : NonMovable, NonCopyable {
-  struct OutputPointerInfo {
-    void *dst = nullptr;
-    /* When a destination virtual array is provided for an input, this is
-     * unnecessary, otherwise this is used to construct the required virtual array. */
-    void (*set)(void *dst, const GVArray &varray, ResourceScope &scope) = nullptr;
-  };
-
-  ResourceScope scope_;
-  const FieldContext &context_;
-  const IndexMask &mask_;
-  Vector<GField> fields_to_evaluate_;
-  Vector<GVMutableArray> dst_varrays_;
-  Vector<GVArray> evaluated_varrays_;
-  Vector<OutputPointerInfo> output_pointer_infos_;
-  bool is_evaluated_ = false;
-
-  Field<bool> selection_field_;
-  IndexMask selection_mask_;
-
- public:
-  /** Takes #mask by pointer because the mask has to live longer than the evaluator. */
-  FieldEvaluator(const FieldContext &context, const IndexMask *mask)
-      : context_(context), mask_(*mask)
+struct FieldHashDeep {
+  Map<GFieldRef, UniqueHash> cache;
+  UniqueHash ensure(const GFieldRef &field);
+  UniqueHash lookup(const GFieldRef &field) const
   {
+    return this->cache.lookup(field);
   }
-
-  /** Construct a field evaluator for all indices less than #size. */
-  FieldEvaluator(const FieldContext &context, const int64_t size)
-      : context_(context), mask_(scope_.construct<IndexMask>(size))
+  bool contains(const GFieldRef &field) const
   {
-  }
-
-  ~FieldEvaluator()
-  {
-    /* While this assert isn't strictly necessary, and could be replaced with a warning,
-     * it will catch cases where someone forgets to call #evaluate(). */
-    BLI_assert(is_evaluated_);
-  }
-
-  /**
-   * The selection field is evaluated first to determine which indices of the other fields should
-   * be evaluated. Calling this method multiple times will just replace the previously set
-   * selection field. Only the elements selected by both this selection and the selection provided
-   * in the constructor are calculated. If no selection field is set, it is assumed that all
-   * indices passed to the constructor are selected.
-   */
-  void set_selection(Field<bool> selection)
-  {
-    selection_field_ = std::move(selection);
-  }
-
-  /**
-   * \param field: Field to add to the evaluator.
-   * \param dst: Mutable virtual array that the evaluated result for this field is be written into.
-   */
-  int add_with_destination(GField field, GVMutableArray dst);
-
-  /** Same as #add_with_destination but typed. */
-  template<typename T> int add_with_destination(Field<T> field, VMutableArray<T> dst)
-  {
-    return this->add_with_destination(GField(std::move(field)), GVMutableArray(std::move(dst)));
-  }
-
-  /**
-   * \param field: Field to add to the evaluator.
-   * \param dst: Mutable span that the evaluated result for this field is be written into.
-   * \note When the output may only be used as a single value, the version of this function with
-   * a virtual array result array should be used.
-   */
-  int add_with_destination(GField field, GMutableSpan dst);
-
-  /**
-   * \param field: Field to add to the evaluator.
-   * \param dst: Mutable span that the evaluated result for this field is be written into.
-   * \note When the output may only be used as a single value, the version of this function with
-   * a virtual array result array should be used.
-   */
-  template<typename T> int add_with_destination(Field<T> field, MutableSpan<T> dst)
-  {
-    return this->add_with_destination(std::move(field), VMutableArray<T>::from_span(dst));
-  }
-
-  int add(GField field, GVArray *varray_ptr);
-
-  /**
-   * \param field: Field to add to the evaluator.
-   * \param varray_ptr: Once #evaluate is called, the resulting virtual array will be will be
-   *   assigned to the given position.
-   * \return Index of the field in the evaluator which can be used in the #get_evaluated methods.
-   */
-  template<typename T> int add(Field<T> field, VArray<T> *varray_ptr)
-  {
-    const int field_index = fields_to_evaluate_.append_and_get_index(std::move(field));
-    dst_varrays_.append({});
-    output_pointer_infos_.append(OutputPointerInfo{
-        varray_ptr, [](void *dst, const GVArray &varray, ResourceScope & /*scope*/) {
-          *static_cast<VArray<T> *>(dst) = varray.typed<T>();
-        }});
-    return field_index;
-  }
-
-  template<typename T> int add(Field<T> field, VArraySpan<T> *varray_span_ptr)
-  {
-    const int field_index = fields_to_evaluate_.append_and_get_index(std::move(field));
-    dst_varrays_.append({});
-    output_pointer_infos_.append(OutputPointerInfo{
-        varray_span_ptr, [](void *dst, const GVArray &varray, ResourceScope & /*scope*/) {
-          *static_cast<VArraySpan<T> *>(dst) = varray.typed<T>();
-        }});
-    return field_index;
-  }
-
-  /**
-   * \return Index of the field in the evaluator which can be used in the #get_evaluated methods.
-   */
-  int add(GField field);
-
-  /**
-   * Evaluate all fields on the evaluator. This can only be called once.
-   */
-  void evaluate();
-
-  const GVArray &get_evaluated(const int field_index) const
-  {
-    BLI_assert(is_evaluated_);
-    return evaluated_varrays_[field_index];
-  }
-
-  template<typename T> VArray<T> get_evaluated(const int field_index) const
-  {
-    return this->get_evaluated(field_index).typed<T>();
-  }
-
-  IndexMask get_evaluated_selection_as_mask() const;
-
-  /**
-   * Retrieve the output of an evaluated boolean field and convert it to a mask, which can be used
-   * to avoid calculations for unnecessary elements later on. The evaluator will own the indices in
-   * some cases, so it must live at least as long as the returned mask.
-   */
-  IndexMask get_evaluated_as_mask(int field_index);
-
-  const IndexMask &evaluation_mask() const
-  {
-    return mask_;
+    return this->cache.contains(field);
   }
 };
 
 /**
- * Evaluate fields in the given context. If possible, multiple fields should be evaluated together,
- * because that can be more efficient when they share common sub-fields.
- *
- * \param scope: The resource scope that owns data that makes up the output virtual arrays. Make
- *   sure the scope is not destructed when the output virtual arrays are still used.
- * \param fields_to_evaluate: The fields that should be evaluated together.
- * \param mask: Determines which indices are computed. The mask may be referenced by the returned
- *   virtual arrays. So the underlying indices (if applicable) should live longer then #scope.
- * \param context: The context that the field is evaluated in. Used to retrieve data from each
- *   #FieldInput in the field network.
- * \param dst_varrays: If provided, the computed data will be written into those virtual arrays
- *   instead of into newly created ones. That allows making the computed data live longer than
- *   #scope and is more efficient when the data will be written into those virtual arrays
- *   later anyway.
- * \return The computed virtual arrays for each provided field. If #dst_varrays is passed, the
- *   provided virtual arrays are returned.
+ * Cache of field inputs. This is used quite often and is therefore computed eagerly for
+ * intermediate operations. Otherwise one would have to parse the field tree every time the set of
+ * inputs is required. Since many fields share the same set of inputs, this is often shared.
  */
-Vector<GVArray> evaluate_fields(ResourceScope &scope,
-                                Span<GFieldRef> fields_to_evaluate,
-                                const IndexMask &mask,
-                                const FieldContext &context,
-                                Span<GVMutableArray> dst_varrays = {});
+class FieldInputs : public ImplicitSharingMixin {
+ public:
+  /** Deduplicated set of field inputs. */
+  VectorSet<std::reference_wrapper<const FieldInput>> inputs;
 
-/* -------------------------------------------------------------------- */
-/** \name Utility functions for simple field creation and evaluation
- * \{ */
-
-void evaluate_constant_field(const GField &field, void *r_value);
-
-template<typename T> T evaluate_constant_field(const Field<T> &field)
-{
-  T value;
-  value.~T();
-  evaluate_constant_field(field, &value);
-  return value;
-}
-
-Field<bool> invert_boolean_field(const Field<bool> &field);
-
-GField make_constant_field(const CPPType &type, const void *value);
-
-template<typename T> Field<T> make_constant_field(T value)
-{
-  return make_constant_field(CPPType::get<T>(), &value).template typed<T>();
-}
+  void delete_self() override;
+};
 
 /**
- * If the field depends on some input, the same field is returned.
- * Otherwise the field is evaluated and a new field is created that just computes this constant.
+ * This is an abstract class which concrete field inputs have to derive from. When a field is
+ * evaluated, this can provide values based on the provided context.
  *
- * Making the field constant has two benefits:
- * - The field-tree becomes a single node, which is more efficient when the field is evaluated many
- *   times.
- * - Memory of the input fields may be freed.
+ * Since there is no better way yet, #FieldInput is also often used to process the output of
+ * intermediate fields, in which case this is not technically an "input".
  */
-GField make_field_constant_if_possible(GField field);
+class FieldInput : public ImplicitSharingMixin {
+ protected:
+  const CPPType *type_;
+  std::string debug_name_;
+
+  /**
+   * Field inputs are initialized lazily because it can't be done in the constructor because the
+   * derived class constructor has not run yet.
+   */
+  mutable CacheMutex field_inputs_mutex_;
+  mutable FieldInputsPtr field_inputs_;
+
+ public:
+  FieldInput(const CPPType &type, std::string debug_name = "");
+  ~FieldInput() override;
+
+  StringRefNull debug_name() const;
+  virtual std::string socket_inspection_name() const;
+
+  const CPPType &cpp_type() const;
+
+  const FieldInputsPtr &field_inputs() const;
+
+  uint64_t hash() const;
+  virtual void hash_unique(UniqueHashBytes &hash, FieldHashDeep &deep_hash_cache) const;
+
+  /**
+   * If this #FieldInput depends on other fields, this function should be overridden.
+   */
+  virtual void foreach_recursive_field(FunctionRef<void(const GField &)> fn) const;
+
+  /**
+   * Output a virtual array for the given index mask in the given context.
+   */
+  virtual GVArray get_varray_for_context(const FieldContext &context,
+                                         const IndexMask &mask,
+                                         ResourceScope &scope) const = 0;
+
+  void delete_self() override;
+};
+
+/**
+ * This is an intermediate node in a field tree which executes a #MultiFunction on each value. The
+ * #MultiFunction can either be owned or just referenced.
+ *
+ * It also stores a #GField for every input of the multi-function. Other fields may reference
+ * individual outputs.
+ */
+class FieldOperation : public ImplicitSharingMixin {
+ private:
+  /** One #GField for every input of the multi-function. */
+  Vector<GField> inputs_;
+
+  /** Optionally owned multi-function. */
+  std::shared_ptr<const mf::MultiFunction> owned_fn_;
+  const mf::MultiFunction *fn_;
+
+  /** Cached field inputs. */
+  FieldInputsPtr field_inputs_;
+
+ public:
+  /** Prefer `from*` constructor functions instead. */
+  FieldOperation(std::shared_ptr<const mf::MultiFunction> fn, Vector<GField> inputs);
+  FieldOperation(const mf::MultiFunction &fn, Vector<GField> inputs);
+
+  static FieldOperationPtr from(std::shared_ptr<const mf::MultiFunction> fn,
+                                Vector<GField> inputs);
+  static FieldOperationPtr from(const mf::MultiFunction &fn, Vector<GField> inputs);
+
+  /** Get the type of a specific output. */
+  const CPPType &output_cpp_type(int output_i) const;
+
+  const mf::MultiFunction &multi_function() const;
+  const FieldInputsPtr &field_inputs() const;
+  Span<GField> inputs() const;
+
+  void delete_self() override;
+
+ private:
+  void delete_input_fields();
+};
+
+bool operator==(const GField &a, const GField &b);
+bool operator==(const GFieldRef &a, const GFieldRef &b);
+
+/** Type trait to detect field types. */
+template<typename T> constexpr bool is_field_v = false;
+template<typename T> constexpr bool is_field_v<Field<T>> = true;
+
+Field<bool> invert_boolean_field(const Field<bool> &field);
 
 class IndexFieldInput final : public FieldInput {
  public:
@@ -559,111 +442,293 @@ class IndexFieldInput final : public FieldInput {
                                  const IndexMask &mask,
                                  ResourceScope &scope) const final;
 
-  uint64_t hash() const override;
-  bool is_equal_to(const fn::FieldNode &other) const override;
+  void hash_unique(UniqueHashBytes &hash, FieldHashDeep &deep_hash_cache) const override;
+
+  /** Cached index field to avoid allocating a new one every time. */
+  static const Field<int> &get_field();
 };
 
-/** \} */
-
 /* -------------------------------------------------------------------- */
-/** \name #FieldNode Inline Methods
+/** \name Inline Methods
  * \{ */
 
-inline FieldNode::FieldNode(const FieldNodeType node_type) : node_type_(node_type) {}
-
-inline FieldNodeType FieldNode::node_type() const
+inline GField::GField(const CPPType &type) noexcept
+    : variant_(ConstantRef{&type, type.default_value()})
 {
-  return node_type_;
+}
+inline GField::GField(FieldInputPtr node) noexcept : variant_(Input{std::move(node)}) {}
+inline GField::GField(Variant variant) noexcept : variant_(std::move(variant)) {}
+inline GField::GField(FieldOperationPtr node, const int output_i) noexcept
+    : variant_(MultiFn{std::move(node), output_i})
+{
 }
 
-inline bool FieldNode::depends_on_input() const
+inline GField GField::from_non_owning_ref(const GField &field)
 {
-  return field_inputs_ && !field_inputs_->nodes.is_empty();
+  return GField(FieldRef{&field});
 }
 
-inline const std::shared_ptr<const FieldInputs> &FieldNode::field_inputs() const
+inline bool GField::TrivialInlineConstant::cpp_type_supported(const CPPType &type)
+{
+  return type.is_trivial && type.size <= TrivialInlineConstant::inline_size &&
+         type.alignment <= TrivialInlineConstant::inline_alignment;
+}
+
+inline GField GField::from_non_owning_constant(const CPPType &type, const void *value)
+{
+  return GField(ConstantRef{&type, value});
+}
+
+template<typename T> inline Field<T> Field<T>::from_non_owning_ref(const Field &field)
+{
+  return GField::from_non_owning_ref(field).template typed<T>();
+}
+
+template<typename InputT, typename... Args> inline GField GField::from_input(Args &&...args)
+{
+  FieldInputPtr input{MEM_new<InputT>(__func__, std::forward<Args>(args)...)};
+  return GField(Input{std::move(input)});
+}
+
+template<typename T>
+template<typename InputT, typename... Args>
+inline Field<T> Field<T>::from_input(Args &&...args)
+{
+  return GField::from_input<InputT>(std::forward<Args>(args)...).template typed<T>();
+}
+
+template<typename T>
+inline Field<T>::Field(T value)
+    : field_([&]() {
+        const CPPType &type = CPPType::get<T>();
+        if constexpr (GField::TrivialInlineConstant::type_supported_v<T>) {
+          GField::TrivialInlineConstant constant;
+          constant.type = &type;
+          new (constant.value.ptr()) T(std::move(value));
+          return GField(constant);
+        }
+        else {
+          T *new_value = MEM_new<T>(__func__, std::move(new_value));
+          return GField(GField::OwnedConstant{&type, new_value});
+        }
+      }())
+{
+}
+
+template<typename T> inline bool Field<T>::depends_on_input() const
+{
+  return field_.depends_on_input();
+}
+
+inline const CPPType &GField::cpp_type() const
+{
+  return std::visit(
+      []<typename T>(const T &v) -> const CPPType & {
+        if constexpr (std::is_same_v<T, Input>) {
+          return v.node->cpp_type();
+        }
+        else if constexpr (std::is_same_v<T, MultiFn>) {
+          return v.node->output_cpp_type(v.output_i);
+        }
+        else if constexpr (std::is_same_v<T, FieldRef>) {
+          return v.field_ref->cpp_type();
+        }
+        else if constexpr (is_same_any_v<T, ConstantRef, TrivialInlineConstant, OwnedConstant>) {
+          return *v.type;
+        }
+        else {
+          BLI_assert_unreachable_static_t(T);
+        }
+      },
+      this->variant_);
+}
+
+inline const GField &GField::deref_field_ref() const
+{
+  if (const auto *field_ref = std::get_if<FieldRef>(&this->variant_)) {
+    return field_ref->field_ref->deref_field_ref();
+  }
+  return *this;
+}
+
+template<typename T> inline bool operator==(const Field<T> &a, const Field<T> &b)
+{
+  return static_cast<const GField &>(a) == static_cast<const GField &>(b);
+}
+
+template<typename T> inline uint64_t Field<T>::hash() const
+{
+  return field_.hash();
+}
+
+inline const CPPType &FieldInput::cpp_type() const
+{
+  return *this->type_;
+}
+
+inline const FieldInputsPtr &FieldOperation::field_inputs() const
 {
   return field_inputs_;
 }
 
-inline uint64_t FieldNode::hash() const
+inline StringRefNull FieldInput::debug_name() const
 {
-  return get_default_hash(this);
+  return debug_name_;
 }
-
-inline bool FieldNode::is_equal_to(const FieldNode &other) const
-{
-  return this == &other;
-}
-
-inline bool operator==(const FieldNode &a, const FieldNode &b)
-{
-  return a.is_equal_to(b);
-}
-
-inline bool operator!=(const FieldNode &a, const FieldNode &b)
-{
-  return !(a == b);
-}
-
-/** \} */
-
-/* -------------------------------------------------------------------- */
-/** \name #FieldOperation Inline Methods
- * \{ */
-
-inline Span<GField> FieldOperation::inputs() const
-{
-  return inputs_;
-}
-
-inline const mf::MultiFunction &FieldOperation::multi_function() const
-{
-  return *function_;
-}
-
-inline const CPPType &FieldOperation::output_cpp_type(int output_index) const
-{
-  int output_counter = 0;
-  for (const int param_index : function_->param_indices()) {
-    mf::ParamType param_type = function_->param_type(param_index);
-    if (param_type.is_output()) {
-      if (output_counter == output_index) {
-        return param_type.data_type().single_type();
-      }
-      output_counter++;
-    }
-  }
-  BLI_assert_unreachable();
-  return CPPType::get<float>();
-}
-
-/** \} */
-
-/* -------------------------------------------------------------------- */
-/** \name #FieldInput Inline Methods
- * \{ */
 
 inline std::string FieldInput::socket_inspection_name() const
 {
   return debug_name_;
 }
 
-inline StringRef FieldInput::debug_name() const
+template<typename T> inline Field<T>::operator const GField &() const
 {
-  return debug_name_;
+  return field_;
 }
 
-inline const CPPType &FieldInput::cpp_type() const
+template<typename T> inline const Field<T> &GField::typed() const
 {
-  return *type_;
+  static_assert(sizeof(GField) == sizeof(Field<T>));
+  BLI_assert(this->cpp_type().is<T>());
+  return reinterpret_cast<const Field<T> &>(*this);
 }
 
-inline const CPPType &FieldInput::output_cpp_type(int output_index) const
+template<typename T> inline Field<T> &GField::typed()
 {
-  BLI_assert(output_index == 0);
-  UNUSED_VARS_NDEBUG(output_index);
-  return *type_;
+  static_assert(sizeof(GField) == sizeof(Field<T>));
+  BLI_assert(this->cpp_type().is<T>());
+  return reinterpret_cast<Field<T> &>(*this);
+}
+
+inline const GField::Variant &GField::variant() const
+{
+  return variant_;
+}
+
+template<typename T> inline Field<T>::Field() : field_(CPPType::get<T>()) {}
+
+template<typename T> inline Field<T>::Field(FieldInputPtr node) : field_(GField(std::move(node)))
+{
+}
+template<typename T>
+inline Field<T>::Field(FieldOperationPtr node, const int output_i)
+    : field_(GField(std::move(node), output_i))
+{
+}
+
+inline bool GField::depends_on_input() const
+{
+  const FieldInputsPtr &inputs = this->field_inputs();
+  if (!inputs) {
+    return false;
+  }
+  return !inputs->inputs.is_empty();
+}
+
+template<typename InputT> inline const InputT *GField::get_input_if() const
+{
+  const GField &deref_field = this->deref_field_ref();
+  if (const auto *input = std::get_if<Input>(&deref_field.variant())) {
+    return dynamic_cast<const InputT *>(input->node.get());
+  }
+  return nullptr;
+}
+
+inline const void *GField::get_if_constant() const
+{
+  return std::visit(
+      []<typename T>(const T &v) -> const void * {
+        if constexpr (is_same_any_v<T, Input, MultiFn>) {
+          return nullptr;
+        }
+        else if constexpr (std::is_same_v<T, FieldRef>) {
+          return v.field_ref->get_if_constant();
+        }
+        else {
+          return v.value;
+        }
+      },
+      variant_);
+}
+
+template<typename T> template<typename InputT> inline const InputT *Field<T>::get_input_if() const
+{
+  return field_.get_input_if<InputT>();
+}
+
+template<typename T> inline const T *Field<T>::get_if_constant() const
+{
+  if (const void *value = field_.get_if_constant()) {
+    return static_cast<const T *>(value);
+  }
+  return nullptr;
+}
+
+template<typename T> inline bool Field<T>::is_constant(const T &value) const
+{
+  if (const T *constant = this->get_if_constant()) {
+    return *constant == value;
+  }
+  return false;
+}
+
+inline Span<GField> FieldOperation::inputs() const
+{
+  return inputs_;
+}
+
+inline GFieldRef::GFieldRef(const FieldInput &field_input) : variant_(Input{&field_input}) {}
+
+inline GFieldRef::GFieldRef(const FieldOperation &field_multi_fn, int output_i)
+    : variant_(MultiFn{&field_multi_fn, output_i})
+{
+}
+
+inline GFieldRef::GFieldRef(Variant variant) : variant_(std::move(variant)) {}
+
+inline GFieldRef GFieldRef::from_constant(const CPPType &type, const void *value)
+{
+  return GFieldRef(Value{&type, value});
+}
+
+template<typename T>
+inline GFieldRef::GFieldRef(const Field<T> &field) : GFieldRef(static_cast<const GField &>(field))
+{
+}
+
+inline const GFieldRef::Variant &GFieldRef::variant() const
+{
+  return variant_;
+}
+
+inline const CPPType &GFieldRef::cpp_type() const
+{
+  return std::visit(
+      []<typename T>(const T &v) -> const CPPType & {
+        if constexpr (std::is_same_v<T, Value>) {
+          return *v.type;
+        }
+        else if constexpr (std::is_same_v<T, Input>) {
+          return v.node->cpp_type();
+        }
+        else if constexpr (std::is_same_v<T, MultiFn>) {
+          return v.node->output_cpp_type(v.output_i);
+        }
+        else {
+          BLI_assert_unreachable_static_t(T);
+        }
+      },
+      variant_);
+}
+
+inline bool operator==(const FieldInput &a, const FieldInput &b)
+{
+  return &a == &b;
+}
+
+inline const mf::MultiFunction &FieldOperation::multi_function() const
+{
+  return *this->fn_;
 }
 
 /** \} */

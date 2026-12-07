@@ -17,6 +17,25 @@ class Device;
 class DeviceScene;
 class Scene;
 
+struct HaltonSequence {
+  HaltonSequence()
+  {
+    reset();
+  }
+
+  void reset()
+  {
+    a2 = 0;
+    b2 = 1;
+    a3 = 0;
+    b3 = 1;
+  }
+  float2 next();
+
+  int a2, b2;
+  int a3, b3;
+};
+
 class Integrator : public Node {
  public:
   NODE_DECLARE
@@ -29,9 +48,7 @@ class Integrator : public Node {
   NODE_SOCKET_API(int, max_transmission_bounce)
   NODE_SOCKET_API(int, max_volume_bounce)
 
-#ifdef WITH_CYCLES_DEBUG
   NODE_SOCKET_API(DirectLightSamplingType, direct_light_sampling_type)
-#endif
 
   NODE_SOCKET_API(int, transparent_min_bounce)
   NODE_SOCKET_API(int, transparent_max_bounce)
@@ -95,6 +112,12 @@ class Integrator : public Node {
   NODE_SOCKET_API(SamplingPattern, sampling_pattern)
   NODE_SOCKET_API(float, scrambling_distance)
 
+  NODE_SOCKET_API(bool, use_pixel_jitter);
+  NODE_SOCKET_API(bool, use_custom_pixel_jitter_sample);
+  NODE_SOCKET_API_ARRAY(array<float>, custom_pixel_jitter_sample);
+  HaltonSequence pixel_jitter_state;
+  int pixel_jitter_frame = 0;
+
   NODE_SOCKET_API(bool, use_denoise);
   NODE_SOCKET_API(DenoiserType, denoiser_type);
   NODE_SOCKET_API(int, denoise_start_sample);
@@ -115,6 +138,7 @@ class Integrator : public Node {
   };
 
   bool shadow_catcher_needs_recalc_ = true;
+  bool scene_has_shadow_catcher_ = false;
 
   Integrator();
   ~Integrator() override;
@@ -124,7 +148,7 @@ class Integrator : public Node {
 
   void tag_update(Scene *scene, const uint32_t flag);
 
-  uint get_kernel_features() const;
+  uint64_t get_kernel_features() const;
 
   AdaptiveSampling get_adaptive_sampling() const;
   DenoiseParams get_denoise_params() const;

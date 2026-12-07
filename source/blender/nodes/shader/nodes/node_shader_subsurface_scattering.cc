@@ -2,9 +2,13 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
@@ -17,9 +21,12 @@ namespace nodes::node_shader_subsurface_scattering_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  const bNodeTree *ntree = b.tree_or_null();
+  const bool is_gpu_internal = ntree && (ntree->flag & NTREE_IS_GPU_SHADER_INTERNAL);
+
   b.add_input<decl::Color>("Color"_ustr).default_value({0.8f, 0.8f, 0.8f, 1.0f});
   b.add_input<decl::Float>("Scale"_ustr)
-      .default_value(0.05f)
+      .default_value(0.005f)
       .min(0.0f)
       .max(1000.0f)
       .description("Scale factor of the subsurface scattering radius");
@@ -40,11 +47,16 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_FACTOR);
   b.add_input<decl::Float>("Anisotropy"_ustr)
       .default_value(0.0f)
-      .min(0.0f)
+      .min(-1.0f)
       .max(1.0f)
-      .subtype(PROP_FACTOR);
+      .subtype(PROP_FACTOR)
+      .description(
+          "Directionality of volume scattering within the subsurface medium. "
+          "Zero scatters uniformly in all directions, positive values scatter more in the forward "
+          "direction, and negative values scatter more backwards. "
+          "For example, skin has been measured to have an anisotropy of 0.8");
   b.add_input<decl::Vector>("Normal"_ustr).hide_value();
-  b.add_input<decl::Float>("Weight"_ustr).available(false);
+  b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_output<decl::Shader>("BSSRDF"_ustr);
 }
 
@@ -66,12 +78,28 @@ static int node_shader_gpu_subsurface_scattering(GPUMaterial *mat,
                                                  GPUNodeStack *out)
 {
   if (!in[6].link) {
-    GPU_link(mat, "world_normals_get", &in[6].link);
+    GPU_link(mat, "world_normals_get", GPU_shading_data(), &in[6].link);
   }
 
   GPU_material_flag_set(mat, GPU_MATFLAG_DIFFUSE | GPU_MATFLAG_SUBSURFACE);
 
-  return GPU_stack_link(mat, node, "node_subsurface_scattering", in, out);
+  /* EEVEE's subsurface closure still uses the legacy approximation where the radius is scaled by
+   * 1/(4pi) (e.g., SHD_SUBSURFACE_RANDOM_WALK_LEGACY) */
+  GPUNodeLink *random_walk_radius_scale = nullptr;
+  float random_walk_scale = 1.0f;
+  if (node->custom1 == SHD_SUBSURFACE_RANDOM_WALK) {
+    random_walk_scale = 4.0f * M_PI;
+  }
+  random_walk_radius_scale = GPU_constant(&random_walk_scale);
+
+  return GPU_stack_link(mat,
+                        node,
+                        "node_subsurface_scattering",
+                        in,
+                        out,
+                        random_walk_radius_scale,
+                        GPU_kernel_globals(),
+                        GPU_shading_data());
 }
 
 static void node_shader_update_subsurface_scattering(bNodeTree *ntree, bNode *node)
@@ -83,7 +111,9 @@ static void node_shader_update_subsurface_scattering(bNodeTree *ntree, bNode *no
       bke::node_set_socket_availability(*ntree, sock, sss_method != SHD_SUBSURFACE_BURLEY);
     }
     if (STR_ELEM(sock.name, "Roughness")) {
-      bke::node_set_socket_availability(*ntree, sock, sss_method == SHD_SUBSURFACE_RANDOM_WALK);
+      const bool is_random_walk = sss_method == SHD_SUBSURFACE_RANDOM_WALK ||
+                                  sss_method == SHD_SUBSURFACE_RANDOM_WALK_LEGACY;
+      bke::node_set_socket_availability(*ntree, sock, is_random_walk);
     }
   }
 }
@@ -126,7 +156,7 @@ void register_node_type_sh_subsurface_scattering()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeSubsurfaceScattering", SH_NODE_SUBSURFACE_SCATTERING);
+  sh_node_type_base(&ntype, "ShaderNodeSubsurfaceScattering"_ustr, SH_NODE_SUBSURFACE_SCATTERING);
   ntype.ui_name = "Subsurface Scattering";
   ntype.ui_description =
       "Subsurface multiple scattering shader to simulate light entering the surface and bouncing "
@@ -137,7 +167,7 @@ void register_node_type_sh_subsurface_scattering()
   ntype.gather_link_search_ops = search_link_ops_for_shader_bsdf_node;
   ntype.add_ui_poll = object_shader_nodes_poll;
   ntype.draw_buttons = file_ns::node_shader_buts_subsurface;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Middle);
+  ntype.default_width = bke::NodeWidth::_160;
   ntype.initfunc = file_ns::node_shader_init_subsurface_scattering;
   ntype.gpu_fn = file_ns::node_shader_gpu_subsurface_scattering;
   ntype.updatefunc = file_ns::node_shader_update_subsurface_scattering;

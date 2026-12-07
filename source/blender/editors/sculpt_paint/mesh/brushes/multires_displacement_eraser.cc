@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup edsculpt
+ */
+
 #include "editors/sculpt_paint/mesh/brushes/brushes.hh"
 
 #include "DNA_brush_types.h"
@@ -36,6 +40,7 @@ static BLI_NOINLINE void calc_limit_positions(const SubdivCCG &subdiv_ccg,
                                               const Span<int> grids,
                                               const MutableSpan<float3> limit_positions)
 {
+  PRF_scope(ProfileCategory::Editor);
   const CCGKey key = BKE_subdiv_ccg_key_top_level(subdiv_ccg);
   for (const int i : grids.index_range()) {
     const int start = i * key.grid_area;
@@ -58,6 +63,8 @@ static void calc_node(const Depsgraph &depsgraph,
   const Span<int> grids = node.grids();
   const MutableSpan positions = gather_grids_positions(subdiv_ccg, grids, tls.positions);
 
+  tls.factors.resize(positions.size());
+  tls.distances.resize(positions.size());
   calc_factors_common_grids(depsgraph, brush, object, positions, node, tls.factors, tls.distances);
 
   scale_factors(tls.factors, strength);
@@ -81,6 +88,7 @@ void do_displacement_eraser_brush(const Depsgraph &depsgraph,
                                   Object &object,
                                   const IndexMask &node_mask)
 {
+  PRF_scope(ProfileCategory::Editor);
   SculptSession &ss = *object.runtime->sculpt_session;
   SubdivCCG &subdiv_ccg = *object.runtime->sculpt_session->subdiv_ccg;
   MutableSpan<float3> positions = subdiv_ccg.positions;

@@ -15,17 +15,17 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BLI_array.hh"
-#include "BLI_hash.h"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
+#include "BLI_hash_c.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector.hh"
-#include "BLI_rand.h"
+#include "BLI_rand_c.hh"
 #include "BLI_set.hh"
 #include "BLI_span.hh"
 #include "BLI_string_ref.hh"
@@ -61,7 +61,7 @@
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 
-#include "NOD_geometry_nodes_log.hh"
+#include "NOD_eval_log.hh"
 
 #include "RNA_access.hh"
 #include "RNA_path.hh"
@@ -74,7 +74,6 @@ namespace blender {
 using bke::GeometrySet;
 using bke::InstanceReference;
 using bke::Instances;
-namespace geo_log = nodes::geo_eval_log;
 
 /* -------------------------------------------------------------------- */
 /** \name Internal Duplicate Context
@@ -310,7 +309,7 @@ static DupliObject *make_dupli(const DupliContext *ctx,
   /* Meta-balls never draw in duplis, they are instead merged into one by the basis
    * meta-ball outside of the group. this does mean that if that meta-ball is not in the
    * scene, they will not show up at all, limitation that should be solved once. */
-  if (object_data && GS(object_data->name) == ID_MB) {
+  if (object_data && object_data->id_type() == ID_MB) {
     dob->no_draw = true;
   }
 
@@ -471,15 +470,14 @@ static void make_child_duplis(const DupliContext *ctx,
  * \{ */
 
 static const Mesh *mesh_data_from_duplicator_object(Object *ob,
-                                                    BMEditMesh **r_em,
+                                                    BMesh **r_bm,
                                                     Span<float3> *r_vert_coords,
                                                     Span<float3> *r_vert_normals)
 {
   /* Gather mesh info. */
-  BMEditMesh *em = BKE_editmesh_from_object(ob);
   const Mesh *mesh_eval;
 
-  *r_em = nullptr;
+  *r_bm = nullptr;
   *r_vert_coords = {};
   if (r_vert_normals != nullptr) {
     *r_vert_normals = {};
@@ -489,21 +487,22 @@ static const Mesh *mesh_data_from_duplicator_object(Object *ob,
   /* NOTE: Do direct access to the evaluated mesh: this function is used
    * during meta balls evaluation. But even without those all the objects
    * which are needed for correct instancing are already evaluated. */
-  if (em != nullptr) {
+  if (const BMesh *bm = BKE_editmesh_bmesh_get(DEG_get_original(ob))) {
     /* Note that this will only show deformation if #eModifierMode_OnCage is enabled.
      * We could change this but it matches 2.7x behavior. */
     mesh_eval = BKE_object_get_editmesh_eval_cage(ob);
     if ((mesh_eval == nullptr) || (mesh_eval->runtime->wrapper_type == ME_WRAPPER_TYPE_BMESH)) {
-      bke::EditMeshData *emd = mesh_eval ? mesh_eval->runtime->edit_data.get() : nullptr;
+      bke::MeshWrapperCacheData *emd = mesh_eval ? mesh_eval->runtime->bmesh_wrapper_data.get() :
+                                                   nullptr;
 
-      /* Only assign edit-mesh in the case we can't use `mesh_eval`. */
-      *r_em = em;
+      /* Only assign the bmesh in the case we can't use `mesh_eval`. */
+      *r_bm = const_cast<BMesh *>(bm);
       mesh_eval = nullptr;
 
       if ((emd != nullptr) && !emd->vert_positions.is_empty()) {
         *r_vert_coords = emd->vert_positions;
         if (r_vert_normals != nullptr) {
-          *r_vert_normals = BKE_editmesh_cache_ensure_vert_normals(*em, *emd);
+          *r_vert_normals = BKE_editmesh_cache_ensure_vert_normals(**r_bm, *emd);
         }
       }
     }
@@ -598,7 +597,7 @@ struct VertexDupliData_Mesh {
 struct VertexDupliData_EditMesh {
   VertexDupliData_Params params;
 
-  BMEditMesh *em;
+  BMesh *bm;
 
   /* Can be empty. */
   Span<float3> vert_positions_deform;
@@ -706,7 +705,7 @@ static void make_child_duplis_verts_from_editmesh(const DupliContext *ctx,
                                                   Object *inst_ob)
 {
   VertexDupliData_EditMesh *vdd = static_cast<VertexDupliData_EditMesh *>(userdata);
-  BMEditMesh *em = vdd->em;
+  BMesh *bm = vdd->bm;
   const bool use_rotation = vdd->params.use_rotation;
 
   invert_m4_m4(inst_ob->runtime->world_to_object.ptr(), inst_ob->object_to_world().ptr());
@@ -720,7 +719,7 @@ static void make_child_duplis_verts_from_editmesh(const DupliContext *ctx,
 
   const Span<float3> vert_positions_deform = vdd->vert_positions_deform;
   const Span<float3> vert_normals_deform = vdd->vert_normals_deform;
-  BM_ITER_MESH_INDEX (v, &iter, em->bm, BM_VERTS_OF_MESH, i) {
+  BM_ITER_MESH_INDEX (v, &iter, bm, BM_VERTS_OF_MESH, i) {
     float3 co, no;
     if (!vert_positions_deform.is_empty()) {
       co = vert_positions_deform[i];
@@ -744,21 +743,21 @@ static void make_duplis_verts(const DupliContext *ctx)
   const bool use_rotation = parent->transflag & OB_DUPLIROT;
 
   /* Gather mesh info. */
-  BMEditMesh *em = nullptr;
+  BMesh *bm = nullptr;
   Span<float3> vert_positions_deform;
   Span<float3> vert_normals_deform;
   const Mesh *mesh_eval = mesh_data_from_duplicator_object(
-      parent, &em, &vert_positions_deform, use_rotation ? &vert_normals_deform : nullptr);
-  if (em == nullptr && mesh_eval == nullptr) {
+      parent, &bm, &vert_positions_deform, use_rotation ? &vert_normals_deform : nullptr);
+  if (bm == nullptr && mesh_eval == nullptr) {
     return;
   }
 
   VertexDupliData_Params vdd_params{ctx, use_rotation};
 
-  if (em != nullptr) {
+  if (bm != nullptr) {
     VertexDupliData_EditMesh vdd{};
     vdd.params = vdd_params;
-    vdd.em = em;
+    vdd.bm = bm;
     vdd.vert_positions_deform = vert_positions_deform;
     vdd.vert_normals_deform = vert_normals_deform;
     vdd.has_orco = !vert_positions_deform.is_empty();
@@ -801,7 +800,7 @@ static Object *find_family_object(
   char ch_utf8[BLI_UTF8_MAX + 1];
   size_t ch_utf8_len;
 
-  ch_utf8_len = BLI_str_utf8_from_unicode(ch, ch_utf8, sizeof(ch_utf8) - 1);
+  ch_utf8_len = BLI_str_utf8_from_unicode(ch, MutableCStr(ch_utf8, sizeof(ch_utf8) - 1));
   ch_utf8[ch_utf8_len] = '\0';
   ch_utf8_len += 1; /* Compare with null terminator. */
 
@@ -881,7 +880,7 @@ static void make_duplis_font(const DupliContext *ctx)
 
       copy_m4_m4(obmat, par->object_to_world().ptr());
 
-      if (UNLIKELY(ct->rotate != 0.0f)) {
+      if (ct->rotate != 0.0f) [[unlikely]] {
         float rmat[4][4];
 
         zero_v3(obmat[3]);
@@ -1109,7 +1108,7 @@ struct FaceDupliData_Mesh {
 struct FaceDupliData_EditMesh {
   FaceDupliData_Params params;
 
-  BMEditMesh *em;
+  BMesh *bm;
 
   bool has_orco, has_uvs;
   int cd_loop_uv_offset;
@@ -1290,7 +1289,7 @@ static void make_child_duplis_faces_from_editmesh(const DupliContext *ctx,
                                                   Object *inst_ob)
 {
   FaceDupliData_EditMesh *fdd = static_cast<FaceDupliData_EditMesh *>(userdata);
-  BMEditMesh *em = fdd->em;
+  BMesh *bm = fdd->bm;
   float child_imat[4][4];
   int a;
   BMFace *f;
@@ -1299,14 +1298,14 @@ static void make_child_duplis_faces_from_editmesh(const DupliContext *ctx,
 
   const Span<float3> vert_positions_deform = fdd->vert_positions_deform;
 
-  BLI_assert(vert_positions_deform.is_empty() || (em->bm->elem_index_dirty & BM_VERT) == 0);
+  BLI_assert(vert_positions_deform.is_empty() || (bm->elem_index_dirty & BM_VERT) == 0);
 
   invert_m4_m4(inst_ob->runtime->world_to_object.ptr(), inst_ob->object_to_world().ptr());
   /* Relative transform from parent to child space. */
   mul_m4_m4m4(child_imat, inst_ob->world_to_object().ptr(), ctx->object->object_to_world().ptr());
   const float scale_fac = ctx->object->instance_faces_scale;
 
-  BM_ITER_MESH_INDEX (f, &iter, em->bm, BM_FACES_OF_MESH, a) {
+  BM_ITER_MESH_INDEX (f, &iter, bm, BM_FACES_OF_MESH, a) {
     DupliObject *dob = face_dupli_from_editmesh(
         fdd->params.ctx, inst_ob, child_imat, a, use_scale, scale_fac, f, vert_positions_deform);
 
@@ -1329,25 +1328,25 @@ static void make_duplis_faces(const DupliContext *ctx)
   Object *parent = ctx->object;
 
   /* Gather mesh info. */
-  BMEditMesh *em = nullptr;
+  BMesh *bm = nullptr;
   Span<float3> vert_positions_deform;
   const Mesh *mesh_eval = mesh_data_from_duplicator_object(
-      parent, &em, &vert_positions_deform, nullptr);
-  if (em == nullptr && mesh_eval == nullptr) {
+      parent, &bm, &vert_positions_deform, nullptr);
+  if (bm == nullptr && mesh_eval == nullptr) {
     return;
   }
 
   FaceDupliData_Params fdd_params = {ctx, (parent->transflag & OB_DUPLIFACES_SCALE) != 0};
 
-  if (em != nullptr) {
+  if (bm != nullptr) {
     const int cd_loop_uv_offset = CustomData_get_offset_named(
-        &em->bm->ldata,
+        &bm->ldata,
         CD_PROP_FLOAT2,
         mesh_eval ? mesh_eval->active_uv_map_name().c_str() :
-                    CustomData_get_active_layer_name(&em->bm->ldata, CD_PROP_FLOAT2));
+                    CustomData_get_active_layer_name(&bm->ldata, CD_PROP_FLOAT2));
     FaceDupliData_EditMesh fdd{};
     fdd.params = fdd_params;
-    fdd.em = em;
+    fdd.bm = bm;
     fdd.vert_positions_deform = vert_positions_deform;
     fdd.has_orco = !vert_positions_deform.is_empty();
     fdd.has_uvs = (cd_loop_uv_offset != -1);
@@ -1454,7 +1453,7 @@ static void make_duplis_particle_system(const DupliContext *ctx, ParticleSystem 
 
       const ListBaseT<Base> dup_collection_objects = BKE_collection_object_cache_get(
           part->instance_collection);
-      if (BLI_listbase_is_empty(&dup_collection_objects)) {
+      if (dup_collection_objects.is_empty()) {
         return;
       }
 
@@ -1767,6 +1766,14 @@ static const DupliGenerator *get_dupli_generator(const DupliContext *ctx)
     }
   }
 
+  /* Collection instances could also use #gen_dupli_geometry_set but since it is more general, it
+   * has an additional instance layer compared to #gen_dupli_collection. For
+   * backward-compatibility, use #gen_dupli_collection when there are no modifiers. */
+  if (ctx->object->type == OB_EMPTY && (transflag & OB_DUPLICOLLECTION) &&
+      ctx->object->modifiers.is_empty())
+  {
+    return &gen_dupli_collection;
+  }
   if (ctx->object->runtime->geometry_set_eval != nullptr) {
     if (bke::object_has_geometry_set_instances(*ctx->object)) {
       return &gen_dupli_geometry_set;
@@ -1849,8 +1856,8 @@ void object_duplilist_preview(Depsgraph *depsgraph,
     if (!nmd_orig->runtime->eval_log) {
       continue;
     }
-    if (const geo_log::ViewerNodeLog *viewer_log =
-            geo_log::GeoNodesLog::find_viewer_node_log_for_path(*viewer_path))
+    if (const nodes::eval_log::ViewerNodeLog *viewer_log =
+            nodes::eval_log::NodesEvalLog::find_viewer_node_log_for_path(*viewer_path))
     {
       if (const bke::GeometrySet *viewer_geometry = viewer_log->main_geometry()) {
         ctx.preview_base_geometry = &*viewer_geometry;
@@ -1904,7 +1911,7 @@ bke::Instances object_duplilist_legacy_instances(Depsgraph &depsgraph, Object &o
   MutableSpan<float4x4> instances_transforms = top_level_instances.transforms_for_write();
   MutableSpan<int> instances_reference_handles = top_level_instances.reference_handles_for_write();
   bke::SpanAttributeWriter<int> instances_ids =
-      top_level_instances.attributes_for_write().lookup_or_add_for_write_only_span<int>(
+      top_level_instances.attributes_for_write().ensure_for_write_only_span<int>(
           "id", bke::AttrDomain::Instance);
   for (const int i : IndexRange(instances_num)) {
     DupliObject &dob = *top_level_duplis[i];
@@ -1977,7 +1984,7 @@ static bool find_geonode_attribute_rgba(const DupliObject *dupli,
 /** Lookup an arbitrary Custom or RNA property and convert it to RGBA if possible. */
 static bool find_property_rgba(PointerRNA *id_ptr, const char *name, float r_data[4])
 {
-  if (id_ptr->data == nullptr) {
+  if (!*id_ptr) {
     return false;
   }
 

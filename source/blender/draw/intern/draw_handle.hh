@@ -23,7 +23,7 @@
 #include "draw_shader_shared.hh"
 
 /* random */
-#include "BLI_hash.h"
+#include "BLI_hash_c.hh"
 
 /* find_rgba_attribute */
 #include "GPU_material.hh"
@@ -46,6 +46,8 @@ namespace blender {
 struct DupliCacheManager;
 
 namespace draw {
+
+static constexpr uint64_t LIGHT_LINK_MASK_ALL = ~uint64_t(0);
 
 /**
  * Index for getting a specific resource from the Draw Manager resource arrays.
@@ -89,8 +91,8 @@ struct ResourceIDRange {
   uint32_t count = 1;
 
   ResourceIDRange() = default;
-  ResourceIDRange(ResourceID index) : first(index), count(1) {}
-  ResourceIDRange(ResourceID index, uint len) : first(index), count(len) {}
+  ResourceIDRange(ResourceID id) : first(id) {}
+  ResourceIDRange(ResourceID first_id, uint len) : first(first_id), count(len) {}
 
   bool has_inverted_handedness() const
   {
@@ -109,9 +111,8 @@ struct ResourceIDRange {
  * Safety wrapper around ResourceID, meant to be used by engine code.
  * Valid handles can only be created by the Draw Manager.
  *
- * NOTE: This class is deprecated.
- * Some Draw Manager functions can't work with ranged synchronization and returns ResourceHandles
- * for clarity, but engine code should always use ResourceHandleRange.
+ * ResourceHandleRange is usually preferred over this class.
+ * ResourceHandle should only be used in paths where handling objects in batches is not possible.
  */
 class ResourceHandle {
   friend class Manager;
@@ -135,6 +136,11 @@ class ResourceHandle {
     return id_.has_inverted_handedness();
   }
 
+  uint raw() const
+  {
+    return id_.raw;
+  }
+
   uint index() const
   {
     return id_.index();
@@ -153,10 +159,11 @@ class ResourceHandle {
  */
 class ResourceHandleRange {
   friend class Manager;
+  friend class ResourceHandle;
 
   ResourceIDRange id_ = {};
 
-  ResourceHandleRange(ResourceHandle handle, uint len) : id_(handle.id_, len) {}
+  ResourceHandleRange(ResourceHandle first_handle, uint len) : id_(first_handle.id_, len) {}
 
  public:
   ResourceHandleRange() = default;
@@ -183,8 +190,14 @@ class ResourceHandleRange {
     return id_;
   }
 
-  /* These functions are to keep existing engine code to work.
-   * Should be used only for objects and code paths that don't support ranged synchronization. */
+  /* Returns a single handle within this range.
+   * May be required for passes that require per-instance setups,
+   * so their drawing can't be batched into a single draw call. */
+  ResourceHandle sub_handle(int index) const
+  {
+    BLI_assert(index < id_.count);
+    return ResourceHandle(id_.first.index() + index, id_.first.has_inverted_handedness());
+  }
 
   operator ResourceHandle() const
   {
@@ -192,7 +205,7 @@ class ResourceHandleRange {
     return ResourceHandle(id_.first.raw);
   }
 
-  uint32_t raw() const
+  uint raw() const
   {
     BLI_assert(id_.count == 1);
     return id_.first.raw;
@@ -224,6 +237,9 @@ class ObjectRef {
   ResourceHandleRange handle_ = {};
   ResourceHandleRange sculpt_handle_ = {};
 
+  /* For ParticleSystems of the main object. */
+  uint sub_key_ = 0;
+
  public:
   Object *const object;
 
@@ -231,6 +247,10 @@ class ObjectRef {
                      Object *dupli_parent = nullptr,
                      DupliObject *dupli_object = nullptr);
   explicit ObjectRef(Object &ob, Object *dupli_parent, const VectorList<DupliObject *> &duplis);
+  explicit ObjectRef(const ObjectRef &ob_ref, uint sub_key) : ObjectRef(ob_ref)
+  {
+    sub_key_ = sub_key;
+  };
 
   /* Is the object coming from a Dupli system. */
   bool is_dupli() const
@@ -243,16 +263,41 @@ class ObjectRef {
     return (dupli_parent_ ? dupli_parent_ : object) == active_object;
   }
 
-  float random() const
+  bool is_range() const
+  {
+    return duplis_ != nullptr;
+  }
+
+  int instances_count() const
   {
     if (duplis_) {
-      /* NOTE: The random property is only used by EEVEE,
-       * which currently doesn't support instancing optimizations.
-       * However, ObjectInfos always call this function so the code
-       * is still reachable even if its result won't be used. */
-      // BLI_assert_unreachable();
-      /* TODO: This should fill a span instead. */
-      return 0.0;
+      return duplis_->size();
+    }
+    return 1;
+  }
+
+  float4x4 object_to_world(int instance_index) const
+  {
+    if (is_range()) {
+      return float4x4((*duplis_)[instance_index]->mat);
+    }
+    else {
+      BLI_assert(instance_index == 0);
+      return object->object_to_world();
+    }
+  }
+
+  float4x4 object_to_world() const
+  {
+    BLI_assert(!is_range());
+    return object_to_world(0);
+  }
+
+  float random(int instance_index) const
+  {
+    if (instance_index != 0) {
+      BLI_assert(is_range());
+      return (*duplis_)[instance_index]->random_id * (1.0f / float(0xFFFFFFFF));
     }
 
     if (dupli_parent_ == nullptr) {
@@ -263,41 +308,83 @@ class ObjectRef {
     return dupli_object_->random_id * (1.0f / float(0xFFFFFFFF));
   }
 
-  bool find_rgba_attribute(const GPUUniformAttr &attr, float r_value[4]) const
+  bool find_rgba_attribute(const char *name,
+                           bool use_dupli,
+                           int instance_index,
+                           float r_value[4]) const
   {
-    if (duplis_) {
-      /* NOTE: This function is only called for EEVEE, which currently doesn't support instancing
-       * optimizations, so this code should be unreachable. */
-      BLI_assert_unreachable();
-      /* TODO: r_value should be a Span. */
-      return false;
+    if (instance_index != 0) {
+      BLI_assert(is_range());
+      if (use_dupli) {
+        /* If requesting instance data, check the parent particle system and object. */
+        return BKE_object_dupli_find_rgba_attribute(
+            object, (*duplis_)[instance_index], dupli_parent_, name, r_value);
+      }
     }
 
     /* If requesting instance data, check the parent particle system and object. */
-    if (attr.use_dupli) {
+    if (use_dupli) {
       return BKE_object_dupli_find_rgba_attribute(
-          object, dupli_object_, dupli_parent_, attr.name, r_value);
+          object, dupli_object_, dupli_parent_, name, r_value);
     }
-    return BKE_object_dupli_find_rgba_attribute(object, nullptr, nullptr, attr.name, r_value);
+    return BKE_object_dupli_find_rgba_attribute(object, nullptr, nullptr, name, r_value);
   }
 
-  LightLinking *light_linking() const
+  bool find_rgba_attribute(const GPUUniformAttr &attr, int instance_index, float r_value[4]) const
   {
-    return dupli_parent_ ? dupli_parent_->light_linking : object->light_linking;
+    return find_rgba_attribute(attr.name, attr.use_dupli, instance_index, r_value);
   }
 
-  int recalc_flags(uint64_t last_update) const
+  uint64_t get_light_set_membership() const
+  {
+    const LightLinking *light_linking = object->light_linking;
+    return (light_linking) ? light_linking->runtime.light_set_membership : LIGHT_LINK_MASK_ALL;
+  }
+
+  uint8_t get_receiver_light_set() const
+  {
+    if (dupli_parent_) {
+      const LightLinking *parent_light_linking = dupli_parent_->light_linking;
+      if (parent_light_linking && parent_light_linking->runtime.receiver_light_set) {
+        return parent_light_linking->runtime.receiver_light_set;
+      }
+    }
+
+    const LightLinking *light_linking = object->light_linking;
+    return (light_linking) ? light_linking->runtime.receiver_light_set : 0;
+  }
+
+  uint64_t get_shadow_set_membership() const
+  {
+    const LightLinking *light_linking = object->light_linking;
+    return (light_linking) ? light_linking->runtime.shadow_set_membership : LIGHT_LINK_MASK_ALL;
+  }
+
+  uint8_t get_blocker_shadow_set() const
+  {
+    if (dupli_parent_) {
+      const LightLinking *parent_light_linking = dupli_parent_->light_linking;
+      if (parent_light_linking && parent_light_linking->runtime.blocker_shadow_set) {
+        return parent_light_linking->runtime.blocker_shadow_set;
+      }
+    }
+
+    const LightLinking *light_linking = object->light_linking;
+    return (light_linking) ? light_linking->runtime.blocker_shadow_set : 0;
+  }
+
+  uint recalc_flags(uint64_t last_update) const
   {
     /* TODO: There should also be a way to get the min last_update for all objects in the range. */
     auto get_flags = [&](const bke::ObjectRuntime &runtime) {
-      int flags = 0;
+      uint flags = 0;
       SET_FLAG_FROM_TEST(flags, runtime.last_update_transform > last_update, ID_RECALC_TRANSFORM);
       SET_FLAG_FROM_TEST(flags, runtime.last_update_geometry > last_update, ID_RECALC_GEOMETRY);
       SET_FLAG_FROM_TEST(flags, runtime.last_update_shading > last_update, ID_RECALC_SHADING);
       return flags;
     };
 
-    int flags = get_flags(*object->runtime);
+    uint flags = get_flags(*object->runtime);
     if (dupli_parent_) {
       flags |= get_flags(*dupli_parent_->runtime);
     }
@@ -309,13 +396,8 @@ class ObjectRef {
    * systems need to be offset appropriately. */
   float4x4 particles_matrix() const
   {
-    if (duplis_) {
-      /* NOTE: Objects with particles don't support instancing optimizations yet, so this code
-       * should be unreachable. */
-      BLI_assert_unreachable();
-      /* TODO: This should fill a span instead. */
-      return float4x4::identity();
-    }
+    /* Objects with particles don't support instancing optimizations yet. */
+    BLI_assert(!is_range());
 
     /* TODO: Pass particle systems as a separate ObRef? */
     float4x4 dupli_mat = float4x4::identity();
@@ -361,18 +443,13 @@ class ObjectRef {
       return false;
     }
 
-    if (object->base_flag & BASE_FROM_DUPLI) {
-      /* TODO: Is this code reachable? */
-      return false;
-    }
-
     if (dupli_parent_->runtime->sculpt_session &&
         (dupli_parent_->runtime->sculpt_session->mode_type == OB_MODE_SCULPT))
     {
       return true;
     }
 
-    if (ob_mode & (OB_MODE_ALL_PAINT | OB_MODE_ALL_PAINT_GPENCIL)) {
+    if (ob_mode & (OB_MODE_ALL_PAINT_MESH | OB_MODE_ALL_PAINT_GPENCIL)) {
       return true;
     }
 
@@ -402,6 +479,8 @@ class ObjectRef {
         case OB_VOLUME:
           /* No edit mode yet. */
           return false;
+        default:
+          return false;
       }
     }
     return false;
@@ -430,12 +509,14 @@ class ObjectKey {
  public:
   ObjectKey() = default;
 
-  ObjectKey(const ObjectRef &ob_ref, int sub_key = 0)
+  ObjectKey(const ObjectRef &ob_ref, int instance_index)
   {
     ob_ = DEG_get_original(ob_ref.object);
     hash_value_ = get_default_hash(ob_);
 
-    if (DupliObject *dupli = ob_ref.dupli_object_) {
+    if (DupliObject *dupli = instance_index ? (*ob_ref.duplis_)[instance_index] :
+                                              ob_ref.dupli_object_)
+    {
       parent_ = ob_ref.dupli_parent_;
       hash_value_ = get_default_hash(hash_value_, get_default_hash(parent_));
       for (int i : IndexRange(MAX_DUPLI_RECUR)) {
@@ -447,10 +528,15 @@ class ObjectKey {
       }
     }
 
-    if (sub_key != 0) {
-      sub_key_ = sub_key;
+    if (ob_ref.sub_key_ != 0) {
+      sub_key_ = ob_ref.sub_key_;
       hash_value_ = get_default_hash(hash_value_, get_default_hash(sub_key_));
     }
+  }
+
+  ObjectKey(const ObjectRef &ob_ref) : ObjectKey(ob_ref, 0)
+  {
+    BLI_assert(!ob_ref.is_range());
   }
 
   /* Special handles that will have nullptr object.

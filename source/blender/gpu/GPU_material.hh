@@ -9,9 +9,13 @@
 #pragma once
 
 #include <string>
+#include <variant>
 
+#include "BLI_assert.hh"
 #include "BLI_enum_flags.hh"
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
+#include "BLI_math_matrix_types.hh"
+#include "BLI_math_vector_types.hh"
 #include "BLI_set.hh"
 
 #include "DNA_customdata_types.h" /* for eCustomDataType */
@@ -79,6 +83,9 @@ enum eGPUMaterialFlag {
   GPU_MATFLAG_COAT = (1 << 9),
   GPU_MATFLAG_TRANSLUCENT = (1 << 10),
   GPU_MATFLAG_RAYCAST = (1 << 11),
+  GPU_MATFLAG_LIGHTING = (1 << 12),
+  GPU_MATFLAG_LIGHT_ATTRIBUTE = (1 << 13),
+  GPU_MATFLAG_SHADOW_OFFSET = (1 << 14),
 
   GPU_MATFLAG_VOLUME_SCATTER = (1 << 16),
   GPU_MATFLAG_VOLUME_ABSORPTION = (1 << 17),
@@ -95,6 +102,13 @@ enum eGPUMaterialFlag {
 
   /* Set if the material uses the "Is Diffuse / Glossy Ray" output of the light path node. */
   GPU_MATFLAG_IS_DIFFUSE_OR_GLOSSY_RAY_FLAG = (1 << 24),
+
+  /* Signals scene time use. */
+  GPU_MATFLAG_SCENE_TIME = (1 << 25),
+
+  /* Signals that diffuse closures might have a non-zero roughness, which require extra space in
+     GBuffer to store the roughness. */
+  GPU_MATFLAG_DIFFUSE_ROUGHNESS = (1 << 26),
 
   /* Tells the render engine the material was just compiled or updated. */
   GPU_MATFLAG_UPDATED = (1 << 29),
@@ -113,9 +127,17 @@ using GPUMaterialPassReplacementCallbackFn = GPUPass *(*)(void *thunk, GPUMateri
 struct GPUMaterialFromNodeTreeResult {
   GPUMaterial *material = nullptr;
 
+  /** Compatible with #NodeWarningType. */
+  enum class WarningType {
+    Error = 0,
+    Warning = 1,
+    Info = 2,
+  };
+
   struct Error {
     const bNode *node;
     std::string message;
+    WarningType type;
   };
   Vector<Error> errors;
 };
@@ -138,11 +160,14 @@ GPUMaterialFromNodeTreeResult GPU_material_from_nodetree(
 using ConstructGPUMaterialFn = void (*)(void *thunk, GPUMaterial *material);
 
 /* Construct a GPU material from a set of callbacks. See the callback types for more information.
- * The given thunk will be passed as the first parameter of each callback. */
+ * The given thunk will be passed as the first parameter of each callback. The UUID identify a
+ * possible variation for the same graph, for instance, a shader whose output is half precision or
+ * full precision. */
 GPUMaterial *GPU_material_from_callbacks(eGPUMaterialEngine engine,
                                          ConstructGPUMaterialFn construct_function_cb,
                                          GPUCodegenCallbackFn generate_code_function_cb,
-                                         void *thunk);
+                                         void *thunk,
+                                         const uint64_t uuid);
 
 void GPU_material_free_single(GPUMaterial *material);
 void GPU_material_free(ListBaseT<LinkData> *gpumaterial);
@@ -204,29 +229,110 @@ const ListBaseT<GPULayerAttr> *GPU_material_layer_attributes(const GPUMaterial *
 /* Requested Material Attributes and Textures */
 
 enum GPUType {
-  /* Keep in sync with GPU_DATATYPE_STR */
-  /* The value indicates the number of elements in each type */
-  GPU_NONE = 0,
-  GPU_FLOAT = 1,
-  GPU_VEC2 = 2,
-  GPU_VEC3 = 3,
-  GPU_VEC4 = 4,
-  GPU_MAT3 = 9,
-  GPU_MAT4 = 16,
-  GPU_MAX_CONSTANT_DATA = GPU_MAT4,
+  GPU_NONE,
+  GPU_FLOAT,
+  GPU_VEC2,
+  GPU_VEC3,
+  GPU_VEC4,
+  GPU_MAT3,
+  GPU_MAT4,
 
-  /* Values not in GPU_DATATYPE_STR */
-  GPU_TEX1D_ARRAY = 1001,
-  GPU_TEX2D = 1002,
-  GPU_TEX2D_ARRAY = 1003,
-  GPU_TEX3D = 1004,
+  GPU_INT,
+  GPU_INT2,
+  GPU_INT3,
+  GPU_INT4,
+  GPU_BOOL,
 
-  /* GLSL Struct types */
-  GPU_CLOSURE = 1007,
+  GPU_TEX1D_ARRAY,
+  GPU_TEX2D,
+  GPU_TEX2D_ARRAY,
+  GPU_TEX3D,
 
-  /* Opengl Attributes */
-  GPU_ATTR = 3001,
+  /* Struct types. */
+  GPU_CLOSURE,
+  GPU_KERNEL_GLOBALS,
+  GPU_SHADING_DATA,
+
+  /* Vertex Attributes. */
+  GPU_ATTR,
 };
+
+/* Element count of GPU_MAT4. */
+constexpr int GPU_MAX_CONSTANT_DATA = 16;
+
+constexpr int gpu_type_element_count(const GPUType type)
+{
+  switch (type) {
+    case GPU_FLOAT:
+    case GPU_INT:
+    case GPU_BOOL:
+      return 1;
+    case GPU_VEC2:
+    case GPU_INT2:
+      return 2;
+    case GPU_VEC3:
+    case GPU_INT3:
+      return 3;
+    case GPU_VEC4:
+    case GPU_INT4:
+      return 4;
+    case GPU_MAT3:
+      return 9;
+    case GPU_MAT4:
+      return 16;
+    case GPU_NONE:
+    case GPU_TEX1D_ARRAY:
+    case GPU_TEX2D:
+    case GPU_TEX2D_ARRAY:
+    case GPU_TEX3D:
+    case GPU_CLOSURE:
+    case GPU_ATTR:
+    case GPU_KERNEL_GLOBALS:
+    case GPU_SHADING_DATA:
+      break;
+  }
+
+  BLI_assert_unreachable();
+  return 0;
+}
+
+constexpr GPUType gpu_float_type_from_element_count(const int count)
+{
+  switch (count) {
+    case 1:
+      return GPU_FLOAT;
+    case 2:
+      return GPU_VEC2;
+    case 3:
+      return GPU_VEC3;
+    case 4:
+      return GPU_VEC4;
+    case 9:
+      return GPU_MAT3;
+    case 16:
+      return GPU_MAT4;
+  }
+
+  BLI_assert_unreachable();
+  return GPU_NONE;
+}
+
+constexpr GPUType gpu_int_type_from_element_count(const int count)
+{
+  switch (count) {
+    case 1:
+      return GPU_INT;
+    case 2:
+      return GPU_INT2;
+    case 3:
+      return GPU_INT3;
+    case 4:
+      return GPU_INT4;
+  }
+
+  BLI_assert_unreachable();
+  return GPU_NONE;
+}
 
 enum GPUDefaultValue {
   GPU_DEFAULT_0 = 0,
@@ -300,42 +406,180 @@ const GPUUniformAttrList *GPU_material_uniform_attributes(const GPUMaterial *mat
 /* Functions to create GPU Materials nodes. */
 /* TODO: Move to its own header. */
 
+/**
+ * Held type matches GPUType when the socket stores a constant.
+ * Otherwise, std::monostate is used as a placeholder.
+ */
+using GPUNodeStackValue = std::variant<std::monostate,
+                                       float,
+                                       float2,
+                                       float3,
+                                       float4,
+                                       float3x3,
+                                       float4x4,
+                                       int,
+                                       int2,
+                                       int3,
+                                       int4,
+                                       bool>;
+
+/**
+ * Returns the GPUNodeStackValue which corresponds to the given type, zero-initialized.
+ */
+inline GPUNodeStackValue GPU_node_stack_default_value(const GPUType type)
+{
+  switch (type) {
+    case GPU_FLOAT:
+      return 0.0f;
+    case GPU_VEC2:
+      return float2(0.0f);
+    case GPU_VEC3:
+      return float3(0.0f);
+    case GPU_VEC4:
+      return float4(0.0f);
+    case GPU_MAT3:
+      return float3x3::zero();
+    case GPU_MAT4:
+      return float4x4::zero();
+    case GPU_INT:
+      return 0;
+    case GPU_INT2:
+      return int2(0);
+    case GPU_INT3:
+      return int3(0);
+    case GPU_INT4:
+      return int4(0);
+    case GPU_BOOL:
+      return false;
+    case GPU_NONE:
+    case GPU_TEX1D_ARRAY:
+    case GPU_TEX2D:
+    case GPU_TEX2D_ARRAY:
+    case GPU_TEX3D:
+    case GPU_CLOSURE:
+    case GPU_ATTR:
+    case GPU_KERNEL_GLOBALS:
+    case GPU_SHADING_DATA:
+      break;
+  }
+
+  return std::monostate{};
+}
+
 struct GPUNodeStack {
-  GPUType type;
-  float vec[4];
-  GPUNodeLink *link;
-  bool hasinput;
-  bool hasoutput;
-  short sockettype;
-  bool end;
+  GPUType type = GPU_NONE;
+  GPUNodeStackValue value{std::monostate{}};
+  GPUNodeLink *link = nullptr;
+  bool hasinput = false;
+  bool hasoutput = false;
+  short sockettype = 0;
+  bool end = false;
 
   /* Return true if the socket might contain a polychromatic value.
    * This is a conservative heuristic that allows for optimization. */
   bool might_be_tinted() const
   {
-    return this->link || (this->vec[0] != this->vec[1]) || (this->vec[1] != this->vec[2]);
+    if (this->link) {
+      return true;
+    }
+    switch (this->type) {
+      case GPU_VEC3: {
+        const float3 &vec = std::get<float3>(this->value);
+        return (vec[0] != vec[1]) || (vec[1] != vec[2]);
+      }
+      case GPU_VEC4: {
+        const float4 &vec = std::get<float4>(this->value);
+        return (vec[0] != vec[1]) || (vec[1] != vec[2]);
+      }
+      default:
+        break;
+    }
+    BLI_assert_unreachable();
+    return true;
   }
 
   bool socket_not_zero() const
   {
-    return this->link || (saturate_f(this->vec[0]) > near_zero);
+    if (this->link) {
+      return true;
+    }
+    switch (this->type) {
+      case GPU_FLOAT:
+        return saturate_f(std::get<float>(this->value)) > near_zero;
+      case GPU_INT:
+        return std::get<int>(this->value) != 0;
+      case GPU_BOOL:
+        return std::get<bool>(this->value);
+      default:
+        break;
+    }
+    BLI_assert_unreachable();
+    return true;
   }
 
   bool socket_not_one() const
   {
-    return this->link || (saturate_f(this->vec[0]) < near_one);
+    if (this->link) {
+      return true;
+    }
+    switch (this->type) {
+      case GPU_FLOAT:
+        return saturate_f(std::get<float>(this->value)) < near_one;
+      case GPU_INT:
+        return std::get<int>(this->value) != 1;
+      case GPU_BOOL:
+        return !std::get<bool>(this->value);
+      default:
+        break;
+    }
+    BLI_assert_unreachable();
+    return true;
   }
 
   bool socket_not_black() const
   {
-    return this->link || saturate_f(this->vec[0]) > near_zero ||
-           saturate_f(this->vec[1]) > near_zero || saturate_f(this->vec[2]) > near_zero;
+    if (this->link) {
+      return true;
+    }
+    switch (this->type) {
+      case GPU_VEC3: {
+        const float3 &vec = std::get<float3>(this->value);
+        return saturate_f(vec[0]) > near_zero || saturate_f(vec[1]) > near_zero ||
+               saturate_f(vec[2]) > near_zero;
+      }
+      case GPU_VEC4: {
+        const float4 &vec = std::get<float4>(this->value);
+        return saturate_f(vec[0]) > near_zero || saturate_f(vec[1]) > near_zero ||
+               saturate_f(vec[2]) > near_zero;
+      }
+      default:
+        break;
+    }
+    BLI_assert_unreachable();
+    return true;
   }
 
   bool socket_not_white() const
   {
-    return this->link || saturate_f(this->vec[0]) < near_one ||
-           saturate_f(this->vec[1]) < near_one || saturate_f(this->vec[2]) < near_one;
+    if (this->link) {
+      return true;
+    }
+    switch (this->type) {
+      case GPU_VEC3: {
+        const float3 &vec = std::get<float3>(this->value);
+        return saturate_f(vec[0]) < near_one || saturate_f(vec[1]) < near_one ||
+               saturate_f(vec[2]) < near_one;
+      }
+      case GPU_VEC4: {
+        const float4 &vec = std::get<float4>(this->value);
+        return saturate_f(vec[0]) < near_one || saturate_f(vec[1]) < near_one ||
+               saturate_f(vec[2]) < near_one;
+      }
+      default:
+        break;
+    }
+    BLI_assert_unreachable();
+    return true;
   }
 
  private:
@@ -375,8 +619,16 @@ struct GPUCodegenOutput {
   GPUShaderCreateInfo *create_info;
 };
 
+GPUNodeLink *GPU_shading_data();
+GPUNodeLink *GPU_kernel_globals();
 GPUNodeLink *GPU_constant(const float *num);
 GPUNodeLink *GPU_uniform(const float *num);
+GPUNodeLink *GPU_constant(const int *num);
+GPUNodeLink *GPU_uniform(const int *num);
+GPUNodeLink *GPU_constant(const bool *num);
+GPUNodeLink *GPU_uniform(const bool *num);
+GPUNodeLink *GPU_constant(const GPUNodeStack &stack);
+GPUNodeLink *GPU_uniform(const GPUNodeStack &stack);
 GPUNodeLink *GPU_attribute(GPUMaterial *mat, eCustomDataType type, const char *name);
 /**
  * Add a GPU attribute that refers to the default color attribute on a geometry.
@@ -464,8 +716,24 @@ char *GPU_material_split_sub_function(GPUMaterial *material,
 void GPU_material_flag_set(GPUMaterial *mat, eGPUMaterialFlag flag);
 eGPUMaterialFlag GPU_material_flag(const GPUMaterial *mat);
 
-GHash *GPU_uniform_attr_list_hash_new(const char *info);
+[[nodiscard]] GHash *GPU_uniform_attr_list_hash_new(const char *info) ATTR_MALLOC;
 void GPU_uniform_attr_list_copy(GPUUniformAttrList *dest, const GPUUniformAttrList *src);
 void GPU_uniform_attr_list_free(GPUUniformAttrList *set);
+
+/* Returns the GPU node stack of the input with the given identifier in the given node within the
+ * given inputs stack array. */
+GPUNodeStack &GPU_node_get_input(const bNode &node, GPUNodeStack inputs[], StringRef identifier);
+
+/* Returns the GPU node stack of the output with the given identifier in the given node within the
+ * given output stack array. */
+GPUNodeStack &GPU_node_get_output(const bNode &node, GPUNodeStack outputs[], StringRef identifier);
+
+/* Returns the GPU node link of the input with the given identifier in the given node within the
+ * given inputs stack array, if the input is not linked, a uniform link carrying the value of the
+ * input will be created and returned. It is expected that the caller will use the returned link in
+ * a GPU material, otherwise, the link may not be properly freed. */
+GPUNodeLink *GPU_node_get_input_link(const bNode &node,
+                                     GPUNodeStack inputs[],
+                                     StringRef identifier);
 
 }  // namespace blender

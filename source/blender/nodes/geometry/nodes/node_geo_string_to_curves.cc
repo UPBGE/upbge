@@ -14,8 +14,10 @@
 
 #include "BLI_bounds.hh"
 #include "BLI_math_matrix.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 #include "BLI_task.hh"
+
+#include "BLT_translation.hh"
 
 #include "MEM_guardedalloc.h"
 #include "UI_interface.hh"
@@ -34,19 +36,19 @@ static const EnumPropertyItem rna_node_geometry_string_to_curves_overflow_items[
     {GEO_NODE_STRING_TO_CURVES_MODE_OVERFLOW,
      "OVERFLOW",
      ICON_NONE,
-     "Overflow",
-     "Let the text use more space than the specified height"},
+     N_("Overflow"),
+     N_("Let the text use more space than the specified height")},
     {GEO_NODE_STRING_TO_CURVES_MODE_SCALE_TO_FIT,
      "SCALE_TO_FIT",
      ICON_NONE,
-     "Scale To Fit",
-     "Scale the text size to fit inside the width and height"},
+     N_("Scale To Fit"),
+     N_("Scale the text size to fit inside the width and height")},
     {GEO_NODE_STRING_TO_CURVES_MODE_TRUNCATE,
      "TRUNCATE",
      ICON_NONE,
-     "Truncate",
-     "Only output curves that fit within the width and height. Output the remainder to the "
-     "\"Remainder\" output."},
+     N_("Truncate"),
+     N_("Only output curves that fit within the width and height. Output the remainder to the "
+        "\"Remainder\" output.")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -54,76 +56,96 @@ static const EnumPropertyItem rna_node_geometry_string_to_curves_align_x_items[]
     {GEO_NODE_STRING_TO_CURVES_ALIGN_X_LEFT,
      "LEFT",
      ICON_ALIGN_LEFT,
-     "Left",
-     "Align text to the left"},
+     N_("Left"),
+     N_("Align text to the left")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_X_CENTER,
      "CENTER",
      ICON_ALIGN_CENTER,
-     "Center",
-     "Align text to the center"},
+     N_("Center"),
+     N_("Align text to the center")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_X_RIGHT,
      "RIGHT",
      ICON_ALIGN_RIGHT,
-     "Right",
-     "Align text to the right"},
+     N_("Right"),
+     N_("Align text to the right")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_X_JUSTIFY,
      "JUSTIFY",
      ICON_ALIGN_JUSTIFY,
-     "Justify",
-     "Align text to the left and the right"},
+     N_("Justify"),
+     N_("Align text to the left and the right")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_X_FLUSH,
      "FLUSH",
      ICON_ALIGN_FLUSH,
-     "Flush",
-     "Align text to the left and the right, with equal character spacing"},
+     N_("Flush"),
+     N_("Align text to the left and the right, with equal character spacing")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem rna_node_geometry_string_to_curves_align_y_items[] = {
-    {GEO_NODE_STRING_TO_CURVES_ALIGN_Y_TOP, "TOP", ICON_ALIGN_TOP, "Top", "Align text to the top"},
+    {GEO_NODE_STRING_TO_CURVES_ALIGN_Y_TOP,
+     "TOP",
+     ICON_ALIGN_TOP,
+     N_("Top"),
+     N_("Align text to the top")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_Y_TOP_BASELINE,
      "TOP_BASELINE",
      ICON_ALIGN_TOP,
-     "Top Baseline",
-     "Align text to the top line's baseline"},
+     N_("Top Baseline"),
+     N_("Align text to the top line's baseline")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_Y_MIDDLE,
      "MIDDLE",
      ICON_ALIGN_MIDDLE,
-     "Middle",
-     "Align text to the middle"},
+     N_("Middle"),
+     N_("Align text to the middle")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_Y_BOTTOM_BASELINE,
      "BOTTOM_BASELINE",
      ICON_ALIGN_BOTTOM,
-     "Bottom Baseline",
-     "Align text to the bottom line's baseline"},
+     N_("Bottom Baseline"),
+     N_("Align text to the bottom line's baseline")},
     {GEO_NODE_STRING_TO_CURVES_ALIGN_Y_BOTTOM,
      "BOTTOM",
      ICON_ALIGN_BOTTOM,
-     "Bottom",
-     "Align text to the bottom"},
+     N_("Bottom"),
+     N_("Align text to the bottom")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem rna_node_geometry_string_to_curves_pivot_mode[] = {
-    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_MIDPOINT, "MIDPOINT", 0, "Midpoint", "Midpoint"},
-    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_TOP_LEFT, "TOP_LEFT", 0, "Top Left", "Top Left"},
-    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_TOP_CENTER, "TOP_CENTER", 0, "Top Center", "Top Center"},
-    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_TOP_RIGHT, "TOP_RIGHT", 0, "Top Right", "Top Right"},
+    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_MIDPOINT,
+     "MIDPOINT",
+     0,
+     N_("Midpoint"),
+     N_("Set the pivot point for each character at its midpoint")},
+    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_TOP_LEFT,
+     "TOP_LEFT",
+     0,
+     N_("Top Left"),
+     N_("Set the pivot point for each character at its top left")},
+    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_TOP_CENTER,
+     "TOP_CENTER",
+     0,
+     N_("Top Center"),
+     N_("Set the pivot point for each character at its top center")},
+    {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_TOP_RIGHT,
+     "TOP_RIGHT",
+     0,
+     N_("Top Right"),
+     N_("Set the pivot point for each character at its top right")},
     {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_BOTTOM_LEFT,
      "BOTTOM_LEFT",
      0,
-     "Bottom Left",
-     "Bottom Left"},
+     N_("Bottom Left"),
+     N_("Set the pivot point for each character at its bottom left")},
     {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_BOTTOM_CENTER,
      "BOTTOM_CENTER",
      0,
-     "Bottom Center",
-     "Bottom Center"},
+     N_("Bottom Center"),
+     N_("Set the pivot point for each character at its bottom center")},
     {GEO_NODE_STRING_TO_CURVES_PIVOT_MODE_BOTTOM_RIGHT,
      "BOTTOM_RIGHT",
      0,
-     "Bottom Right",
-     "Bottom Right"},
+     N_("Bottom Right"),
+     N_("Set the pivot point for each character at its bottom right")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -135,9 +157,13 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Geometry>("Curve Instances"_ustr);
   b.add_output<decl::String>("Remainder"_ustr)
       .usage_by_menu("Overflow"_ustr, GEO_NODE_STRING_TO_CURVES_MODE_TRUNCATE);
-  b.add_output<decl::Int>("Line"_ustr).field_on_all().translation_context(BLT_I18NCONTEXT_ID_TEXT);
-  b.add_output<decl::Int>("Word"_ustr).field_on_all().translation_context(BLT_I18NCONTEXT_ID_TEXT);
-  b.add_output<decl::Vector>("Pivot Point"_ustr).field_on_all();
+  b.add_output<decl::Int>("Line"_ustr)
+      .anonymous_attribute_output()
+      .translation_context(BLT_I18NCONTEXT_ID_TEXT);
+  b.add_output<decl::Int>("Word"_ustr)
+      .anonymous_attribute_output()
+      .translation_context(BLT_I18NCONTEXT_ID_TEXT);
+  b.add_output<decl::Vector>("Pivot Point"_ustr).anonymous_attribute_output();
 
   b.add_input<decl::String>("String"_ustr).optional_label();
   b.add_input<decl::Float>("Size"_ustr).default_value(1.0f).min(0.0f).subtype(PROP_DISTANCE);
@@ -154,7 +180,8 @@ static void node_declare(NodeDeclarationBuilder &b)
         .static_items(rna_node_geometry_string_to_curves_align_y_items)
         .optional_label();
     p.add_input<decl::Menu>("Pivot Point"_ustr)
-        .static_items(rna_node_geometry_string_to_curves_pivot_mode);
+        .static_items(rna_node_geometry_string_to_curves_pivot_mode)
+        .description("Point around which to rotate each character instance");
   }
   {
     auto &p = b.add_panel("Spacing"_ustr).default_closed(true);
@@ -175,7 +202,9 @@ static void node_declare(NodeDeclarationBuilder &b)
         .default_value(0.0f)
         .min(0.0f)
         .subtype(PROP_DISTANCE)
-        .usage_by_menu("Overflow"_ustr, GEO_NODE_STRING_TO_CURVES_MODE_SCALE_TO_FIT);
+        .usage_by_menu("Overflow"_ustr,
+                       {GEO_NODE_STRING_TO_CURVES_MODE_SCALE_TO_FIT,
+                        GEO_NODE_STRING_TO_CURVES_MODE_TRUNCATE});
   }
 }
 
@@ -279,14 +308,14 @@ static std::optional<TextLayout> get_text_layout(GeoNodeExecParams &params)
   cu.smallcaps_scale = 0.75f;
   cu.wordspace = 1.0f;
   /* Set values from inputs */
-  cu.spacemode = align_x;
-  cu.align_y = align_y;
+  cu.spacemode = eCurveSpaceMode(align_x);
+  cu.align_y = eCurveAlignY(align_y);
   cu.fsize = font_size;
   cu.spacing = char_spacing;
   cu.wordspace = word_spacing;
   cu.linedist = line_spacing;
   cu.vfont = vfont;
-  cu.overflow = overflow;
+  cu.overflow = eCurveOverflow(overflow);
   cu.tb = MEM_new_array<TextBox>(MAXTEXTBOX, __func__);
   cu.tb->w = textbox_w;
   cu.tb->h = textbox_h;
@@ -418,7 +447,7 @@ static Map<int, int> create_curve_instances(GeoNodeExecParams &params,
     {
       const char32_t char_code[2] = {layout.char_codes[i], 0};
       char inserted_utf8[8] = {0};
-      const size_t len = BLI_str_utf32_as_utf8(inserted_utf8, char_code, sizeof(inserted_utf8));
+      const size_t len = BLI_str_utf32_as_utf8(inserted_utf8, char_code);
       geometry_set.set_name(std::string(inserted_utf8, len));
     }
 
@@ -453,31 +482,37 @@ static void create_attributes(GeoNodeExecParams &params,
   if (std::optional<std::string> line_id = params.get_output_anonymous_attribute_id_if_needed(
           "Line"_ustr))
   {
-    SpanAttributeWriter<int> line_attribute = attributes.lookup_or_add_for_write_only_span<int>(
-        *line_id, AttrDomain::Instance);
-    line_attribute.span.copy_from(layout.line_numbers);
-    line_attribute.finish();
+    if (SpanAttributeWriter<int> line_attribute =
+            attributes.lookup_or_add_for_write_only_span<int>(*line_id, AttrDomain::Instance))
+    {
+      line_attribute.span.copy_from(layout.line_numbers);
+      line_attribute.finish();
+    }
   }
   if (std::optional<std::string> line_id = params.get_output_anonymous_attribute_id_if_needed(
           "Word"_ustr))
   {
-    SpanAttributeWriter<int> word_attribute = attributes.lookup_or_add_for_write_only_span<int>(
-        *line_id, AttrDomain::Instance);
-    word_attribute.span.copy_from(layout.word_numbers);
-    word_attribute.finish();
+    if (SpanAttributeWriter<int> word_attribute =
+            attributes.lookup_or_add_for_write_only_span<int>(*line_id, AttrDomain::Instance))
+    {
+      word_attribute.span.copy_from(layout.word_numbers);
+      word_attribute.finish();
+    }
   }
 
   if (std::optional<std::string> pivot_id = params.get_output_anonymous_attribute_id_if_needed(
           "Pivot Point"_ustr))
   {
-    SpanAttributeWriter<float3> pivot_attribute =
-        attributes.lookup_or_add_for_write_only_span<float3>(*pivot_id, AttrDomain::Instance);
+    if (SpanAttributeWriter<float3> pivot_attribute =
+            attributes.lookup_or_add_for_write_only_span<float3>(*pivot_id, AttrDomain::Instance))
+    {
 
-    for (const int i : layout.char_codes.index_range()) {
-      pivot_attribute.span[i] = layout.pivot_points.lookup(layout.char_codes[i]);
+      for (const int i : layout.char_codes.index_range()) {
+        pivot_attribute.span[i] = layout.pivot_points.lookup(layout.char_codes[i]);
+      }
+
+      pivot_attribute.finish();
     }
-
-    pivot_attribute.finish();
   }
 }
 
@@ -513,7 +548,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeStringToCurves", GEO_NODE_STRING_TO_CURVES);
+  geo_node_type_base(&ntype, "GeometryNodeStringToCurves"_ustr, GEO_NODE_STRING_TO_CURVES);
   ntype.ui_name = "String to Curves";
   ntype.ui_description =
       "Generate a paragraph of text with a specific font, using a curve instance to store each "
@@ -523,9 +558,11 @@ static void node_register()
   ntype.declare = node_declare;
   ntype.geometry_node_execute = node_geo_exec;
   ntype.initfunc = node_init;
-  bke::node_type_size(ntype, 190, 120, 700);
-  bke::node_type_storage(
-      ntype, "NodeGeometryStringToCurves", node_free_standard_storage, node_copy_standard_storage);
+  ntype.default_width = bke::NodeWidth::_200;
+  bke::node_type_storage(ntype,
+                         "NodeGeometryStringToCurves",
+                         node_free_standard_storage<NodeGeometryStringToCurves>,
+                         node_copy_standard_storage<NodeGeometryStringToCurves>);
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)

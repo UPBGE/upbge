@@ -7,9 +7,9 @@
 #include <string>
 
 #include "BLI_hash.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_math_base.hh"
-#include "BLI_math_color.h"
+#include "BLI_math_color_c.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_vector.hh"
@@ -36,19 +36,19 @@ namespace blender::compositor {
  * Keying Screen Key.
  */
 
-KeyingScreenKey::KeyingScreenKey(int frame, float smoothness)
-    : frame(frame), smoothness(smoothness)
+KeyingScreenKey::KeyingScreenKey(const int frame, const float smoothness, const float2 pixel_size)
+    : frame(frame), smoothness(smoothness), pixel_size(pixel_size)
 {
 }
 
 uint64_t KeyingScreenKey::hash() const
 {
-  return get_default_hash(frame, smoothness);
+  return get_default_hash(frame, smoothness, pixel_size);
 }
 
 bool operator==(const KeyingScreenKey &a, const KeyingScreenKey &b)
 {
-  return a.frame == b.frame && a.smoothness == b.smoothness;
+  return a.frame == b.frame && a.smoothness == b.smoothness && a.pixel_size == b.pixel_size;
 }
 
 /* --------------------------------------------------------------------
@@ -91,13 +91,15 @@ static void compute_marker_points(MovieClip *movie_clip,
 
     /* Find the mean color of the rectangular search pattern of the marker. */
     float4 mean_color = float4(0.0f);
+    const uchar *byte_data = pattern_image_buffer->byte_data();
+    const float *float_data = pattern_image_buffer->float_data();
     for (int i = 0; i < pattern_image_buffer->x * pattern_image_buffer->y; i++) {
-      if (pattern_image_buffer->float_buffer.data) {
-        mean_color += float4(&pattern_image_buffer->float_buffer.data[i * 4]);
+      if (float_data) {
+        mean_color += float4(&float_data[i * 4]);
       }
       else {
         float4 linear_color;
-        uchar4 srgb_color = uchar4(&pattern_image_buffer->byte_buffer.data[i * 4]);
+        uchar4 srgb_color = uchar4(&byte_data[i * 4]);
         srgb_to_linearrgb_uchar4(linear_color, srgb_color);
         mean_color += linear_color;
       }
@@ -126,7 +128,8 @@ static MovieClipUser get_movie_clip_user(Context &context, MovieClip *movie_clip
 KeyingScreen::KeyingScreen(Context &context,
                            MovieClip *movie_clip,
                            MovieTrackingObject *movie_tracking_object,
-                           const float smoothness)
+                           const float smoothness,
+                           const float2 pixel_size)
     : result(context.create_result(ResultType::Color))
 {
   int2 size;
@@ -142,7 +145,9 @@ KeyingScreen::KeyingScreen(Context &context,
     return;
   }
 
-  this->result.allocate_texture(Domain(size), false);
+  Domain domain = Domain(int2(float2(size) * pixel_size));
+  domain.pixel_size = pixel_size;
+  this->result.allocate_texture(domain, false);
   if (context.use_gpu()) {
     this->compute_gpu(context, smoothness, marker_positions, marker_colors);
   }
@@ -258,9 +263,10 @@ void KeyingScreenContainer::reset()
 Result &KeyingScreenContainer::get(Context &context,
                                    MovieClip *movie_clip,
                                    MovieTrackingObject *movie_tracking_object,
-                                   float smoothness)
+                                   const float smoothness,
+                                   const float2 pixel_size)
 {
-  const KeyingScreenKey key(context.get_frame_number(), smoothness);
+  const KeyingScreenKey key(context.get_frame_number(), smoothness, pixel_size);
 
   /* We concatenate the movie clip ID name with the tracking object name to cache multiple tracking
    * objects per movie clip. */
@@ -277,7 +283,8 @@ Result &KeyingScreenContainer::get(Context &context,
   }
 
   auto &keying_screen = *cached_keying_screens_for_id.lookup_or_add_cb(key, [&]() {
-    return std::make_unique<KeyingScreen>(context, movie_clip, movie_tracking_object, smoothness);
+    return std::make_unique<KeyingScreen>(
+        context, movie_clip, movie_tracking_object, smoothness, pixel_size);
   });
 
   /* Store the current update count to later compare to and check if the movie clip changed. */

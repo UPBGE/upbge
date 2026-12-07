@@ -13,6 +13,7 @@
 #include <string>
 
 #ifdef WITH_VULKAN_BACKEND
+#  define VK_NO_PROTOTYPES
 #  include <vulkan/vulkan_core.h>
 VK_DEFINE_HANDLE(VmaAllocator)
 #endif
@@ -103,6 +104,7 @@ enum GHOST_GPUFlags {
   GHOST_gpuStereoVisual = (1 << 0),
   GHOST_gpuDebugContext = (1 << 1),
   GHOST_gpuVSyncIsOverridden = (1 << 2),
+  GHOST_gpuNoHWRaytracing = (1 << 3),
 };
 
 enum GHOST_DialogOptions {
@@ -249,6 +251,19 @@ enum GHOST_TModifierKey {
   GHOST_kModifierKeyLeftHyper,
   GHOST_kModifierKeyRightHyper,
   GHOST_kModifierKeyNum
+};
+
+/**
+ * Window edges the compositor has tiled against something else (a screen edge or another
+ * window). Decorations are expected to square off against a tiled edge. See
+ * #GHOST_IWindow::getTiledEdges.
+ */
+enum GHOST_TWindowTiledFlag {
+  GHOST_kWindowTiledNone = 0,
+  GHOST_kWindowTiledLeft = (1 << 0),
+  GHOST_kWindowTiledRight = (1 << 1),
+  GHOST_kWindowTiledTop = (1 << 2),
+  GHOST_kWindowTiledBottom = (1 << 3),
 };
 
 /**
@@ -755,8 +770,8 @@ struct GHOST_TEventKeyData {
   /** The key code. */
   GHOST_TKey key;
 
-  /** The unicode character. if the length is 6, not null terminated if all 6 are set. */
-  char utf8_buf[6];
+  /** A single UTF8 character (not null terminated), the first byte defines its size. */
+  char utf8_buf[4];
 
   /**
    * Enabled when the key is held (auto-repeat).
@@ -768,7 +783,7 @@ struct GHOST_TEventKeyData {
 };
 
 enum GHOST_TUserSpecialDirTypes {
-  GHOST_kUserSpecialDirDesktop,
+  GHOST_kUserSpecialDirDesktop = 0,
   GHOST_kUserSpecialDirDocuments,
   GHOST_kUserSpecialDirDownloads,
   GHOST_kUserSpecialDirMusic,
@@ -777,6 +792,7 @@ enum GHOST_TUserSpecialDirTypes {
   GHOST_kUserSpecialDirCaches,
   /* Can be extended as needed. */
 };
+#define GHOST_kUserSpecialDirType_Num (GHOST_kUserSpecialDirCaches + 1)
 
 enum GHOST_TWindowDecorationStyleFlags {
   GHOST_kDecorationNone = 0,
@@ -784,12 +800,27 @@ enum GHOST_TWindowDecorationStyleFlags {
 };
 
 struct GHOST_GPUDevice {
+  /**
+   * When true: use the specified GPU.
+   * When false: fallback to saved GPU.
+   */
+  bool is_override;
+  /**
+   * When true, a missing override device causes context creation to fail instead of falling back.
+   */
+  bool fail_on_invalid_override;
   /** Index of the GPU device in the list provided by the platform. */
   int index;
   /** (PCI) Vendor ID of the GPU. */
   uint vendor_id;
   /** Device ID of the GPU provided by the vendor. */
   uint device_id;
+  /** Saved preference to fall back to when the override device is unavailable. */
+  int fallback_index;
+  /** Saved preference fallback (PCI) Vendor ID. */
+  uint fallback_vendor_id;
+  /** Saved preference fallback Device ID. */
+  uint fallback_device_id;
 };
 
 /**
@@ -818,6 +849,16 @@ enum GHOST_TVSyncModes {
 struct GHOST_ContextParams {
   bool is_stereo_visual;
   bool is_debug;
+  bool no_hw_rt;
+  /**
+   * Request a frame-buffer with an alpha channel that the compositor blends against the
+   * desktop, instead of presenting the surface as opaque. Only needed for client-side-decorations
+   * (rounded corners), see `WITH_GHOST_CSD`. Opaque presentation is used otherwise.
+   *
+   * Used to request the alpha channel, but that request may be rejected in which case this will
+   * become false.
+   */
+  bool use_alpha;
   GHOST_TVSyncModes vsync;
 };
 
@@ -825,6 +866,8 @@ struct GHOST_ContextParams {
   { \
       /*is_stereo_visual*/ false, \
       /*is_debug*/ false, \
+      /*no_hw_rt*/ false, \
+      /*use_alpha*/ false, \
       /*vsync*/ GHOST_kVSyncModeUnset, \
   }
 
@@ -832,13 +875,17 @@ struct GHOST_ContextParams {
   { \
       /*is_stereo_visual*/ false, \
       /*is_debug*/ (((gpu_settings).flags & GHOST_gpuDebugContext) != 0), \
+      /*no_hw_rt*/ (((gpu_settings).flags & GHOST_gpuNoHWRaytracing) != 0), \
+      /*use_alpha*/ false, \
       /*vsync*/ GHOST_kVSyncModeUnset, \
   }
 
 #define GHOST_CONTEXT_PARAMS_FROM_GPU_SETTINGS(gpu_settings) \
   { \
       /*is_stereo_visual*/ (((gpu_settings).flags & GHOST_gpuStereoVisual) != 0), \
-      /*is_debug*/ (((gpu_settings).flags & GHOST_gpuDebugContext) != 0), /*vsync*/ \
+      /*is_debug*/ (((gpu_settings).flags & GHOST_gpuDebugContext) != 0), \
+      /*no_hw_rt*/ (((gpu_settings).flags & GHOST_gpuNoHWRaytracing) != 0), \
+      /*use_alpha*/ false, /*vsync*/ \
       (((gpu_settings).flags & GHOST_gpuVSyncIsOverridden) ? (gpu_settings).vsync : \
                                                              GHOST_kVSyncModeUnset), \
   }
@@ -1100,6 +1147,20 @@ struct GHOST_CSD_Params {
   /** Used for window interactions. */
   int cursor_drag_threshold;
   int cursor_double_click_ms;
+  /**
+   * Extra margin outside the window where the pointer still resolves to a resize border
+   * (in points, scaled by the windows DPI). Zero disables the margin.
+   */
+  int resize_margin_size;
+  /**
+   * Radius of the rounded window corners (in points, scaled by the windows DPI).
+   * Zero draws square corners.
+   *
+   * GHOST only uses this to exclude the corners from the surfaces opaque region, the corners
+   * themselves are drawn by the caller which must use the same radius.
+   * Not applied when maximized or full-screen.
+   */
+  int corner_radius;
 };
 
 #ifdef WITH_XR_OPENXR

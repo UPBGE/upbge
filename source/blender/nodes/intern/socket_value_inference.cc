@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #include <regex>
 
 #include "NOD_menu_value.hh"
@@ -23,8 +27,10 @@
 #include "ANIM_action.hh"
 #include "ANIM_action_iterators.hh"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_stack.hh"
+
+#include "RNA_access.hh"
 
 namespace blender::nodes {
 
@@ -193,11 +199,11 @@ class SocketValueInferencerImpl {
         return;
       }
       default: {
-        if (node->is_type("NodeEnableOutput")) {
+        if (node->is_type("NodeEnableOutput"_ustr)) {
           this->value_task__output__enable_output(socket);
           return;
         }
-        if (node->is_type("NodeImplicitConversion")) {
+        if (node->is_type("NodeImplicitConversion"_ustr)) {
           this->value_task__output__implicit_conversion_node(socket);
           return;
         }
@@ -723,9 +729,9 @@ class SocketValueInferencerImpl {
     const NodeInContext node = socket.owner_node();
 
     SocketInContext input_socket;
-    for (const bNodeLink &internal_link : node->internal_links()) {
-      if (internal_link.tosock == socket.socket) {
-        input_socket = SocketInContext{socket.context, internal_link.fromsock};
+    for (const bNodeInternalLink &internal_link : node->internal_links()) {
+      if (internal_link.out == socket.socket) {
+        input_socket = SocketInContext{socket.context, internal_link.in};
         break;
       }
     }
@@ -782,7 +788,7 @@ class SocketValueInferencerImpl {
       return;
     }
     if (const SocketDeclaration *socket_decl = socket.socket->runtime->declaration) {
-      if (socket_decl->input_field_type == InputSocketFieldType::Implicit) {
+      if (socket_decl->default_input_type != NODE_DEFAULT_INPUT_VALUE) {
         /* Implicit fields inputs don't have a single static value. */
         all_socket_values_.add_new(socket, InferenceValue::Unknown());
         return;
@@ -870,12 +876,12 @@ class SocketValueInferencerImpl {
     if (tree.adt->action) {
       animrig::foreach_fcurve_in_action_slot(
           tree.adt->action->wrap(), tree.adt->slot_handle, [&](const FCurve &fcurve) {
-            handle_rna_path(fcurve.rna_path);
+            handle_rna_path(fcurve.rna_path().c_str());
           });
     }
     /* Gather all inputs controlled by drivers. */
     for (const FCurve &driver : tree.adt->drivers) {
-      handle_rna_path(driver.rna_path);
+      handle_rna_path(driver.rna_path().c_str());
     }
 
     /* Actually find the #bNodeSocket for each controlled input. */
@@ -1038,5 +1044,49 @@ bool is_socket_selected__shader_mix_node(const SocketInContext &socket,
 }
 
 }  // namespace switch_node_inference_utils
+
+Vector<InferenceValue> get_input_inference_values(ValueInferenceContext inference_context,
+                                                  const bNodeTree &tree,
+                                                  const PointerRNA &properties_ptr,
+                                                  ResourceScope &scope)
+{
+  /* Assume that all inputs have unknown values by default. */
+  Vector<InferenceValue> inference_values(tree.interface_inputs().size(),
+                                          InferenceValue::Unknown());
+
+  PointerRNA inputs_ptr = RNA_pointer_get(const_cast<PointerRNA *>(&properties_ptr), "inputs");
+
+  tree.ensure_interface_cache();
+
+  for (const int input_i : tree.interface_inputs().index_range()) {
+    const bNodeTreeInterfaceSocket &io_input = *tree.interface_inputs()[input_i];
+    const bke::bNodeSocketType &stype = io_input.socket_typeinfo();
+    bke::SocketSrnaToInferenceValueFunction get_inference_value_fn = nullptr;
+    switch (inference_context) {
+      case ValueInferenceContext::GeometryNodesModifier:
+      case ValueInferenceContext::GeometryNodesOperator: {
+        get_inference_value_fn = stype.get_inference_value_from_rna_props__geometry_nodes;
+        break;
+      }
+      case ValueInferenceContext::CompositorStripModifier:
+      case ValueInferenceContext::CompositorStripEffect:
+      case ValueInferenceContext::CompositorSceneEffect: {
+        get_inference_value_fn = stype.get_inference_value_from_rna_props__compositor_nodes;
+        break;
+      }
+    }
+    if (!get_inference_value_fn) {
+      continue;
+    }
+    PointerRNA socket_props_ptr = RNA_pointer_get(&inputs_ptr, io_input.identifier);
+    if (!socket_props_ptr) {
+      continue;
+    }
+    bke::GetSocketInferenceValueParams params = {
+        tree, io_input, scope, socket_props_ptr, inference_values[input_i]};
+    get_inference_value_fn(params);
+  }
+  return inference_values;
+}
 
 }  // namespace blender::nodes

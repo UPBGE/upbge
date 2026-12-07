@@ -24,32 +24,30 @@ static VKBindType to_bind_type(shader::ShaderCreateInfo::Resource::BindType bind
       return VKBindType::SAMPLER;
     case shader::ShaderCreateInfo::Resource::BindType::IMAGE:
       return VKBindType::IMAGE;
+    case shader::ShaderCreateInfo::Resource::BindType::ACCELERATION_STRUCTURE:
+      return VKBindType::ACCELERATION_STRUCTURE;
   }
   BLI_assert_unreachable();
   return VKBindType::UNIFORM_BUFFER;
 }
 
-void VKShaderInterface::init(const shader::ShaderCreateInfo &info)
-{
-  static char PUSH_CONSTANTS_FALLBACK_NAME[] = "push_constants_fallback";
-  static size_t PUSH_CONSTANTS_FALLBACK_NAME_LEN = strlen(PUSH_CONSTANTS_FALLBACK_NAME);
-  static char SUBPASS_FALLBACK_NAME[] = "gpu_subpass_img_0";
-  static size_t SUBPASS_FALLBACK_NAME_LEN = strlen(SUBPASS_FALLBACK_NAME);
+/* Synthetic ShaderInput names, not declared by any BSL shader. */
+static constexpr StringRefNull PUSH_CONSTANTS_BUFFER_NAME = "push_constants_buffer";
+static constexpr StringRefNull SUBPASS_FALLBACK_NAME = "gpu_subpass_img_0";
 
+void VKShaderInterface::compute_resource_counts(InitContext &ctx)
+{
+  const shader::ShaderCreateInfo &info = ctx.info;
   using namespace blender::gpu::shader;
-  shader_builtins_ = info.builtins_;
 
   attr_len_ = info.vertex_inputs_.size();
-  uniform_len_ = info.push_constants_.size();
+  uniform_len_ = push_constants_layout_.push_constants_get().size();
   constant_len_ = info.specialization_constants_.size();
   ssbo_len_ = 0;
   ubo_len_ = 0;
-  Vector<ShaderCreateInfo::Resource> all_resources;
-  all_resources.extend(info.pass_resources_);
-  all_resources.extend(info.batch_resources_);
-  all_resources.extend(info.geometry_resources_);
+  tlas_len_ = 0;
 
-  for (ShaderCreateInfo::Resource &res : all_resources) {
+  for (ShaderCreateInfo::Resource &res : ctx.all_resources) {
     switch (res.bind_type) {
       case ShaderCreateInfo::Resource::BindType::IMAGE:
       case ShaderCreateInfo::Resource::BindType::SAMPLER:
@@ -61,94 +59,105 @@ void VKShaderInterface::init(const shader::ShaderCreateInfo &info)
       case ShaderCreateInfo::Resource::BindType::STORAGE_BUFFER:
         ssbo_len_++;
         break;
+      case ShaderCreateInfo::Resource::BindType::ACCELERATION_STRUCTURE:
+        tlas_len_++;
+        break;
     }
   }
+
   const VKDevice &device = VKBackend::get().device;
-  const bool supports_local_read = device.extensions_get().dynamic_rendering_local_read;
+  ctx.supports_local_read = device.extensions_get().dynamic_rendering_local_read;
   uniform_len_ += info.subpass_inputs_.size();
 
-  /* Reserve 1 uniform buffer for push constants fallback. */
+  /* Reserve 1 uniform buffer for push constants stored in a buffer. */
   size_t names_size = info.interface_names_size_;
-  const VKPushConstants::StorageType push_constants_storage_type =
-      VKPushConstants::Layout::determine_storage_type(info, device);
-  if (push_constants_storage_type == VKPushConstants::StorageType::UNIFORM_BUFFER) {
-    ubo_len_++;
-    names_size += PUSH_CONSTANTS_FALLBACK_NAME_LEN + 1;
-  }
-  names_size += info.subpass_inputs_.size() * SUBPASS_FALLBACK_NAME_LEN;
 
-  int32_t input_tot_len = attr_len_ + ubo_len_ + uniform_len_ + ssbo_len_ + constant_len_;
+  if (push_constants_layout_.has_buffer()) {
+    ubo_len_++;
+    names_size += PUSH_CONSTANTS_BUFFER_NAME.size() + 1;
+  }
+  names_size += info.subpass_inputs_.size() * (SUBPASS_FALLBACK_NAME.size() + 1);
+
+  int32_t input_tot_len = attr_len_ + ubo_len_ + uniform_len_ + ssbo_len_ + constant_len_ +
+                          tlas_len_;
   inputs_ = MEM_new_array_zeroed<ShaderInput>(input_tot_len, __func__);
-  ShaderInput *input = inputs_;
+  ctx.input_ptr = inputs_;
 
   name_buffer_ = MEM_new_array_uninitialized<char>(names_size, "name_buffer");
-  uint32_t name_buffer_offset = 0;
+  ctx.name_buffer_offset = 0;
+}
+
+void VKShaderInterface::populate_shader_inputs(InitContext &ctx)
+{
+  const shader::ShaderCreateInfo &info = ctx.info;
+  using namespace blender::gpu::shader;
 
   /* Attributes */
   for (const ShaderCreateInfo::VertIn &attr : info.vertex_inputs_) {
-    copy_input_name(input, attr.name, name_buffer_, name_buffer_offset);
-    input->location = input->binding = attr.index;
-    if (input->location != -1) {
-      enabled_attr_mask_ |= (1 << input->location);
-
-      /* Used in `GPU_shader_get_attribute_info`. */
-      attr_types_[input->location] = uint8_t(attr.type);
+    copy_input_name(ctx.input_ptr, attr.name, name_buffer_, ctx.name_buffer_offset);
+    ctx.input_ptr->location = ctx.input_ptr->binding = attr.index;
+    if (ctx.input_ptr->location != -1) {
+      enabled_attr_mask_ |= (1 << ctx.input_ptr->location);
+      attr_types_[ctx.input_ptr->location] = uint8_t(attr.type);
     }
-
-    input++;
+    ctx.input_ptr++;
   }
 
   /* Uniform blocks */
-  for (const ShaderCreateInfo::Resource &res : all_resources) {
+  for (const ShaderCreateInfo::Resource &res : ctx.all_resources) {
     if (res.bind_type == ShaderCreateInfo::Resource::BindType::UNIFORM_BUFFER) {
-      copy_input_name(input, res.uniformbuf.name, name_buffer_, name_buffer_offset);
-      input->location = input->binding = res.slot;
-      input++;
+      copy_input_name(ctx.input_ptr, res.uniformbuf.name, name_buffer_, ctx.name_buffer_offset);
+      ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      ctx.input_ptr++;
     }
   }
-  /* Add push constant when using uniform buffer as a fallback. */
-  int32_t push_constants_fallback_location = -1;
-  if (push_constants_storage_type == VKPushConstants::StorageType::UNIFORM_BUFFER) {
-    copy_input_name(input, PUSH_CONSTANTS_FALLBACK_NAME, name_buffer_, name_buffer_offset);
-    input->location = input->binding = -1;
-    input++;
+
+  /* Add the uniform buffer holding the push constants that don't fit regular push constants. */
+  if (push_constants_layout_.has_buffer()) {
+    copy_input_name(
+        ctx.input_ptr, PUSH_CONSTANTS_BUFFER_NAME, name_buffer_, ctx.name_buffer_offset);
+    ctx.input_ptr->location = ctx.input_ptr->binding = -1;
+    ctx.input_ptr++;
   }
 
   /* Images, Samplers and buffers. */
   for (const ShaderCreateInfo::SubpassIn &subpass_in : info.subpass_inputs_) {
-    copy_input_name(input, SUBPASS_FALLBACK_NAME, name_buffer_, name_buffer_offset);
-    input->location = input->binding = subpass_in.index;
-    input++;
+    copy_input_name(ctx.input_ptr, SUBPASS_FALLBACK_NAME, name_buffer_, ctx.name_buffer_offset);
+    ctx.input_ptr->location = ctx.input_ptr->binding = subpass_in.index;
+    ctx.input_ptr++;
   }
-  for (const ShaderCreateInfo::Resource &res : all_resources) {
+
+  for (const ShaderCreateInfo::Resource &res : ctx.all_resources) {
     if (res.bind_type == ShaderCreateInfo::Resource::BindType::SAMPLER) {
-      copy_input_name(input, res.sampler.name, name_buffer_, name_buffer_offset);
-      input->location = input->binding = res.slot;
-      input++;
+      copy_input_name(ctx.input_ptr, res.sampler.name, name_buffer_, ctx.name_buffer_offset);
+      ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      ctx.input_ptr++;
     }
     else if (res.bind_type == ShaderCreateInfo::Resource::BindType::IMAGE) {
-      copy_input_name(input, res.image.name, name_buffer_, name_buffer_offset);
-      input->location = input->binding = res.slot + BIND_SPACE_IMAGE_OFFSET;
-      input++;
+      copy_input_name(ctx.input_ptr, res.image.name, name_buffer_, ctx.name_buffer_offset);
+      ctx.input_ptr->location = ctx.input_ptr->binding = res.slot + BIND_SPACE_IMAGE_OFFSET;
+      ctx.input_ptr++;
     }
   }
+
   set_image_formats_from_info(info);
 
   /* Push constants. */
-  int32_t push_constant_location = 1024;
-  for (const ShaderCreateInfo::PushConst &push_constant : info.push_constants_) {
-    copy_input_name(input, push_constant.name, name_buffer_, name_buffer_offset);
-    input->location = push_constant_location++;
-    input->binding = -1;
-    input++;
+  for (const VKPushConstants::Layout::PushConstant &entry :
+       push_constants_layout_.push_constants_get())
+  {
+    copy_input_name(ctx.input_ptr, entry.name, name_buffer_, ctx.name_buffer_offset);
+    ctx.input_ptr->location = entry.location;
+    ctx.input_ptr->binding = -1;
+    ctx.input_ptr++;
   }
 
   /* Storage buffers */
-  for (const ShaderCreateInfo::Resource &res : all_resources) {
+  for (const ShaderCreateInfo::Resource &res : ctx.all_resources) {
     if (res.bind_type == ShaderCreateInfo::Resource::BindType::STORAGE_BUFFER) {
-      copy_input_name(input, res.storagebuf.name, name_buffer_, name_buffer_offset);
-      input->location = input->binding = res.slot;
-      input++;
+      copy_input_name(ctx.input_ptr, res.storagebuf.name, name_buffer_, ctx.name_buffer_offset);
+      ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      ctx.input_ptr++;
     }
   }
 
@@ -161,57 +170,72 @@ void VKShaderInterface::init(const shader::ShaderCreateInfo &info)
     }
   }
 
+  /* Acceleration structures */
+  for (const ShaderCreateInfo::Resource &res : ctx.all_resources) {
+    if (res.bind_type == ShaderCreateInfo::Resource::BindType::ACCELERATION_STRUCTURE) {
+      copy_input_name(
+          ctx.input_ptr, res.acceleration_structure.name, name_buffer_, ctx.name_buffer_offset);
+      ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      ctx.input_ptr++;
+    }
+  }
+
   /* Constants */
   int constant_id = 0;
   for (const SpecializationConstant &constant : info.specialization_constants_) {
-    copy_input_name(input, constant.name, name_buffer_, name_buffer_offset);
-    input->location = constant_id++;
-    input++;
+    copy_input_name(ctx.input_ptr, constant.name, name_buffer_, ctx.name_buffer_offset);
+    ctx.input_ptr->location = constant_id++;
+    ctx.input_ptr++;
   }
 
   sort_inputs();
+}
 
-  /* Builtin Uniforms */
+void VKShaderInterface::populate_builtins()
+{
   for (int32_t u_int = 0; u_int < GPU_NUM_UNIFORMS; u_int++) {
     GPUUniformBuiltin u = static_cast<GPUUniformBuiltin>(u_int);
     const ShaderInput *uni = this->uniform_get(builtin_uniform_name(u));
     builtins_[u] = (uni != nullptr) ? uni->location : -1;
   }
 
-  /* Builtin Uniforms Blocks */
   for (int32_t u_int = 0; u_int < GPU_NUM_UNIFORM_BLOCKS; u_int++) {
     GPUUniformBlockBuiltin u = static_cast<GPUUniformBlockBuiltin>(u_int);
     const ShaderInput *block = this->ubo_get(builtin_uniform_block_name(u));
     builtin_blocks_[u] = (block != nullptr) ? block->binding : -1;
   }
+}
 
-  /* Determine the descriptor set locations after the inputs have been sorted. */
-  /* NOTE: input_tot_len is sometimes more than we need. */
+void VKShaderInterface::populate_resource_bindings(InitContext &ctx)
+{
+  const shader::ShaderCreateInfo &info = ctx.info;
+  using namespace blender::gpu::shader;
+
+  int32_t input_tot_len = attr_len_ + ubo_len_ + uniform_len_ + ssbo_len_ + constant_len_ +
+                          tlas_len_;
   const uint32_t resources_len = input_tot_len;
 
-  /* Initialize the descriptor set layout. */
-  init_descriptor_set_layout_info(info, resources_len, all_resources, push_constants_storage_type);
+  init_descriptor_set_layout_info(
+      info, resources_len, ctx.all_resources, push_constants_layout_.has_buffer());
 
-  /* Update the descriptor set locations, bind types and access masks. */
   resource_bindings_ = Array<VKResourceBinding>(resources_len);
   resource_bindings_.fill({});
 
   uint32_t descriptor_set_location = 0;
   for (const ShaderCreateInfo::SubpassIn &subpass_in : info.subpass_inputs_) {
-    const ShaderInput *input = supports_local_read ?
+    const ShaderInput *input = ctx.supports_local_read ?
                                    texture_get(subpass_in.index) :
-                                   shader_input_get(
-                                       shader::ShaderCreateInfo::Resource::BindType::SAMPLER,
-                                       subpass_in.index);
+                                   shader_input_get(ShaderCreateInfo::Resource::BindType::SAMPLER,
+                                                    subpass_in.index);
     BLI_assert(input);
-    BLI_assert(STREQ(input_name_get(input), SUBPASS_FALLBACK_NAME));
+    BLI_assert(SUBPASS_FALLBACK_NAME == input_name_get(input));
     descriptor_set_location_update(input,
                                    descriptor_set_location++,
                                    VKBindType::INPUT_ATTACHMENT,
                                    std::nullopt,
                                    VKImageViewArrayed::DONT_CARE);
   }
-  for (ShaderCreateInfo::Resource &res : all_resources) {
+  for (ShaderCreateInfo::Resource &res : ctx.all_resources) {
     const ShaderInput *input = shader_input_get(res);
     BLI_assert(input);
     VKImageViewArrayed arrayed = VKImageViewArrayed::DONT_CARE;
@@ -256,20 +280,31 @@ void VKShaderInterface::init(const shader::ShaderCreateInfo &info)
     descriptor_set_location_update(input, descriptor_set_location++, bind_type, res, arrayed);
   }
 
-  /* Post initializing push constants. */
-  /* Determine the binding location of push constants fallback buffer. */
-  int32_t push_constant_descriptor_set_location = -1;
-  if (push_constants_storage_type == VKPushConstants::StorageType::UNIFORM_BUFFER) {
-    push_constant_descriptor_set_location = descriptor_set_location++;
-    const ShaderInput *push_constant_input = ubo_get(PUSH_CONSTANTS_FALLBACK_NAME);
-    descriptor_set_location_update(push_constant_input,
-                                   push_constants_fallback_location,
-                                   VKBindType::UNIFORM_BUFFER,
-                                   std::nullopt,
-                                   VKImageViewArrayed::DONT_CARE);
+  /* The uniform buffer holding the buffer-stored push constants is the last binding of the
+   * descriptor set; its binding location is the one used in the GLSL declaration. */
+  if (push_constants_layout_.has_buffer()) {
+    push_constants_layout_.descriptor_set_location_set(descriptor_set_location++);
   }
+}
+
+void VKShaderInterface::init(const shader::ShaderCreateInfo &info)
+{
+  InitContext ctx{info};
+
+  shader_builtins_ = info.builtins_combined();
+
+  /* Decide the storage of each push constant before any count or binding is computed. */
   push_constants_layout_.init(
-      info, *this, push_constants_storage_type, push_constant_descriptor_set_location);
+      info, VKBackend::get().device.physical_device_properties_get().limits.maxPushConstantsSize);
+
+  ctx.all_resources.extend(info.pass_resources_);
+  ctx.all_resources.extend(info.batch_resources_);
+  ctx.all_resources.extend(info.geometry_resources_);
+
+  compute_resource_counts(ctx);
+  populate_shader_inputs(ctx);
+  populate_builtins();
+  populate_resource_bindings(ctx);
 }
 
 static int32_t shader_input_index(const ShaderInput *shader_inputs,
@@ -327,14 +362,19 @@ void VKShaderInterface::descriptor_set_location_update(
       case shader::ShaderCreateInfo::Resource::BindType::SAMPLER:
         vk_access_flags |= VK_ACCESS_SHADER_READ_BIT;
         break;
+
+      case shader::ShaderCreateInfo::Resource::BindType::ACCELERATION_STRUCTURE:
+        vk_access_flags |= VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        break;
     };
   }
   else if (bind_type == VKBindType::UNIFORM_BUFFER) {
     vk_access_flags |= VK_ACCESS_UNIFORM_READ_BIT;
   }
   else if (bind_type == VKBindType::INPUT_ATTACHMENT) {
-    vk_access_flags |= supports_local_read ? VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
-                                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT :
+    /* With local read it is a real input attachment, otherwise it is emulated by sampling the
+     * attachment after ending the rendering scope. */
+    vk_access_flags |= supports_local_read ? VK_ACCESS_INPUT_ATTACHMENT_READ_BIT :
                                              VK_ACCESS_SHADER_READ_BIT;
   }
 
@@ -395,6 +435,8 @@ const ShaderInput *VKShaderInterface::shader_input_get(
       return texture_get(binding);
     case shader::ShaderCreateInfo::Resource::BindType::STORAGE_BUFFER:
       return ssbo_get(binding);
+    case shader::ShaderCreateInfo::Resource::BindType::ACCELERATION_STRUCTURE:
+      return tlas_get(binding);
     case shader::ShaderCreateInfo::Resource::BindType::UNIFORM_BUFFER:
       return ubo_get(binding);
   }
@@ -405,7 +447,7 @@ void VKShaderInterface::init_descriptor_set_layout_info(
     const shader::ShaderCreateInfo &info,
     int64_t resources_len,
     Span<shader::ShaderCreateInfo::Resource> all_resources,
-    VKPushConstants::StorageType push_constants_storage)
+    bool has_push_constants_buffer)
 {
   BLI_assert(descriptor_set_layout_info_.bindings.is_empty());
   const VKExtensions &extensions = VKBackend::get().device.extensions_get();
@@ -416,23 +458,22 @@ void VKShaderInterface::init_descriptor_set_layout_info(
     descriptor_set_layout_info_.vk_shader_stage_flags = VK_SHADER_STAGE_COMPUTE_BIT;
   }
   else if (supports_local_read && !info.subpass_inputs_.is_empty()) {
+    /* Input attachments can only be used in the fragment shader stage. */
     descriptor_set_layout_info_.vk_shader_stage_flags = VK_SHADER_STAGE_FRAGMENT_BIT;
   }
   else {
     descriptor_set_layout_info_.vk_shader_stage_flags = VK_SHADER_STAGE_ALL_GRAPHICS;
   }
-  for (int index : IndexRange(info.subpass_inputs_.size())) {
-    UNUSED_VARS(index);
-    // TODO: clean up remove negation.
-    descriptor_set_layout_info_.bindings.append_n_times(
-        !extensions.dynamic_rendering_local_read ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER :
-                                                   VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
-        info.subpass_inputs_.size());
-  }
+  /* Subpass inputs are the first bindings of the descriptor set layout. The binding index is
+   * therefore the position within #info.subpass_inputs_. */
+  descriptor_set_layout_info_.bindings.append_n_times(
+      supports_local_read ? VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT :
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      info.subpass_inputs_.size());
   for (const shader::ShaderCreateInfo::Resource &res : all_resources) {
     descriptor_set_layout_info_.bindings.append(to_vk_descriptor_type(res));
   }
-  if (push_constants_storage == VKPushConstants::StorageType::UNIFORM_BUFFER) {
+  if (has_push_constants_buffer) {
     descriptor_set_layout_info_.bindings.append(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
   }
 }

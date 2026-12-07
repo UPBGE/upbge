@@ -9,11 +9,11 @@
 #include <cstring>
 
 #include "BLI_enum_flags.hh"
-#include "BLI_ghash.h"
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
+#include "BLI_ghash.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_rect.h"
+#include "BLI_rect.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_context.hh"
@@ -98,65 +98,27 @@ enum {
  *
  * \{ */
 
-static void wm_gizmomap_select_array_ensure_len_alloc(wmGizmoMap *gzmap, int len)
-{
-  wmGizmoMapSelectState *msel = &gzmap->gzmap_context.select;
-  if (len <= msel->len_alloc) {
-    return;
-  }
-  msel->items = static_cast<wmGizmo **>(
-      MEM_realloc_uninitialized(msel->items, sizeof(*msel->items) * len));
-  msel->len_alloc = len;
-}
-
 void wm_gizmomap_select_array_clear(wmGizmoMap *gzmap)
 {
-  wmGizmoMapSelectState *msel = &gzmap->gzmap_context.select;
-  MEM_SAFE_DELETE(msel->items);
-  msel->len = 0;
-  msel->len_alloc = 0;
-}
-
-void wm_gizmomap_select_array_shrink(wmGizmoMap *gzmap, int len_subtract)
-{
-  wmGizmoMapSelectState *msel = &gzmap->gzmap_context.select;
-  msel->len -= len_subtract;
-  if (msel->len <= 0) {
-    wm_gizmomap_select_array_clear(gzmap);
-  }
-  else {
-    if (msel->len < msel->len_alloc / 2) {
-      msel->items = static_cast<wmGizmo **>(
-          MEM_realloc_uninitialized(msel->items, sizeof(*msel->items) * msel->len));
-      msel->len_alloc = msel->len;
-    }
-  }
+  gzmap->gzmap_context.select.items.clear_and_shrink();
 }
 
 void wm_gizmomap_select_array_push_back(wmGizmoMap *gzmap, wmGizmo *gz)
 {
-  wmGizmoMapSelectState *msel = &gzmap->gzmap_context.select;
-  BLI_assert(msel->len <= msel->len_alloc);
-  if (msel->len == msel->len_alloc) {
-    msel->len_alloc = (msel->len + 1) * 2;
-    msel->items = static_cast<wmGizmo **>(
-        MEM_realloc_uninitialized(msel->items, sizeof(*msel->items) * msel->len_alloc));
-  }
-  msel->items[msel->len++] = gz;
+  gzmap->gzmap_context.select.items.append(gz);
 }
 
 void wm_gizmomap_select_array_remove(wmGizmoMap *gzmap, wmGizmo *gz)
 {
-  wmGizmoMapSelectState *msel = &gzmap->gzmap_context.select;
+  Vector<wmGizmo *> &items = gzmap->gzmap_context.select.items;
   /* Remove gizmo from selected_gizmos array. */
-  for (int i = 0; i < msel->len; i++) {
-    if (msel->items[i] == gz) {
-      for (int j = i; j < (msel->len - 1); j++) {
-        msel->items[j] = msel->items[j + 1];
-      }
-      wm_gizmomap_select_array_shrink(gzmap, 1);
-      break;
-    }
+  const int64_t index = items.first_index_of_try(gz);
+  if (index == -1) {
+    return;
+  }
+  items.remove(index);
+  if (items.is_empty()) {
+    items.clear_and_shrink();
   }
 }
 
@@ -184,7 +146,7 @@ static wmGizmoMap *wm_gizmomap_new_from_type_ex(wmGizmoMapType *gzmap_type, wmGi
 wmGizmoMap *WM_gizmomap_new_from_type(const wmGizmoMapType_Params *gzmap_params)
 {
   wmGizmoMapType *gzmap_type = WM_gizmomaptype_ensure(gzmap_params);
-  wmGizmoMap *gzmap = MEM_new_zeroed<wmGizmoMap>("GizmoMap");
+  wmGizmoMap *gzmap = MEM_new<wmGizmoMap>("GizmoMap");
   wm_gizmomap_new_from_type_ex(gzmap_type, gzmap);
   return gzmap;
 }
@@ -194,15 +156,14 @@ static void wm_gizmomap_free_data(wmGizmoMap *gzmap)
   /* Clear first so further calls don't waste time trying to maintain correct array state. */
   wm_gizmomap_select_array_clear(gzmap);
 
-  for (wmGizmoGroup *gzgroup = static_cast<wmGizmoGroup *>(gzmap->groups.first), *gzgroup_next;
-       gzgroup;
+  for (wmGizmoGroup *gzgroup = gzmap->groups.first(), *gzgroup_next; gzgroup;
        gzgroup = gzgroup_next)
   {
     gzgroup_next = gzgroup->next;
     BLI_assert(gzgroup->parent_gzmap == gzmap);
     wm_gizmogroup_free(nullptr, gzgroup);
   }
-  BLI_assert(BLI_listbase_is_empty(&gzmap->groups));
+  BLI_assert(gzmap->groups.is_empty());
 }
 
 void wm_gizmomap_remove(wmGizmoMap *gzmap)
@@ -215,7 +176,7 @@ void WM_gizmomap_reinit(wmGizmoMap *gzmap)
 {
   wmGizmoMapType *gzmap_type = gzmap->type;
   wm_gizmomap_free_data(gzmap);
-  memset(gzmap, 0x0, sizeof(*gzmap));
+  *gzmap = wmGizmoMap();
   wm_gizmomap_new_from_type_ex(gzmap_type, gzmap);
 }
 
@@ -245,7 +206,7 @@ const ListBaseT<wmGizmoGroup> *WM_gizmomap_group_list(wmGizmoMap *gzmap)
 
 bool WM_gizmomap_is_any_selected(const wmGizmoMap *gzmap)
 {
-  return gzmap->gzmap_context.select.len != 0;
+  return !gzmap->gzmap_context.select.items.is_empty();
 }
 
 wmGizmo *WM_gizmomap_get_modal(const wmGizmoMap *gzmap)
@@ -257,11 +218,11 @@ bool WM_gizmomap_minmax(
     const wmGizmoMap *gzmap, bool /*use_hidden*/, bool use_select, float r_min[3], float r_max[3])
 {
   if (use_select) {
-    int i;
-    for (i = 0; i < gzmap->gzmap_context.select.len; i++) {
-      minmax_v3v3_v3(r_min, r_max, gzmap->gzmap_context.select.items[i]->matrix_basis[3]);
+    const Span<wmGizmo *> selected = gzmap->gzmap_context.select.items;
+    for (const wmGizmo *gz : selected) {
+      minmax_v3v3_v3(r_min, r_max, gz->matrix_basis[3]);
     }
-    return i != 0;
+    return !selected.is_empty();
   }
 
   bool ok = false;
@@ -348,7 +309,7 @@ bool WM_gizmomap_tag_delay_refresh_for_tweak_check(wmGizmoMap *gzmap)
 static bool gizmo_prepare_drawing(wmGizmoMap *gzmap,
                                   wmGizmo *gz,
                                   const bContext *C,
-                                  ListBaseT<wmGizmo> *draw_gizmos,
+                                  ListBaseT<LinkData> *draw_gizmos,
                                   const eWM_GizmoFlagMapDrawStep drawstep)
 {
   int do_draw = wm_gizmo_is_visible(gz);
@@ -376,10 +337,10 @@ static bool gizmo_prepare_drawing(wmGizmoMap *gzmap,
  */
 static void gizmomap_prepare_drawing(wmGizmoMap *gzmap,
                                      const bContext *C,
-                                     ListBaseT<wmGizmo> *draw_gizmos,
+                                     ListBaseT<LinkData> *draw_gizmos,
                                      const eWM_GizmoFlagMapDrawStep drawstep)
 {
-  if (!gzmap || BLI_listbase_is_empty(&gzmap->groups)) {
+  if (!gzmap || gzmap->groups.is_empty()) {
     return;
   }
 
@@ -450,10 +411,10 @@ static void gizmomap_prepare_drawing(wmGizmoMap *gzmap,
  */
 static void gizmos_draw_list(const wmGizmoMap *gzmap,
                              const bContext *C,
-                             ListBaseT<wmGizmo> *draw_gizmos)
+                             ListBaseT<LinkData> *draw_gizmos)
 {
   /* Can be empty if we're dynamically added and removed. */
-  if ((gzmap == nullptr) || BLI_listbase_is_empty(&gzmap->groups)) {
+  if ((gzmap == nullptr) || gzmap->groups.is_empty()) {
     return;
   }
 
@@ -464,12 +425,8 @@ static void gizmos_draw_list(const wmGizmoMap *gzmap,
   bool is_depth_prev = false;
 
   /* `draw_gizmos` contains all visible gizmos - draw them. */
-  for (LinkData *link = static_cast<LinkData *>(draw_gizmos->first), *link_next; link;
-       link = link_next)
-  {
-    wmGizmo *gz = static_cast<wmGizmo *>(link->data);
-    link_next = link->next;
-
+  for (LinkData &link : draw_gizmos->items_mutable()) {
+    wmGizmo *gz = static_cast<wmGizmo *>(link.data);
     bool is_depth = (gz->parent_gzgroup->type->flag & WM_GIZMOGROUPTYPE_DEPTH_3D) != 0;
 
     /* Weak! since we don't 100% support depth yet (select ignores depth)
@@ -501,7 +458,7 @@ static void gizmos_draw_list(const wmGizmoMap *gzmap,
     GPU_polygon_smooth(false);
 
     /* Free/remove gizmo link after drawing. */
-    BLI_freelinkN(draw_gizmos, link);
+    BLI_freelinkN(draw_gizmos, &link);
   }
 
   if (is_depth_prev) {
@@ -517,11 +474,11 @@ void WM_gizmomap_draw(wmGizmoMap *gzmap,
     return;
   }
 
-  ListBaseT<wmGizmo> draw_gizmos = {nullptr};
+  ListBaseT<LinkData> draw_gizmos = {nullptr};
 
   gizmomap_prepare_drawing(gzmap, C, &draw_gizmos, drawstep);
   gizmos_draw_list(gzmap, C, &draw_gizmos);
-  BLI_assert(BLI_listbase_is_empty(&draw_gizmos));
+  BLI_assert(draw_gizmos.is_empty());
 }
 
 static void gizmo_draw_select_3d_loop(const bContext *C,
@@ -598,7 +555,7 @@ static int gizmo_find_intersected_3d_intern(wmGizmo **visible_gizmos,
   const wmWindowManager *wm = CTX_wm_manager(C);
   ScrArea *area = CTX_wm_area(C);
   ARegion *region = CTX_wm_region(C);
-  View3D *v3d = static_cast<View3D *>(area->spacedata.first);
+  View3D *v3d = area->spacedata.first_as<View3D>();
   Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
   rcti rect;
   /* Almost certainly overkill, but allow for many custom gizmos. */
@@ -919,12 +876,12 @@ bool wm_gizmomap_deselect_all(wmGizmoMap *gzmap)
 {
   wmGizmoMapSelectState *msel = &gzmap->gzmap_context.select;
 
-  if (msel->items == nullptr || msel->len == 0) {
+  if (msel->items.is_empty()) {
     return false;
   }
 
-  for (int i = 0; i < msel->len; i++) {
-    wm_gizmo_select_set_ex(gzmap, msel->items[i], false, false, true);
+  for (wmGizmo *gz : msel->items) {
+    wm_gizmo_select_set_ex(gzmap, gz, false, false, true);
   }
 
   wm_gizmomap_select_array_clear(gzmap);
@@ -954,7 +911,7 @@ static bool wm_gizmomap_select_all_intern(bContext *C, wmGizmoMap *gzmap)
       C, gzmap, gizmo_selectable_poll, nullptr, WM_GIZMO_HIDDEN | WM_GIZMO_HIDDEN_SELECT);
   bool changed = false;
 
-  wm_gizmomap_select_array_ensure_len_alloc(gzmap, hash.size());
+  msel->items.reserve(hash.size());
 
   for (wmGizmo *gz_iter : hash) {
     WM_gizmo_select_set(gzmap, gz_iter, true);
@@ -962,7 +919,7 @@ static bool wm_gizmomap_select_all_intern(bContext *C, wmGizmoMap *gzmap)
   /* Highlight first gizmo. */
   wm_gizmomap_highlight_set(gzmap, C, msel->items[0], msel->items[0]->highlight_part);
 
-  BLI_assert(hash.size() == msel->len);
+  BLI_assert(hash.size() == msel->items.size());
 
   return changed;
 }
@@ -997,7 +954,7 @@ void wm_gizmomap_handler_context_op(bContext *C, wmEventHandler_Op *handler)
   if (screen) {
     ScrArea *area;
 
-    for (area = static_cast<ScrArea *>(screen->areabase.first); area; area = area->next) {
+    for (area = screen->areabase.first(); area; area = area->next) {
       if (area == handler->context.area) {
         break;
       }
@@ -1009,8 +966,7 @@ void wm_gizmomap_handler_context_op(bContext *C, wmEventHandler_Op *handler)
     else {
       ARegion *region;
       CTX_wm_area_set(C, area);
-      for (region = static_cast<ARegion *>(area->regionbase.first); region; region = region->next)
-      {
+      for (region = area->regionbase.first(); region; region = region->next) {
         if (region == handler->context.region) {
           break;
         }
@@ -1215,8 +1171,8 @@ wmGizmo *wm_gizmomap_modal_get(wmGizmoMap *gzmap)
 
 wmGizmo **wm_gizmomap_selected_get(wmGizmoMap *gzmap, int *r_selected_len)
 {
-  *r_selected_len = gzmap->gzmap_context.select.len;
-  return gzmap->gzmap_context.select.items;
+  *r_selected_len = int(gzmap->gzmap_context.select.items.size());
+  return gzmap->gzmap_context.select.items.data();
 }
 
 ListBaseT<wmGizmoGroup> *wm_gizmomap_groups_get(wmGizmoMap *gzmap)
@@ -1309,16 +1265,11 @@ wmGizmoMapType *WM_gizmomaptype_ensure(const wmGizmoMapType_Params *gzmap_params
 
 void wm_gizmomaptypes_free()
 {
-  for (wmGizmoMapType *gzmap_type = static_cast<wmGizmoMapType *>(gizmomaptypes.first),
-                      *gzmap_type_next;
-       gzmap_type;
+  for (wmGizmoMapType *gzmap_type = gizmomaptypes.first(), *gzmap_type_next; gzmap_type;
        gzmap_type = gzmap_type_next)
   {
     gzmap_type_next = gzmap_type->next;
-    for (wmGizmoGroupTypeRef *
-             gzgt_ref = static_cast<wmGizmoGroupTypeRef *>(gzmap_type->grouptype_refs.first),
-            *gzgt_next;
-         gzgt_ref;
+    for (wmGizmoGroupTypeRef *gzgt_ref = gzmap_type->grouptype_refs.first(), *gzgt_next; gzgt_ref;
          gzgt_ref = gzgt_next)
     {
       gzgt_next = gzgt_ref->next;
@@ -1390,9 +1341,7 @@ void WM_gizmoconfig_update(Main *bmain)
     for (wmGizmoMapType &gzmap_type : gizmomaptypes) {
       if (gzmap_type.type_update_flag & WM_GIZMOMAPTYPE_UPDATE_REMOVE) {
         gzmap_type.type_update_flag &= ~WM_GIZMOMAPTYPE_UPDATE_REMOVE;
-        for (wmGizmoGroupTypeRef *
-                 gzgt_ref = static_cast<wmGizmoGroupTypeRef *>(gzmap_type.grouptype_refs.first),
-                *gzgt_ref_next;
+        for (wmGizmoGroupTypeRef *gzgt_ref = gzmap_type.grouptype_refs.first(), *gzgt_ref_next;
              gzgt_ref;
              gzgt_ref = gzgt_ref_next)
         {
@@ -1431,21 +1380,19 @@ void WM_gizmoconfig_update(Main *bmain)
   }
 
   if (wm_gzmap_type_update_flag & WM_GIZMOTYPE_GLOBAL_UPDATE_REMOVE) {
-    for (bScreen *screen = static_cast<bScreen *>(bmain->screens.first); screen;
+    for (bScreen *screen = bmain->screens.first(); screen;
          screen = static_cast<bScreen *>(screen->id.next))
     {
       for (ScrArea &area : screen->areabase) {
         for (SpaceLink &sl : area.spacedata) {
-          ListBaseT<ARegion> *regionbase = (&sl == area.spacedata.first) ? &area.regionbase :
-                                                                           &sl.regionbase;
+          ListBaseT<ARegion> *regionbase = (&sl == area.spacedata.first_) ? &area.regionbase :
+                                                                            &sl.regionbase;
           for (ARegion &region : *regionbase) {
             wmGizmoMap *gzmap = region.runtime->gizmo_map;
             if (gzmap != nullptr && gzmap->tag_remove_group) {
               gzmap->tag_remove_group = false;
 
-              for (wmGizmoGroup *gzgroup = static_cast<wmGizmoGroup *>(gzmap->groups.first),
-                                *gzgroup_next;
-                   gzgroup;
+              for (wmGizmoGroup *gzgroup = gzmap->groups.first(), *gzgroup_next; gzgroup;
                    gzgroup = gzgroup_next)
               {
                 gzgroup_next = gzgroup->next;
@@ -1479,13 +1426,13 @@ void WM_gizmoconfig_update(Main *bmain)
 
 void WM_reinit_gizmomap_all(Main *bmain)
 {
-  for (bScreen *screen = static_cast<bScreen *>(bmain->screens.first); screen;
+  for (bScreen *screen = bmain->screens.first(); screen;
        screen = static_cast<bScreen *>(screen->id.next))
   {
     for (ScrArea &area : screen->areabase) {
       for (SpaceLink &sl : area.spacedata) {
-        ListBaseT<ARegion> *regionbase = (&sl == area.spacedata.first) ? &area.regionbase :
-                                                                         &sl.regionbase;
+        ListBaseT<ARegion> *regionbase = (&sl == area.spacedata.first_) ? &area.regionbase :
+                                                                          &sl.regionbase;
         for (ARegion &region : *regionbase) {
           wmGizmoMap *gzmap = region.runtime->gizmo_map;
           if ((gzmap != nullptr) && (gzmap->is_init == false)) {

@@ -100,9 +100,9 @@ static const EnumPropertyItem boidruleset_type_items[] = {
 
 #  include <fmt/format.h>
 
-#  include "BLI_listbase.h"
-#  include "BLI_math_base.h"
-#  include "BLI_string.h"
+#  include "BLI_listbase.hh"
+#  include "BLI_math_base_c.hh"
+#  include "BLI_string.hh"
 
 #  include "BKE_context.hh"
 #  include "BKE_particle.h"
@@ -171,14 +171,14 @@ static std::optional<std::string> rna_BoidRule_path(const PointerRNA *ptr)
 {
   const BoidRule *rule = static_cast<BoidRule *>(ptr->data);
   char name_esc[sizeof(rule->name) * 2];
-  BLI_str_escape(name_esc, rule->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, rule->name);
   return fmt::format("rules[\"{}\"]", name_esc); /* XXX not unique */
 }
 
 static PointerRNA rna_BoidState_active_boid_rule_get(PointerRNA *ptr)
 {
   BoidState *state = static_cast<BoidState *>(ptr->data);
-  BoidRule *rule = static_cast<BoidRule *>(state->rules.first);
+  BoidRule *rule = state->rules.first();
 
   for (; rule; rule = rule->next) {
     if (rule->flag & BOIDRULE_CURRENT) {
@@ -192,13 +192,13 @@ static void rna_BoidState_active_boid_rule_index_range(
 {
   BoidState *state = static_cast<BoidState *>(ptr->data);
   *min = 0;
-  *max = max_ii(0, BLI_listbase_count(&state->rules) - 1);
+  *max = max_ii(0, state->rules.count() - 1);
 }
 
 static int rna_BoidState_active_boid_rule_index_get(PointerRNA *ptr)
 {
   BoidState *state = static_cast<BoidState *>(ptr->data);
-  BoidRule *rule = static_cast<BoidRule *>(state->rules.first);
+  BoidRule *rule = state->rules.first();
   int i = 0;
 
   for (; rule; rule = rule->next, i++) {
@@ -212,7 +212,7 @@ static int rna_BoidState_active_boid_rule_index_get(PointerRNA *ptr)
 static void rna_BoidState_active_boid_rule_index_set(PointerRNA *ptr, int value)
 {
   BoidState *state = static_cast<BoidState *>(ptr->data);
-  BoidRule *rule = static_cast<BoidRule *>(state->rules.first);
+  BoidRule *rule = state->rules.first();
   int i = 0;
 
   for (; rule; rule = rule->next, i++) {
@@ -249,7 +249,7 @@ static std::optional<std::string> rna_BoidSettings_path(const PointerRNA *ptr)
 static PointerRNA rna_BoidSettings_active_boid_state_get(PointerRNA *ptr)
 {
   BoidSettings *boids = static_cast<BoidSettings *>(ptr->data);
-  BoidState *state = static_cast<BoidState *>(boids->states.first);
+  BoidState *state = boids->states.first();
 
   for (; state; state = state->next) {
     if (state->flag & BOIDSTATE_CURRENT) {
@@ -263,13 +263,13 @@ static void rna_BoidSettings_active_boid_state_index_range(
 {
   BoidSettings *boids = static_cast<BoidSettings *>(ptr->data);
   *min = 0;
-  *max = max_ii(0, BLI_listbase_count(&boids->states) - 1);
+  *max = max_ii(0, boids->states.count() - 1);
 }
 
 static int rna_BoidSettings_active_boid_state_index_get(PointerRNA *ptr)
 {
   BoidSettings *boids = static_cast<BoidSettings *>(ptr->data);
-  BoidState *state = static_cast<BoidState *>(boids->states.first);
+  BoidState *state = boids->states.first();
   int i = 0;
 
   for (; state; state = state->next, i++) {
@@ -283,7 +283,7 @@ static int rna_BoidSettings_active_boid_state_index_get(PointerRNA *ptr)
 static void rna_BoidSettings_active_boid_state_index_set(PointerRNA *ptr, int value)
 {
   BoidSettings *boids = static_cast<BoidSettings *>(ptr->data);
-  BoidState *state = static_cast<BoidState *>(boids->states.first);
+  BoidState *state = boids->states.first();
   int i = 0;
 
   for (; state; state = state->next, i++) {

@@ -10,9 +10,9 @@
 
 #include <cstring>
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_action_types.h"
 #include "DNA_constraint_types.h"
@@ -151,7 +151,7 @@ RNANodeIdentifier RNANodeQuery::construct_node_identifier(const PointerRNA *ptr,
                                                           RNAPointerSource source)
 {
   RNANodeIdentifier node_identifier;
-  if (ptr->type == nullptr) {
+  if (!ptr->has_type()) {
     return node_identifier;
   }
   /* Set default values for returns. */
@@ -284,7 +284,8 @@ RNANodeIdentifier RNANodeQuery::construct_node_identifier(const PointerRNA *ptr,
            RNA_struct_is_a(ptr->type, RNA_MeshLoopColor) ||
            RNA_struct_is_a(ptr->type, RNA_VertexGroupElement) ||
            RNA_struct_is_a(ptr->type, RNA_ShaderFx) ||
-           (RNA_property_flag(const_cast<PropertyRNA *>(prop)) & PROP_FORCE_GEOMETRY_EVAL) != 0)
+           (prop &&
+            RNA_property_flag(const_cast<PropertyRNA *>(prop)) & PROP_FORCE_GEOMETRY_EVAL) != 0)
   {
     /* When modifier is used as FROM operation this is likely referencing to
      * the property (for example, modifier's influence).
@@ -298,6 +299,11 @@ RNANodeIdentifier RNANodeQuery::construct_node_identifier(const PointerRNA *ptr,
         node_identifier.operation_code = OperationCode::PARAMETERS_EVAL;
         break;
     }
+    return node_identifier;
+  }
+  else if (ptr->type == RNA_Scene && STREQ(prop_identifier, "audio_volume")) {
+    node_identifier.type = NodeType::AUDIO;
+    node_identifier.operation_code = OperationCode::AUDIO_VOLUME;
     return node_identifier;
   }
   else if (ptr->type == RNA_Object) {
@@ -352,8 +358,15 @@ RNANodeIdentifier RNANodeQuery::construct_node_identifier(const PointerRNA *ptr,
     node_identifier.type = NodeType::GEOMETRY;
     return node_identifier;
   }
-  else if (RNA_struct_is_a(ptr->type, RNA_Strip)) {
-    /* Sequencer strip */
+  else if (RNA_struct_is_a(ptr->type, RNA_Strip) ||
+           RNA_struct_is_a(ptr->type, RNA_StripModifier) ||
+           ELEM(ptr->type,
+                RNA_StripTransform,
+                RNA_StripCrop,
+                RNA_StripColorBalanceData,
+                RNA_SequenceTimelineChannel))
+  {
+    /* Sequencer strip or related nested data. */
     node_identifier.type = NodeType::SEQUENCER;
     return node_identifier;
   }
@@ -384,6 +397,13 @@ RNANodeIdentifier RNANodeQuery::construct_node_identifier(const PointerRNA *ptr,
   }
   else if (ELEM(ptr->type, RNA_MeshVertex, RNA_MeshEdge, RNA_MeshLoop, RNA_MeshPolygon)) {
     node_identifier.type = NodeType::GEOMETRY;
+    return node_identifier;
+  }
+  else if (ptr->owner_id && GS(ptr->owner_id->name) == ID_SCE &&
+           RNA_struct_search_closest_ancestor_by_type(ptr, RNA_SceneCompositorEffect))
+  {
+    node_identifier.type = NodeType::COMPOSITOR;
+    node_identifier.operation_code = OperationCode::COMPOSITOR_EVAL;
     return node_identifier;
   }
   if (prop != nullptr) {

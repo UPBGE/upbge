@@ -7,7 +7,6 @@
  */
 
 #include <cmath>
-#include <mutex>
 
 #include "BKE_lib_id.hh"
 #include "BKE_library.hh"
@@ -15,13 +14,13 @@
 
 #include "BLI_map.hh"
 #include "BLI_math_base.hh"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_rect.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_rect.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_task.hh"
 #include "BLI_vector.hh"
 
@@ -33,7 +32,10 @@
 #include "DNA_space_types.h"
 #include "DNA_vfont_types.h"
 
+#include "IMB_colormanagement.hh"
 #include "IMB_imbuf_types.hh"
+
+#include "PRF_profile.hh"
 
 #include "SEQ_effects.hh"
 #include "SEQ_proxy.hh"
@@ -44,11 +46,11 @@
 
 namespace blender::seq {
 
-static Mutex text_runtime_mutex;
+static std::recursive_mutex text_runtime_mutex;
 
-std::unique_lock<Mutex> text_runtime_scoped_lock_get()
+std::recursive_mutex &text_runtime_mutex_get()
 {
-  return std::unique_lock<Mutex>(text_runtime_mutex);
+  return text_runtime_mutex;
 }
 
 /* -------------------------------------------------------------------- */
@@ -76,9 +78,11 @@ struct SeqFontMap {
 };
 
 static SeqFontMap g_font_map;
+static int g_fallback_font_id = -1;
 
 void fontmap_clear()
 {
+  std::lock_guard lock(g_font_map.mutex);
   for (const auto &item : g_font_map.path_to_file_font_id.items()) {
     BLF_unload_id(item.value);
   }
@@ -87,6 +91,11 @@ void fontmap_clear()
     BLF_unload_id(item.value);
   }
   g_font_map.name_to_mem_font_id.clear();
+
+  if (g_fallback_font_id >= 0) {
+    BLF_unload_id(g_fallback_font_id);
+    g_fallback_font_id = -1;
+  }
 }
 
 static int strip_load_font_file(const std::string &path)
@@ -180,34 +189,9 @@ static void init_text_effect(Strip *strip)
   TextVars *data = MEM_new<TextVars>("textvars");
   strip->effectdata = data;
 
-  data->text_font = nullptr;
-  data->text_blf_id = -1;
-  data->text_size = 60.0f;
-
-  copy_v4_fl(data->color, 1.0f);
-  data->shadow_color[3] = 0.7f;
-  data->shadow_angle = DEG2RADF(65.0f);
-  data->shadow_offset = 0.04f;
-  data->shadow_blur = 0.0f;
-  data->box_color[0] = 0.2f;
-  data->box_color[1] = 0.2f;
-  data->box_color[2] = 0.2f;
-  data->box_color[3] = 0.7f;
-  data->box_margin = 0.01f;
-  data->box_roundness = 0.0f;
-  data->outline_color[3] = 0.7f;
-  data->outline_width = 0.05f;
-
   data->text_ptr = BLI_strdup("Text");
   data->text_len_bytes = strlen(data->text_ptr);
   data->cursor_offset = data->text_len_bytes;
-
-  data->loc[0] = 0.5f;
-  data->loc[1] = 0.5f;
-  data->anchor_x = SEQ_TEXT_ALIGN_X_CENTER;
-  data->anchor_y = SEQ_TEXT_ALIGN_Y_CENTER;
-  data->align = SEQ_TEXT_ALIGN_X_CENTER;
-  data->wrap_width = 1.0f;
 }
 
 static void text_font_unload(TextVars *data, const bool do_id_user)
@@ -451,7 +435,7 @@ static void draw_text_shadow(
   clamp_rect(width, height, shadow_rect);
 
   /* Initialize shadow by copying existing text/outline alpha. */
-  initialize_shadow_alpha(width, height, offset, shadow_rect, out->byte_buffer.data, shadow_mask);
+  initialize_shadow_alpha(width, height, offset, shadow_rect, out->byte_data(), shadow_mask);
 
   if (do_blur) {
     /* Create blur kernel weights. */
@@ -497,7 +481,7 @@ static void draw_text_shadow(
   color.x *= color.w;
   color.y *= color.w;
   color.z *= color.w;
-  composite_shadow(width, shadow_rect, color, shadow_mask, out->byte_buffer.data);
+  composite_shadow(width, shadow_rect, color, shadow_mask, out->byte_data_for_write());
 }
 
 /* Text outline calculation is done by Jump Flooding Algorithm (JFA).
@@ -578,17 +562,14 @@ static void text_draw(const char *text_ptr, const TextVarsRuntime *runtime, floa
   }
 }
 
-static rcti draw_text_outline(const RenderData *context,
-                              const TextVars *data,
-                              const TextVarsRuntime *runtime,
-                              ImBuf *out)
+static rcti draw_text_outline(const RenderData *context, const TextVars *data, ImBuf *out)
 {
   /* Outline width of 1.0 maps to half of text line height. */
-  const int outline_width = int(runtime->line_height * 0.5f * data->outline_width);
+  const int outline_width = int(data->runtime->line_height * 0.5f * data->outline_width);
   if (outline_width < 1 || data->outline_color[3] <= 0.0f ||
       ((data->flag & SEQ_TEXT_OUTLINE) == 0))
   {
-    return runtime->text_boundbox;
+    return data->runtime->text_boundbox;
   }
 
   const int2 size = int2(context->rectx, context->recty);
@@ -596,16 +577,17 @@ static rcti draw_text_outline(const RenderData *context,
   /* Draw white text into temporary buffer. */
   const size_t pixel_count = size_t(size.x) * size.y;
   Array<uchar4> tmp_buf(pixel_count, uchar4(0));
-  BLF_buffer(runtime->font,
+  BLF_buffer(data->runtime->font,
              nullptr,
              reinterpret_cast<uchar *>(tmp_buf.data()),
              size.x,
              size.y,
+             4,
              out->byte_buffer.colorspace);
 
-  text_draw(data->text_ptr, runtime, float4(1.0f));
+  text_draw(data->text_ptr, data->runtime, float4(1.0f));
 
-  rcti outline_rect = runtime->text_boundbox;
+  rcti outline_rect = data->runtime->text_boundbox;
   BLI_rcti_pad(&outline_rect, outline_width + 1, outline_width + 1);
   outline_rect.xmin = clamp_i(outline_rect.xmin, 0, size.x - 1);
   outline_rect.xmax = clamp_i(outline_rect.xmax, 0, size.x - 1);
@@ -659,10 +641,11 @@ static rcti draw_text_outline(const RenderData *context,
   /* We have distances to the closest opaque parts of the image now. Composite the
    * outline into the output image. */
 
+  uchar *byte_data = out->byte_data_for_write();
   threading::parallel_for(rect_y_range, 8, [&](const IndexRange y_range) {
     for (const int y : y_range) {
       size_t index = size_t(y) * size.x + rect_x_range.start();
-      uchar *dst = out->byte_buffer.data + index * 4;
+      uchar *dst = byte_data + index * 4;
       for (int x = rect_x_range.start(); x < rect_x_range.one_after_last(); x++, index++, dst += 4)
       {
         JFACoord closest_texel = (*result_to_flood)[index];
@@ -702,7 +685,7 @@ static rcti draw_text_outline(const RenderData *context,
     }
   });
   BLF_buffer(
-      runtime->font, nullptr, out->byte_buffer.data, size.x, size.y, out->byte_buffer.colorspace);
+      data->runtime->font, nullptr, byte_data, size.x, size.y, 4, out->byte_buffer.colorspace);
 
   return outline_rect;
 }
@@ -710,7 +693,7 @@ static rcti draw_text_outline(const RenderData *context,
 /* Similar to #IMB_rectfill_area but blends the given color under the
  * existing image. Also can do rounded corners. Only works on byte buffers. */
 static void fill_rect_alpha_under(
-    const ImBuf *ibuf, const float col[4], int x1, int y1, int x2, int y2, float corner_radius)
+    ImBuf *ibuf, const float col[4], int x1, int y1, int x2, int y2, float corner_radius)
 {
   const int width = ibuf->x;
   const int height = ibuf->y;
@@ -733,9 +716,10 @@ static void fill_rect_alpha_under(
   float4 premul_col_base;
   straight_to_premul_v4_v4(premul_col_base, col);
 
+  uchar *byte_data = ibuf->byte_data_for_write();
   threading::parallel_for(IndexRange::from_begin_end(y1, y2), 16, [&](const IndexRange y_range) {
     for (const int y : y_range) {
-      uchar *dst = ibuf->byte_buffer.data + (size_t(width) * y + x1) * 4;
+      uchar *dst = byte_data + (size_t(width) * y + x1) * 4;
       float origin_x = 0.0f, origin_y = 0.0f;
       for (int x = x1; x < x2; x++) {
         float4 pix = load_premul_pixel(dst);
@@ -783,40 +767,53 @@ static void fill_rect_alpha_under(
   });
 }
 
-static int text_effect_line_size_get(const RenderData *context, const Strip *strip)
+static int text_effect_line_size_get(const RenderData *context, const TextVars &text)
 {
-  TextVars *data = static_cast<TextVars *>(strip->effectdata);
-
   /* Used to calculate boundbox. Render scale compensation is not needed there. */
   if (context == nullptr) {
-    return data->text_size;
+    return text.text_size;
   }
 
   /* Compensate for preview render size. */
   const float size_scale = seq::get_render_scale_factor(*context);
-  return size_scale * data->text_size;
+  return size_scale * text.text_size;
 }
 
-int text_effect_font_init(const RenderData *context, const Strip *strip, FontFlags font_flags)
+int text_effect_font_get(TextVars &text)
 {
-  TextVars *data = static_cast<TextVars *>(strip->effectdata);
-  int font = blf_mono_font_render;
-
+  int font = -1;
   /* In case font got unloaded behind our backs: mark it as needing a load. */
-  if (data->text_blf_id >= 0 && !BLF_is_loaded_id(data->text_blf_id)) {
-    data->text_blf_id = STRIP_FONT_NOT_LOADED;
+  if (text.text_blf_id >= 0 && !BLF_is_loaded_id(text.text_blf_id)) {
+    text.text_blf_id = STRIP_FONT_NOT_LOADED;
   }
 
-  if (data->text_blf_id == STRIP_FONT_NOT_LOADED) {
-    data->text_blf_id = -1;
-    text_font_load(data, false);
+  if (text.text_blf_id == STRIP_FONT_NOT_LOADED) {
+    text.text_blf_id = -1;
+    text_font_load(&text, false);
   }
 
-  if (data->text_blf_id >= 0) {
-    font = data->text_blf_id;
+  if (text.text_blf_id >= 0) {
+    font = text.text_blf_id;
   }
 
-  BLF_size(font, text_effect_line_size_get(context, strip));
+  if (font < 0) {
+    /* Try to fallback to the default Blender monospaced font. */
+    std::lock_guard lock(g_font_map.mutex);
+    if (g_fallback_font_id >= 0 && !BLF_is_loaded_id(g_fallback_font_id)) {
+      g_fallback_font_id = -1;
+    }
+    if (g_fallback_font_id < 0) {
+      g_fallback_font_id = BLF_load_mono_default(true);
+    }
+    font = g_fallback_font_id;
+  }
+  return font;
+}
+
+static int text_effect_font_init(const RenderData *context, TextVars &text, FontFlags font_flags)
+{
+  int font = text_effect_font_get(text);
+  BLF_size(font, text_effect_line_size_get(context, text));
   BLF_enable(font, font_flags);
   return font;
 }
@@ -824,29 +821,24 @@ int text_effect_font_init(const RenderData *context, const Strip *strip, FontFla
 static Vector<CharInfo> build_character_info(const TextVars *data, int font)
 {
   Vector<CharInfo> characters;
-  const int len_max = data->text_len_bytes;
-  int byte_offset = 0;
-  int char_index = 0;
+  characters.reserve(data->text_len_bytes / 2);
 
   const bool use_fallback = BLF_is_builtin(font);
   if (!use_fallback) {
     BLF_enable(font, BLF_NO_FALLBACK);
   }
 
-  while (byte_offset <= len_max) {
-    const char *str = data->text_ptr + byte_offset;
-    const int char_length = BLI_str_utf8_size_safe(str);
-
-    CharInfo char_info;
-    char_info.index = char_index;
-    char_info.offset = byte_offset;
-    char_info.byte_length = char_length;
-    char_info.advance_x = BLF_glyph_advance(font, str);
-    characters.append(char_info);
-
-    byte_offset += char_length;
-    char_index++;
-  }
+  BLF_info_foreach_glyph(font,
+                         data->text_ptr,
+                         data->text_len_bytes,
+                         [&](int index, size_t byte_offset, int byte_len, int advance_x) {
+                           CharInfo info;
+                           info.index = index;
+                           info.offset = byte_offset;
+                           info.byte_length = byte_len;
+                           info.advance_x = advance_x;
+                           characters.append(info);
+                         });
 
   if (!use_fallback) {
     BLF_disable(font, BLF_NO_FALLBACK);
@@ -869,6 +861,8 @@ static void apply_word_wrapping(const TextVars *data,
                                 const int2 image_size,
                                 Vector<CharInfo> &characters)
 {
+  runtime->lines.clear();
+
   const int wrap_width = wrap_width_get(data, image_size);
 
   float cur_pixel_x = 0.0f;
@@ -928,9 +922,12 @@ static void apply_word_wrapping(const TextVars *data,
     }
 
     if (character.do_wrap) {
+      const float line_spacing = (data->flag & SEQ_TEXT_USE_ABSOLUTE_LINE_SPACING) ?
+                                     data->abs_space_line :
+                                     runtime->line_height * data->space_line;
       runtime->lines.append(LineInfo());
       cur_pixel_pos.x = 0;
-      cur_pixel_pos.y -= runtime->line_height;
+      cur_pixel_pos.y -= line_spacing;
     }
   }
 }
@@ -966,24 +963,24 @@ static float2 anchor_offset_get(const TextVars *data, int width_max, int text_he
   float2 anchor_offset;
 
   switch (data->anchor_x) {
-    case SEQ_TEXT_ALIGN_X_LEFT:
+    case SEQ_TEXT_ANCHOR_X_LEFT:
       anchor_offset.x = 0;
       break;
-    case SEQ_TEXT_ALIGN_X_CENTER:
+    case SEQ_TEXT_ANCHOR_X_CENTER:
       anchor_offset.x = -width_max / 2.0f;
       break;
-    case SEQ_TEXT_ALIGN_X_RIGHT:
+    case SEQ_TEXT_ANCHOR_X_RIGHT:
       anchor_offset.x = -width_max;
       break;
   }
   switch (data->anchor_y) {
-    case SEQ_TEXT_ALIGN_Y_TOP:
+    case SEQ_TEXT_ANCHOR_Y_TOP:
       anchor_offset.y = 0;
       break;
-    case SEQ_TEXT_ALIGN_Y_CENTER:
+    case SEQ_TEXT_ANCHOR_Y_CENTER:
       anchor_offset.y = text_height / 2.0f;
       break;
-    case SEQ_TEXT_ALIGN_Y_BOTTOM:
+    case SEQ_TEXT_ANCHOR_Y_BOTTOM:
       anchor_offset.y = text_height;
       break;
   }
@@ -996,7 +993,10 @@ static void calc_boundbox(const TextVars *data, TextVarsRuntime *runtime, const 
   /* `BLF_bounds_max()` is used, because some fonts have glyphs overlapping with lines above. */
   rctf glyph_bounds_max;
   BLF_bounds_max(runtime->font, &glyph_bounds_max);
-  const int text_height = (runtime->lines.size() - 1) * runtime->line_height +
+  const float line_spacing = (data->flag & SEQ_TEXT_USE_ABSOLUTE_LINE_SPACING) ?
+                                 data->abs_space_line :
+                                 runtime->line_height * data->space_line;
+  const int text_height = (runtime->lines.size() - 1) * line_spacing +
                           math::ceil(BLI_rctf_size_y(&glyph_bounds_max));
 
   int width_max = text_box_width_get(runtime->lines);
@@ -1020,7 +1020,10 @@ static void apply_text_alignment(const TextVars *data,
                                  const int2 image_size)
 {
   const int box_width = text_box_width_get(runtime->lines);
-  const int box_height = runtime->lines.size() * runtime->line_height;
+  const float line_spacing = (data->flag & SEQ_TEXT_USE_ABSOLUTE_LINE_SPACING) ?
+                                 data->abs_space_line :
+                                 runtime->line_height * data->space_line;
+  const int box_height = runtime->line_height + (runtime->lines.size() - 1) * line_spacing;
 
   const float2 image_center{data->loc[0] * image_size.x, data->loc[1] * image_size.y};
   const float2 line_height_offset{0.0f,
@@ -1038,73 +1041,94 @@ static void apply_text_alignment(const TextVars *data,
   }
 }
 
-TextVarsRuntime *text_effect_calc_runtime(const Strip *strip, int font, const int2 image_size)
+void text_effect_update_runtime(const RenderData *context, TextVars &text, const int2 image_size)
 {
-  TextVars *data = static_cast<TextVars *>(strip->effectdata);
-  TextVarsRuntime *runtime = MEM_new<TextVarsRuntime>(__func__);
+  if (text.runtime == nullptr) {
+    text.runtime = MEM_new<TextVarsRuntime>(__func__);
+  }
+  TextVarsRuntime &runtime = *text.runtime;
 
-  runtime->font = font;
-  runtime->line_height = BLF_height_max(font);
-  runtime->font_descender = BLF_descender(font);
-  runtime->character_count = BLI_strlen_utf8(data->text_ptr);
+  const FontFlags font_flags = ((text.flag & SEQ_TEXT_BOLD) ? BLF_BOLD : BLF_NONE) |
+                               ((text.flag & SEQ_TEXT_ITALIC) ? BLF_ITALIC : BLF_NONE);
 
-  Vector<CharInfo> characters_temp = build_character_info(data, font);
-  apply_word_wrapping(data, runtime, image_size, characters_temp);
-  apply_text_alignment(data, runtime, image_size);
-  calc_boundbox(data, runtime, image_size);
-  return runtime;
+  const int font = text_effect_font_init(context, text, font_flags);
+
+  runtime.font = font;
+  runtime.image_size = image_size;
+  runtime.line_height = BLF_height_max(font);
+  runtime.font_descender = BLF_descender(font);
+  runtime.character_count = BLI_strlen_utf8(text.text_ptr);
+
+  Vector<CharInfo> characters_temp = build_character_info(&text, font);
+  apply_word_wrapping(&text, &runtime, image_size, characters_temp);
+  apply_text_alignment(&text, &runtime, image_size);
+  calc_boundbox(&text, &runtime, image_size);
 }
 
-static ImBuf *do_text_effect(const RenderData *context,
-                             SeqRenderState * /*state*/,
-                             Strip *strip,
-                             float /*timeline_frame*/,
-                             float /*fac*/,
-                             ImBuf * /*ibuf1*/,
-                             ImBuf * /*ibuf2*/)
+void text_effect_adjust_relative(TextVars &text, const int2 old_size, const int2 new_size)
 {
+  /* Word wrap is relative to image width. Adjust to avoid text reflow at the new size. */
+  text.wrap_width *= float(old_size.x) / float(new_size.x);
+
+  /* Location is relative to image size. Shift so it sits at the origin, filling the new size. */
+  std::scoped_lock runtime_lock(text_runtime_mutex_get());
+  text_effect_update_runtime(nullptr, text, new_size);
+  BLF_disable(text.runtime->font, BLF_BOLD | BLF_ITALIC);
+  text.loc[0] -= float(text.runtime->text_boundbox.xmin) / new_size.x;
+  text.loc[1] -= float(text.runtime->text_boundbox.ymin) / new_size.y;
+}
+
+static SeqResult do_text_effect(const RenderData *context,
+                                SeqRenderState * /*state*/,
+                                Strip *strip,
+                                float /*timeline_frame*/,
+                                float /*fac*/,
+                                const SeqResult & /*ibuf1*/,
+                                const SeqResult & /*ibuf2*/)
+{
+  PRF_scope_with_name("SeqFxText", ProfileCategory::Draw);
   /* NOTE: text rasterization only fills in part of output image,
    * need to clear it. */
-  ImBuf *out = prepare_effect_imbufs(context, nullptr, nullptr, false);
+  SeqResult out = prepare_effect_imbufs(context, {}, {}, false);
+  /* Text colors are stored as sRGB in DNA, so image buffer is as well. */
+  IMB_colormanagement_assign_byte_colorspace(out.image,
+                                             IMB_colormanagement_srgb_colorspace_name_get());
   TextVars *data = static_cast<TextVars *>(strip->effectdata);
 
-  const FontFlags font_flags = ((data->flag & SEQ_TEXT_BOLD) ? BLF_BOLD : BLF_NONE) |
-                               ((data->flag & SEQ_TEXT_ITALIC) ? BLF_ITALIC : BLF_NONE);
-
   /* Guard against parallel accesses to the fonts map. */
-  std::lock_guard font_map_lock(g_font_map.mutex);
   std::lock_guard text_runtime_lock(text_runtime_mutex);
+  std::lock_guard font_map_lock(g_font_map.mutex);
 
-  const int font = text_effect_font_init(context, strip, font_flags);
+  text_effect_update_runtime(context, *data, {out.image->x, out.image->y});
+  const int font = data->runtime->font;
 
-  if (data->runtime != nullptr) {
-    MEM_delete(data->runtime);
-  }
-
-  TextVarsRuntime *runtime = text_effect_calc_runtime(strip, font, {out->x, out->y});
-  data->runtime = runtime;
-
-  rcti outline_rect = draw_text_outline(context, data, runtime, out);
-  BLF_buffer(font, nullptr, out->byte_buffer.data, out->x, out->y, out->byte_buffer.colorspace);
-  text_draw(data->text_ptr, runtime, data->color);
-  BLF_buffer(font, nullptr, nullptr, 0, 0, nullptr);
-  BLF_disable(font, font_flags);
+  rcti outline_rect = draw_text_outline(context, data, out.image);
+  BLF_buffer(font,
+             nullptr,
+             out.image->byte_data_for_write(),
+             out.image->x,
+             out.image->y,
+             4,
+             out.image->byte_buffer.colorspace);
+  text_draw(data->text_ptr, data->runtime, data->color);
+  BLF_buffer(font, nullptr, nullptr, 0, 0, 4, nullptr);
+  BLF_disable(font, BLF_BOLD | BLF_ITALIC);
 
   /* Draw shadow. */
   if (data->flag & SEQ_TEXT_SHADOW) {
-    draw_text_shadow(context, data, runtime->line_height, outline_rect, out);
+    draw_text_shadow(context, data, data->runtime->line_height, outline_rect, out.image);
   }
 
   /* Draw box under text. */
   if (data->flag & SEQ_TEXT_BOX) {
-    if (out->byte_buffer.data) {
-      const int margin = data->box_margin * out->x;
-      const int minx = runtime->text_boundbox.xmin - margin;
-      const int maxx = runtime->text_boundbox.xmax + margin;
-      const int miny = runtime->text_boundbox.ymin - margin;
-      const int maxy = runtime->text_boundbox.ymax + margin;
+    if (out.image->byte_data()) {
+      const int margin = data->box_margin * out.image->x;
+      const int minx = data->runtime->text_boundbox.xmin - margin;
+      const int maxx = data->runtime->text_boundbox.xmax + margin;
+      const int miny = data->runtime->text_boundbox.ymin - margin;
+      const int maxy = data->runtime->text_boundbox.ymax + margin;
       float corner_radius = data->box_roundness * (maxy - miny) / 2.0f;
-      fill_rect_alpha_under(out, data->box_color, minx, miny, maxx, maxy, corner_radius);
+      fill_rect_alpha_under(out.image, data->box_color, minx, miny, maxx, maxy, corner_radius);
     }
   }
 

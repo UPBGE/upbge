@@ -11,17 +11,17 @@
 #include "BKE_compositor.hh"
 #include "BKE_context.hh"
 #include "BKE_curves.hh"
-#include "BKE_gpencil_legacy.h"
 #include "BKE_grease_pencil.hh"
 #include "BKE_material.hh"
 #include "BKE_object.hh"
 #include "BKE_paint.hh"
 #include "BKE_shader_fx.hh"
+#include "BKE_view3d_runtime.hh"
 
 #include "BKE_camera.h"
 
-#include "BLI_listbase.h"
-#include "BLI_memblock.h"
+#include "BLI_listbase.hh"
+#include "BLI_memblock.hh"
 #include "BLI_virtual_array.hh"
 
 #include "BLT_translation.hh"
@@ -163,6 +163,25 @@ void Instance::init()
   else {
     this->camera = nullptr;
   }
+
+  /* Calculate render border clipping rectangle (xmin, ymin, xmax, ymax). */
+  this->clipping_rect = float4(0.0f, 0.0f, this->draw_ctx->size.x, this->draw_ctx->size.y);
+
+  const bool use_shading_border = this->is_viewport &&
+                                  (this->v3d && this->v3d->shading.type >= OB_MATERIAL);
+
+  rctf border;
+  if (use_shading_border && BKE_camera_view_render_border(this->scene,
+                                                          this->draw_ctx->depsgraph,
+                                                          this->v3d,
+                                                          this->draw_ctx->rv3d,
+                                                          int(this->draw_ctx->size.x),
+                                                          int(this->draw_ctx->size.y),
+                                                          &border,
+                                                          nullptr))
+  {
+    this->clipping_rect = float4(border.xmin, border.ymin, border.xmax, border.ymax);
+  }
 }
 
 void Instance::begin_sync()
@@ -173,8 +192,9 @@ void Instance::begin_sync()
   this->use_object_fb = false;
   this->use_mask_fb = false;
 
-  const bool use_viewport_compositor = draw_ctx->is_viewport_compositor_enabled();
-  const Set<std::string> needed_passes = bke::compositor::get_used_passes(*scene, view_layer);
+  const bool use_viewport_compositor = draw_ctx->is_viewport_compositor_used();
+  const Set<std::string> needed_passes = bke::compositor::get_used_passes(
+      *scene, view_layer, bke::compositor::ExecutionMode::Preview);
   this->need_combined_pass = use_viewport_compositor &&
                              needed_passes.contains(RE_PASSNAME_COMBINED);
   this->need_grease_pencil_pass = use_viewport_compositor &&
@@ -242,6 +262,7 @@ void Instance::begin_sync()
     pass.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_LESS);
     pass.shader_set(ShaderCache::get().depth_merge.get());
     pass.bind_texture("depth_buf", &this->depth_tx);
+    pass.push_constant("clipping_rect", this->clipping_rect);
     pass.push_constant("stroke_order3d", &this->is_stroke_order_3d);
     pass.push_constant("gp_model_matrix", &this->object_bound_mat);
     pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
@@ -284,7 +305,7 @@ void Instance::begin_sync()
     float sensor_scaled = scale_camera * sensor;
 
     if (draw_ctx->rv3d != nullptr) {
-      sensor_scaled *= draw_ctx->rv3d->viewcamtexcofac[0];
+      sensor_scaled *= draw_ctx->rv3d->runtime->viewcamtexcofac[0];
     }
 
     this->dof_params[1] = aperture * fabsf(focal_len_scaled / (focus_dist - focal_len_scaled));
@@ -367,7 +388,7 @@ tObject *Instance::object_sync_do(Object *ob, ResourceHandleRange res_handle)
   gpu::Texture *tex_fill = this->dummy_tx;
   gpu::Texture *tex_stroke = this->dummy_tx;
 
-  gpu::Batch *iter_geom = nullptr;
+  Batch *iter_geom = nullptr;
   PassSimple *last_pass = nullptr;
   int vfirst = 0;
   int vcount = 0;
@@ -384,7 +405,7 @@ tObject *Instance::object_sync_do(Object *ob, ResourceHandleRange res_handle)
   };
 
   const auto drawcall_add =
-      [&](PassSimple &pass, gpu::Batch *draw_geom, const int v_first, const int v_count) {
+      [&](PassSimple &pass, Batch *draw_geom, const int v_first, const int v_count) {
 #if DISABLE_BATCHING
         pass.draw(iter_geom, 1, vcount, vfirst, res_handle);
         return;
@@ -591,7 +612,7 @@ tObject *Instance::object_sync_do(Object *ob, ResourceHandleRange res_handle)
         }
       }
 
-      gpu::Batch *geom = DRW_cache_grease_pencil_get(this->scene, ob);
+      Batch *geom = DRW_cache_grease_pencil_get(this->scene, ob);
       if (iter_geom != geom) {
         drawcall_flush(pass);
 
@@ -680,17 +701,17 @@ void Instance::acquire_resources()
                                                gpu::TextureFormat::SFLOAT_16_16_16_16 :
                                                gpu::TextureFormat::UNORM_10_10_10_2;
 
-  this->depth_tx.acquire(size, gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
-  this->color_tx.acquire(size, format_color);
-  this->reveal_tx.acquire(size, format_reveal);
+  this->depth_tx.acquire_2d(size, gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
+  this->color_tx.acquire_2d(size, format_color);
+  this->reveal_tx.acquire_2d(size, format_reveal);
 
   this->gpencil_fb.ensure(GPU_ATTACHMENT_TEXTURE(this->depth_tx),
                           GPU_ATTACHMENT_TEXTURE(this->color_tx),
                           GPU_ATTACHMENT_TEXTURE(this->reveal_tx));
 
   if (this->use_layer_fb) {
-    this->color_layer_tx.acquire(size, format_color);
-    this->reveal_layer_tx.acquire(size, format_reveal);
+    this->color_layer_tx.acquire_2d(size, format_color);
+    this->reveal_layer_tx.acquire_2d(size, format_reveal);
 
     this->layer_fb.ensure(GPU_ATTACHMENT_TEXTURE(this->depth_tx),
                           GPU_ATTACHMENT_TEXTURE(this->color_layer_tx),
@@ -698,8 +719,8 @@ void Instance::acquire_resources()
   }
 
   if (this->use_object_fb) {
-    this->color_object_tx.acquire(size, format_color);
-    this->reveal_object_tx.acquire(size, format_reveal);
+    this->color_object_tx.acquire_2d(size, format_color);
+    this->reveal_object_tx.acquire_2d(size, format_reveal);
 
     this->object_fb.ensure(GPU_ATTACHMENT_TEXTURE(this->depth_tx),
                            GPU_ATTACHMENT_TEXTURE(this->color_object_tx),
@@ -711,10 +732,10 @@ void Instance::acquire_resources()
     const gpu::TextureFormat mask_format = this->is_render ? gpu::TextureFormat::UNORM_16 :
                                                              gpu::TextureFormat::UNORM_8;
     /* We need an extra depth to not disturb the normal drawing. */
-    this->mask_depth_tx.acquire(size, gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
+    this->mask_depth_tx.acquire_2d(size, gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
     /* The mask_color_tx is needed for frame-buffer completeness. */
-    this->mask_color_tx.acquire(size, gpu::TextureFormat::UNORM_8);
-    this->mask_tx.acquire(size, mask_format);
+    this->mask_color_tx.acquire_2d(size, gpu::TextureFormat::UNORM_8);
+    this->mask_tx.acquire_2d(size, mask_format);
 
     this->mask_fb.ensure(GPU_ATTACHMENT_TEXTURE(this->mask_depth_tx),
                          GPU_ATTACHMENT_TEXTURE(this->mask_color_tx),
@@ -733,7 +754,7 @@ void Instance::acquire_resources()
     const int2 size = int2(draw_ctx->viewport_size_get());
     draw::TextureFromPool &grease_pencil_pass = DRW_viewport_pass_texture_get(
         RE_PASSNAME_GREASE_PENCIL);
-    grease_pencil_pass.acquire(size, gpu::TextureFormat::SFLOAT_16_16_16_16);
+    grease_pencil_pass.acquire_2d(size, gpu::TextureFormat::SFLOAT_16_16_16_16);
     this->gpencil_pass_fb.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(grease_pencil_pass));
   }
 

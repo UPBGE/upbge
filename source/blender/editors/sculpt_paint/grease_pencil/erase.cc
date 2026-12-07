@@ -7,7 +7,7 @@
 #include "BLI_array.hh"
 #include "BLI_index_mask.hh"
 #include "BLI_math_base.hh"
-#include "BLI_math_geom.h"
+#include "BLI_math_geom_c.hh"
 #include "BLI_task.hh"
 
 #include "BKE_asset_edit.hh"
@@ -195,12 +195,14 @@ struct EraseOperationExecutor {
    *
    * \param squared_radius: squared radius of the brush in pixels.
    *
-   * \param r_mu0, r_mu0: (output) factor of the two intersections if they exists, otherwise (-1).
+   * \param r_mu0, r_mu1: (output) factor of the two intersections if they exists, otherwise (-1).
    *
-   * \param point_side, point_after_side: (output) enum describing where the first (resp. second)
-   * endpoint lies relatively to the eraser: inside, outside or at the boundary of the eraser.
+   * \param r_point_side, r_point_after_side: (output) enum describing where the first
+   * (resp. second) endpoint lies relatively to the eraser: inside,
+   * outside or at the boundary of the eraser.
    *
-   * \returns total number of intersections lying inside the segment (ie whose factor is in ]0,1[).
+   * \returns total number of intersections lying inside the segment
+   * (ie whose factor is in (0, 1)).
    *
    * Note that the eraser is represented as a circle, and thus there can be only 0, 1 or 2
    * intersections with a segment.
@@ -305,15 +307,13 @@ struct EraseOperationExecutor {
    *
    * \param screen_space_positions: 2D positions of the geometry in screen space.
    *
-   * \param intersections_max_per_segment: maximum number of intersections per-segment.
-   *
-   * \param r_point_side: (output) for each point in the source, enum describing where the point
-   * lies relatively to the eraser: inside, outside or at the boundary of the eraser.
+   * \param r_point_ring: (output) for each point in the source, a pair of (ring index, side)
+   * TODO: document this fully.
    *
    * \param r_intersections: (output) array containing all the intersections found in the curves
-   * geometry. The size of the array should be `src.points_num*intersections_max_per_segment`.
+   * geometry. The size of the array should be `src.points_num * intersections_max_per_segment`.
    * Initially all intersections are set as invalid, and the function fills valid intersections at
-   * an offset of `src_point*intersections_max_per_segment`.
+   * an offset of `src_point * intersections_max_per_segment`.
    *
    * \returns total number of intersections found.
    */
@@ -324,7 +324,8 @@ struct EraseOperationExecutor {
       MutableSpan<std::pair<int, PointCircleSide>> r_point_ring,
       MutableSpan<SegmentCircleIntersection> r_intersections) const
   {
-    /* Each ring can generate zero, one or two intersections per segment. */
+    /* Each ring can generate zero, one or two intersections per segment.
+     * Maximum number of intersections per-segment. */
     const int intersections_max_per_segment = rings.size() * 2;
     const OffsetIndices<int> src_points_by_curve = src.points_by_curve();
     const VArray<bool> src_cyclic = src.cyclic();
@@ -815,30 +816,26 @@ struct EraseOperationExecutor {
     /* Set opacity. */
     bke::MutableAttributeAccessor dst_attributes = dst.attributes_for_write();
 
-    if (bke::SpanAttributeWriter<float> dst_opacity =
-            dst_attributes.lookup_or_add_for_write_span<float>(opacity_attr,
-                                                               bke::AttrDomain::Point))
-    {
-      SpanAttributeWriter<bool> opacity_modified =
-          dst_attributes.lookup_or_add_for_write_span<bool>(
-              "_eraser_opacity_modified", bke::AttrDomain::Point, bke::AttributeInitValue(false));
-      BLI_assert(opacity_modified);
+    bke::SpanAttributeWriter<float> dst_opacity = dst_attributes.ensure_for_write_span<float>(
+        opacity_attr, bke::AttrDomain::Point);
+    SpanAttributeWriter<bool> opacity_modified = dst_attributes.ensure_for_write_span<bool>(
+        "_eraser_opacity_modified", bke::AttrDomain::Point, bke::AttributeInitValue(false));
+    BLI_assert(opacity_modified);
 
-      threading::parallel_for(dst.points_range(), 4096, [&](const IndexRange dst_points_range) {
-        for (const int dst_point_index : dst_points_range) {
-          const ed::greasepencil::PointTransferData &dst_point = dst_points[dst_point_index];
-          dst_opacity.span[dst_point_index] = dst_point.opacity;
+    threading::parallel_for(dst.points_range(), 4096, [&](const IndexRange dst_points_range) {
+      for (const int dst_point_index : dst_points_range) {
+        const ed::greasepencil::PointTransferData &dst_point = dst_points[dst_point_index];
+        dst_opacity.span[dst_point_index] = dst_point.opacity;
 
-          if (!dst_point.is_src_point || dst_point.opacity != src_opacity[dst_point.src_point]) {
-            opacity_modified.span[dst_point_index] = true;
-          }
+        if (!dst_point.is_src_point || dst_point.opacity != src_opacity[dst_point.src_point]) {
+          opacity_modified.span[dst_point_index] = true;
         }
-      });
-      dst_opacity.finish();
-      opacity_modified.finish();
-    }
+      }
+    });
+    dst_opacity.finish();
+    opacity_modified.finish();
 
-    SpanAttributeWriter<bool> dst_inserted = dst_attributes.lookup_or_add_for_write_span<bool>(
+    SpanAttributeWriter<bool> dst_inserted = dst_attributes.ensure_for_write_span<bool>(
         "_eraser_inserted", bke::AttrDomain::Point);
     BLI_assert(dst_inserted);
     const OffsetIndices<int> &dst_points_by_curve = dst.points_by_curve();
@@ -1004,7 +1001,7 @@ struct EraseOperationExecutor {
 
       if (erased) {
         /* Set the new geometry. */
-        drawing.geometry.wrap() = std::move(dst);
+        drawing.strokes_for_write() = std::move(dst);
         drawing.tag_topology_changed();
         changed = true;
         self.affected_drawings_.add(&drawing);
@@ -1062,9 +1059,12 @@ void EraseOperation::on_stroke_begin(const bContext &C, const InputSample & /*st
             scene, GPAINT_BRUSH_TYPE_ERASE, PaintMode::GPencil);
     /* This should only fail in the case where the essential assets are not found. */
     if (asset_reference) {
-      eraser_brush_ = reinterpret_cast<Brush *>(
+      Brush *eraser_brush = reinterpret_cast<Brush *>(
           bke::asset_edit_id_from_weak_reference(*bmain, ID_BR, *asset_reference));
-      radius_ = BKE_brush_radius_get(paint, eraser_brush_);
+      if (eraser_brush) {
+        eraser_brush_ = eraser_brush;
+        radius_ = BKE_brush_radius_get(paint, eraser_brush_);
+      }
     }
 
     grease_pencil->runtime->temp_eraser_radius = radius_;
@@ -1146,7 +1146,7 @@ static void remove_points_with_low_opacity(bke::CurvesGeometry &curves,
       curves.points_range(), memory, [&](const int64_t point) {
         return opacities[point] < epsilon && point_was_modified[point];
       });
-  curves = geometry::remove_points_and_split(curves, points_to_remove_and_split);
+  curves = geometry::grease_pencil_remove_points_and_split(curves, points_to_remove_and_split);
 }
 
 void EraseOperation::on_stroke_done(const bContext &C)

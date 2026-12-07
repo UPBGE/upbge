@@ -10,9 +10,9 @@
 #include <cstdio>
 #include <cstring>
 
-#include "BLI_dynstr.h"
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_dynstr.hh"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 
 #include "DNA_ID.h"
 
@@ -21,7 +21,7 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -195,7 +195,7 @@ static void idp_repr_fn_recursive(ReprState *state, const IDProperty *prop)
     case IDP_GROUP: {
       STR_APPEND_STR("{");
       for (const IDProperty &subprop : prop->data.group) {
-        if (&subprop != prop->data.group.first) {
+        if (&subprop != prop->data.group.first()) {
           STR_APPEND_STR(", ");
         }
         STR_APPEND_STR_QUOTE(subprop.name);
@@ -217,6 +217,17 @@ static void idp_repr_fn_recursive(ReprState *state, const IDProperty *prop)
       else {
         STR_APPEND_STR("None");
       }
+      break;
+    }
+    IDP_ANY_STRUCT_TYPE_CASE: {
+      STR_APPEND_STR("<");
+      if (const IDPropertyStructTypeInfo *info = IDP_struct_type_info(prop->type)) {
+        STR_APPEND_STR(info->rna_identifier.c_str());
+      }
+      else {
+        STR_APPEND_STR("Unknown Struct");
+      }
+      STR_APPEND_STR(">");
       break;
     }
     default: {
@@ -305,6 +316,13 @@ const char *IDP_type_str(const eIDPropertyType type, const short sub_type)
       return "Array of Properties";
     case IDP_BOOLEAN:
       return "Boolean";
+    IDP_ANY_STRUCT_TYPE_CASE: {
+      const IDPropertyStructTypeInfo *info = IDP_struct_type_info(type);
+      if (info) {
+        return info->rna_identifier.c_str();
+      }
+      break;
+    }
   }
   BLI_assert_unreachable();
   return "Unknown";

@@ -33,6 +33,7 @@
 #include "BKE_subdiv_ccg.hh"
 
 #include "BLI_enumerable_thread_specific.hh"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_task.hh"
 
@@ -54,16 +55,6 @@ struct LocalData {
   Vector<float3> translations;
 };
 
-static void calc_local_positions(const float4x4 &mat,
-                                 const Span<int> verts,
-                                 const Span<float3> positions,
-                                 const MutableSpan<float3> local_positions)
-{
-  for (const int i : verts.index_range()) {
-    local_positions[i] = math::transform_point(mat, positions[verts[i]]);
-  }
-}
-
 /**
  * Computes the local distances. For vertices above the plane,
  * the z-distances are divided by `height`, effectively scaling the
@@ -76,18 +67,41 @@ static void calc_local_positions(const float4x4 &mat,
  *
  * The effect of `depth` on vertices below the plane is analogous.
  */
-static void calc_local_distances(const float height,
+static void calc_local_distances(const float roundness,
+                                 const float height,
                                  const float depth,
                                  const MutableSpan<float3> local_positions,
                                  const MutableSpan<float> distances)
 {
+  PRF_scope(ProfileCategory::Editor);
+  const float roundness_rcp = math::safe_rcp(roundness);
+  const float hardness = 1.0f - roundness;
+  const float2 hardness_vec(hardness);
+  const float2 zero(0.0f);
+
   if (height != 0.0f) {
     const float height_rcp = math::rcp(height);
 
     for (const int i : local_positions.index_range()) {
       const float3 &position = local_positions[i];
       if (position.z >= 0.0f) {
-        distances[i] = math::length(float3(position.x, position.y, position.z * height_rcp));
+        if (roundness == 1.0f) {
+          distances[i] = math::length(float3(position.x, position.y, position.z * height_rcp));
+        }
+        else {
+          float2 xy_position = math::abs(float2(position.x, position.y));
+
+          /* Position is outside brush radius on the XY plane. */
+          if (math::reduce_max(xy_position) > 1.0f) {
+            distances[i] = 1.0f;
+            continue;
+          }
+
+          const float2 excess = math::max(xy_position - hardness_vec, zero);
+
+          distances[i] = math::length(
+              float3(excess.x * roundness_rcp, excess.y * roundness_rcp, position.z * height_rcp));
+        }
       }
     }
   }
@@ -105,7 +119,23 @@ static void calc_local_distances(const float height,
     for (const int i : local_positions.index_range()) {
       const float3 &position = local_positions[i];
       if (position.z < 0.0f) {
-        distances[i] = math::length(float3(position.x, position.y, position.z * depth_rcp));
+        if (roundness == 1.0f) {
+          distances[i] = math::length(float3(position.x, position.y, position.z * depth_rcp));
+        }
+        else {
+          float2 xy_position = math::abs(float2(position.x, position.y));
+
+          /* Position is outside brush radius on the XY plane. */
+          if (math::reduce_max(xy_position) > 1.0f) {
+            distances[i] = 1.0f;
+            continue;
+          }
+
+          const float2 excess = math::max(xy_position - hardness_vec, zero);
+
+          distances[i] = math::length(
+              float3(excess.x * roundness_rcp, excess.y * roundness_rcp, position.z * depth_rcp));
+        }
       }
     }
   }
@@ -133,6 +163,7 @@ static void scale_factors_by_height_and_depth(const float height,
                                               const MutableSpan<float3> local_positions,
                                               const MutableSpan<float> factors)
 {
+  PRF_scope(ProfileCategory::Editor);
   if (!ELEM(height, 1.0f, 0.0f)) {
     for (const int i : factors.index_range()) {
       if (local_positions[i].z > 0.0f) {
@@ -179,6 +210,7 @@ static void calc_translations(const float3 &plane_normal,
                               const MutableSpan<float> factors,
                               const MutableSpan<float3> r_translations)
 {
+  PRF_scope(ProfileCategory::Editor);
   for (const int i : local_positions.index_range()) {
     factors[i] *= local_positions[i].z;
   }
@@ -218,11 +250,17 @@ static void calc_faces(const Depsgraph &depsgraph,
 
   tls.positions.resize(verts.size());
   const MutableSpan<float3> local_positions = tls.positions;
-  calc_local_positions(mat, verts, position_data.eval, local_positions);
+  calc_local_positions(position_data.eval,
+                       verts,
+                       mat,
+                       cache.location_symm,
+                       cache.view_normal_symm,
+                       eBrushFalloffShape(brush.falloff_shape),
+                       local_positions);
 
   tls.distances.resize(verts.size());
   const MutableSpan<float> distances = tls.distances;
-  calc_local_distances(height, depth, local_positions, distances);
+  calc_local_distances(brush.tip_roundness, height, depth, local_positions, distances);
   filter_distances_with_radius(1.0f, distances, factors);
 
   apply_hardness_to_distances(1.0f, cache.hardness, distances);
@@ -234,7 +272,7 @@ static void calc_faces(const Depsgraph &depsgraph,
 
   auto_mask::calc_vert_factors(depsgraph, object, cache.automasking.get(), node, verts, factors);
 
-  calc_brush_texture_factors(ss, brush, position_data.eval, verts, factors);
+  calc_brush_texture_factors(PaintMode::Sculpt, ss, brush, position_data.eval, verts, factors);
 
   tls.translations.resize(verts.size());
   const MutableSpan<float3> translations = tls.translations;
@@ -275,11 +313,16 @@ static void calc_grids(const Depsgraph &depsgraph,
 
   tls.local_positions.resize(positions.size());
   const MutableSpan<float3> local_positions = tls.local_positions;
-  math::transform_points(positions, mat, local_positions, false);
+  calc_local_positions(positions,
+                       mat,
+                       cache.location_symm,
+                       cache.view_normal_symm,
+                       eBrushFalloffShape(brush.falloff_shape),
+                       local_positions);
 
   tls.distances.resize(positions.size());
   const MutableSpan<float> distances = tls.distances;
-  calc_local_distances(height, depth, local_positions, distances);
+  calc_local_distances(brush.tip_roundness, height, depth, local_positions, distances);
   filter_distances_with_radius(1.0f, distances, factors);
 
   apply_hardness_to_distances(1.0f, cache.hardness, distances);
@@ -291,7 +334,7 @@ static void calc_grids(const Depsgraph &depsgraph,
 
   auto_mask::calc_grids_factors(depsgraph, object, cache.automasking.get(), node, grids, factors);
 
-  calc_brush_texture_factors(ss, brush, positions, factors);
+  calc_brush_texture_factors(PaintMode::Sculpt, ss, brush, positions, factors);
 
   tls.translations.resize(positions.size());
   const MutableSpan<float3> translations = tls.translations;
@@ -330,11 +373,16 @@ static void calc_bmesh(const Depsgraph &depsgraph,
 
   tls.local_positions.resize(positions.size());
   const MutableSpan<float3> local_positions = tls.local_positions;
-  math::transform_points(positions, mat, local_positions, false);
+  calc_local_positions(positions,
+                       mat,
+                       cache.location_symm,
+                       cache.view_normal_symm,
+                       eBrushFalloffShape(brush.falloff_shape),
+                       local_positions);
 
   tls.distances.resize(positions.size());
   const MutableSpan<float> distances = tls.distances;
-  calc_local_distances(height, depth, local_positions, distances);
+  calc_local_distances(brush.tip_roundness, height, depth, local_positions, distances);
   filter_distances_with_radius(1.0f, distances, factors);
 
   apply_hardness_to_distances(1.0f, cache.hardness, distances);
@@ -346,7 +394,7 @@ static void calc_bmesh(const Depsgraph &depsgraph,
 
   auto_mask::calc_vert_factors(depsgraph, object, cache.automasking.get(), node, verts, factors);
 
-  calc_brush_texture_factors(ss, brush, positions, factors);
+  calc_brush_texture_factors(PaintMode::Sculpt, ss, brush, positions, factors);
 
   tls.translations.resize(positions.size());
   const MutableSpan<float3> translations = tls.translations;
@@ -366,6 +414,7 @@ void do_plane_brush(const Depsgraph &depsgraph,
                     const float3 &plane_normal,
                     const float3 &plane_center)
 {
+  PRF_scope(ProfileCategory::Editor);
   const SculptSession &ss = *object.runtime->sculpt_session;
   bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(object);
   const Brush &brush = *BKE_paint_brush_for_read(&sd.paint);
@@ -384,17 +433,16 @@ void do_plane_brush(const Depsgraph &depsgraph,
   const float displace = ss.cache->radius * offset * (flip ? -1.0f : 1.0f);
   center += normal * ss.cache->scale * displace;
 
-  float4x4 mat = float4x4::identity();
-  mat.x_axis() = math::cross(normal, ss.cache->grab_delta_symm);
-  mat.y_axis() = math::cross(normal, mat.x_axis());
-  mat.z_axis() = normal;
-  mat.location() = center;
-  mat = math::normalize(mat);
-
-  const float4x4 scale = math::from_scale<float4x4>(float3(ss.cache->radius));
-  float4x4 tmat = mat * scale;
-
-  mat = math::invert(tmat);
+  float4x4 mat;
+  float4x4 mat_inv;
+  calc_brush_local_mat(normal,
+                       ss.cache->tip_motion_normal_symm,
+                       center,
+                       ss.cache->radius,
+                       mat.ptr(),
+                       mat_inv.ptr());
+  mat_inv.y_axis() *= brush.tip_scale_x;
+  mat = math::invert(mat_inv);
 
   float strength = ss.cache->bstrength;
   float height = brush.plane_height;
@@ -488,7 +536,7 @@ CursorSampleResult calc_node_mask(const Depsgraph &depsgraph,
                                                    eBrushFalloffShape(brush.falloff_shape),
                                                    use_original,
                                                    ss.cache->location_symm,
-                                                   ss.cache->radius_squared,
+                                                   ss.cache->radius,
                                                    ss.cache->view_normal_symm,
                                                    memory);
 
@@ -496,19 +544,66 @@ CursorSampleResult calc_node_mask(const Depsgraph &depsgraph,
   float3 plane_normal;
   calc_brush_plane(depsgraph, brush, ob, initial_node_mask, plane_normal, plane_center);
 
+  if (math::is_zero(ss.cache->grab_delta_symm) || math::is_zero(plane_normal)) {
+    /* The brush local matrix is degenerate: return an empty index mask. */
+    return {IndexMask(), plane_center, plane_normal};
+  }
+
+  /* The tip normal is the plane normal under spherical falloff, but when under projected
+   * falloff, it is the view normal. */
+  const float3 tip_normal = brush.falloff_shape == PAINT_FALLOFF_SHAPE_TUBE ?
+                                ss.cache->view_normal_symm :
+                                plane_normal;
+
+  float4x4 brush_local_mat;
+  float4x4 brush_local_mat_inv;
+  calc_brush_local_mat(tip_normal,
+                       ss.cache->tip_motion_normal_symm,
+                       plane_center,
+                       ss.cache->radius,
+                       brush_local_mat.ptr(),
+                       brush_local_mat_inv.ptr());
+  brush_local_mat_inv.y_axis() *= brush.tip_scale_x;
+  brush_local_mat = math::invert(brush_local_mat_inv);
+
   /* Recompute the node mask using the center of the brush plane as the center.
    *
    * The indices of the nodes in `cursor_node_mask` have been calculated based on the cursor
    * location. However, for the Plane brush, its effective center often deviates from the cursor
    * location. Calculating the affected nodes using the cursor location as the center can lead to
    * issues (see, for example, #123768). */
-  const IndexMask plane_mask = bke::pbvh::search_nodes(
-      pbvh, memory, [&](const bke::pbvh::Node &node) {
+  const bool has_cube_tip = BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt);
+  IndexMask plane_mask;
+  switch (brush.falloff_shape) {
+    case PAINT_FALLOFF_SHAPE_SPHERE: {
+      plane_mask = bke::pbvh::search_nodes(pbvh, memory, [&](const bke::pbvh::Node &node) {
         if (node_fully_masked_or_hidden(node)) {
           return false;
         }
-        return node_in_sphere(node, plane_center, ss.cache->radius_squared, use_original);
+        if (has_cube_tip) {
+          return node_in_box(brush_local_mat, node.bounds());
+        }
+        return node_in_sphere(node, plane_center, ss.cache->radius, false);
       });
+      break;
+    }
+
+    case PAINT_FALLOFF_SHAPE_TUBE: {
+      const DistRayAABB_Precalc ray_dist_precalc = dist_squared_ray_to_aabb_v3_precalc(
+          plane_center, ss.cache->view_normal_symm);
+      plane_mask = bke::pbvh::search_nodes(pbvh, memory, [&](const bke::pbvh::Node &node) {
+        if (node_fully_masked_or_hidden(node)) {
+          return false;
+        }
+        if (has_cube_tip) {
+          return node_in_box(
+              brush_local_mat, node.bounds(), float3(0.0f), float3(1.0f, 1.0f, 1.0f), false);
+        }
+        return node_in_cylinder(ray_dist_precalc, node, ss.cache->radius, false);
+      });
+      break;
+    }
+  }
 
   return {plane_mask, plane_center, plane_normal};
 }

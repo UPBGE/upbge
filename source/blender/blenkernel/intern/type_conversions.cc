@@ -2,11 +2,16 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup bke
+ */
+
 #include "BKE_type_conversions.hh"
 
 #include "FN_multi_function_builder.hh"
 
 #include "BLI_color.hh"
+#include "BLI_cpp_type.hh"
 #include "BLI_math_euler.hh"
 #include "BLI_math_quaternion.hh"
 #include "BLI_math_vector.hh"
@@ -15,6 +20,33 @@
 namespace blender::bke {
 
 using mf::DataType;
+
+void DataTypeConversions::add(mf::DataType from_type,
+                              mf::DataType to_type,
+                              const mf::MultiFunction &fn,
+                              void (*convert_single_to_initialized)(const void *src, void *dst),
+                              void (*convert_single_to_uninitialized)(const void *src, void *dst))
+{
+  /* Other data types are not used yet but might be supported in the future. */
+  BLI_assert(from_type.is_single());
+  BLI_assert(to_type.is_single());
+
+  conversions_storage_.append(std::make_unique<ConversionFunctions>(
+      ConversionFunctions{&fn, convert_single_to_initialized, convert_single_to_uninitialized}));
+  ConversionFunctions *fns = conversions_storage_.last().get();
+
+  const int from_index = from_type.single_type().type_index;
+  const int to_index = to_type.single_type().type_index;
+  if (from_index >= conversions_by_type_index_.size()) {
+    conversions_by_type_index_.resize(from_index + 1);
+  }
+  Vector<ConversionFunctions *> &to_fns = conversions_by_type_index_[from_index];
+  if (to_index >= to_fns.size()) {
+    to_fns.resize(to_index + 1, nullptr);
+  }
+  BLI_assert(to_fns[to_index] == nullptr);
+  to_fns[to_index] = fns;
+}
 
 template<typename From, typename To, To (*ConversionF)(const From &)>
 static void add_implicit_conversion(DataTypeConversions &conversions)
@@ -135,6 +167,10 @@ static ColorGeometry4f float2_to_color(const float2 &a)
 static ColorGeometry4b float2_to_byte_color(const float2 &a)
 {
   return color::encode(float2_to_color(a));
+}
+static math::Quaternion float2_to_quaternion(const float2 &a)
+{
+  return math::to_quaternion(math::EulerXYZ(float3(a.x, a.y, 0.0f)));
 }
 
 static bool float3_to_bool(const float3 &a)
@@ -463,7 +499,7 @@ static ColorGeometry4b int8_to_byte_color(const int8_t &a)
 
 static float bool_to_float(const bool &a)
 {
-  return bool(a);
+  return float(a);
 }
 static int8_t bool_to_int8(const bool &a)
 {
@@ -601,6 +637,10 @@ static math::Quaternion float4x4_to_quaternion(const float4x4 &a)
   return math::normalized_to_quaternion_safe(math::normalize(float3x3(a)));
 }
 
+static float2 quaternion_to_float2(const math::Quaternion &a)
+{
+  return float2(math::to_euler(a).xyz().xy());
+}
 static float3 quaternion_to_float3(const math::Quaternion &a)
 {
   return float3(math::to_euler(a).xyz());
@@ -642,6 +682,7 @@ static DataTypeConversions create_implicit_conversions()
   add_implicit_conversion<float2, int8_t, float2_to_int8>(conversions);
   add_implicit_conversion<float2, ColorGeometry4f, float2_to_color>(conversions);
   add_implicit_conversion<float2, ColorGeometry4b, float2_to_byte_color>(conversions);
+  add_implicit_conversion<float2, math::Quaternion, float2_to_quaternion>(conversions);
 
   add_implicit_conversion<float3, bool, float3_to_bool>(conversions);
   add_implicit_conversion<float3, int8_t, float3_to_int8>(conversions);
@@ -767,6 +808,7 @@ static DataTypeConversions create_implicit_conversions()
 
   add_implicit_conversion<float4x4, math::Quaternion, float4x4_to_quaternion>(conversions);
 
+  add_implicit_conversion<math::Quaternion, float2, quaternion_to_float2>(conversions);
   add_implicit_conversion<math::Quaternion, float3, quaternion_to_float3>(conversions);
   add_implicit_conversion<math::Quaternion, float4, quaternion_to_float4>(conversions);
   add_implicit_conversion<math::Quaternion, float4x4, quaternion_to_float4x4>(conversions);
@@ -875,6 +917,23 @@ class GVArray_For_ConvertedGVArray : public GVArrayImpl {
                                      mask,
                                      {this->type(), dst, mask.min_array_size()});
   }
+
+  void materialize_compressed(const IndexMask &mask,
+                              void *dst,
+                              const bool dst_is_uninitialized) const override
+  {
+    const CPPType &dst_type = this->type();
+    mask.foreach_range([&](const IndexRange range, const int64_t segment_pos) {
+      void *segment_dst = POINTER_OFFSET(dst, dst_type.size * segment_pos);
+      if (!dst_is_uninitialized) {
+        type_->destruct_n(segment_dst, range.size());
+      }
+      call_convert_to_uninitialized_fn(varray_.slice(range),
+                                       *old_to_new_conversions_.multi_function,
+                                       range.index_range(),
+                                       {dst_type, segment_dst, range.size()});
+    });
+  }
 };
 
 class GVMutableArray_For_ConvertedGVMutableArray : public GVMutableArrayImpl {
@@ -960,18 +1019,19 @@ GVMutableArray DataTypeConversions::try_convert(GVMutableArray varray,
       std::move(varray), to_type, *this);
 }
 
-fn::GField DataTypeConversions::try_convert(fn::GField field, const CPPType &to_type) const
+std::optional<fn::GField> DataTypeConversions::try_convert(fn::GField field,
+                                                           const CPPType &to_type) const
 {
   const CPPType &from_type = field.cpp_type();
   if (from_type == to_type) {
     return field;
   }
   if (!this->is_convertible(from_type, to_type)) {
-    return {};
+    return std::nullopt;
   }
   const mf::MultiFunction &fn = *this->get_conversion_multi_function(
       mf::DataType::ForSingle(from_type), mf::DataType::ForSingle(to_type));
-  return {fn::FieldOperation::from(fn, {std::move(field)})};
+  return fn::GField{fn::FieldOperation::from(fn, {std::move(field)})};
 }
 
 }  // namespace blender::bke

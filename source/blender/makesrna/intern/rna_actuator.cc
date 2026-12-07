@@ -31,9 +31,9 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h" /* for MAXFRAME */
 
-#include "BLI_math_rotation.h"
+#include "BLI_math_rotation.hh"
 #include "BLI_string_utils.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -558,11 +558,11 @@ static void rna_Actuator_Armature_update(Main */*bmain*/,
   if (ob->type == OB_ARMATURE && ob->pose) {
     bPoseChannel *pchan;
     bPose *pose = ob->pose;
-    for (pchan = (bPoseChannel *)pose->chanbase.first; pchan; pchan = pchan->next) {
+    for (pchan = pose->chanbase.first(); pchan; pchan = pchan->next) {
       if (STREQ(pchan->name, posechannel)) {
         /* found it, now look for constraint channel */
         bConstraint *con;
-        for (con = (bConstraint *)pchan->constraints.first; con; con = con->next) {
+        for (con = pchan->constraints.first(); con; con = con->next) {
           if (STREQ(con->name, constraint)) {
             /* found it, all ok */
             return;
@@ -577,6 +577,20 @@ static void rna_Actuator_Armature_update(Main */*bmain*/,
   /* didn't find any */
   posechannel[0] = 0;
   constraint[0] = 0;
+}
+
+/* The file property is shared by modes: only game loading wants the browser limited to
+ * blend-files, the screenshot mode writes images. */
+static std::optional<std::string> rna_GameActuator_filename_filter(const bContext * /*C*/,
+                                                                   PointerRNA *ptr,
+                                                                   PropertyRNA * /*prop*/)
+{
+  const bActuator *act = (const bActuator *)ptr->data;
+  const bGameActuator *ga = (const bGameActuator *)act->data;
+  if (ELEM(ga->type, ACT_GAME_LOAD, ACT_GAME_START)) {
+    return "*.blend";
+  }
+  return std::nullopt;
 }
 
 static void rna_SteeringActuator_navmesh_set(PointerRNA *ptr,
@@ -1531,7 +1545,7 @@ static void rna_def_edit_object_actuator(BlenderRNA *brna)
   RNA_def_property_pointer_sdna(prop, nullptr, "ob");
   RNA_def_property_flag(prop, PROP_EDITABLE);
   RNA_def_property_ui_text(
-      prop, "Object", "Add this Object and all its children (can't be on a visible layer)");
+      prop, "Object", "Add this Object and all its children (Object has to be hidden)");
   RNA_def_property_update(prop, NC_LOGIC, nullptr);
 
   prop = RNA_def_property(srna, "track_object", PROP_POINTER, PROP_NONE);
@@ -1942,9 +1956,10 @@ static void rna_def_game_actuator(BlenderRNA *brna)
       "File",
       "The file to use, depending on the mode (e.g. the blend file to load or a destination "
       "for saving a screenshot) - use the \"//\" prefix for a relative path");
+  /* Both modes resolve "//" against the running file (KX_ResolveGameFilePath, MakeScreenShot). */
+  RNA_def_property_flag(prop, PROP_PATH_SUPPORTS_BLEND_RELATIVE);
+  RNA_def_property_string_filepath_filter_func(prop, "rna_GameActuator_filename_filter");
   RNA_def_property_update(prop, NC_LOGIC, nullptr);
-  /*XXX to do: an operator that calls file_browse with relative_path on and blender filtering
-   * active */
 }
 
 static void rna_def_vibration_actuator(BlenderRNA *brna)

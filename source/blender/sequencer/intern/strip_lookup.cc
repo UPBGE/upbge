@@ -14,7 +14,7 @@
 #include "DNA_scene_types.h"
 #include "DNA_sequence_types.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_mutex.hh"
 
 #include <cstring>
@@ -179,15 +179,6 @@ Span<Strip *> lookup_strips_by_scene(Editing *ed, const Scene *key)
   return strips.as_span();
 }
 
-Map<const Scene *, VectorSet<Strip *>> &lookup_strips_by_scene_map_get(Editing *ed)
-{
-  BLI_assert(ed != nullptr);
-  std::lock_guard lock(lookup_lock);
-  strip_lookup_update_if_needed(ed, &ed->runtime->strip_lookup);
-  StripLookup *lookup = ed->runtime->strip_lookup;
-  return lookup->strips_by_scene;
-}
-
 Span<Strip *> lookup_strips_by_compositor_node_group(Editing *ed, const bNodeTree *key)
 {
   BLI_assert(ed != nullptr);
@@ -209,7 +200,7 @@ Strip *lookup_meta_by_strip(Editing *ed, const Strip *key)
   return lookup->meta_by_strip.lookup_default(key, nullptr);
 }
 
-Span<Strip *> SEQ_lookup_effects_by_strip(Editing *ed, const Strip *key)
+Span<Strip *> lookup_effects_by_strip(Editing *ed, const Strip *key)
 {
   BLI_assert(ed != nullptr);
   std::lock_guard lock(lookup_lock);

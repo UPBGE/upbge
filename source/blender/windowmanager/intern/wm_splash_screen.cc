@@ -20,13 +20,14 @@
 #include "DNA_userdef_types.h"
 #include "DNA_windowmanager_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_base.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_base_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_appdir.hh"
+#include "BKE_blender_project.hh"
 #include "BKE_blender_version.h"
 #include "BKE_context.hh"
 #include "BKE_preferences.h"
@@ -57,10 +58,10 @@ namespace blender {
 /** \name Splash Screen
  * \{ */
 
-static void wm_block_splash_close(bContext *C, void *arg_block, void * /*arg*/)
+static void wm_block_splash_close(bContext *C, ui::Block *block)
 {
   wmWindow *win = CTX_wm_window(C);
-  popup_block_close(C, win, static_cast<ui::Block *>(arg_block));
+  popup_block_close(C, win, block);
 }
 
 static void wm_block_splash_add_label(ui::Block *block, const char *label, int x, int y)
@@ -86,12 +87,12 @@ static void wm_block_splash_add_label(ui::Block *block, const char *label, int x
 #ifndef WITH_HEADLESS
 static void wm_block_splash_image_roundcorners_add(ImBuf *ibuf)
 {
-  uchar *rct = ibuf->byte_buffer.data;
+  uchar *rct = ibuf->byte_data_for_write();
   if (!rct) {
     return;
   }
 
-  bTheme *btheme = ui::theme::theme_get();
+  const bTheme *btheme = ui::theme::theme_get();
   const float roundness = btheme->tui.wcol_menu_back.roundness * UI_SCALE_FAC;
   const int size = roundness * 20;
 
@@ -135,28 +136,128 @@ static void wm_block_splash_image_roundcorners_add(ImBuf *ibuf)
     }
   }
 }
+
+/* Composite the Blender logo over a project splash image. */
+static void wm_project_splash_logo_add(ImBuf *ibuf)
+{
+  /* Magic numbers match logo positioning and size in default splash image. */
+  ImBuf *logo = ui::svg_icon_bitmap(ICON_BLENDER_LOGO_LARGE, ibuf->x * 0.127f, false);
+  if (logo == nullptr) {
+    return;
+  }
+
+  /* The monochrome logo has alpha in all channels, un-premultiply to get white with alpha. */
+  IMB_unpremultiply_alpha(logo);
+
+  /* Rows are stored bottom to top. */
+  const int x = ibuf->x * 0.025f;
+  const int y = ibuf->y - int(ibuf->x * 0.02f) - logo->y;
+  IMB_rectblend(ibuf,
+                ibuf->byte_data_for_write(),
+                nullptr,
+                ibuf,
+                logo,
+                nullptr,
+                nullptr,
+                nullptr,
+                0.0f,
+                x,
+                y,
+                x,
+                y,
+                0,
+                0,
+                logo->x,
+                logo->y,
+                IMB_BLEND_MIX,
+                false);
+
+  IMB_freeImBuf(logo);
+}
 #endif /* !WITH_HEADLESS */
 
-static ImBuf *wm_block_splash_image(int width, int *r_height)
+std::string WM_project_splash_image_filepath(const Main *bmain)
+{
+  return BKE_blender_project_read_callback(
+      bmain, [](const bke::BlenderProject *project) -> std::string {
+        if (project == nullptr || project->get_splash_image_path().is_empty()) {
+          return "";
+        }
+        return BKE_blender_project_path_resolve(project->get_splash_image_path(), *project);
+      });
+}
+
+ImBuf *WM_project_splash_image_load(const StringRefNull filepath,
+                                    const int width,
+                                    const bool add_logo)
+{
+  if (filepath.is_empty() || width <= 0) {
+    return nullptr;
+  }
+
+  ImBuf *ibuf = IMB_load_image_from_filepath(filepath.c_str(), ImBufFlags::ByteData);
+  if (ibuf == nullptr) {
+    return nullptr;
+  }
+
+  /* Convert float to byte image buffer. */
+  if (ibuf->byte_data() == nullptr) {
+    IMB_byte_from_float(ibuf);
+    IMB_free_float_pixels(ibuf);
+  }
+  if (ibuf->byte_data() == nullptr || ibuf->x <= 0 || ibuf->y <= 0) {
+    IMB_freeImBuf(ibuf);
+    return nullptr;
+  }
+
+  /* Add an alpha channel if missing. */
+  ibuf->color_mode = ImColorMode::RGBA;
+  ibuf->channels = 4;
+
+  /* Crop to 2:1 around the center. */
+  const int2 size(ibuf->x, ibuf->y);
+  const int2 crop_size(std::min(size.x, size.y * 2), std::max(std::min(size.y, size.x / 2), 1));
+  if (crop_size != size) {
+    IMB_crop(ibuf, (size - crop_size) / 2, crop_size);
+  }
+
+  /* Scale to fit specified width. */
+  const int height = std::max(width / 2, 1);
+  if (width != ibuf->x || height != ibuf->y) {
+    IMB_scale(ibuf, width, height, IMBScaleFilter::Box, false);
+  }
+
+#ifndef WITH_HEADLESS
+  if (add_logo) {
+    wm_project_splash_logo_add(ibuf);
+  }
+#else
+  UNUSED_VARS(add_logo);
+#endif
+
+  return ibuf;
+}
+
+static ImBuf *wm_block_splash_image(const Main *bmain, int width, int *r_height)
 {
   ImBuf *ibuf = nullptr;
   int height = 0;
 #ifndef WITH_HEADLESS
-  if (U.app_template[0] != '\0') {
+  ibuf = WM_project_splash_image_load(WM_project_splash_image_filepath(bmain), width, true);
+
+  if (ibuf == nullptr && U.app_template[0] != '\0') {
     char splash_filepath[FILE_MAX];
     char template_directory[FILE_MAX];
-    if (BKE_appdir_app_template_id_search(
-            U.app_template, template_directory, sizeof(template_directory)))
-    {
-      BLI_path_join(splash_filepath, sizeof(splash_filepath), template_directory, "splash.png");
-      ibuf = IMB_load_image_from_filepath(splash_filepath, IB_byte_data);
+    if (BKE_appdir_app_template_id_search(U.app_template, template_directory)) {
+      BLI_path_join(splash_filepath, template_directory, "splash.png");
+      ibuf = IMB_load_image_from_filepath(splash_filepath, ImBufFlags::ByteData);
     }
   }
 
   if (ibuf == nullptr) {
     const char *custom_splash_path = BLI_getenv("BLENDER_CUSTOM_SPLASH");
     if (custom_splash_path) {
-      ibuf = IMB_load_image_from_filepath(custom_splash_path, IB_byte_data);
+      ibuf = IMB_load_image_from_filepath(custom_splash_path, ImBufFlags::ByteData);
     }
   }
 
@@ -164,11 +265,11 @@ static ImBuf *wm_block_splash_image(int width, int *r_height)
     const uchar *splash_data = reinterpret_cast<const uchar *>(datatoc_splash_png);
     size_t splash_data_size = datatoc_splash_png_size;
     ibuf = IMB_load_image_from_memory(
-        splash_data, splash_data_size, IB_byte_data, "<splash screen>");
+        splash_data, splash_data_size, ImBufFlags::ByteData, "<splash screen>");
   }
 
   if (ibuf) {
-    ibuf->planes = 32; /* The image might not have an alpha channel. */
+    ibuf->color_mode = ImColorMode::RGBA; /* The image might not have an alpha channel. */
     height = (width * ibuf->y) / ibuf->x;
     if (width != ibuf->x || height != ibuf->y) {
       IMB_scale(ibuf, width, height, IMBScaleFilter::Box, false);
@@ -197,14 +298,14 @@ static ImBuf *wm_block_splash_banner_image(int *r_width,
 
   const char *custom_splash_path = BLI_getenv("BLENDER_CUSTOM_SPLASH_BANNER");
   if (custom_splash_path) {
-    ibuf = IMB_load_image_from_filepath(custom_splash_path, IB_byte_data);
+    ibuf = IMB_load_image_from_filepath(custom_splash_path, ImBufFlags::ByteData);
   }
 
   if (!ibuf) {
     return nullptr;
   }
 
-  ibuf->planes = 32; /* The image might not have an alpha channel. */
+  ibuf->color_mode = ImColorMode::RGBA; /* The image might not have an alpha channel. */
 
   width = ibuf->x;
   height = ibuf->y;
@@ -261,7 +362,7 @@ static void wm_block_splash_close_on_fileselect(bContext *C, void *arg1, void * 
   }
 
   if (has_fileselect) {
-    wm_block_splash_close(C, arg1, nullptr);
+    wm_block_splash_close(C, static_cast<ui::Block *>(arg1));
   }
 }
 
@@ -306,13 +407,13 @@ static ui::Block *wm_block_splash_create(bContext *C, ARegion *region, void * /*
 
   /* Would be nice to support caching this, so it only has to be re-read (and likely resized) on
    * first draw or if the image changed. */
-  ImBuf *ibuf = wm_block_splash_image(splash_width, &splash_height);
+  ImBuf *ibuf = wm_block_splash_image(CTX_data_main(C), splash_width, &splash_height);
   /* This should never happen, if it does - don't crash. */
-  if (LIKELY(ibuf)) {
+  if (ibuf) [[likely]] {
     ui::Button *but = uiDefButImage(
         block, ibuf, 0, 0.5f * U.widget_unit, splash_width, splash_height, nullptr);
 
-    button_func_set(but, wm_block_splash_close, block, nullptr);
+    button_func_set(but, [block](bContext &C) { wm_block_splash_close(&C, block); });
 
     wm_block_splash_add_label(block,
                               BKE_upbge_version_string(),
@@ -331,7 +432,35 @@ static ui::Block *wm_block_splash_create(bContext *C, ARegion *region, void * /*
     ui::Button *banner_but = uiDefButImage(
         block, bannerbuf, 0, 0.5f * U.widget_unit, banner_width, banner_height, nullptr);
 
-    button_func_set(banner_but, wm_block_splash_close, block, nullptr);
+    button_func_set(banner_but, [block](bContext &C) { wm_block_splash_close(&C, block); });
+  }
+
+  /* Floating project menu over the bottom right of the splash image, if a project is active or
+   * there are recent projects. */
+  const std::optional<std::string> project_name = BKE_blender_project_read_callback(
+      CTX_data_main(C), [](const bke::BlenderProject *project) -> std::optional<std::string> {
+        if (project == nullptr) {
+          return std::nullopt;
+        }
+        return project->get_name();
+      });
+  if (project_name || !BKE_blender_project_recent_get().is_empty()) {
+    const int project_margin = UI_UNIT_X / 2;
+    const int project_width = UI_UNIT_X * 8;
+    ui::Layout &project_layout = ui::block_layout(block,
+                                                  ui::LayoutDirection::Vertical,
+                                                  ui::LayoutType::Panel,
+                                                  splash_width - project_width - project_margin,
+                                                  0.5f * U.widget_unit + project_margin +
+                                                      UI_UNIT_Y,
+                                                  project_width,
+                                                  0,
+                                                  0,
+                                                  style);
+    project_layout.menu("WM_MT_splash_project",
+                        project_name ? StringRef(*project_name) :
+                                       CTX_IFACE_(BLT_I18NCONTEXT_EDITOR_PREFERENCES, "Project"),
+                        ICON_PROJECT);
   }
 
   const int layout_margin_x = UI_SCALE_FAC * 26;
@@ -380,7 +509,8 @@ static ui::Block *wm_block_splash_create(bContext *C, ARegion *region, void * /*
     ui::Layout &row1 = split.row(true);
     ui::Layout &row2 = split.row(true);
 
-    row1.label(RPT_("Intel binary detected. Expect reduced performance."), ICON_ERROR);
+    row1.label(RPT_("Intel binary detected. Expect reduced performance."),
+               ICON_STATUS_WARNING_FILLED);
 
     PointerRNA op_ptr = row2.op("WM_OT_url_open",
                                 CTX_IFACE_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Learn More"),
@@ -461,7 +591,7 @@ static ui::Block *wm_block_about_create(bContext *C, ARegion *region, void * /*a
   ImBuf *ibuf = ui::svg_icon_bitmap(ICON_BLENDER_LOGO_LARGE, size, show_color);
 
   if (ibuf) {
-    bTheme *btheme = ui::theme::theme_get();
+    const bTheme *btheme = ui::theme::theme_get();
     const uchar *color = btheme->tui.wcol_menu_back.text_sel;
 
     /* The top margin. */

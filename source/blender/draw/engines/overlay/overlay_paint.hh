@@ -9,6 +9,7 @@
 #pragma once
 
 #include "BKE_image.hh"
+#include "BKE_image_gpu.hh"
 #include "BKE_paint.hh"
 #include "BKE_scene.hh"
 
@@ -39,7 +40,7 @@ class Paints : Overlay {
   PassSimple::Sub *weight_opaque_ps_ = nullptr;
   /* Used when there's a valid pre-pass (depth ==). */
   PassSimple::Sub *weight_masked_transparency_ps_ = nullptr;
-  /* Black and white mask overlayed on top of mesh to preview painting influence. */
+  /* Black and white mask overlaid on top of mesh to preview painting influence. */
   PassSimple paint_mask_ps_ = {"paint_mask_ps_"};
 
   bool show_weight_ = false;
@@ -113,15 +114,11 @@ class Paints : Overlay {
       auto weight_subpass = [&](const char *name, DRWState drw_state) {
         auto &sub = pass.sub(name);
         sub.state_set(drw_state, state.clipping_plane_count);
-        sub.shader_set(shadeless ? res.shaders->paint_weight.get() :
-                                   res.shaders->paint_weight_fake_shading.get());
-        sub.bind_texture("colorramp", &res.weight_ramp_tx);
+        sub.shader_set(res.shaders->paint_weight.get());
+        sub.bind_texture("color_ramp", &res.weight_ramp_tx);
         sub.push_constant("draw_contours", draw_contours);
+        sub.push_constant("shadeless", shadeless);
         sub.push_constant("opacity", state.overlay.weight_paint_mode_opacity);
-        if (!shadeless) {
-          /* Arbitrary light to give a hint of the geometry behind the weights. */
-          sub.push_constant("light_dir", math::normalize(float3(0.0f, 0.5f, 0.86602f)));
-        }
         return &sub;
       };
       weight_opaque_ps_ = weight_subpass(
@@ -139,7 +136,9 @@ class Paints : Overlay {
       if (show_paint_mask_) {
         const bool mask_premult = (paint_settings.stencil->alpha_mode == IMA_ALPHA_PREMUL);
         const bool mask_inverted = (paint_settings.flag & IMAGEPAINT_PROJECT_LAYER_STENCIL_INV);
-        gpu::Texture *mask_texture = BKE_image_get_gpu_texture(paint_settings.stencil, nullptr);
+        gpu::Texture *mask_texture = BKE_image_acquire_gpu_texture(paint_settings.stencil,
+                                                                   nullptr);
+        DRW_manager_get()->hold_texture(mask_texture);
 
         auto &pass = paint_mask_ps_;
         pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_EQUAL | DRW_STATE_BLEND_ALPHA,
@@ -196,7 +195,7 @@ class Paints : Overlay {
 
     switch (state.ctx_mode) {
       case CTX_MODE_PAINT_WEIGHT: {
-        gpu::Batch *geom = DRW_cache_mesh_surface_weights_get(ob_ref.object);
+        Batch *geom = DRW_cache_mesh_surface_weights_get(ob_ref.object);
         if (masked_transparency_support_ && ob_ref.object->dt >= OB_SOLID) {
           weight_masked_transparency_ps_->draw(geom, manager.unique_handle(ob_ref));
         }
@@ -211,7 +210,7 @@ class Paints : Overlay {
       }
       case CTX_MODE_PAINT_TEXTURE: {
         if (show_paint_mask_) {
-          gpu::Batch *geom = DRW_cache_mesh_surface_texpaint_single_get(ob_ref.object);
+          Batch *geom = DRW_cache_mesh_surface_texpaint_single_get(ob_ref.object);
           paint_mask_ps_.draw(geom, manager.unique_handle(ob_ref));
         }
         break;
@@ -233,16 +232,16 @@ class Paints : Overlay {
       const bool in_texture_paint_mode = state.ctx_mode == CTX_MODE_PAINT_TEXTURE;
 
       if ((use_face_selection || show_wires_) && !in_texture_paint_mode) {
-        gpu::Batch *geom = DRW_cache_mesh_paint_overlay_edges_get(ob_ref.object);
+        Batch *geom = DRW_cache_mesh_paint_overlay_edges_get(ob_ref.object);
         paint_region_edge_ps_->push_constant("use_select", use_face_selection);
         paint_region_edge_ps_->draw(geom, manager.unique_handle(ob_ref));
       }
       if (use_face_selection) {
-        gpu::Batch *geom = DRW_cache_mesh_paint_overlay_surface_get(ob_ref.object);
+        Batch *geom = DRW_cache_mesh_paint_overlay_surface_get(ob_ref.object);
         paint_region_face_ps_->draw(geom, manager.unique_handle(ob_ref));
       }
       if (use_vert_selection && !in_texture_paint_mode) {
-        gpu::Batch *geom = DRW_cache_mesh_paint_overlay_verts_get(ob_ref.object);
+        Batch *geom = DRW_cache_mesh_paint_overlay_verts_get(ob_ref.object);
         paint_region_vert_ps_->draw(geom, manager.unique_handle(ob_ref));
       }
     }

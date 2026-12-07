@@ -8,13 +8,14 @@
 #include "testing/testing.h"
 
 #include "BLI_exception_safety_test_utils.hh"
-#include "BLI_ghash.h"
-#include "BLI_rand.h"
+#include "BLI_ghash.hh"
+#include "BLI_rand_c.hh"
 #include "BLI_set.hh"
+#include "BLI_set_algorithms.hh"
 #include "BLI_timeit.hh"
 #include "BLI_vector.hh"
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -314,13 +315,13 @@ static bool operator==(const Type2 &a, const Type1 &b)
 }  // namespace tests
 
 /* This has to be defined in ::blender namespace. */
-template<> struct DefaultHash<tests::Type1> {
-  uint32_t operator()(const tests::Type1 &value) const
+template<> struct DefaultHash<blender::tests::Type1> {
+  uint32_t operator()(const blender::tests::Type1 &value) const
   {
     return value.value;
   }
 
-  uint32_t operator()(const tests::Type2 &value) const
+  uint32_t operator()(const blender::tests::Type2 &value) const
   {
     return value.value;
   }
@@ -719,6 +720,57 @@ TEST(set, AddOverwrite)
   EXPECT_TRUE(set.add_overwrite(key));
   EXPECT_EQ(set.size(), 2);
   EXPECT_EQ(set.lookup_key(key).data, "d");
+}
+
+TEST(set, set_intersect)
+{
+  Set<int> set_a = {1, 2, 3, 4, 5, 6};
+  const Set<int> set_b = {2, 3, 5, 7, 11, 13};
+
+  const Set<int> actual_intersection = set::intersect(set_a, set_b);
+  const Set<int> expect_intersection = {2, 3, 5};
+  EXPECT_EQ(expect_intersection, actual_intersection);
+}
+
+TEST(set, set_intersect_inplace)
+{
+  Set<int> set_a = {1, 2, 3, 4, 5, 6};
+  const Set<int> set_b = {2, 3, 5, 7, 11, 13};
+
+  set::intersect_inplace(set_a, set_b);
+  const Set<int> expect_intersection = {2, 3, 5};
+  EXPECT_EQ(expect_intersection, set_a);
+}
+TEST(set, set_intersect_inplace_alternative)
+{
+  /* Check the alternative implementation, when set_a is significantly larger than set b. */
+  Set<int> set_a = {0,  1,  2,  3,  4,  5,  6,  8,  9,  10, 12, 13,
+                    14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25};
+  const Set<int> set_b = {2, 3, 5, 7, 11, 13};
+
+  set::intersect_inplace(set_a, set_b);
+  const Set<int> expect_intersection = {2, 3, 5, 13};
+  EXPECT_EQ(expect_intersection, set_a);
+}
+
+TEST(set, set_union_new)
+{
+  const Set<int> set_a = {1, 2, 3, 4, 5, 6};
+  const Set<int> set_b = {2, 3, 5, 7, 11, 13};
+
+  const Set<int> actual_union = set::union_new(set_a, set_b);
+  const Set<int> expect_union = {1, 2, 3, 4, 5, 6, 7, 11, 13};
+  EXPECT_EQ(expect_union, actual_union);
+}
+
+TEST(set, set_union_inplace)
+{
+  Set<int> set_a = {1, 2, 3, 4, 5, 6};
+  const Set<int> set_b = {2, 3, 5, 7, 11, 13};
+
+  set::union_inplace(set_a, set_b);
+  const Set<int> expect_union = {1, 2, 3, 4, 5, 6, 7, 11, 13};
+  EXPECT_EQ(expect_union, set_a);
 }
 
 /**

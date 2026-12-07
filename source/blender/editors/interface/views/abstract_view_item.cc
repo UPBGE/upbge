@@ -8,8 +8,8 @@
 
 #include "BKE_context.hh"
 
-#include "BLI_fnmatch.h"
-#include "BLI_listbase.h"
+#include "BLI_fnmatch.hh"
+#include "BLI_listbase.hh"
 
 #include "WM_api.hh"
 
@@ -32,6 +32,9 @@ void AbstractViewItem::update_from_old(const AbstractViewItem &old)
   is_renaming_ = old.is_renaming_;
   is_highlighted_search_ = old.is_highlighted_search_;
   is_selected_ = old.is_selected_;
+  if (old.view_item_but_ && old.view_item_but_->flag & UI_HOVER) {
+    is_hovered_ = true;
+  }
 }
 
 /** \} */
@@ -77,13 +80,18 @@ void AbstractViewItem::activate(bContext &C)
 
   /* Make sure active item is selected. */
   if (is_active()) {
-    set_selected(true);
+    set_selected(C, true);
   }
 }
 
 void AbstractViewItem::activate_for_context_menu(bContext &C)
 {
   if (activate_for_context_menu_) {
+    AbstractView &view = this->get_view();
+    /* Right click unselected item during multiselect triggers deselection of all items. */
+    if (!this->is_selected() && view.is_multiselect_supported()) {
+      view.foreach_view_item([&](AbstractViewItem &item) { item.set_selected(C, false); });
+    }
     this->activate(C);
   }
   else {
@@ -106,7 +114,7 @@ std::optional<bool> AbstractViewItem::should_be_selected() const
   return std::nullopt;
 }
 
-void AbstractViewItem::set_selected(const bool select)
+void AbstractViewItem::set_selected(const bContext & /*C*/, const bool select)
 {
   is_selected_ = select;
 }
@@ -117,7 +125,7 @@ void AbstractViewItem::set_selected(const bool select)
 /** \name General State Management
  * \{ */
 
-void AbstractViewItem::change_state_delayed()
+void AbstractViewItem::change_state_delayed(const bContext &C)
 {
   if (const std::optional<bool> should_be_active = this->should_be_active()) {
     if (*should_be_active) {
@@ -127,11 +135,11 @@ void AbstractViewItem::change_state_delayed()
     }
     else if (is_active_) {
       is_active_ = false;
-      this->set_selected(false);
+      is_selected_ = false;
     }
   }
   if (std::optional<bool> is_selected = should_be_selected()) {
-    set_selected(is_selected.value_or(false));
+    set_selected(C, is_selected.value_or(false));
   }
 }
 
@@ -197,36 +205,6 @@ void AbstractViewItem::end_renaming()
   view.end_renaming();
 }
 
-static AbstractViewItem *find_item_from_rename_button(const Button &rename_but)
-{
-  /* A minimal sanity check, can't do much more here. */
-  BLI_assert(rename_but.type == ButtonType::Text && rename_but.poin);
-
-  for (Button &but : rename_but.block->buttons()) {
-    if (but.type != ButtonType::ViewItem) {
-      continue;
-    }
-
-    ButtonViewItem *view_item_but = static_cast<ButtonViewItem *>(&but);
-    AbstractViewItem *item = view_item_but->view_item;
-    const AbstractView &view = item->get_view();
-
-    if (item->is_renaming() && (view.get_rename_buffer().data() == rename_but.poin)) {
-      return item;
-    }
-  }
-
-  return nullptr;
-}
-
-static void rename_button_fn(bContext *C, void *arg, char * /*origstr*/)
-{
-  const Button *rename_but = static_cast<Button *>(arg);
-  AbstractViewItem *item = find_item_from_rename_button(*rename_but);
-  BLI_assert(item);
-  item->rename_apply(*C);
-}
-
 void AbstractViewItem::add_rename_button(Block &block)
 {
   AbstractView &view = this->get_view();
@@ -244,7 +222,9 @@ void AbstractViewItem::add_rename_button(Block &block)
 
   /* Gotta be careful with what's passed to the `arg1` here. Any view data will be freed once the
    * callback is executed. */
-  button_func_rename_set(rename_but, rename_button_fn, rename_but);
+  text_button_func_rename_set(
+      rename_but,
+      [item = this](bContext &C, StringRefNull /*oldname*/) -> void { item->rename_apply(C); });
   button_flag_disable(rename_but, BUT_UNDO);
 
   const bContext *evil_C = reinterpret_cast<bContext *>(block.evil_C);
@@ -254,6 +234,12 @@ void AbstractViewItem::add_rename_button(Block &block)
   if (button_active_only(evil_C, region, &block, rename_but) == false) {
     end_renaming();
   }
+}
+
+std::optional<uchar4> AbstractViewItem::get_background_color() const
+{
+  /* To override in specific implementations. */
+  return std::nullopt;
 }
 
 void AbstractViewItem::delete_item(bContext * /*C*/)
@@ -283,9 +269,9 @@ void AbstractViewItem::build_context_menu(bContext & /*C*/, Layout & /*column*/)
 /** \name Filtering
  * \{ */
 
-bool AbstractViewItem::should_be_filtered_visible(const StringRefNull filter_string) const
+bool AbstractViewItem::should_be_filtered_visible(StringRefNull filter_string) const
 {
-  StringRef name = this->get_rename_string();
+  const StringRef name = this->get_rename_string();
   return fnmatch(filter_string.c_str(), name.data(), FNM_CASEFOLD) == 0;
 }
 
@@ -333,7 +319,7 @@ void AbstractViewItemDragController::on_drag_start(bContext & /*C*/, AbstractVie
 
 AbstractView &AbstractViewItem::get_view() const
 {
-  if (UNLIKELY(!view_)) {
+  if (!view_) [[unlikely]] {
     throw std::runtime_error(
         "Invalid state, item must be registered through AbstractView::register_item()");
   }
@@ -378,6 +364,13 @@ void AbstractViewItem::disable_interaction()
 bool AbstractViewItem::is_interactive() const
 {
   return is_interactive_;
+}
+
+bool AbstractViewItem::is_hovered() const
+{
+  BLI_assert_msg(this->get_view().is_reconstructed(),
+                 "State cannot be queried until reconstruction is completed");
+  return is_hovered_;
 }
 
 bool AbstractViewItem::is_active() const

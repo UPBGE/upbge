@@ -53,7 +53,7 @@ class Lattices : Overlay {
         "edit_lattice_wire", res.shaders->lattice_wire.get(), true);
     edit_lattice_point_ps_ = create_sub_pass(
         "edit_lattice_points", res.shaders->lattice_points.get(), false);
-    lattice_ps_ = create_sub_pass("lattice", res.shaders->extra_wire_object.get(), false);
+    lattice_ps_ = create_sub_pass("lattice", res.shaders->lattice.get(), false);
   }
 
   void edit_object_sync(Manager &manager,
@@ -67,11 +67,11 @@ class Lattices : Overlay {
 
     ResourceHandleRange res_handle = manager.unique_handle(ob_ref);
     {
-      gpu::Batch *geom = DRW_cache_lattice_wire_get(ob_ref.object, true);
+      Batch *geom = DRW_cache_lattice_wire_get(ob_ref.object, true);
       edit_lattice_wire_ps_->draw(geom, res_handle, res.select_id(ob_ref).get());
     }
     {
-      gpu::Batch *geom = DRW_cache_lattice_vert_overlay_get(ob_ref.object);
+      Batch *geom = DRW_cache_lattice_vert_overlay_get(ob_ref.object);
       edit_lattice_point_ps_->draw(geom, res_handle, res.select_id(ob_ref).get());
     }
   }
@@ -89,14 +89,14 @@ class Lattices : Overlay {
       return;
     }
 
-    gpu::Batch *geom = DRW_cache_lattice_wire_get(ob_ref.object, false);
+    Batch *geom = DRW_cache_lattice_wire_get(ob_ref.object, false);
     if (geom) {
       const float4 &color = res.object_wire_color(ob_ref, state);
       float4x4 draw_mat(ob_ref.object->object_to_world().ptr());
       for (int i : IndexRange(3)) {
         draw_mat[i][3] = color[i];
       }
-      draw_mat[3][3] = 0.0f /* No stipples. */;
+      draw_mat[3][3] = 1.0f;
       ResourceHandleRange res_handle = manager.resource_handle(
           ob_ref, &draw_mat, nullptr, nullptr);
       lattice_ps_->draw(geom, res_handle, res.select_id(ob_ref).get());

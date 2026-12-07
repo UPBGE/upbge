@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "usd_reader_light.hh"
+#include "usd_colorspace_utils.hh"
 
-#include "BLI_math_rotation.h"
+#include "BLI_math_base.hh"
+#include "BLI_math_rotation_c.hh"
 
 #include "BKE_light.h"
 #include "BKE_object.hh"
@@ -18,7 +20,47 @@
 #include <pxr/usd/usdLux/shapingAPI.h>
 #include <pxr/usd/usdLux/sphereLight.h>
 
+#include <optional>
+
 namespace blender::io::usd {
+
+struct UsdShapingData {
+  std::optional<float> cone_angle;
+  std::optional<float> cone_softness;
+};
+
+static UsdShapingData get_shaping_data(const pxr::UsdPrim &prim, const pxr::UsdTimeCode time)
+{
+  pxr::UsdLuxShapingAPI shaping_api = pxr::UsdLuxShapingAPI(prim);
+  if (!shaping_api) {
+    return {};
+  }
+
+  UsdShapingData shaping_data;
+
+  if (pxr::UsdAttribute cone_angle_attr = shaping_api.GetShapingConeAngleAttr()) {
+    float cone_angle = 0.0f;
+    if (cone_angle_attr.IsAuthored() && cone_angle_attr.Get(&cone_angle, time)) {
+      shaping_data.cone_angle = cone_angle;
+    }
+  }
+
+  if (pxr::UsdAttribute cone_softness_attr = shaping_api.GetShapingConeSoftnessAttr()) {
+    float cone_softness = 0.0f;
+    /* Unlike the cone angle, allow USD to use its fallback softness value when not authored
+     * because the Blender and USD defaults differ. */
+    if (cone_softness_attr.Get(&cone_softness, time)) {
+      shaping_data.cone_softness = cone_softness;
+    }
+  }
+  return shaping_data;
+}
+
+/* Convert from USD to Blender's value and range (taken from RNA). */
+static float convert_cone_angle(const float cone_angle, const float min, const float max)
+{
+  return math::clamp(DEG2RADF(cone_angle) * 2.0f, DEG2RADF(min), DEG2RADF(max));
+}
 
 void USDLightReader::create_object(Main *bmain)
 {
@@ -41,6 +83,8 @@ void USDLightReader::read_object_data(Main *bmain, const pxr::UsdTimeCode time)
     return;
   }
 
+  const UsdShapingData shaping_data = get_shaping_data(prim_, time);
+
   if (prim_.IsA<pxr::UsdLuxDiskLight>()) {
     /* Disk area light. */
     blight->type = LA_AREA;
@@ -54,6 +98,10 @@ void USDLightReader::read_object_data(Main *bmain, const pxr::UsdTimeCode time)
           blight->area_size = radius * 2.0f;
         }
       }
+    }
+
+    if (shaping_data.cone_angle.has_value()) {
+      blight->area_spread = convert_cone_angle(*shaping_data.cone_angle, 0.0f, 180.0f);
     }
   }
   else if (prim_.IsA<pxr::UsdLuxRectLight>()) {
@@ -77,6 +125,10 @@ void USDLightReader::read_object_data(Main *bmain, const pxr::UsdTimeCode time)
         }
       }
     }
+
+    if (shaping_data.cone_angle.has_value()) {
+      blight->area_spread = convert_cone_angle(*shaping_data.cone_angle, 0.0f, 180.0f);
+    }
   }
   else if (prim_.IsA<pxr::UsdLuxSphereLight>()) {
     /* Point and spot light. */
@@ -97,22 +149,12 @@ void USDLightReader::read_object_data(Main *bmain, const pxr::UsdTimeCode time)
       }
     }
 
-    pxr::UsdLuxShapingAPI shaping_api = pxr::UsdLuxShapingAPI(prim_);
-    if (shaping_api && shaping_api.GetShapingConeAngleAttr().IsAuthored()) {
+    if (shaping_data.cone_angle.has_value()) {
       blight->type = LA_SPOT;
+      blight->spotsize = convert_cone_angle(*shaping_data.cone_angle, 1.0f, 180.0f);
 
-      if (pxr::UsdAttribute cone_angle_attr = shaping_api.GetShapingConeAngleAttr()) {
-        float cone_angle = 0.0f;
-        if (cone_angle_attr.Get(&cone_angle, time)) {
-          blight->spotsize = DEG2RADF(cone_angle) * 2.0f;
-        }
-      }
-
-      if (pxr::UsdAttribute cone_softness_attr = shaping_api.GetShapingConeSoftnessAttr()) {
-        float cone_softness = 0.0f;
-        if (cone_softness_attr.Get(&cone_softness, time)) {
-          blight->spotblend = cone_softness;
-        }
+      if (shaping_data.cone_softness.has_value()) {
+        blight->spotblend = *shaping_data.cone_softness;
       }
     }
   }
@@ -158,6 +200,7 @@ void USDLightReader::read_object_data(Main *bmain, const pxr::UsdTimeCode time)
   if (pxr::UsdAttribute color_attr = light_api.GetColorAttr()) {
     pxr::GfVec3f color;
     if (color_attr.Get(&color, time)) {
+      colorspace_attr_to_scene_linear(color_attr, color);
       blight->r = color[0];
       blight->g = color[1];
       blight->b = color[2];

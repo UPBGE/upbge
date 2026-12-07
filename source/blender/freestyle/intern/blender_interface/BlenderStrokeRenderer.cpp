@@ -45,12 +45,11 @@
 #include "BKE_object.hh"
 #include "BKE_scene.hh"
 
-#include "BLI_ghash.h"
-#include "BLI_listbase.h"
-#include "BLI_math_color.h"
-#include "BLI_math_vector.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_color_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
@@ -112,7 +111,7 @@ BlenderStrokeRenderer::BlenderStrokeRenderer(blender::Render *re, int render_cou
   if (blender::G.debug & blender::G_DEBUG_FREESTYLE) {
     cout << "Stroke rendering engine : " << freestyle_scene->r.engine << endl;
   }
-  freestyle_scene->r.im_format.planes = R_IMF_PLANES_RGBA;
+  freestyle_scene->r.im_format.color_mode = ImColorMode::RGBA;
   freestyle_scene->r.im_format.imtype = R_IMF_IMTYPE_PNG;
 
   // Copy ID properties, including Cycles render properties
@@ -136,7 +135,7 @@ BlenderStrokeRenderer::BlenderStrokeRenderer(blender::Render *re, int render_cou
   BKE_scene_set_background(freestyle_bmain, freestyle_scene);
 
   // Scene layer.
-  ViewLayer *view_layer = (ViewLayer *)freestyle_scene->view_layers.first;
+  ViewLayer *view_layer = (ViewLayer *)freestyle_scene->view_layers.first_;
   view_layer->layflag = SCE_LAY_SOLID;
 
   // Camera
@@ -178,7 +177,7 @@ BlenderStrokeRenderer::~BlenderStrokeRenderer()
   /* detach the window manager from freestyle bmain (see comments
    * in add_freestyle() for more detail)
    */
-  BLI_listbase_clear(&freestyle_bmain->wm);
+  freestyle_bmain->wm.clear_no_delete();
 
   BKE_main_free(freestyle_bmain);
 }
@@ -187,9 +186,6 @@ float BlenderStrokeRenderer::get_stroke_vertex_z() const
 {
   float z = _z;
   BlenderStrokeRenderer *self = const_cast<BlenderStrokeRenderer *>(this);
-  if (!(_z < _z_delta * 100000.0f)) {
-    self->_z_delta *= 10.0f;
-  }
   self->_z += _z_delta;
   return -z;
 }
@@ -234,6 +230,7 @@ Material *BlenderStrokeRenderer::GetStrokeShader(blender::Main *bmain,
       }
     }
     ma->nodetree = ntree;
+    ntree->owner_id = &ma->id;
   }
   else {
     ntree = ma->nodetree;
@@ -568,6 +565,22 @@ int BlenderStrokeRenderer::GenerateScene()
 {
   vector<StrokeGroup *>::const_iterator it, itend;
 
+  /* Each stroke is placed at a different z depth. Compute the delta based the number
+   * of vertices to try to maximize the available precision. */
+  int verts_num = 0;
+  for (it = strokeGroups.begin(), itend = strokeGroups.end(); it != itend; ++it) {
+    verts_num += (*it)->totvert;
+  }
+  for (it = texturedStrokeGroups.begin(), itend = texturedStrokeGroups.end(); it != itend; ++it) {
+    verts_num += (*it)->totvert;
+  }
+
+  const blender::Camera *camera = blender::id_cast<const blender::Camera *>(
+      freestyle_scene->camera->data);
+  const float z_range = 0.9f;
+  _z_delta = std::min((verts_num > 0) ? z_range / float(verts_num) : z_range, 1e-5f);
+  _z = camera->clip_start + _z_delta;
+
   for (it = strokeGroups.begin(), itend = strokeGroups.end(); it != itend; ++it) {
     GenerateStrokeMesh(*it, false);
   }
@@ -604,15 +617,15 @@ void BlenderStrokeRenderer::GenerateStrokeMesh(StrokeGroup *group, bool hasTex)
   BKE_mesh_face_offsets_ensure_alloc(mesh);
   blender::bke::MutableAttributeAccessor attributes = mesh->attributes_for_write();
   MutableSpan<int> face_offsets = mesh->face_offsets_for_write();
-  bke::SpanAttributeWriter position_attr = attributes.lookup_or_add_for_write_span<float3>(
+  bke::SpanAttributeWriter position_attr = attributes.ensure_for_write_span<float3>(
       "position", bke::AttrDomain::Point);
-  bke::SpanAttributeWriter edge_verts_attr = attributes.lookup_or_add_for_write_span<int2>(
+  bke::SpanAttributeWriter edge_verts_attr = attributes.ensure_for_write_span<int2>(
       ".edge_verts", bke::AttrDomain::Edge);
-  bke::SpanAttributeWriter corner_vert_attr = attributes.lookup_or_add_for_write_span<int>(
+  bke::SpanAttributeWriter corner_vert_attr = attributes.ensure_for_write_span<int>(
       ".corner_vert", bke::AttrDomain::Corner);
-  bke::SpanAttributeWriter corner_edge_attr = attributes.lookup_or_add_for_write_span<int>(
+  bke::SpanAttributeWriter corner_edge_attr = attributes.ensure_for_write_span<int>(
       ".corner_edge", bke::AttrDomain::Corner);
-  bke::SpanAttributeWriter material_index_attr = attributes.lookup_or_add_for_write_span<int>(
+  bke::SpanAttributeWriter material_index_attr = attributes.ensure_for_write_span<int>(
       "material_index", bke::AttrDomain::Face);
   float3 *vert_positions = position_attr.span.data();
   int2 *edges = edge_verts_attr.span.data();
@@ -625,24 +638,28 @@ void BlenderStrokeRenderer::GenerateStrokeMesh(StrokeGroup *group, bool hasTex)
 
   if (hasTex) {
     // First UV layer
-    uv_map_attrs[0] = attributes.lookup_or_add_for_write_span<float2>(uvNames[0],
-                                                                      bke::AttrDomain::Corner);
-    loopsuv[0] = uv_map_attrs[0].span.data();
-    mesh->uv_maps_active_set(uvNames[0]);
+    if ((uv_map_attrs[0] = attributes.lookup_or_add_for_write_span<float2>(
+             uvNames[0], bke::AttrDomain::Corner)))
+    {
+      loopsuv[0] = uv_map_attrs[0].span.data();
+      mesh->uv_maps_active_set(uvNames[0]);
+    }
 
     // Second UV layer
-    uv_map_attrs[1] = attributes.lookup_or_add_for_write_span<float2>(uvNames[1],
-                                                                      bke::AttrDomain::Corner);
-    loopsuv[1] = uv_map_attrs[1].span.data();
-    mesh->uv_maps_active_set(uvNames[1]);
+    if ((uv_map_attrs[1] = attributes.lookup_or_add_for_write_span<float2>(
+             uvNames[1], bke::AttrDomain::Corner)))
+    {
+      loopsuv[1] = uv_map_attrs[1].span.data();
+      mesh->uv_maps_active_set(uvNames[1]);
+    }
   }
 
   // colors and transparency (the latter represented by grayscale colors)
   bke::SpanAttributeWriter<ColorGeometry4b> colors_attr =
-      attributes.lookup_or_add_for_write_span<ColorGeometry4b>("Color", bke::AttrDomain::Corner);
+      attributes.ensure_for_write_span<ColorGeometry4b>("Color", bke::AttrDomain::Corner);
   ColorGeometry4b *colors = colors_attr.span.data();
   bke::SpanAttributeWriter<ColorGeometry4b> transp_attr =
-      attributes.lookup_or_add_for_write_span<ColorGeometry4b>("Alpha", bke::AttrDomain::Corner);
+      attributes.ensure_for_write_span<ColorGeometry4b>("Alpha", bke::AttrDomain::Corner);
   ColorGeometry4b *transp = transp_attr.span.data();
   BKE_id_attributes_active_color_set(&mesh->id, "Color");
 
@@ -867,15 +884,12 @@ blender::Object *BlenderStrokeRenderer::NewMesh() const
   return ob;
 }
 
-blender::Render *BlenderStrokeRenderer::RenderScene(blender::Render * /*re*/, bool render)
+blender::Render *BlenderStrokeRenderer::RenderScene(blender::Render *re, bool render)
 {
   using namespace blender;
-  Camera *camera = (Camera *)freestyle_scene->camera->data;
-  if (camera->clip_end < _z) {
-    camera->clip_end = _z + _z_delta * 100.0f;
-  }
 #if 0
   if (blender::G.debug & blender::G_DEBUG_FREESTYLE) {
+    const Camera *camera = (const Camera *)freestyle_scene->camera->data;
     cout << "clip_start " << camera->clip_start << ", clip_end " << camera->clip_end << endl;
   }
 #endif
@@ -883,8 +897,14 @@ blender::Render *BlenderStrokeRenderer::RenderScene(blender::Render * /*re*/, bo
   Render *freestyle_render = RE_NewSceneRender(freestyle_scene);
   DEG_graph_relations_update(freestyle_depsgraph);
 
+  freestyle_render->pipeline_depsgraph = re->pipeline_depsgraph;
+  freestyle_render->pipeline_scene_eval = re->pipeline_scene_eval;
+
   RE_RenderFreestyleStrokes(
       freestyle_render, freestyle_bmain, freestyle_scene, render && get_stroke_count() > 0);
+
+  freestyle_render->pipeline_depsgraph = nullptr;
+  freestyle_render->pipeline_scene_eval = nullptr;
 
   return freestyle_render;
 }

@@ -11,9 +11,11 @@
 #include "DNA_mesh_types.h"
 #include "DNA_object_types.h"
 
-#include "BLI_math_geom.h"
-#include "BLI_math_vector.h"
+#include "BLI_array.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_span.hh"
 #include "BLI_vector.hh"
 
@@ -52,28 +54,32 @@ namespace blender {
  * point and would result in the same distance.
  */
 #define INSET_DEFAULT 0.00001f
-static float edbm_rip_edgedist_squared(ARegion *region,
-                                       const float4x4 &mat,
-                                       const float co1[3],
-                                       const float co2[3],
-                                       const float mvalf[2],
+static float edbm_rip_edgedist_squared(const float3 &ray_start,
+                                       const float3 &ray_dir,
+                                       const float4x4 &obmat,
+                                       const float3 &co1,
+                                       const float3 &co2,
                                        const float inset)
 {
-
-  float2 vec1 = ED_view3d_project_float_v2_m4(region, co1, mat);
-  float2 vec2 = ED_view3d_project_float_v2_m4(region, co2, mat);
+  float3 vec1 = math::transform_point(obmat, co1);
+  float3 vec2 = math::transform_point(obmat, co2);
 
   if (inset != 0.0f) {
-    const float dist_2d = len_v2v2(vec1, vec2);
-    if (dist_2d > FLT_EPSILON) {
-      const float dist = inset / dist_2d;
+    const float dist_3d = math::distance(vec1, vec2);
+    if (dist_3d > FLT_EPSILON) {
+      const float dist = inset / dist_3d;
       BLI_assert(isfinite(dist));
-      interp_v2_v2v2(vec1, vec1, vec2, dist);
-      interp_v2_v2v2(vec2, vec2, vec1, dist);
+      float3 v1 = vec1;
+      float3 v2 = vec2;
+      vec1 = math::interpolate(v1, v2, dist);
+      vec2 = math::interpolate(v2, v1, dist);
     }
   }
 
-  const float dist_sq = dist_squared_to_line_segment_v2(mvalf, vec1, vec2);
+  float3 closest_pt;
+  float depth;
+  const float dist_sq = dist_squared_ray_to_seg_v3(
+      ray_start, ray_dir, vec1, vec2, closest_pt, &depth);
   BLI_assert(isfinite(dist_sq));
 
   return dist_sq;
@@ -95,7 +101,7 @@ static float edbm_rip_linedist(
 /**
  * Calculates a point along the loop tangent which can be used to measure against edges.
  */
-static void edbm_calc_loop_co(BMLoop *l, float l_mid_co[3])
+static void edbm_calc_loop_co(BMLoop *l, float3 &l_mid_co)
 {
   BM_loop_calc_face_tangent(l, l_mid_co);
 
@@ -107,12 +113,8 @@ static void edbm_calc_loop_co(BMLoop *l, float l_mid_co[3])
 }
 
 static float edbm_rip_edge_side_measure(
-    BMEdge *e, BMLoop *e_l, ARegion *region, const float4x4 &projectMat, const float fmval[2])
+    BMEdge *e, BMLoop *e_l, const float3 &ray_start, const float3 &ray_dir, const float4x4 &obmat)
 {
-  float vec[2];
-  float fmval_tweak[2];
-  float score;
-
   BMVert *v1_other;
   BMVert *v2_other;
 
@@ -129,24 +131,28 @@ static float edbm_rip_edge_side_measure(
   v1_other = BM_face_other_vert_loop(e_l->f, e->v2, e->v1)->v;
   v2_other = BM_face_other_vert_loop(e_l->f, e->v1, e->v2)->v;
 
-  float2 cent = ED_view3d_project_float_v2_m4(
-      region, math::midpoint(float3(v1_other->co), float3(v2_other->co)), projectMat);
-  float2 mid = ED_view3d_project_float_v2_m4(
-      region, math::midpoint(float3(e->v1->co), float3(e->v2->co)), projectMat);
+  float3 cent = math::transform_point(obmat,
+                                      math::midpoint(float3(v1_other->co), float3(v2_other->co)));
+  float3 mid = math::transform_point(obmat, math::midpoint(float3(e->v1->co), float3(e->v2->co)));
 
-  float2 e_v1_co = ED_view3d_project_float_v2_m4(region, e->v1->co, projectMat);
-  float2 e_v2_co = ED_view3d_project_float_v2_m4(region, e->v2->co, projectMat);
+  float3 e_v1_co = math::transform_point(obmat, float3(e->v1->co));
+  float3 e_v2_co = math::transform_point(obmat, float3(e->v2->co));
 
-  sub_v2_v2v2(vec, cent, mid);
-  normalize_v2_length(vec, 0.01f);
+  float3 vec = cent - mid;
+  vec = math::normalize(vec) * 0.01f;
+  /* rather than adding to both verts, subtract from the ray start */
+  float3 ray_start_tweak = ray_start - vec;
 
-  /* rather than adding to both verts, subtract from the mouse */
-  sub_v2_v2v2(fmval_tweak, fmval, vec);
+  float score = math::distance(e_v1_co, e_v2_co);
 
-  score = len_v2v2(e_v1_co, e_v2_co);
+  float3 closest_pt;
+  float depth;
+  float3 closest_pt_tweak;
+  float depth_tweak;
 
-  if (dist_squared_to_line_segment_v2(fmval_tweak, e_v1_co, e_v2_co) >
-      dist_squared_to_line_segment_v2(fmval, e_v1_co, e_v2_co))
+  if (dist_squared_ray_to_seg_v3(
+          ray_start_tweak, ray_dir, e_v1_co, e_v2_co, closest_pt_tweak, &depth_tweak) >
+      dist_squared_ray_to_seg_v3(ray_start, ray_dir, e_v1_co, e_v2_co, closest_pt, &depth))
   {
     return score;
   }
@@ -344,9 +350,9 @@ static BMVert *edbm_ripsel_edloop_pair_start_vert(BMEdge *e)
 
 static void edbm_ripsel_deselect_helper(BMesh *bm,
                                         const Span<EdgeLoopPair> eloop_pairs,
-                                        ARegion *region,
-                                        const float4x4 &projectMat,
-                                        const float fmval[2])
+                                        const float3 &ray_start,
+                                        const float3 &ray_dir,
+                                        const float4x4 &obmat)
 {
   for (const EdgeLoopPair &lp : eloop_pairs) {
     BMEdge *e;
@@ -358,12 +364,12 @@ static void edbm_ripsel_deselect_helper(BMesh *bm,
     e = lp.l_a->e;
     v_prev = edbm_ripsel_edloop_pair_start_vert(e);
     for (; e; e = edbm_ripsel_edge_uid_step(e, &v_prev)) {
-      score_a += edbm_rip_edge_side_measure(e, e->l, region, projectMat, fmval);
+      score_a += edbm_rip_edge_side_measure(e, e->l, ray_start, ray_dir, obmat);
     }
     e = lp.l_b->e;
     v_prev = edbm_ripsel_edloop_pair_start_vert(e);
     for (; e; e = edbm_ripsel_edge_uid_step(e, &v_prev)) {
-      score_b += edbm_rip_edge_side_measure(e, e->l, region, projectMat, fmval);
+      score_b += edbm_rip_edge_side_measure(e, e->l, ray_start, ray_dir, obmat);
     }
 
     e = (score_a > score_b) ? lp.l_a->e : lp.l_b->e;
@@ -399,7 +405,7 @@ enum {
   ULP_FLIP_1 = (1 << 1),
 };
 
-static UnorderedLoopPair *edbm_tagged_loop_pairs_to_fill(BMesh *bm)
+static Array<UnorderedLoopPair> edbm_tagged_loop_pairs_to_fill(BMesh *bm)
 {
   BMIter iter;
   BMEdge *e;
@@ -412,70 +418,63 @@ static UnorderedLoopPair *edbm_tagged_loop_pairs_to_fill(BMesh *bm)
     }
   }
 
-  if (total_tag) {
-    UnorderedLoopPair *uloop_pairs = MEM_new_array_uninitialized<UnorderedLoopPair>(total_tag,
-                                                                                    __func__);
-    UnorderedLoopPair *ulp = uloop_pairs;
+  Array<UnorderedLoopPair> uloop_pairs(total_tag);
+  UnorderedLoopPair *ulp = uloop_pairs.data();
 
-    BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
-      if (BM_elem_flag_test(e, BM_ELEM_TAG)) {
-        BMLoop *l1, *l2;
-        if (BM_edge_loop_pair(e, &l1, &l2)) {
-          BMVert *v_cmp = l1->e->v1;
-          ulp->flag = (((l1->v != v_cmp) ? ULP_FLIP_0 : 0) | ((l2->v == v_cmp) ? ULP_FLIP_1 : 0));
-        }
-        else {
-          ulp->flag = 0;
-        }
-        ulp->l_pair[0] = l1;
-        ulp->l_pair[1] = l2;
-
-        ulp++;
+  BM_ITER_MESH (e, &iter, bm, BM_EDGES_OF_MESH) {
+    if (BM_elem_flag_test(e, BM_ELEM_TAG)) {
+      BMLoop *l1, *l2;
+      if (BM_edge_loop_pair(e, &l1, &l2)) {
+        BMVert *v_cmp = l1->e->v1;
+        ulp->flag = (((l1->v != v_cmp) ? ULP_FLIP_0 : 0) | ((l2->v == v_cmp) ? ULP_FLIP_1 : 0));
       }
-    }
+      else {
+        ulp->flag = 0;
+      }
+      ulp->l_pair[0] = l1;
+      ulp->l_pair[1] = l2;
 
-    return uloop_pairs;
+      ulp++;
+    }
   }
-  return nullptr;
+
+  return uloop_pairs;
 }
 
-static void edbm_tagged_loop_pairs_do_fill_faces(BMesh *bm, UnorderedLoopPair *uloop_pairs)
+static void edbm_tagged_loop_pairs_do_fill_faces(BMesh *bm,
+                                                 const Span<UnorderedLoopPair> uloop_pairs)
 {
-  UnorderedLoopPair *ulp;
-  uint total_tag = MEM_allocN_len(uloop_pairs) / sizeof(UnorderedLoopPair);
-  uint i;
-
-  for (i = 0, ulp = uloop_pairs; i < total_tag; i++, ulp++) {
-    if ((ulp->l_pair[0] && ulp->l_pair[1]) && (ulp->l_pair[0]->e != ulp->l_pair[1]->e)) {
+  for (const UnorderedLoopPair &ulp : uloop_pairs) {
+    if ((ulp.l_pair[0] && ulp.l_pair[1]) && (ulp.l_pair[0]->e != ulp.l_pair[1]->e)) {
       /* time has come to make a face! */
-      BMVert *v_shared = BM_edge_share_vert(ulp->l_pair[0]->e, ulp->l_pair[1]->e);
-      BMFace *f, *f_example = ulp->l_pair[0]->f;
+      BMVert *v_shared = BM_edge_share_vert(ulp.l_pair[0]->e, ulp.l_pair[1]->e);
+      BMFace *f, *f_example = ulp.l_pair[0]->f;
       BMLoop *l_iter;
       BMVert *f_verts[4];
 
       if (v_shared == nullptr) {
         /* quad */
-        f_verts[0] = ulp->l_pair[0]->e->v1;
-        f_verts[1] = ulp->l_pair[1]->e->v1;
-        f_verts[2] = ulp->l_pair[1]->e->v2;
-        f_verts[3] = ulp->l_pair[0]->e->v2;
+        f_verts[0] = ulp.l_pair[0]->e->v1;
+        f_verts[1] = ulp.l_pair[1]->e->v1;
+        f_verts[2] = ulp.l_pair[1]->e->v2;
+        f_verts[3] = ulp.l_pair[0]->e->v2;
 
-        if (ulp->flag & ULP_FLIP_0) {
+        if (ulp.flag & ULP_FLIP_0) {
           std::swap(f_verts[0], f_verts[3]);
         }
-        if (ulp->flag & ULP_FLIP_1) {
+        if (ulp.flag & ULP_FLIP_1) {
           std::swap(f_verts[1], f_verts[2]);
         }
       }
       else {
         /* tri */
         f_verts[0] = v_shared;
-        f_verts[1] = BM_edge_other_vert(ulp->l_pair[0]->e, v_shared);
-        f_verts[2] = BM_edge_other_vert(ulp->l_pair[1]->e, v_shared);
+        f_verts[1] = BM_edge_other_vert(ulp.l_pair[0]->e, v_shared);
+        f_verts[2] = BM_edge_other_vert(ulp.l_pair[1]->e, v_shared);
         f_verts[3] = nullptr;
 
         /* don't use the flip flags */
-        if (v_shared == ulp->l_pair[0]->v) {
+        if (v_shared == ulp.l_pair[0]->v) {
           std::swap(f_verts[0], f_verts[1]);
         }
       }
@@ -488,20 +487,20 @@ static void edbm_tagged_loop_pairs_do_fill_faces(BMesh *bm, UnorderedLoopPair *u
       l_iter = BM_FACE_FIRST_LOOP(f);
 
       if (f_verts[3]) {
-        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp->l_pair[0]->e, l_iter), l_iter);
+        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp.l_pair[0]->e, l_iter), l_iter);
         l_iter = l_iter->next;
-        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp->l_pair[1]->e, l_iter), l_iter);
+        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp.l_pair[1]->e, l_iter), l_iter);
         l_iter = l_iter->next;
-        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp->l_pair[1]->e, l_iter), l_iter);
+        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp.l_pair[1]->e, l_iter), l_iter);
         l_iter = l_iter->next;
-        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp->l_pair[0]->e, l_iter), l_iter);
+        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp.l_pair[0]->e, l_iter), l_iter);
       }
       else {
-        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp->l_pair[0]->e, l_iter), l_iter);
+        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp.l_pair[0]->e, l_iter), l_iter);
         l_iter = l_iter->next;
-        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp->l_pair[0]->e, l_iter), l_iter);
+        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp.l_pair[0]->e, l_iter), l_iter);
         l_iter = l_iter->next;
-        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp->l_pair[1]->e, l_iter), l_iter);
+        BM_elem_attrs_copy(bm, BM_edge_other_loop(ulp.l_pair[1]->e, l_iter), l_iter);
       }
     }
   }
@@ -516,20 +515,19 @@ static void edbm_tagged_loop_pairs_do_fill_faces(BMesh *bm, UnorderedLoopPair *u
 /**
  * This is the main vert ripping function (rip when one vertex is selected)
  */
-static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obedit, bool do_fill)
+static int edbm_rip_invoke__vert(Object *obedit,
+                                 bool do_fill,
+                                 const float3 &ray_start,
+                                 const float3 &ray_dir)
 {
-  UnorderedLoopPair *fill_uloop_pairs = nullptr;
-  ARegion *region = CTX_wm_region(C);
-  RegionView3D *rv3d = CTX_wm_region_view3d(C);
-  BMEditMesh *em = BKE_editmesh_from_object(obedit);
-  BMesh *bm = em->bm;
+  Array<UnorderedLoopPair> fill_uloop_pairs;
+  BMesh *bm = BKE_editmesh_bmesh_ensure(obedit);
   BMIter iter, liter;
   BMLoop *l;
   BMEdge *e_best;
   BMVert *v;
   const int totvert_orig = bm->totvert;
   int i;
-  float fmval[3] = {float(event->mval[0]), float(event->mval[1])};
   float dist_sq = FLT_MAX;
   float d;
   bool is_wire, is_manifold_region;
@@ -537,7 +535,7 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
   BMEditSelection ese;
   int totboundary_edge = 0;
 
-  const float4x4 projectMat = ED_view3d_ob_project_mat_get(rv3d, obedit);
+  const float4x4 obmat = obedit->object_to_world();
 
   /* find selected vert - same some time and check history first */
   if (BM_select_history_active_get(bm, &ese) && ese.htype == BM_VERT) {
@@ -573,7 +571,7 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
       if (!BM_elem_flag_test(e, BM_ELEM_HIDDEN)) {
         if ((is_manifold_region == false) || BM_edge_is_manifold(e)) {
           d = edbm_rip_edgedist_squared(
-              region, projectMat, e->v1->co, e->v2->co, fmval, INSET_DEFAULT);
+              ray_start, ray_dir, obmat, e->v1->co, e->v2->co, INSET_DEFAULT);
           if ((e_best == nullptr) || (d < dist_sq)) {
             dist_sq = d;
             e_best = e;
@@ -621,10 +619,10 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
     for (i1 = 0; i1 < 3; i1++) {
       /* consider wire as boundary for this purpose,
        * otherwise we can't a face away from a wire edge */
-      float l_mid_co[3];
+      float3 l_mid_co;
       l = l_all[i1];
       edbm_calc_loop_co(l, l_mid_co);
-      d = edbm_rip_edgedist_squared(region, projectMat, l->v->co, l_mid_co, fmval, INSET_DEFAULT);
+      d = edbm_rip_edgedist_squared(ray_start, ray_dir, obmat, l->v->co, l_mid_co, INSET_DEFAULT);
       if ((e_best == nullptr) || (d < dist_sq)) {
         dist_sq = d;
 
@@ -680,11 +678,11 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
         /* find the best face corner */
         BM_ITER_ELEM (l, &iter, vout[i], BM_LOOPS_OF_VERT) {
           if (!BM_elem_flag_test(l->f, BM_ELEM_HIDDEN)) {
-            float l_mid_co[3];
+            float3 l_mid_co;
 
             edbm_calc_loop_co(l, l_mid_co);
             d = edbm_rip_edgedist_squared(
-                region, projectMat, v->co, l_mid_co, fmval, INSET_DEFAULT);
+                ray_start, ray_dir, obmat, v->co, l_mid_co, INSET_DEFAULT);
 
             if (d < dist_sq) {
               dist_sq = d;
@@ -698,11 +696,11 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
         /* a wire vert, find the best edge */
         BM_ITER_ELEM (e, &iter, vout[i], BM_EDGES_OF_VERT) {
           if (!BM_elem_flag_test(e, BM_ELEM_HIDDEN)) {
-            float e_mid_co[3];
+            float3 e_mid_co;
 
             mid_v3_v3v3(e_mid_co, e->v1->co, e->v2->co);
             d = edbm_rip_edgedist_squared(
-                region, projectMat, v->co, e_mid_co, fmval, INSET_DEFAULT);
+                ray_start, ray_dir, obmat, v->co, e_mid_co, INSET_DEFAULT);
 
             if (d < dist_sq) {
               dist_sq = d;
@@ -820,9 +818,6 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
       BM_vert_select_set(bm, v_rip, true);
     }
     else {
-      if (fill_uloop_pairs) {
-        MEM_delete(fill_uloop_pairs);
-      }
       return OPERATOR_CANCELLED;
     }
   }
@@ -830,7 +825,7 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
   {
     /* --- select which vert --- */
     BMVert *v_best = nullptr;
-    float l_corner_co[3];
+    float3 l_corner_co;
 
     dist_sq = FLT_MAX;
     BM_ITER_MESH (v, &iter, bm, BM_VERTS_OF_MESH) {
@@ -844,7 +839,7 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
           /* check if v_best is null in the _rare_ case there are numeric issues */
           edbm_calc_loop_co(l, l_corner_co);
           d = edbm_rip_edgedist_squared(
-              region, projectMat, l->v->co, l_corner_co, fmval, INSET_DEFAULT);
+              ray_start, ray_dir, obmat, l->v->co, l_corner_co, INSET_DEFAULT);
           if ((v_best == nullptr) || (d < dist_sq)) {
             v_best = v;
             dist_sq = d;
@@ -861,9 +856,8 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
     }
   }
 
-  if (do_fill && fill_uloop_pairs) {
+  if (do_fill && !fill_uloop_pairs.is_empty()) {
     edbm_tagged_loop_pairs_do_fill_faces(bm, fill_uloop_pairs);
-    MEM_delete(fill_uloop_pairs);
   }
 
   if (totvert_orig == bm->totvert) {
@@ -882,22 +876,21 @@ static int edbm_rip_invoke__vert(bContext *C, const wmEvent *event, Object *obed
 /**
  * This is the main edge ripping function
  */
-static int edbm_rip_invoke__edge(bContext *C, const wmEvent *event, Object *obedit, bool do_fill)
+static int edbm_rip_invoke__edge(Object *obedit,
+                                 bool do_fill,
+                                 const float3 &ray_start,
+                                 const float3 &ray_dir)
 {
-  UnorderedLoopPair *fill_uloop_pairs = nullptr;
-  ARegion *region = CTX_wm_region(C);
-  RegionView3D *rv3d = CTX_wm_region_view3d(C);
-  BMEditMesh *em = BKE_editmesh_from_object(obedit);
-  BMesh *bm = em->bm;
+  Array<UnorderedLoopPair> fill_uloop_pairs;
+  BMesh *bm = BKE_editmesh_bmesh_ensure(obedit);
   BMIter iter, eiter;
   BMLoop *l;
   BMEdge *e_best;
   BMVert *v;
   const int totvert_orig = bm->totvert;
   const int totedge_orig = bm->totedge;
-  float fmval[3] = {float(event->mval[0]), float(event->mval[1])};
 
-  const float4x4 projectMat = ED_view3d_ob_project_mat_get(rv3d, obedit);
+  const float4x4 obmat = obedit->object_to_world();
 
   /* important this runs on the original selection, before tampering with tagging */
   Vector<EdgeLoopPair> eloop_pairs = edbm_ripsel_looptag_helper(bm);
@@ -945,8 +938,8 @@ static int edbm_rip_invoke__edge(bContext *C, const wmEvent *event, Object *obed
 
         /* find the best face to follow, this way the edge won't point away from
          * the mouse when there are more than 4 (takes the shortest face fan around) */
-        l = (edbm_rip_edge_side_measure(e_best, l_a, region, projectMat, fmval) <
-             edbm_rip_edge_side_measure(e_best, l_b, region, projectMat, fmval)) ?
+        l = (edbm_rip_edge_side_measure(e_best, l_a, ray_start, ray_dir, obmat) <
+             edbm_rip_edge_side_measure(e_best, l_b, ray_start, ray_dir, obmat)) ?
                 l_a :
                 l_b;
 
@@ -982,21 +975,20 @@ static int edbm_rip_invoke__edge(bContext *C, const wmEvent *event, Object *obed
     fill_uloop_pairs = edbm_tagged_loop_pairs_to_fill(bm);
   }
 
-  BM_mesh_edgesplit(em->bm, true, true, true);
+  BM_mesh_edgesplit(bm, true, true, true);
 
   /* NOTE: the output of the bmesh operator is ignored, since we built
    * the contiguous loop pairs to split already, its possible that some
    * edge did not split even though it was tagged which would not work
    * as expected (but not crash), however there are checks to ensure
    * tagged edges will split. So far its not been an issue. */
-  edbm_ripsel_deselect_helper(bm, eloop_pairs, region, projectMat, fmval);
+  edbm_ripsel_deselect_helper(bm, eloop_pairs, ray_start, ray_dir, obmat);
 
   /* deselect loose verts */
   BM_mesh_select_mode_clean_ex(bm, SCE_SELECT_EDGE);
 
-  if (do_fill && fill_uloop_pairs) {
+  if (do_fill && !fill_uloop_pairs.is_empty()) {
     edbm_tagged_loop_pairs_do_fill_faces(bm, fill_uloop_pairs);
-    MEM_delete(fill_uloop_pairs);
   }
 
   if ((totvert_orig == bm->totvert) && (totedge_orig == bm->totedge)) {
@@ -1014,8 +1006,7 @@ static int edbm_rip_invoke__edge(bContext *C, const wmEvent *event, Object *obed
 /** \name Rip Operator
  * \{ */
 
-/* based on mouse cursor position, it defines how is being ripped */
-static wmOperatorStatus edbm_rip_invoke(bContext *C, wmOperator *op, const wmEvent *event)
+static wmOperatorStatus edbm_rip_exec(bContext *C, wmOperator *op)
 {
   const Main *bmain = CTX_data_main(C);
   const Scene *scene = CTX_data_scene(C);
@@ -1024,21 +1015,24 @@ static wmOperatorStatus edbm_rip_invoke(bContext *C, wmOperator *op, const wmEve
       *bmain, scene, view_layer, CTX_wm_view3d(C));
   const bool do_fill = RNA_boolean_get(op->ptr, "use_fill");
 
+  float3 ray_start;
+  float3 ray_dir;
+  RNA_float_get_array(op->ptr, "ray_start", ray_start);
+  RNA_float_get_array(op->ptr, "ray_dir", ray_dir);
+
   bool no_vertex_selected = true;
   bool error_face_selected = true;
   bool error_disconnected_vertices = true;
   bool error_rip_failed = true;
 
   for (Object *obedit : objects) {
-    BMEditMesh *em = BKE_editmesh_from_object(obedit);
-
-    BMesh *bm = em->bm;
+    BMesh *bm = BKE_editmesh_bmesh_ensure(obedit);
     BMIter iter;
     BMEdge *e;
     const bool singlesel = (bm->totvertsel == 1 && bm->totedgesel == 0 && bm->totfacesel == 0);
     int ret;
 
-    if (em->bm->totvertsel == 0) {
+    if (bm->totvertsel == 0) {
       continue;
     }
     no_vertex_selected = false;
@@ -1078,10 +1072,10 @@ static wmOperatorStatus edbm_rip_invoke(bContext *C, wmOperator *op, const wmEve
 
     /* split 2 main parts of this operator out into vertex and edge ripping */
     if (singlesel) {
-      ret = edbm_rip_invoke__vert(C, event, obedit, do_fill);
+      ret = edbm_rip_invoke__vert(obedit, do_fill, ray_start, ray_dir);
     }
     else {
-      ret = edbm_rip_invoke__edge(C, event, obedit, do_fill);
+      ret = edbm_rip_invoke__edge(obedit, do_fill, ray_start, ray_dir);
     }
 
     if (ret != OPERATOR_FINISHED) {
@@ -1124,6 +1118,29 @@ static wmOperatorStatus edbm_rip_invoke(bContext *C, wmOperator *op, const wmEve
   return OPERATOR_FINISHED;
 }
 
+static wmOperatorStatus edbm_rip_invoke(bContext *C, wmOperator *op, const wmEvent *event)
+{
+  ARegion *region = CTX_wm_region(C);
+  const float2 mval_fl = {float(event->mval[0]), float(event->mval[1])};
+
+  float3 ray_start;
+  float3 ray_dir;
+  /* Convert the 2D mouse position into a 3D ray. */
+  ED_view3d_win_to_ray(region, mval_fl, ray_start, ray_dir);
+  normalize_v3(ray_dir);
+
+  /* Project ray_start onto a plane defined by the ray direction to avoid precision
+   * issues especially for orthographic views where the far-clipping is used to calculate
+   * the ray_start. */
+  float3 ray_start_proj;
+  project_plane_normalized_v3_v3v3(ray_start_proj, ray_start, ray_dir);
+
+  RNA_float_set_array(op->ptr, "ray_start", ray_start_proj);
+  RNA_float_set_array(op->ptr, "ray_dir", ray_dir);
+
+  return edbm_rip_exec(C, op);
+}
+
 void MESH_OT_rip(wmOperatorType *ot)
 {
   PropertyRNA *prop;
@@ -1135,15 +1152,38 @@ void MESH_OT_rip(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->invoke = edbm_rip_invoke;
+  ot->exec = edbm_rip_exec;
   ot->poll = EDBM_view3d_poll;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_DEPENDS_ON_CURSOR;
 
-  /* to give to transform */
-  ed::transform::properties_register(ot, P_PROPORTIONAL | P_MIRROR_DUMMY);
   prop = RNA_def_boolean(ot->srna, "use_fill", false, "Fill", "Fill the ripped region");
   RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_MESH);
+
+  prop = RNA_def_float_vector(ot->srna,
+                              "ray_start",
+                              3,
+                              nullptr,
+                              -FLT_MAX,
+                              FLT_MAX,
+                              "Ray Origin",
+                              "Ray start position in 3D space at invoke time",
+                              -10000.0f,
+                              10000.0f);
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+
+  prop = RNA_def_float_vector(ot->srna,
+                              "ray_dir",
+                              3,
+                              nullptr,
+                              -FLT_MAX,
+                              FLT_MAX,
+                              "Ray Direction",
+                              "Ray direction in 3D space at invoke time",
+                              -1.0f,
+                              1.0f);
+  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
 }
 
 /** \} */

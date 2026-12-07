@@ -10,6 +10,8 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BLI_utildefines.hh"
+
 #include "DNA_brush_types.h"
 #include "DNA_userdef_types.h"
 
@@ -22,10 +24,6 @@
 #include "WM_api.hh"
 
 #include "paint_intern.hh"
-
-#ifndef NDEBUG
-#  include "BLI_array_utils.h" /* #BLI_array_is_zeroed */
-#endif
 
 namespace blender {
 
@@ -45,7 +43,7 @@ struct UndoCurve {
 
 static void undocurve_from_paintcurve(UndoCurve *uc, const PaintCurve *pc)
 {
-  BLI_assert(BLI_array_is_zeroed(uc, 1));
+  BLI_assert(memory_is_zero(uc, sizeof(*uc)));
   uc->points = MEM_dupalloc(pc->points);
   uc->tot_points = pc->tot_points;
   uc->add_index = pc->add_index;
@@ -144,7 +142,7 @@ static void paintcurve_undosys_foreach_ID_ref(UndoStep *us_p,
 
 void ED_paintcurve_undosys_type(UndoType *ut)
 {
-  ut->name = "Paint Curve";
+  ut->identifier = "PAINT_CURVE";
   ut->poll = paintcurve_undosys_poll;
   ut->step_encode_init = paintcurve_undosys_step_encode_init;
   ut->step_encode = paintcurve_undosys_step_encode;
@@ -174,7 +172,7 @@ void ED_paintcurve_undo_push_begin(const char *name)
 void ED_paintcurve_undo_push_end(bContext *C)
 {
   UndoStack *ustack = ED_undo_stack_get();
-  BKE_undosys_step_push(ustack, C, nullptr);
+  BKE_undosys_step_push(ustack, C, nullptr, UndoEncodeHints::None);
   BKE_undosys_stack_limit_steps_and_memory_defaults(ustack);
   WM_file_tag_modified();
 }

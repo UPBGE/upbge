@@ -58,6 +58,7 @@ enum ShaderNodeSpecialType {
   SHADER_SPECIAL_TYPE_BUMP,
   SHADER_SPECIAL_TYPE_OUTPUT_AOV,
   SHADER_SPECIAL_TYPE_LIGHT_PATH,
+  SHADER_SPECIAL_TYPE_SCENE_TIME,
 };
 
 /* Base class for ShaderInput and ShaderOutput. */
@@ -156,6 +157,7 @@ class ShaderNode : public Node {
 
   virtual ShaderNode *clone(ShaderGraph *graph) const = 0;
   virtual void attributes(Shader *shader, AttributeRequestSet *attributes);
+  virtual void global_attributes(Shader *shader, AttributeRequestSet *attributes);
   virtual void compile(SVMCompiler &compiler) = 0;
   virtual void compile(OSLCompiler &compiler) = 0;
 
@@ -180,6 +182,10 @@ class ShaderNode : public Node {
     return false;
   }
   virtual bool has_surface_bssrdf()
+  {
+    return false;
+  }
+  virtual bool has_dispersion()
   {
     return false;
   }
@@ -246,7 +252,7 @@ class ShaderNode : public Node {
    * so it's possible to disable huge nodes inside of the required
    * nodes group.
    */
-  virtual uint get_feature()
+  virtual uint64_t get_feature()
   {
     return bump == SHADER_BUMP_NONE ? 0 : KERNEL_FEATURE_NODE_BUMP;
   }
@@ -267,6 +273,9 @@ class ShaderNode : public Node {
    * is to be handled in the subclass.
    */
   virtual bool equals(const ShaderNode &other);
+
+  /* Helps to avoid adding input link to the node after the node is already added to SVM. */
+  bool added_to_svm = false;
 
  protected:
   bool need_derivatives_ = false;
@@ -333,6 +342,9 @@ class ShaderGraph : public NodeOwner {
   size_t num_node_ids;
   bool finalized;
   bool simplified;
+  /* If shader nodes has volume node created from a surface BSDF, and the surface output is already
+   * connected to the volume input. */
+  bool interior_medium_connected;
   string displacement_hash;
 
   ShaderGraph();
@@ -351,10 +363,11 @@ class ShaderGraph : public NodeOwner {
   void compute_displacement_hash();
   void simplify(Scene *scene);
   void finalize(Scene *scene, bool do_bump = false, bool bump_in_object_space = false);
+  bool has_volume_connected();
 
   int get_num_closures();
 
-  void dump_graph(const char *filename);
+  void dump_graph(const char *filename, const bool verbose = false);
 
   /* Create node from class and add it to the shader graph. */
   template<typename T, typename... Args> T *create_node(Args &&...args)

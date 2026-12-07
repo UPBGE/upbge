@@ -4,9 +4,9 @@
 
 #include <algorithm>
 
+#include "BLI_array_utils.hh"
 #include "BLI_task.hh"
 
-#include "BKE_attribute_math.hh"
 #include "BKE_mesh.hh"
 
 #include "GEO_foreach_geometry.hh"
@@ -23,7 +23,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Mesh to compute the dual of");
-  b.add_output<decl::Geometry>("Dual Mesh"_ustr).propagate_all().align_with_previous();
+  b.add_output<decl::Geometry>("Dual Mesh"_ustr).propagate_all_geometry().align_with_previous();
   b.add_input<decl::Bool>("Keep Boundaries"_ustr)
       .default_value(false)
       .description(
@@ -195,23 +195,25 @@ static void transfer_attributes(
     switch (src.domain) {
       case AttrDomain::Point:
         ensure_vert_map();
-        bke::attribute_math::gather(*src, new_face_to_old_vert, dst.span);
+        array_utils::gather(*src, new_face_to_old_vert, dst.span);
         break;
       case AttrDomain::Edge:
-        bke::attribute_math::gather(*src, new_to_old_edges_map, dst.span);
+        array_utils::gather(*src, new_to_old_edges_map, dst.span);
         break;
       case AttrDomain::Face: {
         const GVArraySpan src_span(*src);
         dst.span.take_front(src_span.size()).copy_from(src_span);
         if (keep_boundaries) {
           ensure_face_map();
-          bke::attribute_math::gather(
-              src.varray, boundary_vert_src_face, boundary_vert_mask, dst.span);
+          array_utils::gather(src.varray,
+                              boundary_vert_src_face,
+                              boundary_vert_mask,
+                              dst.span.take_front(boundary_vert_src_face.size()));
         }
         break;
       }
       case AttrDomain::Corner:
-        bke::attribute_math::gather(*src, new_to_old_face_corners_map, dst.span);
+        array_utils::gather(*src, new_to_old_face_corners_map, dst.span);
         break;
       default:
         BLI_assert_unreachable();
@@ -950,7 +952,7 @@ static void node_geo_exec(GeoNodeExecParams params)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeDualMesh", GEO_NODE_DUAL_MESH);
+  geo_node_type_base(&ntype, "GeometryNodeDualMesh"_ustr, GEO_NODE_DUAL_MESH);
   ntype.ui_name = "Dual Mesh";
   ntype.ui_description = "Convert Faces into vertices and vertices into faces";
   ntype.enum_name_legacy = "DUAL_MESH";

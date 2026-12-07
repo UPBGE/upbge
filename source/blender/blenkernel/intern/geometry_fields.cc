@@ -2,7 +2,13 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup bke
+ */
+
 #include "BLI_array_utils.hh"
+#include "BLI_generic_array.hh"
+#include "BLI_implicit_sharing_ptr.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
@@ -254,47 +260,57 @@ const Instances *GeometryFieldContext::instances() const
              nullptr;
 }
 
-GVArray GeometryFieldInput::get_varray_for_context(const fn::FieldContext &context,
-                                                   const IndexMask &mask,
-                                                   ResourceScope & /*scope*/) const
+static std::optional<GeometryFieldContext> try_get_geometry_field_context(
+    const fn::FieldContext &context)
 {
   if (const GeometryFieldContext *geometry_context = dynamic_cast<const GeometryFieldContext *>(
           &context))
   {
-    return this->get_varray_for_context(*geometry_context, mask);
+    return *geometry_context;
   }
   if (const MeshFieldContext *mesh_context = dynamic_cast<const MeshFieldContext *>(&context)) {
-    return this->get_varray_for_context({mesh_context->mesh(), mesh_context->domain()}, mask);
+    return GeometryFieldContext(mesh_context->mesh(), mesh_context->domain());
   }
   if (const CurvesFieldContext *curve_context = dynamic_cast<const CurvesFieldContext *>(&context))
   {
     if (const Curves *curves_id = curve_context->curves_id()) {
-      return this->get_varray_for_context({*curves_id, curve_context->domain()}, mask);
+      return GeometryFieldContext(*curves_id, curve_context->domain());
     }
-    return this->get_varray_for_context({curve_context->curves(), curve_context->domain()}, mask);
+    return GeometryFieldContext(curve_context->curves(), curve_context->domain());
   }
   if (const PointCloudFieldContext *point_context = dynamic_cast<const PointCloudFieldContext *>(
           &context))
   {
-    return this->get_varray_for_context({point_context->pointcloud()}, mask);
+    return GeometryFieldContext(point_context->pointcloud());
   }
   if (const GreasePencilFieldContext *grease_pencil_context =
           dynamic_cast<const GreasePencilFieldContext *>(&context))
   {
-    return this->get_varray_for_context({grease_pencil_context->grease_pencil()}, mask);
+    return GeometryFieldContext(grease_pencil_context->grease_pencil());
   }
   if (const GreasePencilLayerFieldContext *grease_pencil_context =
           dynamic_cast<const GreasePencilLayerFieldContext *>(&context))
   {
-    return this->get_varray_for_context({grease_pencil_context->grease_pencil(),
-                                         grease_pencil_context->domain(),
-                                         grease_pencil_context->layer_index()},
-                                        mask);
+    return GeometryFieldContext(grease_pencil_context->grease_pencil(),
+                                grease_pencil_context->domain(),
+                                grease_pencil_context->layer_index());
   }
   if (const InstancesFieldContext *instances_context = dynamic_cast<const InstancesFieldContext *>(
           &context))
   {
-    return this->get_varray_for_context({instances_context->instances()}, mask);
+    return GeometryFieldContext(instances_context->instances());
+  }
+  return std::nullopt;
+}
+
+GVArray GeometryFieldInput::get_varray_for_context(const fn::FieldContext &context,
+                                                   const IndexMask &mask,
+                                                   ResourceScope & /*scope*/) const
+{
+  if (const std::optional<GeometryFieldContext> geometry_context = try_get_geometry_field_context(
+          context))
+  {
+    return this->get_varray_for_context(*geometry_context, mask);
   }
   return {};
 }
@@ -303,6 +319,12 @@ std::optional<AttrDomain> GeometryFieldInput::preferred_domain(
     const GeometryComponent & /*component*/) const
 {
   return std::nullopt;
+}
+
+NativeFieldDomain GeometryFieldInput::native_domain_info(
+    const GeometryComponent & /*component*/) const
+{
+  return NativeFieldDomain::None();
 }
 
 GVArray MeshFieldInput::get_varray_for_context(const fn::FieldContext &context,
@@ -325,6 +347,11 @@ GVArray MeshFieldInput::get_varray_for_context(const fn::FieldContext &context,
 std::optional<AttrDomain> MeshFieldInput::preferred_domain(const Mesh & /*mesh*/) const
 {
   return std::nullopt;
+}
+
+NativeFieldDomain MeshFieldInput::native_domain_info(const Mesh & /*mesh*/) const
+{
+  return NativeFieldDomain::None();
 }
 
 GVArray CurvesFieldInput::get_varray_for_context(const fn::FieldContext &context,
@@ -450,6 +477,20 @@ GVArray AttributeExistsFieldInput::get_varray_for_context(const bke::GeometryFie
   return VArray<bool>::from_single(exists, domain_size);
 }
 
+void AttributeExistsFieldInput::hash_unique(UniqueHashBytes &hash,
+                                            fn::FieldHashDeep & /*deep_hash_cache*/) const
+{
+  static constexpr int8_t id = 0;
+  hash.add(&id);
+  hash.data.extend(Span(name_.data(), name_.size()).cast<std::byte>());
+}
+
+NativeFieldDomain AttributeExistsFieldInput::native_domain_info(
+    const GeometryComponent & /*component*/) const
+{
+  return NativeFieldDomain::Constant();
+}
+
 std::string AttributeFieldInput::socket_inspection_name() const
 {
   if (socket_inspection_name_) {
@@ -458,17 +499,11 @@ std::string AttributeFieldInput::socket_inspection_name() const
   return fmt::format(fmt::runtime(TIP_("\"{}\" attribute from geometry")), name_);
 }
 
-uint64_t AttributeFieldInput::hash() const
+void AttributeFieldInput::hash_unique(UniqueHashBytes &hash,
+                                      fn::FieldHashDeep & /*deep_hash_cache*/) const
 {
-  return get_default_hash(name_, type_);
-}
-
-bool AttributeFieldInput::is_equal_to(const fn::FieldNode &other) const
-{
-  if (const AttributeFieldInput *other_typed = dynamic_cast<const AttributeFieldInput *>(&other)) {
-    return name_ == other_typed->name_ && type_ == other_typed->type_;
-  }
-  return false;
+  hash.data.extend(Span(name_.data(), name_.size()).cast<std::byte>());
+  hash.add(type_);
 }
 
 std::optional<AttrDomain> AttributeFieldInput::preferred_domain(
@@ -483,6 +518,19 @@ std::optional<AttrDomain> AttributeFieldInput::preferred_domain(
     return std::nullopt;
   }
   return meta_data->domain;
+}
+
+NativeFieldDomain AttributeFieldInput::native_domain_info(const GeometryComponent &component) const
+{
+  const std::optional<AttributeAccessor> attributes = component.attributes();
+  if (!attributes.has_value()) {
+    return NativeFieldDomain::Constant();
+  }
+  const std::optional<AttributeMetaData> meta_data = attributes->lookup_meta_data(name_);
+  if (!meta_data.has_value()) {
+    return NativeFieldDomain::Constant();
+  }
+  return NativeFieldDomain(NativeFieldDomain::Domain{meta_data->domain});
 }
 
 static StringRef get_random_id_attribute_name(const AttrDomain domain)
@@ -516,16 +564,18 @@ std::string IDAttributeFieldInput::socket_inspection_name() const
   return TIP_("ID / Index");
 }
 
-uint64_t IDAttributeFieldInput::hash() const
+void IDAttributeFieldInput::hash_unique(UniqueHashBytes &hash,
+                                        fn::FieldHashDeep & /*deep_hash_cache*/) const
 {
-  /* All random ID attribute inputs are the same within the same evaluation context. */
-  return 92386459827;
+  static constexpr int8_t id = 0;
+  hash.add(&id);
 }
 
-bool IDAttributeFieldInput::is_equal_to(const fn::FieldNode &other) const
+const fn::Field<int> &IDAttributeFieldInput::get_field()
 {
-  /* All random ID attribute inputs are the same within the same evaluation context. */
-  return dynamic_cast<const IDAttributeFieldInput *>(&other) != nullptr;
+  static const fn::Field<int> field = fn::Field<int>::from_input<IDAttributeFieldInput>();
+  static const fn::Field<int> field_ref = fn::Field<int>::from_non_owning_ref(field);
+  return field_ref;
 }
 
 GVArray NamedLayerSelectionFieldInput::get_varray_for_context(
@@ -561,19 +611,11 @@ GVArray NamedLayerSelectionFieldInput::get_varray_for_context(
   return VArray<bool>::from_func(mask.min_array_size(), layer_is_selected);
 }
 
-uint64_t NamedLayerSelectionFieldInput::hash() const
+void NamedLayerSelectionFieldInput::hash_unique(UniqueHashBytes &hash,
+                                                fn::FieldHashDeep & /*deep_hash_cache*/) const
 {
-  return get_default_hash(layer_name_, type_);
-}
-
-bool NamedLayerSelectionFieldInput::is_equal_to(const fn::FieldNode &other) const
-{
-  if (const NamedLayerSelectionFieldInput *other_named_layer =
-          dynamic_cast<const NamedLayerSelectionFieldInput *>(&other))
-  {
-    return layer_name_ == other_named_layer->layer_name_;
-  }
-  return false;
+  hash.data.extend(Span(layer_name_.data(), layer_name_.size()).cast<std::byte>());
+  hash.add(type_);
 }
 
 std::optional<AttrDomain> NamedLayerSelectionFieldInput::preferred_domain(
@@ -615,9 +657,20 @@ GVArray EvaluateAtIndexInput::get_varray_for_context(const bke::GeometryFieldCon
   IndexMaskMemory memory;
   const IndexMask valid_mask = array_utils::indices_in_range(
       mask, indices, values.index_range(), memory);
-  bke::attribute_math::gather(values, indices, valid_mask, dst_array);
+  array_utils::gather(values, indices, valid_mask, dst_array);
   dst_array.type().value_initialize_indices(dst_array.data(), valid_mask.complement(mask, memory));
   return GVArray::from_garray(std::move(dst_array));
+}
+
+void EvaluateAtIndexInput::hash_unique(UniqueHashBytes &hash,
+                                       fn::FieldHashDeep &deep_hash_cache) const
+{
+  static constexpr int8_t id = 0;
+  hash.add(&id);
+  hash.add(type_);
+  hash.add(deep_hash_cache.ensure(index_field_));
+  hash.add(deep_hash_cache.ensure(value_field_));
+  hash.add(value_field_domain_);
 }
 
 static bool component_is_available(const GeometrySet &geometry,
@@ -662,22 +715,22 @@ SampleIndexFunction::SampleIndexFunction(GeometrySet geometry,
   builder.single_input<int>("Index");
   builder.single_output("Value", src_field_.cpp_type());
   this->set_signature(&signature_);
-
-  this->evaluate_field();
 }
 
-void SampleIndexFunction::evaluate_field()
+void SampleIndexFunction::prepare_for_execution() const
 {
-  const GeometryComponent *component = find_source_component(src_geometry_, domain_);
-  if (component == nullptr) {
-    return;
-  }
-  const int domain_num = component->attribute_domain_size(domain_);
-  geometry_context_.emplace(GeometryFieldContext(*component, domain_));
-  evaluator_ = std::make_unique<fn::FieldEvaluator>(*geometry_context_, domain_num);
-  evaluator_->add(src_field_);
-  evaluator_->evaluate();
-  src_data_ = &evaluator_->get_evaluated(0);
+  mutex_.ensure([&]() {
+    const GeometryComponent *component = find_source_component(src_geometry_, domain_);
+    if (component == nullptr) {
+      return;
+    }
+    const int domain_num = component->attribute_domain_size(domain_);
+    geometry_context_.emplace(GeometryFieldContext(*component, domain_));
+    evaluator_ = std::make_unique<fn::FieldEvaluator>(*geometry_context_, domain_num);
+    evaluator_->add(src_field_);
+    evaluator_->evaluate();
+    src_data_ = &evaluator_->get_evaluated(0);
+  });
 }
 
 void SampleIndexFunction::call(const IndexMask &mask,
@@ -696,8 +749,18 @@ void SampleIndexFunction::call(const IndexMask &mask,
   IndexMaskMemory memory;
   const IndexMask valid_mask = array_utils::indices_in_range(
       mask, indices, src_data_->index_range(), memory);
-  bke::attribute_math::gather(*src_data_, indices, valid_mask, dst);
+  array_utils::gather(*src_data_, indices, valid_mask, dst);
   dst.type().value_initialize_indices(dst.data(), valid_mask.complement(mask, memory));
+}
+
+void SampleIndexFunction::hash_unique(UniqueHashBytes &hash) const
+{
+  static constexpr int8_t id = 0;
+  hash.add(&id);
+  hash.add(find_source_component(src_geometry_, domain_));
+  hash.add(domain_);
+  fn::FieldHashDeep field_hash;
+  hash.add(field_hash.ensure(src_field_));
 }
 
 EvaluateOnDomainInput::EvaluateOnDomainInput(fn::GField field, AttrDomain domain)
@@ -749,16 +812,35 @@ GVArray EvaluateOnDomainInput::get_varray_for_context(const bke::GeometryFieldCo
   return attributes.adapt_domain(GVArray::from_garray(std::move(values)), src_domain_, dst_domain);
 }
 
-void EvaluateOnDomainInput::for_each_field_input_recursive(
-    FunctionRef<void(const FieldInput &)> fn) const
+void EvaluateOnDomainInput::hash_unique(UniqueHashBytes &hash,
+                                        fn::FieldHashDeep &deep_hash_cache) const
 {
-  src_field_.node().for_each_field_input_recursive(fn);
+  static constexpr int8_t id = 0;
+  hash.add(&id);
+  hash.add(deep_hash_cache.ensure(src_field_));
+  hash.add(src_domain_);
+}
+
+void EvaluateOnDomainInput::foreach_recursive_field(FunctionRef<void(const fn::GField &)> fn) const
+{
+  fn(src_field_);
 }
 
 std::optional<AttrDomain> EvaluateOnDomainInput::preferred_domain(
     const GeometryComponent & /*component*/) const
 {
   return src_domain_;
+}
+
+NativeFieldDomain EvaluateOnDomainInput::native_domain_info(
+    const GeometryComponent &component) const
+{
+  /* The domain may not exist on this geometry, like the instance domain on a mesh. */
+  const std::optional<AttributeAccessor> attributes = component.attributes();
+  if (!attributes || !attributes->domain_supported(src_domain_)) {
+    return NativeFieldDomain::None();
+  }
+  return bke::NativeFieldDomain::Domain{src_domain_};
 }
 
 }  // namespace bke
@@ -787,24 +869,54 @@ std::string NormalFieldInput::socket_inspection_name() const
   return true_normals_ ? TIP_("True Normal") : TIP_("Normal");
 }
 
-uint64_t NormalFieldInput::hash() const
+void NormalFieldInput::hash_unique(UniqueHashBytes &hash,
+                                   fn::FieldHashDeep & /*deep_hash_cache*/) const
 {
-  return get_default_hash(2980541, legacy_corner_normals_, true_normals_);
+  static constexpr int8_t id = 0;
+  hash.add(&id);
+  hash.add(legacy_corner_normals_);
+  hash.add(true_normals_);
 }
 
-bool NormalFieldInput::is_equal_to(const fn::FieldNode &other) const
+NativeFieldDomain NormalFieldInput::native_domain_info(const GeometryComponent &component) const
 {
-  if (const NormalFieldInput *other_typed = dynamic_cast<const NormalFieldInput *>(&other)) {
-    return legacy_corner_normals_ == other_typed->legacy_corner_normals_ &&
-           true_normals_ == other_typed->true_normals_;
+  switch (component.type()) {
+    case GeometryComponent::Type::Mesh: {
+      /* These evaluate to face normals on the face corner domain. */
+      if (legacy_corner_normals_ || true_normals_) {
+        return bke::NativeFieldDomain::Domain{AttrDomain::Face};
+      }
+      if (const Mesh *mesh = static_cast<const MeshComponent &>(component).get()) {
+        switch (mesh->normals_domain()) {
+          case MeshNormalDomain::Face:
+            return bke::NativeFieldDomain::Domain{AttrDomain::Face};
+          case MeshNormalDomain::Point:
+            return bke::NativeFieldDomain::Domain{AttrDomain::Point};
+          case MeshNormalDomain::Corner:
+            return bke::NativeFieldDomain::Domain{AttrDomain::Corner};
+        }
+      }
+      break;
+    }
+    case GeometryComponent::Type::Curve:
+      return bke::NativeFieldDomain::Domain{AttrDomain::Point};
+    default:
+      return bke::NativeFieldDomain::Constant();
   }
-  return false;
+  return bke::NativeFieldDomain::Constant();
+}
+
+const fn::Field<float3> &NormalFieldInput::get_field()
+{
+  static const fn::Field<float3> field = fn::Field<float3>::from_input<NormalFieldInput>();
+  static const fn::Field<float3> field_ref = fn::Field<float3>::from_non_owning_ref(field);
+  return field_ref;
 }
 
 static std::optional<StringRefNull> try_get_field_direct_attribute_id(const fn::GField &any_field)
 {
-  if (const auto *field = dynamic_cast<const AttributeFieldInput *>(&any_field.node())) {
-    return field->attribute_name();
+  if (const auto *attribute_input = any_field.get_input_if<AttributeFieldInput>()) {
+    return attribute_input->attribute_name();
   }
   return {};
 }
@@ -844,7 +956,7 @@ static bool try_add_shared_field_attribute(MutableAttributeAccessor attributes,
   }
   const AttributeInitShared init(attribute.varray.get_internal_span().data(),
                                  *attribute.sharing_info);
-  return attributes.add(id_to_create, domain, data_type, init);
+  return attributes.add_override(id_to_create, domain, data_type, init);
 }
 
 static bool attribute_data_matches_varray(const GAttributeReader &attribute,
@@ -913,7 +1025,7 @@ bool try_capture_fields_on_geometry(MutableAttributeAccessor attributes,
   fn::FieldEvaluator evaluator{field_context, domain_size};
   evaluator.set_selection(selection);
 
-  const bool selection_is_full = !selection.node().depends_on_input() &&
+  const bool selection_is_full = !selection.depends_on_input() &&
                                  fn::evaluate_constant_field(selection);
 
   struct StoreResult {
@@ -930,7 +1042,7 @@ bool try_capture_fields_on_geometry(MutableAttributeAccessor attributes,
       void *value;
     };
     struct Array {
-      void *data;
+      ImplicitSharingPtr<ImplicitSharedValue<GArray<>>> data;
     };
     std::variant<Single, Array> new_data;
   };
@@ -956,6 +1068,12 @@ bool try_capture_fields_on_geometry(MutableAttributeAccessor attributes,
     const AttributeValidator validator = attributes.lookup_validator(name);
     const fn::GField field = validator.validate_field_if_necessary(fields[input_index]);
 
+    if (!validator && selection_is_full) {
+      if (try_add_shared_field_attribute(attributes, name, domain, field)) {
+        continue;
+      }
+    }
+
     /* We are writing to an attribute that exists already with the correct domain and type. */
     if (const GAttributeReader dst = attributes.lookup(name)) {
       if (dst.domain == domain && dst.varray.type() == field.cpp_type()) {
@@ -965,24 +1083,18 @@ bool try_capture_fields_on_geometry(MutableAttributeAccessor attributes,
       }
     }
 
-    if (!validator && selection_is_full) {
-      if (try_add_shared_field_attribute(attributes, name, domain, field)) {
-        continue;
-      }
-    }
-
-    if (field.node().depends_on_input() || !selection_is_full) {
+    if (field.depends_on_input() || !selection_is_full) {
       /* Could avoid allocating a new buffer if:
        * - The field does not depend on that attribute (we can't easily check for that yet). */
-      void *buffer = MEM_new_uninitialized_aligned(
-          type.size * domain_size, type.alignment, __func__);
+      auto *data = new ImplicitSharedValue<GArray<>>(type, domain_size, NoInitialization());
+      void *buffer = data->data.data();
       if (!selection_is_full) {
         initialize_new_data(attributes, domain, domain_size, name, type, data_type, buffer);
       }
 
       GMutableSpan dst(type, buffer, domain_size);
       evaluator.add_with_destination(field, dst);
-      results_to_add.append({input_index, AddResult::Array{buffer}});
+      results_to_add.append({input_index, AddResult::Array{ImplicitSharingPtr(data)}});
     }
     else {
       void *value = scope.allocate_owned(field.cpp_type());
@@ -1019,11 +1131,10 @@ bool try_capture_fields_on_geometry(MutableAttributeAccessor attributes,
     const CPPType &type = fields[result.input_index].cpp_type();
     const bke::AttrType data_type = bke::cpp_type_to_attribute_type(type);
     if (auto *array = std::get_if<AddResult::Array>(&result.new_data)) {
-      if (!attributes.add(name, domain, data_type, AttributeInitMoveArray(array->data))) {
+      const ImplicitSharedValue<GArray<>> &data = *array->data;
+      if (!attributes.add(name, domain, data_type, AttributeInitShared(data.data.data(), data))) {
         /* If the name corresponds to a builtin attribute, removing the attribute might fail if
          * it's required, adding the attribute might fail if the domain or type is incorrect. */
-        type.destruct_n(array->data, domain_size);
-        MEM_delete_void(array->data);
         success = false;
       }
     }
@@ -1093,8 +1204,51 @@ bool try_capture_fields_on_geometry(GeometryComponent &component,
                                     const AttrDomain domain,
                                     const Span<fn::GField> fields)
 {
-  const fn::Field<bool> selection = fn::make_constant_field<bool>(true);
+  const fn::Field<bool> selection = fn::Field<bool>(true);
   return try_capture_fields_on_geometry(component, names, domain, selection, fields);
+}
+
+std::optional<AttrDomain> try_detect_native_field_domain(const GeometryComponent &component,
+                                                         const fn::GField &field)
+{
+  const fn::FieldInputsPtr &field_inputs = field.field_inputs();
+  if (!field_inputs) {
+    return std::nullopt;
+  }
+  VectorSet<AttrDomain, 8> domains;
+  for (const fn::FieldInput &field_input : field_inputs->inputs) {
+    if (const auto *input = dynamic_cast<const GeometryFieldInput *>(&field_input)) {
+      const NativeFieldDomain domain_info = input->native_domain_info(component);
+      if (std::holds_alternative<NativeFieldDomain::None>(domain_info.variant)) {
+        return std::nullopt;
+      }
+      if (const auto *value = std::get_if<NativeFieldDomain::Domain>(&domain_info.variant)) {
+        domains.add(value->domain);
+      }
+      continue;
+    }
+    if (component.type() == GeometryComponent::Type::Mesh) {
+      if (const Mesh *mesh = static_cast<const MeshComponent &>(component).get()) {
+        if (const auto *input = dynamic_cast<const MeshFieldInput *>(&field_input)) {
+          const NativeFieldDomain domain_info = input->native_domain_info(*mesh);
+          if (std::holds_alternative<NativeFieldDomain::None>(domain_info.variant)) {
+            return std::nullopt;
+          }
+          if (const auto *value = std::get_if<NativeFieldDomain::Domain>(&domain_info.variant)) {
+            domains.add(value->domain);
+          }
+          continue;
+        }
+      }
+    }
+    /* Unknown input type that may depend on the domain order, like the index. */
+    return std::nullopt;
+  }
+  if (domains.size() != 1) {
+    /* Any combination of domains means there is no particular native domain. */
+    return std::nullopt;
+  }
+  return domains[0];
 }
 
 std::optional<AttrDomain> try_detect_field_domain(const GeometryComponent &component,
@@ -1110,7 +1264,7 @@ std::optional<AttrDomain> try_detect_field_domain(const GeometryComponent &compo
   if (component_type == GeometryComponent::Type::Instance) {
     return AttrDomain::Instance;
   }
-  const std::shared_ptr<const fn::FieldInputs> &field_inputs = field.node().field_inputs();
+  const fn::FieldInputsPtr &field_inputs = field.field_inputs();
   if (!field_inputs) {
     return std::nullopt;
   }
@@ -1134,7 +1288,7 @@ std::optional<AttrDomain> try_detect_field_domain(const GeometryComponent &compo
     if (mesh == nullptr) {
       return std::nullopt;
     }
-    for (const fn::FieldInput &field_input : field_inputs->deduplicated_nodes) {
+    for (const fn::FieldInput &field_input : field_inputs->inputs) {
       if (const auto *geometry_field_input = dynamic_cast<const GeometryFieldInput *>(
               &field_input))
       {
@@ -1158,7 +1312,7 @@ std::optional<AttrDomain> try_detect_field_domain(const GeometryComponent &compo
     if (curves == nullptr) {
       return std::nullopt;
     }
-    for (const fn::FieldInput &field_input : field_inputs->deduplicated_nodes) {
+    for (const fn::FieldInput &field_input : field_inputs->inputs) {
       if (const auto *geometry_field_input = dynamic_cast<const GeometryFieldInput *>(
               &field_input))
       {

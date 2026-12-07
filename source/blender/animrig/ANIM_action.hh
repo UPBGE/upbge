@@ -519,7 +519,8 @@ class Strip : public ActionStrip {
    * Make a shallow copy, effectively creating an *instance* of a strip.
    *
    * Does *not* make a copy of the strip's data, which is stored in an array on
-   * the owning action. */
+   * the owning action.
+   */
   explicit Strip(const Strip &other) = default;
 
   /**
@@ -722,7 +723,8 @@ class Slot : public ActionSlot {
    *
    * This is a low-level function and should not typically be used. It's only here to let
    * blenkernel allocate the runtime struct when reading a Slot from disk, without having to
-   * share the struct definition itself. */
+   * share the struct definition itself.
+   */
   void blend_read_post();
 
   /**
@@ -831,11 +833,15 @@ class Slot : public ActionSlot {
   void set_selected(bool selected);
   bool is_active() const;
 
-  /** Return the set of IDs that are animated by this Slot. */
+  /**
+   * Return the set of IDs that are animated by this Slot.
+   *
+   * \note For now, this may reference embedded IDs. See #167041.
+   */
   Span<ID *> users(Main &bmain) const;
 
   /**
-   * Directly return the runtime users vector.
+   * Directly return the runtime users vector, possibly containing embedded IDs.
    *
    * This function does not refresh the users cache, so it may be out of date.
    *
@@ -845,6 +851,21 @@ class Slot : public ActionSlot {
    * \see #Slot::users(Main &bmain)
    */
   Vector<ID *> runtime_users();
+  /**
+   * Directly return the runtime owners vector, containing the real IDs.
+   *
+   * Even when the actual 'slot user' is an embedded ID, this contains the real ID that owns it.
+   * This makes this function inconsistent with #Slot::users(), but that is temporary until
+   * #167041 is implemented.
+   *
+   * This function does not refresh the users cache, so it may be out of date.
+   *
+   * This is a low-level function, and should only be used when calling `users(bmain)` is not
+   * appropriate.
+   *
+   * \see #Slot::users(Main &bmain)
+   */
+  Vector<ID *> runtime_owners();
 
   /**
    * Register this ID as animated by this Slot.
@@ -943,6 +964,12 @@ class StripKeyframeData : public ActionStripKeyframeData {
   Channelbag *channelbag_for_slot(const Slot &slot);
   const Channelbag *channelbag_for_slot(slot_handle_t slot_handle) const;
   Channelbag *channelbag_for_slot(slot_handle_t slot_handle);
+  /**
+   * Find the index of the channelbag for the given slot.
+   *
+   * \return -1 if there is none yet for the given slot.
+   */
+  int64_t channelbag_index_for_slot(slot_handle_t slot_handle) const;
 
   /**
    * Add a channelbag for the given slot.
@@ -1077,6 +1104,16 @@ class Channelbag : public ActionChannelbag {
    * responsibility of the caller.
    */
   Vector<FCurve *> fcurve_create_many(Main *bmain, Span<FCurveDescriptor> fcurve_descriptors);
+
+  /**
+   * Duplicates the FCurve and changes the data of the duplicate to the given `new_...` values.
+   * In case an FCurve with `new_path` and `new_array_index` already exists, the keys in it are
+   * replaced with the keys of old_fcurve and it is moved to `new_group_name`.
+   */
+  FCurve &fcurve_clone(const FCurve &old_fcurve,
+                       StringRefNull new_path,
+                       int new_array_index,
+                       StringRef new_group_name);
 
   /**
    * Append an F-Curve to this Channelbag.
@@ -1568,6 +1605,10 @@ const animrig::Channelbag *channelbag_for_action_slot(const Action &action,
                                                       slot_handle_t slot_handle);
 animrig::Channelbag *channelbag_for_action_slot(Action &action, slot_handle_t slot_handle);
 
+/* Returns all unique channelbags for this action slot combination. */
+Vector<animrig::Channelbag *> channelbags_for_action_slot(Action &action,
+                                                          slot_handle_t slot_handle);
+
 /**
  * Return the F-Curves for this specific slot handle.
  *
@@ -1589,7 +1630,7 @@ Span<const FCurve *> fcurves_for_action_slot(const Action &action, slot_handle_t
  * This function also ensures that there is a layer and a keyframe strip for the
  * channelbag to exist on.
  *
- * \param action: MUST already be assigned to the animated ID.
+ * \param dna_action: MUST already be assigned to the animated ID.
  *
  * \param animated_id: The ID that is animated by this Action. It is used to
  * create and assign an appropriate slot if needed when creating the fcurve, and

@@ -4,7 +4,7 @@
 
 #include "node_geometry_util.hh"
 
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 
 #include "BLO_read_write.hh"
 
@@ -135,7 +135,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Single-element geometry for the current iteration. Note that it can be quite "
           "inefficient to split up large geometries into many small geometries")
-      .propagate_all()
+      .propagate_all_geometry()
       .available(output_storage && AttrDomain(output_storage->domain) != AttrDomain::Corner);
 
   b.add_input<decl::Geometry>("Geometry"_ustr)
@@ -144,13 +144,13 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bool>("Selection"_ustr)
       .default_value(true)
       .hide_value()
-      .field_on_all()
+      .evaluated_geometry_field()
       .description("Selection on the iteration domain");
 
   if (output_storage) {
     for (const int i : IndexRange(output_storage->input_items.items_num)) {
       const NodeForeachGeometryElementInputItem &item = output_storage->input_items.items[i];
-      const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
+      const eNodeSocketDatatype socket_type = item.socket_type;
       const UString name = item.name ? UString(item.name) : ""_ustr;
       const UString identifier(
           ForeachGeometryElementInputItemsAccessor::socket_identifier_for_item(item));
@@ -158,14 +158,17 @@ static void node_declare(NodeDeclarationBuilder &b)
           .socket_name_ptr(
               &tree->id, *ForeachGeometryElementInputItemsAccessor::item_srna, &item, "name")
           .description("Field that is evaluated on the iteration domain")
-          .field_on_all();
+          .evaluated_geometry_field();
       b.add_output(socket_type, name, identifier)
           .align_with_previous()
           .description("Evaluated field value for the current element");
     }
   }
 
-  b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr).structure_type(StructureType::Dynamic);
+  b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .custom_draw(
+          socket_items::ui::draw_extend_socket_fn<ForeachGeometryElementInputItemsAccessor>());
   b.add_output<decl::Extend>(""_ustr, "__extend__"_ustr)
       .structure_type(StructureType::Dynamic)
       .align_with_previous();
@@ -191,13 +194,9 @@ static void node_init(bNodeTree * /*tree*/, bNode *node)
   node->storage = data;
 }
 
-static void node_label(const bNodeTree * /*ntree*/,
-                       const bNode * /*node*/,
-                       char *label,
-                       const int label_maxncpy)
+static void node_label(const bNodeTree * /*ntree*/, const bNode * /*node*/, MutableCStr label)
 {
-  BLI_strncpy_utf8(
-      label, CTX_IFACE_(BLT_I18NCONTEXT_ID_NODETREE, "For Each Element"), label_maxncpy);
+  STRNCPY_UTF8(label, CTX_IFACE_(BLT_I18NCONTEXT_ID_NODETREE, "For Each Element"));
 }
 
 static bool node_insert_link(bke::NodeInsertLinkParams &params)
@@ -214,9 +213,11 @@ static bool node_insert_link(bke::NodeInsertLinkParams &params)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(
-      &ntype, "GeometryNodeForeachGeometryElementInput", GEO_NODE_FOREACH_GEOMETRY_ELEMENT_INPUT);
+  geo_node_type_base(&ntype,
+                     "GeometryNodeForeachGeometryElementInput"_ustr,
+                     GEO_NODE_FOREACH_GEOMETRY_ELEMENT_INPUT);
   ntype.ui_name = "For Each Geometry Element Input";
+  ntype.ui_description = "Input data for the for each geometry element zone";
   ntype.enum_name_legacy = "FOREACH_GEOMETRY_ELEMENT_INPUT";
   ntype.nclass = NODE_CLASS_INTERFACE;
   ntype.initfunc = node_init;
@@ -229,8 +230,8 @@ static void node_register()
   ntype.no_muting = true;
   bke::node_type_storage(ntype,
                          "NodeGeometryForeachGeometryElementInput",
-                         node_free_standard_storage,
-                         node_copy_standard_storage);
+                         node_free_standard_storage<NodeGeometryForeachGeometryElementInput>,
+                         node_copy_standard_storage<NodeGeometryForeachGeometryElementInput>);
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)
@@ -257,7 +258,7 @@ static void node_declare(NodeDeclarationBuilder &b)
     const NodeGeometryForeachGeometryElementOutput &storage = node_storage(*node);
     for (const int i : IndexRange(storage.main_items.items_num)) {
       const NodeForeachGeometryElementMainItem &item = storage.main_items.items[i];
-      const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
+      const eNodeSocketDatatype socket_type = item.socket_type;
       const UString name = item.name ? UString(item.name) : ""_ustr;
       const UString identifier(
           ForeachGeometryElementMainItemsAccessor::socket_identifier_for_item(item));
@@ -268,10 +269,12 @@ static void node_declare(NodeDeclarationBuilder &b)
               "Attribute value that will be stored for the current element on the main geometry");
       b.add_output(socket_type, name, identifier)
           .align_with_previous()
-          .field_on({0})
+          .anonymous_attribute_output({0})
           .description("Attribute on the geometry above");
     }
-    b.add_input<decl::Extend>(""_ustr, "__extend__main"_ustr);
+    b.add_input<decl::Extend>(""_ustr, "__extend__main"_ustr)
+        .custom_draw(
+            socket_items::ui::draw_extend_socket_fn<ForeachGeometryElementMainItemsAccessor>());
     b.add_output<decl::Extend>(""_ustr, "__extend__main"_ustr).align_with_previous();
 
     auto &panel = b.add_panel("Generated"_ustr);
@@ -280,7 +283,7 @@ static void node_declare(NodeDeclarationBuilder &b)
     int previous_input_geometry_index = -1;
     for (const int i : IndexRange(storage.generation_items.items_num)) {
       const NodeForeachGeometryElementGenerationItem &item = storage.generation_items.items[i];
-      const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
+      const eNodeSocketDatatype socket_type = item.socket_type;
       if (socket_type == SOCK_GEOMETRY && i > 0) {
         panel.add_separator();
       }
@@ -306,13 +309,15 @@ static void node_declare(NodeDeclarationBuilder &b)
       else {
         if (previous_output_geometry_index > 0) {
           input_decl.description("Field that will be stored as attribute on the geometry above");
-          input_decl.field_on({previous_input_geometry_index});
-          output_decl.field_on({previous_output_geometry_index});
+          input_decl.evaluated_geometry_field({previous_input_geometry_index});
+          output_decl.anonymous_attribute_output({previous_output_geometry_index});
         }
         output_decl.description("Attribute on the geometry above");
       }
     }
-    panel.add_input<decl::Extend>(""_ustr, "__extend__generation"_ustr);
+    panel.add_input<decl::Extend>(""_ustr, "__extend__generation"_ustr)
+        .custom_draw(socket_items::ui::draw_extend_socket_fn<
+                     ForeachGeometryElementGenerationItemsAccessor>());
     panel.add_output<decl::Extend>(""_ustr, "__extend__generation"_ustr).align_with_previous();
   }
 }
@@ -380,7 +385,7 @@ static void node_extra_info(NodeExtraInfoParams &params)
       NodeExtraInfoRow row;
       row.text = RPT_("Missing Geometry");
       row.tooltip = TIP_("Each output field has to correspond to a geometry that is above it");
-      row.icon = ICON_ERROR;
+      row.icon = ICON_STATUS_ERROR;
       params.rows.append(std::move(row));
     }
   }
@@ -388,8 +393,8 @@ static void node_extra_info(NodeExtraInfoParams &params)
 
 static std::pair<bNode *, bNode *> add_foreach_zone(LinkSearchOpParams &params)
 {
-  bNode &input_node = params.add_node("GeometryNodeForeachGeometryElementInput");
-  bNode &output_node = params.add_node("GeometryNodeForeachGeometryElementOutput");
+  bNode &input_node = params.add_node("GeometryNodeForeachGeometryElementInput"_ustr);
+  bNode &output_node = params.add_node("GeometryNodeForeachGeometryElementOutput"_ustr);
   output_node.location[0] = 300;
 
   auto &input_storage = *static_cast<NodeGeometryForeachGeometryElementInput *>(
@@ -402,7 +407,7 @@ static std::pair<bNode *, bNode *> add_foreach_zone(LinkSearchOpParams &params)
 static void node_gather_link_searches(GatherLinkSearchOpParams &params)
 {
   const bNodeSocket &other_socket = params.other_socket();
-  const eNodeSocketDatatype type = eNodeSocketDatatype(other_socket.type);
+  const eNodeSocketDatatype type = other_socket.type;
   if (type != SOCK_GEOMETRY) {
     return;
   }
@@ -453,9 +458,10 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype,
-                     "GeometryNodeForeachGeometryElementOutput",
+                     "GeometryNodeForeachGeometryElementOutput"_ustr,
                      GEO_NODE_FOREACH_GEOMETRY_ELEMENT_OUTPUT);
   ntype.ui_name = "For Each Geometry Element Output";
+  ntype.ui_description = "Output data from the for each geometry element zone";
   ntype.enum_name_legacy = "FOREACH_GEOMETRY_ELEMENT_OUTPUT";
   ntype.nclass = NODE_CLASS_INTERFACE;
   ntype.initfunc = node_init;

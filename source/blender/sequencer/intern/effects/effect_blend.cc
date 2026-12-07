@@ -6,11 +6,13 @@
  * \ingroup sequencer
  */
 
-#include "BLI_math_color_blend.h"
+#include "BLI_math_color_blend.hh"
 
 #include "DNA_sequence_types.h"
 
 #include "IMB_imbuf.hh"
+
+#include "PRF_profile.hh"
 
 #include "SEQ_render.hh"
 
@@ -51,8 +53,9 @@ struct AlphaOverEffectOp {
     }
 
     for (int64_t idx = 0; idx < size; idx++) {
-      if (src1[3] <= 0.0f) {
-        /* Alpha of zero. No color addition will happen as the colors are pre-multiplied. */
+      if (std::is_same_v<T, uchar> && src1[3] == 0) {
+        /* Optimization for fully transparent pixels: copy src2. Only do this for byte images;
+         * in floats alpha=0 can still have pure emissive color. */
         memcpy(dst, src2, sizeof(T) * 4);
       }
       else if (fac == 1.0f && alpha_opaque(src1[3])) {
@@ -75,18 +78,19 @@ struct AlphaOverEffectOp {
   float factor;
 };
 
-static ImBuf *do_alphaover_effect(const RenderData *context,
-                                  SeqRenderState * /*state*/,
-                                  Strip * /*strip*/,
-                                  float /*timeline_frame*/,
-                                  float fac,
-                                  ImBuf *src1,
-                                  ImBuf *src2)
+static SeqResult do_alphaover_effect(const RenderData *context,
+                                     SeqRenderState * /*state*/,
+                                     Strip * /*strip*/,
+                                     float /*timeline_frame*/,
+                                     float fac,
+                                     const SeqResult &src1,
+                                     const SeqResult &src2)
 {
-  ImBuf *dst = prepare_effect_imbufs(context, src1, src2);
+  PRF_scope_with_name("SeqFxOver", ProfileCategory::Draw);
+  SeqResult dst = prepare_effect_imbufs(context, src1, src2);
   AlphaOverEffectOp op;
   op.factor = fac;
-  apply_effect_op(op, src1, src2, dst);
+  apply_effect_op(op, src1.image, src2.image, dst.image);
   return dst;
 }
 
@@ -104,7 +108,9 @@ struct AlphaUnderEffectOp {
     }
 
     for (int64_t idx = 0; idx < size; idx++) {
-      if (src2[3] <= 0.0f && fac >= 1.0f) {
+      if (std::is_same_v<T, uchar> && src2[3] == 0 && fac >= 1.0f) {
+        /* Optimization for fully transparent pixels: copy src1. Only do this for byte images;
+         * in floats alpha=0 can still have pure emissive color. */
         memcpy(dst, src1, sizeof(T) * 4);
       }
       else if (alpha_opaque(src2[3])) {
@@ -125,18 +131,19 @@ struct AlphaUnderEffectOp {
   float factor;
 };
 
-static ImBuf *do_alphaunder_effect(const RenderData *context,
-                                   SeqRenderState * /*state*/,
-                                   Strip * /*strip*/,
-                                   float /*timeline_frame*/,
-                                   float fac,
-                                   ImBuf *src1,
-                                   ImBuf *src2)
+static SeqResult do_alphaunder_effect(const RenderData *context,
+                                      SeqRenderState * /*state*/,
+                                      Strip * /*strip*/,
+                                      float /*timeline_frame*/,
+                                      float fac,
+                                      const SeqResult &src1,
+                                      const SeqResult &src2)
 {
-  ImBuf *dst = prepare_effect_imbufs(context, src1, src2);
+  PRF_scope_with_name("SeqFxUnder", ProfileCategory::Draw);
+  SeqResult dst = prepare_effect_imbufs(context, src1, src2);
   AlphaUnderEffectOp op;
   op.factor = fac;
-  apply_effect_op(op, src1, src2, dst);
+  apply_effect_op(op, src1.image, src2.image, dst.image);
   return dst;
 }
 
@@ -326,19 +333,20 @@ struct BlendModeEffectOp {
   float factor;
 };
 
-static ImBuf *do_blend_mode_effect(const RenderData *context,
-                                   SeqRenderState * /*state*/,
-                                   Strip *strip,
-                                   float /*timeline_frame*/,
-                                   float fac,
-                                   ImBuf *src1,
-                                   ImBuf *src2)
+static SeqResult do_blend_mode_effect(const RenderData *context,
+                                      SeqRenderState * /*state*/,
+                                      Strip *strip,
+                                      float /*timeline_frame*/,
+                                      float fac,
+                                      const SeqResult &src1,
+                                      const SeqResult &src2)
 {
-  ImBuf *dst = prepare_effect_imbufs(context, src1, src2);
+  PRF_scope_with_name("SeqFxBlend", ProfileCategory::Draw);
+  SeqResult dst = prepare_effect_imbufs(context, src1, src2);
   BlendModeEffectOp op;
   op.factor = fac;
-  op.blend_mode = StripBlendMode(strip->blend_mode);
-  apply_effect_op(op, src1, src2, dst);
+  op.blend_mode = strip->blend_mode;
+  apply_effect_op(op, src1.image, src2.image, dst.image);
   return dst;
 }
 
@@ -347,10 +355,7 @@ static ImBuf *do_blend_mode_effect(const RenderData *context,
 
 static void init_colormix_effect(Strip *strip)
 {
-  ColorMixVars *data = MEM_new<ColorMixVars>("colormixvars");
-  strip->effectdata = data;
-  data->blend_effect = STRIP_BLEND_OVERLAY;
-  data->factor = 1.0f;
+  strip->effectdata = MEM_new<ColorMixVars>("colormixvars");
 }
 
 static void free_colormix_effect(Strip *strip, const bool /*do_id_user*/)
@@ -361,20 +366,21 @@ static void free_colormix_effect(Strip *strip, const bool /*do_id_user*/)
   }
 }
 
-static ImBuf *do_colormix_effect(const RenderData *context,
-                                 SeqRenderState * /*state*/,
-                                 Strip *strip,
-                                 float /*timeline_frame*/,
-                                 float /*fac*/,
-                                 ImBuf *src1,
-                                 ImBuf *src2)
+static SeqResult do_colormix_effect(const RenderData *context,
+                                    SeqRenderState * /*state*/,
+                                    Strip *strip,
+                                    float /*timeline_frame*/,
+                                    float /*fac*/,
+                                    const SeqResult &src1,
+                                    const SeqResult &src2)
 {
-  ImBuf *dst = prepare_effect_imbufs(context, src1, src2);
+  PRF_scope_with_name("SeqFxColorMix", ProfileCategory::Draw);
+  SeqResult dst = prepare_effect_imbufs(context, src1, src2);
   const ColorMixVars *data = static_cast<const ColorMixVars *>(strip->effectdata);
   BlendModeEffectOp op;
-  op.blend_mode = StripBlendMode(data->blend_effect);
+  op.blend_mode = data->blend_effect;
   op.factor = data->factor;
-  apply_effect_op(op, src1, src2, dst);
+  apply_effect_op(op, src1.image, src2.image, dst.image);
   return dst;
 }
 
@@ -388,6 +394,7 @@ void color_mix_effect_get_handle(EffectHandle &rval)
 {
   rval.init = init_colormix_effect;
   rval.free = free_colormix_effect;
+  rval.copy = copy_effect_data<ColorMixVars>;
   rval.execute = do_colormix_effect;
   rval.early_out = early_out_mul_input2;
 }

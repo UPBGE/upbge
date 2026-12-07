@@ -20,29 +20,36 @@
 
 CCL_NAMESPACE_BEGIN
 
-static size_t estimate_single_state_size(const uint kernel_features)
+static size_t estimate_single_state_size(const uint64_t kernel_features,
+                                         const int volume_stack_size)
 {
   size_t state_size = 0;
 
-#define KERNEL_STRUCT_BEGIN(name) \
-  for (int array_index = 0;; array_index++) {
+#define KERNEL_STRUCT_VOLUME_STACK_SIZE (volume_stack_size)
+#define KERNEL_STRUCT_BEGIN(name) for (int array_index = 0;; array_index++) {
 
 #ifdef __INTEGRATOR_GPU_PACKED_STATE__
 #  define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
-    state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? sizeof(type) : 0;
+    state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? \
+                      sizeof(gpu_state_storage<type>::gpu_type) : \
+                      0;
 #  define KERNEL_STRUCT_MEMBER_PACKED(parent_struct, type, name, feature)
 #  define KERNEL_STRUCT_BEGIN_PACKED(parent_struct, feature) \
     KERNEL_STRUCT_BEGIN(parent_struct) \
     KERNEL_STRUCT_MEMBER(parent_struct, packed_##parent_struct, packed, feature)
 #else
 #  define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
-    state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? sizeof(type) : 0;
+    state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? \
+                      sizeof(gpu_state_storage<type>::gpu_type) : \
+                      0;
 #  define KERNEL_STRUCT_MEMBER_PACKED KERNEL_STRUCT_MEMBER
 #  define KERNEL_STRUCT_BEGIN_PACKED(parent_struct, feature) KERNEL_STRUCT_BEGIN(parent_struct)
 #endif
 
 #define KERNEL_STRUCT_ARRAY_MEMBER(parent_struct, type, name, feature) \
-  state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? sizeof(type) : 0;
+  state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? \
+                    sizeof(gpu_state_storage<type>::gpu_type) : \
+                    0;
 #define KERNEL_STRUCT_END(name) \
   (void)array_index; \
   break; \
@@ -52,17 +59,12 @@ static size_t estimate_single_state_size(const uint kernel_features)
     break; \
   } \
   }
-/* TODO(sergey): Look into better estimation for fields which depend on scene features. Maybe
- * maximum state calculation should happen as `alloc_work_memory()`, so that we can react to an
- * updated scene state here.
- * For until then use common value. Currently this size is only used for logging, but is weak to
- * rely on this. */
-#define KERNEL_STRUCT_VOLUME_STACK_SIZE 4
 
 #include "kernel/integrator/state_template.h"
 
 #include "kernel/integrator/shadow_state_template.h"
 
+#undef KERNEL_STRUCT_VOLUME_STACK_SIZE
 #undef KERNEL_STRUCT_BEGIN
 #undef KERNEL_STRUCT_BEGIN_PACKED
 #undef KERNEL_STRUCT_MEMBER
@@ -70,7 +72,6 @@ static size_t estimate_single_state_size(const uint kernel_features)
 #undef KERNEL_STRUCT_ARRAY_MEMBER
 #undef KERNEL_STRUCT_END
 #undef KERNEL_STRUCT_END_ARRAY
-#undef KERNEL_STRUCT_VOLUME_STACK_SIZE
 
   return state_size;
 }
@@ -82,21 +83,28 @@ PathTraceWorkGPU::PathTraceWorkGPU(Device *device,
     : PathTraceWork(device, film, device_scene, cancel_requested_flag),
       queue_(device->gpu_queue_create()),
       integrator_state_soa_kernel_features_(0),
-      integrator_queue_counter_(device, "integrator_queue_counter", MEM_READ_WRITE),
-      integrator_shader_sort_counter_(device, "integrator_shader_sort_counter", MEM_READ_WRITE),
-      integrator_shader_raytrace_sort_counter_(
-          device, "integrator_shader_raytrace_sort_counter", MEM_READ_WRITE),
-      integrator_shader_mnee_sort_counter_(
-          device, "integrator_shader_mnee_sort_counter", MEM_READ_WRITE),
+      /* Use MEM_FLAG_NO_HOST_FALLBACK since having this on the GPU is more important
+       * than scene memory for performance. */
+      integrator_queue_counter_(
+          device, "integrator_queue_counter", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      integrator_shader_sort_counter_(
+          device, "integrator_shader_sort_counter", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      integrator_shader_raytrace_sort_counter_(device,
+                                               "integrator_shader_raytrace_sort_counter",
+                                               MEM_READ_WRITE,
+                                               MEM_FLAG_NO_HOST_FALLBACK),
       integrator_shader_sort_prefix_sum_(
-          device, "integrator_shader_sort_prefix_sum", MEM_READ_WRITE),
-      integrator_shader_sort_partition_key_offsets_(
-          device, "integrator_shader_sort_partition_key_offsets", MEM_READ_WRITE),
-      integrator_next_main_path_index_(device, "integrator_next_main_path_index", MEM_READ_WRITE),
+          device, "integrator_shader_sort_prefix_sum", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      integrator_shader_sort_partition_key_offsets_(device,
+                                                    "integrator_shader_sort_partition_key_offsets",
+                                                    MEM_READ_WRITE,
+                                                    MEM_FLAG_NO_HOST_FALLBACK),
+      integrator_next_main_path_index_(
+          device, "integrator_next_main_path_index", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       integrator_next_shadow_path_index_(
-          device, "integrator_next_shadow_path_index", MEM_READ_WRITE),
-      queued_paths_(device, "queued_paths", MEM_READ_WRITE),
-      num_queued_paths_(device, "num_queued_paths", MEM_READ_WRITE),
+          device, "integrator_next_shadow_path_index", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      queued_paths_(device, "queued_paths", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
+      num_queued_paths_(device, "num_queued_paths", MEM_READ_WRITE, MEM_FLAG_NO_HOST_FALLBACK),
       work_tiles_(device, "work_tiles", MEM_READ_WRITE),
       display_rgba_half_(device, "display buffer half", MEM_READ_WRITE),
       max_num_paths_(0),
@@ -113,44 +121,47 @@ void PathTraceWorkGPU::alloc_integrator_soa()
   /* Check if we already allocated memory for the required features.
    * Note that both disabling and enabling features may require memory
    * allocations, so we check for equality. */
-  const int requested_volume_stack_size = device_scene_->data.volume_stack_size;
-  const uint kernel_features = device_scene_->data.kernel_features;
+  const int volume_stack_size = device_scene_->data.volume_stack_size;
+  const uint64_t kernel_features = device_scene_->data.kernel_features;
   if (integrator_state_soa_kernel_features_ == kernel_features &&
-      integrator_state_soa_volume_stack_size_ >= requested_volume_stack_size)
+      integrator_state_soa_volume_stack_size_ == volume_stack_size)
   {
     return;
   }
   integrator_state_soa_kernel_features_ = kernel_features;
-  integrator_state_soa_volume_stack_size_ = max(integrator_state_soa_volume_stack_size_,
-                                                requested_volume_stack_size);
+  integrator_state_soa_volume_stack_size_ = volume_stack_size;
+
+  /* Free existing state, before state size estimation which takes into account free memory. */
+  integrator_state_soa_.clear();
+
+  /* Clear all pointers to the memory freed above. The alloc_integrator_*() functions called after
+   * this one re-assign their own pointers every time, so the entire struct is rebuilt. */
+  memset(&integrator_state_gpu_, 0, sizeof(integrator_state_gpu_));
 
   /* Determine the number of path states. Deferring this for as long as possible allows the
    * back-end to make better decisions about memory availability. */
-  if (max_num_paths_ == 0) {
-    const size_t single_state_size = estimate_single_state_size(kernel_features);
+  const size_t single_state_size = estimate_single_state_size(
+      kernel_features, integrator_state_soa_volume_stack_size_);
 
-    max_num_paths_ = queue_->num_concurrent_states(single_state_size);
-    min_num_active_main_paths_ = queue_->num_concurrent_busy_states(single_state_size);
+  max_num_paths_ = queue_->num_concurrent_states(single_state_size);
 
-    /* Limit number of active paths to the half of the overall state. This is due to the logic in
-     * the path compaction which relies on the fact that regeneration does not happen sooner than
-     * half of the states are available again. */
-    min_num_active_main_paths_ = min(min_num_active_main_paths_, max_num_paths_ / 2);
-  }
+  /* A 1:4 busy:total ratio was found to give good performance, independent of the
+   * total state count. This is the number of states which keeps the device occupied
+   * with work without losing performance. The renderer will add more work (when
+   * available) when the number of active paths falls below this value. */
+  min_num_active_main_paths_ = max_num_paths_ / 4;
 
   /* Allocate a device only memory buffer before for each struct member, and then
    * write the pointers into a struct that resides in constant memory.
    *
    * TODO: store float3 in separate XYZ arrays. */
-#define KERNEL_STRUCT_BEGIN(name) \
-  for (int array_index = 0;; array_index++) {
+#define KERNEL_STRUCT_BEGIN(name) for (int array_index = 0;; array_index++) {
 #define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
-  if ((KernelFeatureRequest(feature).test(kernel_features)) && \
-      (integrator_state_gpu_.parent_struct.name == nullptr)) \
-  { \
+  if (KernelFeatureRequest(feature).test(kernel_features)) { \
     string name_str = string_printf("%sintegrator_state_" #parent_struct "_" #name, \
                                     shadow ? "shadow_" : ""); \
-    auto array = make_unique<device_only_memory<type>>(device_, name_str.c_str()); \
+    auto array = make_unique<device_only_memory<gpu_state_storage<type>::gpu_type>>( \
+        device_, name_str.c_str()); \
     array->alloc_to_device(max_num_paths_); \
     memcpy(&integrator_state_gpu_.parent_struct.name, \
            &array->device_pointer, \
@@ -174,12 +185,11 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #endif
 
 #define KERNEL_STRUCT_ARRAY_MEMBER(parent_struct, type, name, feature) \
-  if ((KernelFeatureRequest(feature).test(kernel_features)) && \
-      (integrator_state_gpu_.parent_struct[array_index].name == nullptr)) \
-  { \
+  if (KernelFeatureRequest(feature).test(kernel_features)) { \
     string name_str = string_printf( \
         "%sintegrator_state_" #name "_%d", shadow ? "shadow_" : "", array_index); \
-    auto array = make_unique<device_only_memory<type>>(device_, name_str.c_str()); \
+    auto array = make_unique<device_only_memory<gpu_state_storage<type>::gpu_type>>( \
+        device_, name_str.c_str()); \
     array->alloc_to_device(max_num_paths_); \
     memcpy(&integrator_state_gpu_.parent_struct[array_index].name, \
            &array->device_pointer, \
@@ -199,6 +209,7 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 
   bool shadow = false;
 #include "kernel/integrator/state_template.h"
+
   shadow = true;
 #include "kernel/integrator/shadow_state_template.h"
 
@@ -227,9 +238,9 @@ void PathTraceWorkGPU::alloc_integrator_queue()
     integrator_queue_counter_.alloc(1);
     integrator_queue_counter_.zero_to_device();
     integrator_queue_counter_.copy_from_device();
-    integrator_state_gpu_.queue_counter = (IntegratorQueueCounter *)
-                                              integrator_queue_counter_.device_pointer;
   }
+  integrator_state_gpu_.queue_counter = (IntegratorQueueCounter *)
+                                            integrator_queue_counter_.device_pointer;
 
   /* Allocate data for active path index arrays. */
   if (num_queued_paths_.size() == 0) {
@@ -237,7 +248,7 @@ void PathTraceWorkGPU::alloc_integrator_queue()
     num_queued_paths_.zero_to_device();
   }
 
-  if (queued_paths_.size() == 0) {
+  if (queued_paths_.size() != max_num_paths_) {
     queued_paths_.alloc(max_num_paths_);
     /* TODO: this could be skip if we had a function to just allocate on device. */
     queued_paths_.zero_to_device();
@@ -261,6 +272,10 @@ void PathTraceWorkGPU::alloc_integrator_sorting()
     }
     integrator_state_gpu_.sort_partition_key_offsets =
         (int *)integrator_shader_sort_partition_key_offsets_.device_pointer;
+
+    integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE] = nullptr;
+    integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE] =
+        nullptr;
   }
   else {
     /* Allocate arrays for shader sorting. */
@@ -268,30 +283,21 @@ void PathTraceWorkGPU::alloc_integrator_sorting()
     if (integrator_shader_sort_counter_.size() < sort_buckets) {
       integrator_shader_sort_counter_.alloc(sort_buckets);
       integrator_shader_sort_counter_.zero_to_device();
-      integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE] =
-          (int *)integrator_shader_sort_counter_.device_pointer;
 
       integrator_shader_sort_prefix_sum_.alloc(sort_buckets);
       integrator_shader_sort_prefix_sum_.zero_to_device();
     }
 
-    if (device_scene_->data.kernel_features & KERNEL_FEATURE_NODE_RAYTRACE) {
-      if (integrator_shader_raytrace_sort_counter_.size() < sort_buckets) {
-        integrator_shader_raytrace_sort_counter_.alloc(sort_buckets);
-        integrator_shader_raytrace_sort_counter_.zero_to_device();
-        integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE] =
-            (int *)integrator_shader_raytrace_sort_counter_.device_pointer;
-      }
+    const bool use_raytrace = device_scene_->data.kernel_features & KERNEL_FEATURE_NODE_RAYTRACE;
+    if (use_raytrace && integrator_shader_raytrace_sort_counter_.size() < sort_buckets) {
+      integrator_shader_raytrace_sort_counter_.alloc(sort_buckets);
+      integrator_shader_raytrace_sort_counter_.zero_to_device();
     }
 
-    if (device_scene_->data.kernel_features & KERNEL_FEATURE_MNEE) {
-      if (integrator_shader_mnee_sort_counter_.size() < sort_buckets) {
-        integrator_shader_mnee_sort_counter_.alloc(sort_buckets);
-        integrator_shader_mnee_sort_counter_.zero_to_device();
-        integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_MNEE] =
-            (int *)integrator_shader_mnee_sort_counter_.device_pointer;
-      }
-    }
+    integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE] =
+        (int *)integrator_shader_sort_counter_.device_pointer;
+    integrator_state_gpu_.sort_key_counter[DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE] =
+        (use_raytrace) ? (int *)integrator_shader_raytrace_sort_counter_.device_pointer : nullptr;
   }
 }
 
@@ -300,19 +306,17 @@ void PathTraceWorkGPU::alloc_integrator_path_split()
   if (integrator_next_shadow_path_index_.size() == 0) {
     integrator_next_shadow_path_index_.alloc(1);
     integrator_next_shadow_path_index_.zero_to_device();
-
-    integrator_state_gpu_.next_shadow_path_index =
-        (int *)integrator_next_shadow_path_index_.device_pointer;
   }
+  integrator_state_gpu_.next_shadow_path_index =
+      (int *)integrator_next_shadow_path_index_.device_pointer;
 
   if (integrator_next_main_path_index_.size() == 0) {
     integrator_next_main_path_index_.alloc(1);
     integrator_next_shadow_path_index_.data()[0] = 0;
     integrator_next_main_path_index_.zero_to_device();
-
-    integrator_state_gpu_.next_main_path_index =
-        (int *)integrator_next_main_path_index_.device_pointer;
   }
+  integrator_state_gpu_.next_main_path_index = (int *)
+                                                   integrator_next_main_path_index_.device_pointer;
 }
 
 void PathTraceWorkGPU::alloc_work_memory()
@@ -429,7 +433,13 @@ DeviceKernel PathTraceWorkGPU::get_most_queued_kernel() const
   int max_num_queued = 0;
   DeviceKernel kernel = DEVICE_KERNEL_NUM;
 
-  for (int i = 0; i < DEVICE_KERNEL_INTEGRATOR_NUM; i++) {
+  for (int i = 0; i < DEVICE_GPU_KERNEL_INTEGRATOR_NUM; i++) {
+    /* SHADOW_PATH_MNEE_PENDING is a sentinel marker on shadow slots holding an MNEE precompute
+     * payload; there is no kernel to dispatch for it. The slot transitions to a real shadow
+     * kernel (or terminates) when integrator_shade_surface runs on the main path. */
+    if (i == DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING) {
+      continue;
+    }
     if (queue_counter->num_queued[i] > max_num_queued) {
       kernel = (DeviceKernel)i;
       max_num_queued = queue_counter->num_queued[i];
@@ -453,17 +463,16 @@ void PathTraceWorkGPU::enqueue_reset()
   {
     queue_->zero_to_device(integrator_shader_raytrace_sort_counter_);
   }
-  if (device_scene_->data.kernel_features & KERNEL_FEATURE_MNEE &&
-      integrator_shader_mnee_sort_counter_.size() != 0)
-  {
-    queue_->zero_to_device(integrator_shader_mnee_sort_counter_);
-  }
 
   /* Tiles enqueue need to know number of active paths, which is based on this counter. Zero the
    * counter on the host side because `zero_to_device()` is not doing it. */
   if (integrator_queue_counter_.host_pointer) {
     memset(integrator_queue_counter_.data(), 0, integrator_queue_counter_.memory_size());
   }
+
+  /* No active paths, reset to zero to avoid unnecessary work and exceeding
+   * new max number of paths if it changed. */
+  max_active_main_path_index_ = 0;
 }
 
 bool PathTraceWorkGPU::enqueue_path_iteration()
@@ -472,7 +481,7 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
   const IntegratorQueueCounter *queue_counter = integrator_queue_counter_.data();
 
   int num_active_paths = 0;
-  for (int i = 0; i < DEVICE_KERNEL_INTEGRATOR_NUM; i++) {
+  for (int i = 0; i < DEVICE_GPU_KERNEL_INTEGRATOR_NUM; i++) {
     num_active_paths += queue_counter->num_queued[i];
   }
 
@@ -493,9 +502,12 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
   if (kernel_creates_shadow_paths(kernel)) {
     compact_shadow_paths();
 
-    const int available_shadow_paths = max_num_paths_ -
-                                       integrator_next_shadow_path_index_.data()[0];
-    if (available_shadow_paths < queue_counter->num_queued[kernel]) {
+    /* Number of shadow paths that may be created for every scheduled path. */
+    const int shadow_paths_per_path = kernel_creates_ao_paths(kernel) ? 2 : 1;
+
+    int available_shadow_paths = max_num_paths_ - integrator_next_shadow_path_index_.data()[0];
+
+    if (available_shadow_paths < queue_counter->num_queued[kernel] * shadow_paths_per_path) {
       if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE]) {
         enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE);
         return true;
@@ -508,10 +520,25 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
         enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
         return true;
       }
+
+      /* Rare corner case where there are not even enough available shadow paths
+       * to run the kernel with 1 path, in this case we must force compaction. */
+      if (available_shadow_paths < shadow_paths_per_path) {
+        compact_shadow_paths(true);
+        available_shadow_paths = max_num_paths_ - integrator_next_shadow_path_index_.data()[0];
+      }
     }
-    else if (kernel_creates_ao_paths(kernel)) {
-      /* AO kernel creates two shadow paths, so limit number of states to schedule. */
-      num_paths_limit = available_shadow_paths / 2;
+
+    /* Limit number of scheduled paths to the available shadow path space. */
+    num_paths_limit = available_shadow_paths / shadow_paths_per_path;
+
+    if (kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE) {
+      /* MNEE should not fill in more than half the available shadow paths,
+       * so there is room to run integrator_shade_surface, which is the only
+       * kernel that can release MNEE shadow paths. */
+      const int num_mnee_paths =
+          queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING];
+      num_paths_limit = min(num_paths_limit, max(max_num_paths_ / 2 - num_mnee_paths, 1));
     }
   }
 
@@ -588,7 +615,8 @@ void PathTraceWorkGPU::enqueue_path_iteration(DeviceKernel kernel, const int num
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW:
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SUBSURFACE:
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK:
-    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_DEDICATED_LIGHT: {
+    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_DEDICATED_LIGHT:
+    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE: {
       /* Ray intersection kernels with integrator state. */
       const DeviceKernelArguments args(&d_path_index, &work_size);
 
@@ -601,7 +629,6 @@ void PathTraceWorkGPU::enqueue_path_iteration(DeviceKernel kernel, const int num
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE:
-    case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_MNEE:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_DEDICATED_LIGHT: {
@@ -725,13 +752,14 @@ void PathTraceWorkGPU::compact_main_paths(const int num_active_paths)
   max_active_main_path_index_ = num_active_paths;
 }
 
-void PathTraceWorkGPU::compact_shadow_paths()
+void PathTraceWorkGPU::compact_shadow_paths(const bool force)
 {
   IntegratorQueueCounter *queue_counter = integrator_queue_counter_.data();
   const int num_active_paths =
       queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE] +
       queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW] +
-      queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW];
+      queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW] +
+      queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING];
 
   /* Early out if there is nothing that needs to be compacted. */
   if (num_active_paths == 0) {
@@ -742,13 +770,13 @@ void PathTraceWorkGPU::compact_shadow_paths()
     return;
   }
 
-  /* Compact if we can reduce the space used by half. Not always since
+  /* Compact if we can reduce the space used by half. Not always unless forced, since
    * compaction has a cost. */
   const float max_overhead_factor = 2.0f;
   const int min_compact_paths = 32;
   const int num_total_paths = integrator_next_shadow_path_index_.data()[0];
-  if (num_total_paths < num_active_paths * max_overhead_factor ||
-      num_total_paths < min_compact_paths)
+  if (!force && (num_total_paths < num_active_paths * max_overhead_factor ||
+                 num_total_paths < min_compact_paths))
   {
     return;
   }
@@ -961,7 +989,7 @@ int PathTraceWorkGPU::num_active_main_paths_paths()
   IntegratorQueueCounter *queue_counter = integrator_queue_counter_.data();
 
   int num_paths = 0;
-  for (int i = 0; i < DEVICE_KERNEL_INTEGRATOR_NUM; i++) {
+  for (int i = 0; i < DEVICE_GPU_KERNEL_INTEGRATOR_NUM; i++) {
     DCHECK_GE(queue_counter->num_queued[i], 0)
         << "Invalid number of queued states for kernel "
         << device_kernel_as_string(static_cast<DeviceKernel>(i));
@@ -1233,6 +1261,10 @@ void PathTraceWorkGPU::cryptomatte_postproces()
 
 void PathTraceWorkGPU::denoise_volume_guiding_buffers()
 {
+  if (effective_buffer_params_.width == 0 || effective_buffer_params_.height == 0) {
+    return;
+  }
+
   const DeviceKernelArguments args(&buffers_->buffer.device_pointer,
                                    &effective_buffer_params_.full_x,
                                    &effective_buffer_params_.full_y,
@@ -1317,15 +1349,14 @@ int PathTraceWorkGPU::shadow_catcher_count_possible_splits()
 bool PathTraceWorkGPU::kernel_uses_sorting(DeviceKernel kernel)
 {
   return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_MNEE);
+          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
 }
 
 bool PathTraceWorkGPU::kernel_creates_shadow_paths(DeviceKernel kernel)
 {
   return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_MNEE ||
+          kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_DEDICATED_LIGHT);
@@ -1335,8 +1366,7 @@ bool PathTraceWorkGPU::kernel_creates_ao_paths(DeviceKernel kernel)
 {
   return (device_scene_->data.kernel_features & KERNEL_FEATURE_AO) &&
          (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_MNEE);
+          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
 }
 
 bool PathTraceWorkGPU::kernel_is_shadow_path(DeviceKernel kernel)

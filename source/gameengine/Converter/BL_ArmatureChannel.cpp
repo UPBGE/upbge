@@ -31,9 +31,9 @@
 
 #include "BL_ArmatureChannel.h"
 
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "BL_ArmatureObject.h"
 
@@ -137,8 +137,12 @@ PyAttributeDef BL_ArmatureChannel::AttributesPtr[] = {
     EXP_PYATTRIBUTE_FLOAT_VECTOR_RW(
         "rotation_quaternion", -1.0f, 1.0f, blender::bPoseChannel, quat, 4),
     EXP_PYATTRIBUTE_FLOAT_VECTOR_RW("rotation_euler", -10.f, 10.f, blender::bPoseChannel, eul, 3),
-    EXP_PYATTRIBUTE_SHORT_RW(
-        "rotation_mode", ROT_MODE_MIN, ROT_MODE_MAX, false, blender::bPoseChannel, rotmode),
+    EXP_PYATTRIBUTE_ENUM_RW("rotation_mode",
+                             blender::eRotationModes::ROT_MODE_MIN,
+                             blender::eRotationModes::ROT_MODE_MAX,
+                             false,
+                             blender::bPoseChannel,
+                             rotmode),
     EXP_PYATTRIBUTE_FLOAT_MATRIX_RO("channel_matrix", blender::bPoseChannel, chan_mat, 4),
     EXP_PYATTRIBUTE_FLOAT_MATRIX_RO("pose_matrix", blender::bPoseChannel, pose_mat, 4),
     EXP_PYATTRIBUTE_FLOAT_VECTOR_RO("pose_head", blender::bPoseChannel, pose_head, 3),
@@ -175,9 +179,13 @@ PyObject *BL_ArmatureChannel::py_attr_getattr(EXP_PyObjectPlus *self_v,
   }
 
   switch (attr_order) {
-    case BCA_BONE:
+    case BCA_BONE: {
+      Object *arm_ob = self->m_armature->GetBlenderObject();
+      bArmature *armature = id_cast<bArmature *>(arm_ob->data);
+      Bone *bone = channel->bone_get(*armature);
       // bones are standalone proxy
-      return NewProxyPlus_Ext(nullptr, &BL_ArmatureBone::Type, channel->bone, false);
+      return NewProxyPlus_Ext(nullptr, &BL_ArmatureBone::Type, bone, false);
+    }
     case BCA_PARENT: {
       BL_ArmatureChannel *parent = self->m_armature->GetChannel(channel->parent);
       if (parent)
@@ -232,14 +240,17 @@ PyObject *BL_ArmatureChannel::py_attr_get_joint_rotation(EXP_PyObjectPlus *self_
   // get rotation in armature space
   copy_m3_m4(pose_mat, pchan->pose_mat);
   normalize_m3(pose_mat);
+  Object *arm_ob = self->m_armature->GetBlenderObject();
+  bArmature *armature = id_cast<bArmature *>(arm_ob->data);
+  Bone *bone = pchan->bone_get(*armature);
   if (pchan->parent) {
     // bone has a parent, compute the rest pose of the bone taking actual pose of parent
-    mul_m3_m4m3(rest_mat, pchan->parent->pose_mat, pchan->bone->bone_mat);
+    mul_m3_m4m3(rest_mat, pchan->parent->pose_mat, bone->bone_mat);
     normalize_m3(rest_mat);
   }
   else {
     // otherwise, the bone matrix in armature space is the rest pose
-    copy_m3_m4(rest_mat, pchan->bone->arm_mat);
+    copy_m3_m4(rest_mat, bone->arm_mat);
   }
   // remove the rest pose to get the joint movement
   transpose_m3(rest_mat);
@@ -501,12 +512,12 @@ PyObject *BL_ArmatureBone::py_bone_get_children(EXP_PyObjectPlus *self,
   blender::Bone *bone = reinterpret_cast<blender::Bone *>(self);
   blender::Bone *child;
   int count = 0;
-  for (child = (blender::Bone *)bone->childbase.first; child; child = child->next)
+  for (child = bone->childbase.first(); child; child = child->next)
     count++;
 
   PyObject *childrenlist = PyList_New(count);
 
-  for (count = 0, child = (blender::Bone *)bone->childbase.first; child;
+  for (count = 0, child = bone->childbase.first(); child;
        child = child->next, ++count)
     PyList_SET_ITEM(childrenlist, count, NewProxyPlus_Ext(nullptr, &Type, child, false));
 

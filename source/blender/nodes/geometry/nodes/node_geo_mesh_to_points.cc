@@ -31,15 +31,19 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Mesh whose elements are converted to points");
-  b.add_input<decl::Bool>("Selection"_ustr).default_value(true).field_on_all().hide_value();
+  b.add_input<decl::Bool>("Selection"_ustr)
+      .default_value(true)
+      .evaluated_geometry_field()
+      .hide_value();
   b.add_input<decl::Vector>("Position"_ustr)
-      .implicit_field_on_all(NODE_DEFAULT_INPUT_POSITION_FIELD);
+      .evaluated_geometry_field()
+      .default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD);
   b.add_input<decl::Float>("Radius"_ustr)
       .default_value(0.05f)
       .min(0.0f)
       .subtype(PROP_DISTANCE)
-      .field_on_all();
-  b.add_output<decl::Geometry>("Points"_ustr).propagate_all();
+      .evaluated_geometry_field();
+  b.add_output<decl::Geometry>("Points"_ustr).propagate_all_geometry();
 }
 
 static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -82,6 +86,10 @@ static void geometry_set_mesh_to_points(GeometrySet &geometry_set,
   evaluator.add(radius_field);
   evaluator.evaluate();
   const IndexMask selection = evaluator.get_evaluated_selection_as_mask();
+  if (selection.is_empty()) {
+    geometry_set.keep_only({GeometryComponent::Type::Edit});
+    return;
+  }
   const VArray<float3> positions_eval = evaluator.get_evaluated<float3>(0);
   const VArray<float> radii_eval = evaluator.get_evaluated<float>(1);
 
@@ -93,13 +101,13 @@ static void geometry_set_mesh_to_points(GeometrySet &geometry_set,
   PointCloud *pointcloud;
   if (share_position) {
     /* Create an empty point cloud so the positions can be shared. */
-    pointcloud = bke::pointcloud_new_no_attributes(mesh->verts_num);
+    pointcloud = bke::pointcloud_new_no_attributes(PointCloudType::Points, mesh->verts_num);
     const bke::AttributeReader src = src_attributes.lookup<float3>("position");
     const bke::AttributeInitShared init(src.varray.get_internal_span().data(), *src.sharing_info);
     pointcloud->attributes_for_write().add<float3>("position", AttrDomain::Point, init);
   }
   else {
-    pointcloud = BKE_pointcloud_new_nomain(selection.size());
+    pointcloud = BKE_pointcloud_new_nomain(PointCloudType::Points, selection.size());
     array_utils::gather(positions_eval, selection, pointcloud->positions_for_write());
   }
 
@@ -110,7 +118,7 @@ static void geometry_set_mesh_to_points(GeometrySet &geometry_set,
       dst_attributes.add<float>("radius", AttrDomain::Point, bke::AttributeInitValue(*radius));
     }
     else {
-      SpanAttributeWriter attr = dst_attributes.lookup_or_add_for_write_only_span<float>(
+      SpanAttributeWriter attr = dst_attributes.ensure_for_write_only_span<float>(
           "radius", AttrDomain::Point);
       array_utils::gather(radii, selection, attr.span);
       attr.finish();
@@ -150,10 +158,12 @@ static void geometry_set_mesh_to_points(GeometrySet &geometry_set,
       dst_attributes.add(dst_name, AttrDomain::Point, data_type, init);
     }
     else {
-      GSpanAttributeWriter dst = dst_attributes.lookup_or_add_for_write_only_span(
-          dst_name, AttrDomain::Point, data_type);
-      array_utils::gather(src.varray, selection, dst.span);
-      dst.finish();
+      if (GSpanAttributeWriter dst = dst_attributes.lookup_or_add_for_write_only_span(
+              dst_name, AttrDomain::Point, data_type))
+      {
+        array_utils::gather(src.varray, selection, dst.span);
+        dst.finish();
+      }
     }
   });
 
@@ -170,7 +180,7 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   static const auto &max_zero_fn = fn::multi_function::registry::lookup("max(float, float)"_ustr);
   const Field<float> positive_radius(
-      FieldOperation::from(max_zero_fn, {std::move(radius), fn::make_constant_field(0.0f)}), 0);
+      FieldOperation::from(max_zero_fn, {std::move(radius), fn::Field<float>(0.0f)}), 0);
 
   const NodeGeometryMeshToPoints &storage = node_storage(params.node());
   const GeometryNodeMeshToPointsMode mode = GeometryNodeMeshToPointsMode(storage.mode);
@@ -258,7 +268,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeMeshToPoints", GEO_NODE_MESH_TO_POINTS);
+  geo_node_type_base(&ntype, "GeometryNodeMeshToPoints"_ustr, GEO_NODE_MESH_TO_POINTS);
   ntype.ui_name = "Mesh to Points";
   ntype.ui_description = "Generate a point cloud from a mesh's vertices";
   ntype.enum_name_legacy = "MESH_TO_POINTS";
@@ -267,8 +277,10 @@ static void node_register()
   ntype.geometry_node_execute = node_geo_exec;
   ntype.initfunc = node_init;
   ntype.draw_buttons = node_layout;
-  bke::node_type_storage(
-      ntype, "NodeGeometryMeshToPoints", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryMeshToPoints",
+                         node_free_standard_storage<NodeGeometryMeshToPoints>,
+                         node_copy_standard_storage<NodeGeometryMeshToPoints>);
   bke::node_register_type(ntype);
 
   node_rna(ntype.rna_ext.srna);

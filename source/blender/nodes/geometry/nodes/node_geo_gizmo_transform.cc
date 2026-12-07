@@ -65,13 +65,15 @@ static void node_layout_ex(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeGizmoTransform", GEO_NODE_GIZMO_TRANSFORM);
+  geo_node_type_base(&ntype, "GeometryNodeGizmoTransform"_ustr, GEO_NODE_GIZMO_TRANSFORM);
   ntype.ui_name = "Transform Gizmo";
   ntype.ui_description = "Show a transform gizmo in the viewport";
   ntype.enum_name_legacy = "GIZMO_TRANSFORM";
   ntype.nclass = NODE_CLASS_INTERFACE;
-  bke::node_type_storage(
-      ntype, "NodeGeometryTransformGizmo", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryTransformGizmo",
+                         node_free_standard_storage<NodeGeometryTransformGizmo>,
+                         node_copy_standard_storage<NodeGeometryTransformGizmo>);
   ntype.declare = node_declare;
   ntype.draw_buttons_ex = node_layout_ex;
   ntype.initfunc = node_init;

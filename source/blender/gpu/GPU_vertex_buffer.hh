@@ -10,8 +10,10 @@
 
 #pragma once
 
+#include "BLI_array_utils.hh"
+#include "BLI_assert.hh"
 #include "BLI_enum_flags.hh"
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_span.hh"
 #include "BLI_virtual_array.hh"
 
@@ -72,6 +74,16 @@ static inline gpu::VertBuf *GPU_vertbuf_create_with_format(const GPUVertFormat &
 }
 
 namespace gpu {
+
+/** A source/destination vertex range for #gpu::VertBuf::copy_sub. */
+struct VertBufCopyRange {
+  /** Index of the first vertex to read from the source buffer. */
+  uint source_first_vertex;
+  /** Index of the first vertex to overwrite in the destination buffer. */
+  uint dest_first_vertex;
+  /** Number of vertices to copy. */
+  uint vertex_len;
+};
 
 class VertBufDeleter {
  public:
@@ -142,7 +154,7 @@ class VertBuf {
         GenericVertexFormat<T>::format(), GPU_USAGE_STATIC | GPU_USAGE_FLAG_BUFFER_TEXTURE_ONLY));
     /* GPU formats needs to be aligned to 4 bytes. */
     buf->allocate(ceil_to_multiple_u(data.size_in_bytes(), 4) / sizeof(GenericVertexFormat<T>));
-    buf->data<T>().slice(0, data.size()).copy_from(data);
+    array_utils::copy(data, buf->data<T>().slice(0, data.size()));
     return buf;
   }
 
@@ -154,7 +166,7 @@ class VertBuf {
     /* GPU formats needs to be aligned to 4 bytes. */
     buf->allocate(ceil_to_multiple_u(array.size() * sizeof(T), 4) /
                   sizeof(GenericVertexFormat<T>));
-    array.materialize(buf->data<T>().slice(0, array.size()));
+    array_utils::copy(array, buf->data<T>().slice(0, array.size()));
     return buf;
   }
 
@@ -227,11 +239,39 @@ class VertBuf {
   }
 
   virtual void update_sub(uint start, uint len, const void *data) = 0;
+  /**
+   * \brief Copy from part of source vertex buffer into the vertex buffer.
+   *
+   * \note: format of the vertex buffers should be identical.
+   * \note: asserts when the copy range exceeds the used vertex range of either vertex buffer.
+   *        Only that range is guaranteed to exist in the device buffer, the remainder of the
+   *        allocated space is not uploaded by all backends.
+   * \note: both vertex buffers must be uploaded to the GPU with GPU_vertbuf_use before calling.
+   *
+   * \param source_buf: source vertex buffer to copy data from.
+   * \param ranges: the non-empty list of ranges to copy; all ranges must be mutually
+   *        non-overlapping in both source and destination.
+   */
+  virtual void copy_sub(VertBuf &source_buf, Span<VertBufCopyRange> ranges) = 0;
+  /**
+   * Convenience overload copying a single source/destination range.
+   *
+   * \note The ranged #copy_sub overload above is preferred: passing all copies of a group as one
+   * range array lets the backends record them as a single command with a single set of barriers.
+   * This forwards to it with a one-element range list.
+   */
+  void copy_sub(VertBuf &source_buf,
+                uint source_first_vertex,
+                uint dest_first_vertex,
+                uint vertex_len)
+  {
+    const VertBufCopyRange range = {source_first_vertex, dest_first_vertex, vertex_len};
+    copy_sub(source_buf, Span<VertBufCopyRange>(&range, 1));
+  }
   virtual void read(void *data) const = 0;
 
  protected:
   virtual void acquire_data() = 0;
-  virtual void resize_data() = 0;
   virtual void release_data() = 0;
   virtual void upload_data() = 0;
 };

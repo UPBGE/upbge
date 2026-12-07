@@ -8,10 +8,10 @@
  * Debug features of OpenGL.
  */
 
-#include "BLI_compiler_attrs.h"
-#include "BLI_string.h"
-#include "BLI_system.h"
-#include "BLI_utildefines.h"
+#include "BLI_compiler_attrs.hh"
+#include "BLI_string.hh"
+#include "BLI_system.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_global.hh"
 
@@ -91,7 +91,7 @@ static void APIENTRY debug_callback(GLenum /*source*/,
   }
   else {
     char debug_groups[512] = "";
-    GPU_debug_get_groups_names(sizeof(debug_groups), debug_groups);
+    GPU_debug_get_groups_names(debug_groups);
     CLG_Level clog_level;
 
     if (GPU_debug_group_match(GPU_DEBUG_SHADER_COMPILATION_GROUP) ||

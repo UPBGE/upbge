@@ -67,7 +67,11 @@ using namespace blender::compositor;
 
 class RotateOperation : public NodeOperation {
  public:
-  using NodeOperation::NodeOperation;
+  RotateOperation(Context &context, const bNode &node) : NodeOperation(context, node)
+  {
+    InputDescriptor &image_descriptor = this->get_input_descriptor("Image");
+    image_descriptor.skip_type_conversion = true;
+  }
 
   void execute() override
   {
@@ -76,6 +80,7 @@ class RotateOperation : public NodeOperation {
 
     const Result &input = this->get_input("Image");
     Result &output = this->get_result("Image");
+    output.set_type(input.type());
     output.share_data(input);
     output.transform(transformation);
     output.get_realization_options().interpolation = this->get_interpolation();
@@ -92,9 +97,10 @@ class RotateOperation : public NodeOperation {
         return Interpolation::Nearest;
       case CMP_NODE_INTERPOLATION_BILINEAR:
         return Interpolation::Bilinear;
-      case CMP_NODE_INTERPOLATION_ANISOTROPIC:
       case CMP_NODE_INTERPOLATION_BICUBIC:
         return Interpolation::Bicubic;
+      case CMP_NODE_INTERPOLATION_ANISOTROPIC:
+        return Interpolation::Anisotropic;
     }
 
     return Interpolation::Nearest;
@@ -131,6 +137,11 @@ class RotateOperation : public NodeOperation {
 
     return Extension::Clip;
   }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
+  }
 };
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
@@ -142,7 +153,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeRotate", CMP_NODE_ROTATE);
+  cmp_node_type_base(&ntype, "CompositorNodeRotate"_ustr, CMP_NODE_ROTATE);
   ntype.ui_name = "Rotate";
   ntype.ui_description = "Rotate image by specified angle";
   ntype.enum_name_legacy = "ROTATE";
@@ -150,8 +161,10 @@ static void node_register()
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
   ntype.get_compositor_operation = get_compositor_operation;
-  bke::node_type_storage(
-      ntype, "NodeRotateData", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeRotateData",
+                         node_free_standard_storage<NodeRotateData>,
+                         node_copy_standard_storage<NodeRotateData>);
 
   bke::node_register_type(ntype);
 }

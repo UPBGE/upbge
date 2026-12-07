@@ -18,6 +18,8 @@
 #include "util/math.h"
 #include "util/vector.h"
 
+#include "BKE_view3d_runtime.hh"
+
 CCL_NAMESPACE_BEGIN
 
 /* --------------------------------------------------------------------
@@ -94,7 +96,7 @@ blender::gpu::Shader *BlenderDisplaySpaceShader::get_shader_program()
 /* Higher level representation of a texture from the graphics library. */
 class DisplayGPUTexture {
  public:
-  /* Global counter for all allocated blender::GPUTextures used by instances of this class. */
+  /* Global counter for all allocated GPUTextures used by instances of this class. */
   static inline std::atomic<int> num_used = 0;
 
   DisplayGPUTexture() = default;
@@ -176,7 +178,7 @@ class DisplayGPUTexture {
     --num_used;
   }
 
-  /* Texture resource allocated by the blender::GPU module.
+  /* Texture resource allocated by the GPU module.
    *
    * NOTE: Allocated on the render engine's context. */
   blender::gpu::Texture *gpu_texture = nullptr;
@@ -197,7 +199,7 @@ class DisplayGPUTexture {
 /* Higher level representation of a Pixel Buffer Object (PBO) from the graphics library. */
 class DisplayGPUPixelBuffer {
  public:
-  /* Global counter for all allocated blender::GPU module PBOs used by instances of this class. */
+  /* Global counter for all allocated GPU module PBOs used by instances of this class. */
   static inline std::atomic<int> num_used = 0;
 
   DisplayGPUPixelBuffer() = default;
@@ -281,7 +283,7 @@ class DisplayGPUPixelBuffer {
     --num_used;
   }
 
-  /* Pixel Buffer Object allocated by the blender::GPU module.
+  /* Pixel Buffer Object allocated by the GPU module.
    *
    * NOTE: Allocated on the render engine's context. */
   blender::GPUPixelBuffer *gpu_pixel_buffer = nullptr;
@@ -387,6 +389,12 @@ BlenderDisplayDriver::~BlenderDisplayDriver()
  * Update procedure.
  */
 
+void BlenderDisplayDriver::reset()
+{
+  const thread_scoped_lock lock(has_update_mutex_);
+  update_pending_ = true;
+}
+
 void BlenderDisplayDriver::next_tile_begin()
 {
   if (!tiles_->current_tile.tile.ready_to_draw()) {
@@ -411,15 +419,17 @@ bool BlenderDisplayDriver::update_begin(const Params &params,
   /* Note that it's the responsibility of BlenderDisplayDriver to ensure updating and drawing
    * the texture does not happen at the same time. This is achieved indirectly.
    *
-   * When enabling the OpenGL/GPU context, it uses an internal mutex lock DST.gpu_context_lock.
-   * This same lock is also held when do_draw() is called, which together ensure mutual
-   * exclusion.
+   * Enabling the GPU context holds a render engine mutex until disabled. The same mutex is
+   * locked by gpu_context_lock() in draw(), which together ensure mutual exclusion.
    *
    * This locking is not performed on the Cycles side, because that would cause lock inversion. */
   if (!gpu_context_enable()) {
     return false;
   }
 
+  /* Note: The render window might not draw between tiles. Wait for the previous
+   * PBO-to-texture copy before reusing the PBO for the next tile. */
+  blender::GPU_fence_wait(gpu_upload_sync_);
   blender::GPU_fence_wait(gpu_render_sync_);
 
   DrawTile &current_tile = tiles_->current_tile.tile;
@@ -439,7 +449,7 @@ bool BlenderDisplayDriver::update_begin(const Params &params,
    * at a resolution divider 1. This was we don't need to recreate graphics interoperability
    * objects which are costly and which are tied to the specific underlying buffer size.
    * The downside of this approach is that when graphics interoperability is not used we are
-   * sending too much data to blender::GPU when resolution divider is not 1. */
+   * sending too much data to GPU when resolution divider is not 1. */
   /* TODO(sergey): Investigate whether keeping the PBO exact size of the texture makes non-interop
    * mode faster. */
   const int buffer_width = params.size.x;
@@ -493,17 +503,16 @@ void BlenderDisplayDriver::update_end()
    *
    * This allows to ensure that the unpacking happens while resources like graphics interop (which
    * lifetime is outside of control of the display driver) are still valid, as well as allows to
-   * move the tile from being current to finished blender::immediately after this call.
+   * move the tile from being current to finished immediately after this call.
    *
    * One concern with this approach is that if the update happens more often than drawing then
-   * doing the unpack here occupies blender::GPU transfer for no good reason. However, the render
-   * scheduler takes care of ensuring updates don't happen that often. In regular applications
-   * redraw will happen much more often than this update.
+   * doing the unpack here occupies GPU transfer for no good reason. However, the render scheduler
+   * takes care of ensuring updates don't happen that often. In regular applications redraw will
+   * happen much more often than this update.
    *
-   * On some older blender::GPUs on macOS, there is a driver crash when updating the texture for
-   * viewport renders while Blender is drawing. As a workaround update texture during draw, under
-   * assumption that there is no graphics interop on macOS and viewport render has a single tile.
-   */
+   * On some older GPUs on macOS, there is a driver crash when updating the texture for viewport
+   * renders while Blender is drawing. As a workaround update texture during draw, under assumption
+   * that there is no graphics interop on macOS and viewport render has a single tile. */
   if (!background_ && blender::GPU_type_matches_ex(blender::GPU_DEVICE_NVIDIA,
                                                    blender::GPU_OS_MAC,
                                                    blender::GPU_DRIVER_ANY,
@@ -515,13 +524,17 @@ void BlenderDisplayDriver::update_end()
     update_tile_texture_pixels(tiles_->current_tile);
   }
 
-  /* Ensure blender::GPU fence exists to synchronize upload. */
+  /* Ensure GPU fence exists to synchronize upload. */
   blender::GPU_fence_signal(gpu_upload_sync_);
 
   blender::GPU_flush();
 
   gpu_context_disable();
 
+  {
+    const thread_scoped_lock lock(has_update_mutex_);
+    update_pending_ = false;
+  }
   has_update_cond_.notify_all();
 }
 
@@ -535,7 +548,7 @@ half4 *BlenderDisplayDriver::map_texture_buffer()
    * and not. For the denoised image it may be able to use graphics interop as that
    * buffer is written to by one device, while the noisy renders can not use it.
    *
-   * We need to clear the graphics interop buffer on that switch, as blender::GPU_pixel_buffer_map
+   * We need to clear the graphics interop buffer on that switch, as GPU_pixel_buffer_map
    * may recreate the buffer or handle. */
   graphics_interop_buffer_.clear();
 
@@ -684,11 +697,11 @@ static void draw_tile(const float2 &zoom,
   const DisplayGPUTexture &texture = draw_tile.texture;
 
   if (!DCHECK_NOTNULL(texture.gpu_texture)) {
-    LOG_ERROR << "Display driver tile blender::GPU texture resource unavailable.";
+    LOG_ERROR << "Display driver tile GPU texture resource unavailable.";
     return;
   }
 
-  /* Trick to keep sharp rendering without jagged edges on all blender::GPUs.
+  /* Trick to keep sharp rendering without jagged edges on all GPUs.
    *
    * The idea here is to enforce driver to use linear interpolation when the image is zoomed out.
    * For the render result with a resolution divider in effect we always use nearest interpolation.
@@ -745,13 +758,17 @@ void BlenderDisplayDriver::flush()
 
 void BlenderDisplayDriver::draw(const Params &params)
 {
-  if (b_rv3d_ && (b_rv3d_->rflag & (blender::RV3D_NAVIGATING | blender::RV3D_PAINTING))) {
+  if (b_rv3d_ && (b_rv3d_->runtime->tags &
+                  (blender::bke::RV3D_TAG_NAVIGATING | blender::bke::RV3D_TAG_PAINTING)))
+  {
     /* Before drawing, wait that an update to the texture has actually occurred, to synchronize
-     * rendering of Cycles with Blender. Use a timeout to prevent user interface in the main thread
-     * from becoming unresponsive when rendering is too heavy. */
+     * rendering of Cycles with Blender. Only do this after a reset, e.g. due to the camera
+     * changing while navigating. Redraws that did not trigger a reset can reuse the current
+     * texture immediately to avoid stutters. Also use a timeout to prevent user interface in the
+     * main thread from becoming unresponsive when rendering is too heavy. */
     thread_scoped_lock lock(has_update_mutex_);
-    has_update_cond_.wait_for(lock, std::chrono::milliseconds(33));
-    lock.unlock();
+    has_update_cond_.wait_for(
+        lock, std::chrono::milliseconds(33), [this] { return !update_pending_; });
   }
 
   gpu_context_lock();
@@ -818,13 +835,13 @@ void BlenderDisplayDriver::draw(const Params &params)
 void BlenderDisplayDriver::gpu_context_create()
 {
   if (!RE_engine_gpu_context_create(&b_engine_)) {
-    LOG_ERROR << "Error creating blender::GPU context.";
+    LOG_ERROR << "Error creating GPU context.";
     return;
   }
 
-  /* Create global blender::GPU resources for display driver. */
+  /* Create global GPU resources for display driver. */
   if (!gpu_resources_create()) {
-    LOG_ERROR << "Error creating blender::GPU resources for Display Driver.";
+    LOG_ERROR << "Error creating GPU resources for Display Driver.";
     return;
   }
 }
@@ -858,7 +875,7 @@ bool BlenderDisplayDriver::gpu_resources_create()
 {
   /* Ensure context is active for resource creation. */
   if (!gpu_context_enable()) {
-    LOG_ERROR << "Error enabling blender::GPU context.";
+    LOG_ERROR << "Error enabling GPU context.";
     return false;
   }
 
@@ -866,7 +883,7 @@ bool BlenderDisplayDriver::gpu_resources_create()
   gpu_render_sync_ = blender::GPU_fence_create();
 
   if (!DCHECK_NOTNULL(gpu_upload_sync_) || !DCHECK_NOTNULL(gpu_render_sync_)) {
-    LOG_ERROR << "Error creating blender::GPU synchronization primitives.";
+    LOG_ERROR << "Error creating GPU synchronization primitives.";
     assert(0);
     return false;
   }

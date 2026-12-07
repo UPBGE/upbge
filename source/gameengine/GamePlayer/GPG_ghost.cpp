@@ -58,6 +58,7 @@
 #include "BKE_icons.hh"
 #include "BKE_idtype.hh"
 #include "BKE_image.hh"
+#include "BKE_image_gpu.hh"
 #include "BKE_keyconfig.h"
 #include "BKE_lib_remap.hh"
 #include "BKE_mask.hh"
@@ -78,26 +79,30 @@
 #include "BKE_volume.hh"
 #include "BKE_workspace.hh"
 #include "BLF_api.hh"
-#include "BLI_fileops.h"
-#include "BLI_listbase.h"
+#include "BLI_fileops.hh"
+#include "BLI_fftw.hh"
+#include "BLI_listbase.hh"
 #include "BLI_memory_cache.hh"
-#include "BLI_mempool.h"
-#include "BLI_string.h"
-#include "BLI_system.h"
-#include "BLI_task.h"
-#include "BLI_timer.h"
+#include "BLI_mempool.hh"
+#include "BLI_string.hh"
+#include "BLI_system.hh"
+#include "BLI_task_c.hh"
+#include "BLI_timer.hh"
 #include "BLO_readfile.hh"
 #include "BLO_runtime.hh"
 #include "BLT_lang.hh"
 #include "BPY_extern_python.hh"
 #include "BPY_extern_run.hh"
+#ifdef WITH_CYCLES
+#  include "CCL_api.h"
+#endif
 #include "CLG_log.h"
-#include "FN_init.hh"
 #include "DEG_depsgraph.hh"
 #include "DNA_genfile.h"
 #include "DRW_engine.hh"
 #include "ED_asset.hh"
 #include "ED_datafiles.h"
+#include "ED_geometry.hh"
 #include "ED_gpencil_legacy.hh"
 #include "ED_grease_pencil.hh"
 #include "ED_keyframing.hh"
@@ -107,6 +112,7 @@
 #include "ED_space_api.hh"
 #include "ED_undo.hh"
 #include "ED_util.hh"
+#include "FN_init.hh"
 #include "GHOST_ISystem.hh"
 #include "GHOST_ISystemPaths.hh"
 #include "GPU_context.hh"
@@ -122,7 +128,6 @@
 #include "UI_interface.hh"
 #include "wm.hh"
 #include "wm_event_system.hh"
-
 #include "wm_message_bus.hh"
 #include "wm_surface.hh"
 #include "wm_window.hh"
@@ -155,6 +160,10 @@ extern "C" int GHOST_HACK_getFirstFile(char buf[]);
 #  include "SpindleEncryption.h"
 #endif  // WITH_GAMEENGINE_BPPLAYER
 
+#ifdef WITH_GAMEENGINE_BINARYCRYPT
+#  include "BC_binarycrypt.hh"
+#endif
+
 using namespace blender;
 
 namespace blender {
@@ -186,6 +195,19 @@ static void mem_error_cb(const char *errorStr)
 {
   fprintf(stderr, "%s", errorStr);
   fflush(stderr);
+}
+
+/* Report the memory blocks that are still allocated when the player exits.
+ * Registered through #atexit at the very beginning of `main()`. */
+static void player_exit_leak_report()
+{
+  const int totblock = MEM_get_memory_blocks_in_use();
+  if (totblock != 0) {
+    CM_Error("totblock: " << totblock);
+    MEM_set_error_callback(mem_error_cb);
+    /* No-op with the lock-free allocator; prints every leaked block with `-d memory`. */
+    MEM_printmemlist();
+  }
 }
 
 #ifdef WIN32
@@ -515,7 +537,7 @@ static void usage(const std::string &program, bool isBlenderPlayer)
       CM_Message("usage:   " << program << " [--options] " << example_filename << std::endl);
   CM_Message("Available options are: [-w [w h l t]] [-f [fw fh fb ff]] "
              << consoleoption << "[-g gamengineoptions] "
-             << "[-s stereomode] [-m aasamples]");
+             << "[-s stereomode] [-m aasamples] [-t title]");
   CM_Message("Optional parameters must be passed in order.");
   CM_Message("Default values are set in the blend file." << std::endl);
   CM_Message("  -h: Prints this command summary" << std::endl);
@@ -553,6 +575,7 @@ static void usage(const std::string &program, bool isBlenderPlayer)
   CM_Message("  -m: maximum anti-aliasing (eg. 2,4,8,16)" << std::endl);
   CM_Message("  -n: maximum anisotropic filtering (eg. 2,4,8,16)" << std::endl);
   CM_Message("  -i: parent window's blender::ID" << std::endl);
+  CM_Message("  -t: window title (default: the editor's title for the file)" << std::endl);
 #ifdef _WIN32
   CM_Message("  -c: keep console window open" << std::endl);
 #endif
@@ -567,6 +590,7 @@ static void usage(const std::string &program, bool isBlenderPlayer)
   CM_Message("       show_framerate                 0         Show the frame rate");
   CM_Message("       show_properties                0         Show debug properties");
   CM_Message("       show_profile                   0         Show profiling information");
+  CM_Message("       show_physics                   0         Show physics shapes");
   CM_Message("       show_bounding_box              0         Show debug bounding box volume");
   CM_Message("       show_armatures                 0         Show debug armatures");
   CM_Message("       show_camera_frustum            0         Show debug camera frustum volume");
@@ -722,13 +746,13 @@ static void InitBlenderContextVariables(blender::bContext *C)
 {
   blender::wmWindowManager *wm = CTX_wm_manager(C);
   blender::Scene *scene = CTX_data_scene(C);
-  blender::wmWindow *win = (blender::wmWindow *)wm->windows.first;
+  blender::wmWindow *win = wm->windows.first();
   blender::bScreen *screen = WM_window_get_active_screen(win);
 
-  for (blender::ScrArea *sa = (blender::ScrArea *)screen->areabase.first; sa; sa = sa->next) {
+  for (blender::ScrArea *sa = screen->areabase.first(); sa; sa = sa->next) {
     if (sa->spacetype == SPACE_VIEW3D) {
-      blender::ListBase *regionbase = &sa->regionbase;
-      for (blender::ARegion *region = (blender::ARegion *)regionbase->first; region;
+      blender::ListBaseT<blender::ARegion> *regionbase = &sa->regionbase;
+      for (blender::ARegion *region = regionbase->first(); region;
            region = region->next) {
         if (region->regiontype == RGN_TYPE_WINDOW) {
           if (region->regiondata) {
@@ -779,9 +803,7 @@ int main(int argc,
   bool useLocalPath = false;
   std::string hexKey;
 #endif  // WITH_GAMEENGINE_BPPLAYER
-  RAS_Rasterizer::StereoMode stereomode = RAS_Rasterizer::RAS_STEREO_NOSTEREO;
   bool stereoWindow = false;
-  bool stereoParFound = false;
   int windowLeft = 100;
   int windowTop = 100;
   int windowWidth = 640;
@@ -797,6 +819,8 @@ int main(int argc,
   int validArguments = 0;
   bool samplesParFound = false;
   std::string pythonControllerFile;
+  /* -t: the window keeps this title for the whole run, whichever file is loaded. */
+  std::string windowTitle;
   uint16_t aasamples = 0;
   int alphaBackground = 0;
 
@@ -835,6 +859,32 @@ int main(int argc,
 #  endif /* __alpha__ */
 #endif   /* __linux__ */
 
+  /* The guarded allocator must be selected before any allocation, and the parsing
+   * loop below runs after many sub-systems have already allocated. Detect `-d memory`
+   * here first, matching what `creator.cc` does for Blender. */
+  bool memory_debug_early = false;
+  for (i = 1; (i + 1) < argc; i++) {
+    if (strcmp(argv[i], "-d") == 0 && strcmp(argv[i + 1], "memory") == 0) {
+      memory_debug_early = true;
+      break;
+    }
+  }
+  if (memory_debug_early) {
+    printf("Switching to fully guarded memory allocator.\n");
+    MEM_use_guarded_allocator();
+
+    MEM_set_memory_debug();
+#ifndef NDEBUG
+    BLI_mempool_set_memory_debug();
+#endif
+  }
+
+  /* Report at process exit rather than the end of `main()`: the statics created at
+   * run-time are only destroyed after `main()` returns, and would wrongly be counted
+   * as leaks. Registered first, this handler runs last, after those destructors.
+   * Only `CM_*` messages may be used here (they use `std::cout`, CLG is shut down). */
+  atexit(player_exit_leak_report);
+
   //GPU_backend_type_selection_set(GPU_BACKEND_VULKAN);
 
   blender::BlendFileData *bfd = nullptr;
@@ -843,6 +893,10 @@ int main(int argc,
 
   /* Initialize logging */
   CLG_init();
+  CLG_output_use_timestamp_set(true);
+  CLG_output_use_memory_set(false);
+  CLG_output_use_source_set(false);
+  CLG_output_use_basename_set(false);
   CLG_fatal_fn_set(callback_clg_fatal);
 
   blender::bContext *C = CTX_create();
@@ -853,15 +907,17 @@ int main(int argc,
   BKE_tempdir_init(nullptr);
   BLI_threadapi_init();
 
-  DNA_sdna_current_init();
-
   BKE_blender_globals_init(); /* blender.c */
   G.is_blenderplayer = true;
+
+#ifdef WITH_GAMEENGINE_BINARYCRYPT
+  /* Receive the key from the launcher before Python starts and before any file is read. */
+  BC_runtime_init_from_launcher();
+#endif
 
   MEM_CacheLimiter_set_disabled(true);
 
   BKE_cpp_types_init();
-  /* Shader node trees are inlined with the multi-functions of their math nodes. */
   fn::multi_function::register_common_functions();
   BKE_idtype_init();
   BKE_modifier_init();
@@ -879,7 +935,14 @@ int main(int argc,
   /* After parsing number of threads argument. */
   BLI_task_scheduler_init();
 
+  /* Initialize FFTW threading support. */
+  fftw::initialize_float();
+
   /* Initialize sub-systems that use `BKE_appdir.h`. */
+#ifdef WITH_CYCLES
+  CCL_log_init();
+  CCL_implicit_sharing_init();
+#endif
   IMB_init();
 
   /* Keep after #ARG_PASS_SETTINGS since debug flags are checked. */
@@ -1075,7 +1138,7 @@ int main(int argc,
   const std::optional<std::string> cfgdir = BKE_appdir_folder_id(BLENDER_USER_CONFIG, nullptr);
   if (cfgdir.has_value()) {
     BLI_path_join(
-        filepath_userdef, sizeof(filepath_userdef), cfgdir->c_str(), BLENDER_USERPREF_FILE);
+        filepath_userdef, cfgdir->c_str(), BLENDER_USERPREF_FILE);
 
     /* load preferences */
     if (BLI_exists(filepath_userdef)) {
@@ -1089,6 +1152,10 @@ int main(int argc,
 
   BKE_blender_userdef_data_set_and_free(userdef);
   userdef = nullptr;
+
+  blender::ui::init_userdef();
+  blender::ui::theme::init_default();
+  blender::ui::init();
 
   GPU_backend_type_selection_set(GPUBackendType(U.gpu_backend));
 
@@ -1168,10 +1235,13 @@ int main(int argc,
           else if (strcmp(argv[i], "memory") == 0) {
             G.debug |= G_DEBUG;
 
-            CM_Debug("Switching to fully guarded memory allocator.");
-            MEM_use_guarded_allocator();
+            /* Already switched before any allocation, see the start of `main()`. */
+            if (!memory_debug_early) {
+              CM_Debug("Switching to fully guarded memory allocator.");
+              MEM_use_guarded_allocator();
 
-            MEM_set_memory_debug();
+              MEM_set_memory_debug();
+            }
 #ifndef NDEBUG
             BLI_mempool_set_memory_debug();
 #endif
@@ -1298,59 +1368,6 @@ int main(int argc,
 #endif
           break;
         }
-        case 's':  // stereo mode
-        {
-          i++;
-          if ((i + 1) <= validArguments) {
-            stereoParFound = true;
-
-            if (!strcmp(argv[i],
-                        "nostereo"))  // may not be redundant if the file has different setting
-            {
-              stereomode = RAS_Rasterizer::RAS_STEREO_NOSTEREO;
-            }
-
-            // only the hardware pageflip method needs a stereo window
-            else if (!strcmp(argv[i], "hwpageflip")) {
-              stereomode = RAS_Rasterizer::RAS_STEREO_QUADBUFFERED;
-              stereoWindow = true;
-            }
-            else if (!strcmp(argv[i], "syncdoubling"))
-              stereomode = RAS_Rasterizer::RAS_STEREO_ABOVEBELOW;
-
-            else if (!strcmp(argv[i], "3dtvtopbottom"))
-              stereomode = RAS_Rasterizer::RAS_STEREO_3DTVTOPBOTTOM;
-
-            else if (!strcmp(argv[i], "anaglyph"))
-              stereomode = RAS_Rasterizer::RAS_STEREO_ANAGLYPH;
-
-            else if (!strcmp(argv[i], "sidebyside"))
-              stereomode = RAS_Rasterizer::RAS_STEREO_SIDEBYSIDE;
-
-            else if (!strcmp(argv[i], "interlace"))
-              stereomode = RAS_Rasterizer::RAS_STEREO_INTERLACED;
-
-            else if (!strcmp(argv[i], "vinterlace"))
-              stereomode = RAS_Rasterizer::RAS_STEREO_VINTERLACE;
-
-#if 0
-//					// future stuff
-//					else if (!strcmp(argv[i], "stencil")
-//						stereomode = RAS_STEREO_STENCIL;
-#endif
-            else {
-              error = true;
-              CM_Error("stereomode '" << argv[i] << "' unrecognized.");
-            }
-
-            i++;
-          }
-          else {
-            error = true;
-            CM_Error("too few options for stereo argument.");
-          }
-          break;
-        }
         case 'a':  // allow window to blend with display background
         {
           i++;
@@ -1360,6 +1377,17 @@ int main(int argc,
         case 'p': {
           ++i;
           pythonControllerFile = argv[i++];
+          break;
+        }
+        case 't': {
+          ++i;
+          if ((i + 1) <= validArguments) {
+            windowTitle = argv[i++];
+          }
+          else {
+            error = true;
+            CM_Error("no argument supplied for -t");
+          }
           break;
         }
         default:  // not recognized
@@ -1373,6 +1401,14 @@ int main(int argc,
       i++;
     }
   }
+
+#ifdef WITH_GAMEENGINE_BINARYCRYPT
+  /* A protected game must not run external Python with access to its decrypted data. */
+  if (BC_runtime_has_key() && !pythonControllerFile.empty()) {
+    CM_Warning("-p is disabled for protected games, ignoring: " << pythonControllerFile);
+    pythonControllerFile.clear();
+  }
+#endif
 
   if ((windowWidth < kMinWindowWidth) || (windowHeight < kMinWindowHeight)) {
     error = true;
@@ -1388,11 +1424,20 @@ int main(int argc,
   if (scr_saver_mode != SCREEN_SAVER_MODE_CONFIGURATION)
 #endif
   {
+    // Needed if we want the vulkan backend to be set from user preferences.
+    GPU_backend_type_selection_set_override(GPUBackendType(U.gpu_backend));
+    // Needed to call VKBackend::is_supported() which is required for the vulkan backend
+    // to be initialized properly (in system->createWindow).
+    // Hard to understand because the vulkan backend is not initialized yet,
+    // but we need to call VKBackend::is_supported() (static, using temp vkInstances).
+    WM_init_gpu_backend();
+
     // Create the system
     if (GHOST_ISystem::createSystem(true, false) == GHOST_kSuccess) {
       system = GHOST_ISystem::getSystem();
       GPU_backend_ghost_system_set(system);
       WM_set_g_system_blenderplayer(system);
+      WM_window_blenderplayer_csd_update(); // Before window creation and after system creation for wayland
       BLI_assert(system);
 
       if (!fullScreenWidth || !fullScreenHeight)
@@ -1415,7 +1460,7 @@ int main(int argc,
 
         get_filename(argc_py_clamped, argv, filename);
         if (filename[0])
-          BLI_path_abs_from_cwd(filename, sizeof(filename));
+          BLI_path_abs_from_cwd(filename);
 
         // fill the GlobalSettings with the first scene files
         // those may change during the game and persist after using Game Actuator
@@ -1506,7 +1551,7 @@ int main(int argc,
                  * else this is causing issues with globalDict. (youle)
                  */
                 char *blend_name = bfd->main->filepath;
-                BLI_path_extension_ensure(blend_name, FILE_MAX, ".blend");
+                BLI_path_extension_ensure(MutableCStr(blend_name, FILE_MAX), ".blend");
 
                 KX_SetOrigPath(blend_name);
               }
@@ -1532,6 +1577,8 @@ int main(int argc,
 #  endif  // !defined(DEBUG)
 #endif    // WIN32
 
+            IMB_colormanagement_file_read_post(bfd->main, nullptr, false, false);
+
             /* We load our own G_MAIN in blenderplayer,
              * so free the one that BKE_blender_globals_init() gives us.
              */
@@ -1545,7 +1592,6 @@ int main(int argc,
             CTX_data_scene_set(C, scene);
             G.main = maggie;
             G_MAIN = G.main;
-            IMB_colormanagement_working_space_check(bfd->main, false, false);
 
 
             if (firstTimeRunning) {
@@ -1572,46 +1618,11 @@ int main(int argc,
               }
             }
 
-            // Check whether the game should be displayed in stereo
-            if (!stereoParFound) {
-              // Only use file settings when command line did not override
-              if (scene->gm.stereoflag == STEREO_ENABLED) {
-                switch (scene->gm.stereomode) {
-                  case STEREO_QUADBUFFERED: {
-                    stereomode = RAS_Rasterizer::RAS_STEREO_QUADBUFFERED;
-                    break;
-                  }
-                  case STEREO_ABOVEBELOW: {
-                    stereomode = RAS_Rasterizer::RAS_STEREO_ABOVEBELOW;
-                    break;
-                  }
-                  case STEREO_INTERLACED: {
-                    stereomode = RAS_Rasterizer::RAS_STEREO_INTERLACED;
-                    break;
-                  }
-                  case STEREO_ANAGLYPH: {
-                    stereomode = RAS_Rasterizer::RAS_STEREO_ANAGLYPH;
-                    break;
-                  }
-                  case STEREO_SIDEBYSIDE: {
-                    stereomode = RAS_Rasterizer::RAS_STEREO_SIDEBYSIDE;
-                    break;
-                  }
-                  case STEREO_VINTERLACE: {
-                    stereomode = RAS_Rasterizer::RAS_STEREO_VINTERLACE;
-                    break;
-                  }
-                  case STEREO_3DTVTOPBOTTOM: {
-                    stereomode = RAS_Rasterizer::RAS_STEREO_3DTVTOPBOTTOM;
-                    break;
-                  }
-                }
-                if (stereomode == RAS_Rasterizer::RAS_STEREO_QUADBUFFERED)
-                  stereoWindow = true;
-              }
+            if (fullScreen) {
+              WM_init_state_fullscreen_set();
             }
             else {
-              scene->gm.stereoflag = STEREO_ENABLED;
+              WM_init_state_normal_set();
             }
 
             if (!samplesParFound)
@@ -1678,6 +1689,9 @@ int main(int argc,
                 else {
                   title = "blenderplayer";
                 }
+                if (!windowTitle.empty()) {
+                  title = windowTitle;
+                }
 #ifdef WIN32
                 if (scr_saver_mode == SCREEN_SAVER_MODE_PREVIEW) {
                   window = startScreenSaverPreview(system, scr_saver_hwnd, stereoWindow);
@@ -1702,17 +1716,29 @@ int main(int argc,
               }
             }
 
-            blender::wmWindowManager *wm = (blender::wmWindowManager *)bfd->main->wm.first;
-            blender::wmWindow *win = (blender::wmWindow *)wm->windows.first;
+            blender::wmWindowManager *wm = bfd->main->wm.first();
+            blender::wmWindow *win = wm->windows.first();
             CTX_wm_manager_set(C, wm);
             CTX_wm_window_set(C, win);
+
+            if (fullScreen) {
+              win->windowstate = GHOST_kWindowStateFullScreen;
+            }
+            else {
+              win->windowstate = GHOST_kWindowStateNormal;
+            }
             InitBlenderContextVariables(C);
             wm_window_ghostwindow_blenderplayer_ensure(wm, win, window, first_time_window);
             WM_check(C);
+            /* WM_check gives the window the editor's title ("* file [path] - UPBGE version"),
+             * again for every file loaded: put back the one asked for. */
+            if (!windowTitle.empty()) {
+              WM_window_title_set(win, windowTitle.c_str());
+            }
             InitBlenderContextVariables(C);
 
             /* Get rid of windows which are not the 3D view windows */
-            for (blender::wmWindow *win_in_list = (blender::wmWindow *)wm->windows.first; win_in_list; win_in_list = win_in_list->next) {
+            for (blender::wmWindow *win_in_list = wm->windows.first(); win_in_list; win_in_list = win_in_list->next) {
               if (win_in_list == win) {
                 continue;
               }
@@ -1725,11 +1751,7 @@ int main(int argc,
               BPY_python_start(C, argc, (const char **)argv);
               CTX_py_init_set(C, true);
 #  endif /*WITH_PYTHON*/
-              WM_init_gpu();
-              blender::ui::theme::init_default();
-              blender::ui::init();
-              /* To have blf_monofont_render available for generated textures checkerboard */
-              blender::ui::reinit_font();
+              WM_init_gpu_offscreen();
               /* Set Viewport render mode and shading type for the whole runtime */
               useViewportRender = scene->gm.flag & GAME_USE_VIEWPORT_RENDER;
               shadingTypeRuntime = GetShadingTypeRuntime(C);
@@ -1743,7 +1765,7 @@ int main(int argc,
             // wm_init_scripts_extensions_once(C);
 
             WM_keyconfig_update_postpone_end();
-            WM_keyconfig_update(static_cast<blender::wmWindowManager *>(G_MAIN->wm.first));
+            WM_keyconfig_update(G_MAIN->wm.first());
 
             blender::bScreen *screen = WM_window_get_active_screen(win);
             screen->state = SCREENFULL;
@@ -1758,7 +1780,7 @@ int main(int argc,
               area_iter->full = screen;
               /* tag all areas for full redraw at least 1 time to prevent bugs during wm_draw_update */
               ED_area_tag_redraw(area_iter);
-              for (blender::ARegion *region = (blender::ARegion *)area_iter->regionbase.first; region; region = region->next) {
+              for (blender::ARegion *region = area_iter->regionbase.first(); region; region = region->next) {
                 region->runtime->visible = 0;
               }
             }
@@ -1776,7 +1798,6 @@ int main(int argc,
                                        maggie,
                                        scene,
                                        &gs,
-                                       stereomode,
                                        aasamples,
                                        argc,
                                        argv,
@@ -1813,7 +1834,7 @@ int main(int argc,
           blender::wmWindowManager *wm = CTX_wm_manager(C);
           WM_jobs_kill_all(wm);
 
-          for (blender::wmWindow *win = (blender::wmWindow *)wm->windows.first; win; win = win->next) {
+          for (blender::wmWindow *win = wm->windows.first(); win; win = win->next) {
             CTX_wm_window_set(C, win); /* needed by operator close callbacks */
             WM_event_remove_handlers(C, &win->runtime->handlers);
             WM_event_remove_handlers(C, &win->runtime->modalhandlers);
@@ -1910,13 +1931,13 @@ int main(int argc,
   BKE_tracking_clipboard_free();
   BKE_mask_clipboard_free();
   BKE_vfont_clipboard_free();
-  blender::ed::greasepencil::clipboard_free();
+  ed::greasepencil::clipboard_free();
+  ed::greasepencil::keyframe_clipboard_free();
+  ed::geometry::node_group_operator_static_eval_log_free();
   UV_clipboard_free();
   wm_clipboard_free();
 
   blender::bke::subdiv::exit();
-
-  BKE_image_free_unused_gpu_textures();
 
   /* Frees the entire library (#G_MAIN) and space-types. */
   BKE_blender_free();
@@ -1953,9 +1974,7 @@ int main(int argc,
 
   BLF_exit();
 
-#ifdef WITH_INTERNATIONAL
   BLT_lang_free();
-#endif
 
   blender::animrig::keyingset_infos_exit();
 
@@ -1968,6 +1987,7 @@ int main(int argc,
   DRW_gpu_context_enable_ex(false);
   blender::ui::exit();
   GPU_shader_cache_dir_clear_old();
+  BKE_image_free_gpu_fallback();
   GPU_exit();
   DRW_gpu_context_disable_ex(false);
   DRW_gpu_context_destroy();
@@ -1991,8 +2011,6 @@ int main(int argc,
     CTX_free(C);
   }
 
-  DNA_sdna_current_free();
-
   BLI_threadapi_exit();
   BLI_task_scheduler_exit();
 
@@ -2011,13 +2029,6 @@ int main(int argc,
   /* Logging cannot be called after exiting (#CLOG_INFO, #CLOG_WARN etc will crash).
    * So postpone exiting until other sub-systems that may use logging have shut down. */
   CLG_exit();
-
-  int totblock = MEM_get_memory_blocks_in_use();
-  if (totblock != 0) {
-    CM_Error("totblock: " << totblock);
-    MEM_set_error_callback(mem_error_cb);
-    MEM_printmemlist();
-  }
 
 #ifdef WIN32
   while (argv_num) {

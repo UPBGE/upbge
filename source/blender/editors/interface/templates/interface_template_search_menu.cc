@@ -18,15 +18,15 @@
 #include "DNA_action_types.h"
 #include "DNA_node_types.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_math_matrix.h"
+#include "BLI_math_matrix_c.hh"
 #include "BLI_resource_scope.hh"
 #include "BLI_set.hh"
 #include "BLI_stack.hh"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -84,8 +84,8 @@ struct MenuSearch_Item {
   StringRef drawstr;
   StringRef drawwstr_full;
   int icon = 0;
-  int state = 0;
   float weight = 0.0f;
+  int64_t state = 0; /**  Used to store #ButtonFlag values. */
 
   MenuSearch_Parent *menu_parent = nullptr;
   MenuType *mt = nullptr;
@@ -122,6 +122,8 @@ struct MenuSearch_Data {
   Vector<std::reference_wrapper<MenuSearch_Item>> items;
   /** Use for all small allocations. */
   ResourceScope scope;
+  /** Keep the menu order instead of sorting, see #MenuTypeFlag::KeepOrder. */
+  bool keep_order = false;
 
   /** Use for context menu, to fake a button to create a context menu. */
   struct {
@@ -621,7 +623,7 @@ static MenuSearch_Data *menu_items_from_ui_create(bContext *C,
     break
 
       if (area != nullptr) {
-        SpaceLink *sl = static_cast<SpaceLink *>(area->spacedata.first);
+        SpaceLink *sl = area->spacedata.first_as<SpaceLink>();
         switch (eSpace_Type(area->spacetype)) {
           SPACE_MENU_MAP(SPACE_VIEW3D, "VIEW3D_MT_editor_menus");
           SPACE_MENU_MAP(SPACE_GRAPH, "GRAPH_MT_editor_menus");
@@ -646,6 +648,7 @@ static MenuSearch_Data *menu_items_from_ui_create(bContext *C,
           SPACE_MENU_NOP(SPACE_STATUSBAR);
           SPACE_MENU_NOP(SPACE_TOPBAR);
           SPACE_MENU_NOP(SPACE_SPREADSHEET);
+          SPACE_MENU_NOP(SPACE_PROJECT);
           SPACE_MENU_NOP(SPACE_LOGIC);
         }
       }
@@ -742,7 +745,7 @@ static MenuSearch_Data *menu_items_from_ui_create(bContext *C,
               /* Detect empty string, fall back to menu name. */
               const char *drawstr = but->drawstr.c_str();
               int drawstr_len = drawstr_sep - but->drawstr.c_str();
-              if (UNLIKELY(drawstr_len == 0)) {
+              if (drawstr_len == 0) [[unlikely]] {
                 drawstr = CTX_IFACE_(mt_from_but->translation_context, mt_from_but->label);
                 drawstr_len = strlen(drawstr);
                 if (drawstr[0] == '\0') {
@@ -757,7 +760,7 @@ static MenuSearch_Data *menu_items_from_ui_create(bContext *C,
             }
             else {
               const char *drawstr = but->drawstr.c_str();
-              if (UNLIKELY(drawstr[0] == '\0')) {
+              if (drawstr[0] == '\0') [[unlikely]] {
                 drawstr = CTX_IFACE_(mt_from_but->translation_context, mt_from_but->label);
                 if (drawstr[0] == '\0') {
                   drawstr_is_empty = true;
@@ -906,7 +909,14 @@ static MenuSearch_Data *menu_items_from_ui_create(bContext *C,
   /* Finally sort menu items.
    *
    * NOTE: we might want to keep the in-menu order, for now sort all. */
-  std::ranges::sort(data->items, menu_item_sort_by_drawstr_full);
+  if (single_menu_idname) {
+    if (MenuType *mt = WM_menutype_find(single_menu_idname, false)) {
+      data->keep_order = flag_is_set(mt->flag, MenuTypeFlag::KeepOrder);
+    }
+  }
+  if (!data->keep_order) {
+    std::ranges::sort(data->items, menu_item_sort_by_drawstr_full);
+  }
 
   if (include_all_areas) {
     CTX_wm_area_set(C, area_init);
@@ -1007,7 +1017,11 @@ static void menu_search_update_fn(const bContext * /*C*/,
 {
   MenuSearch_Data *data = static_cast<MenuSearch_Data *>(arg);
 
-  string_search::StringSearch<MenuSearch_Item> search;
+  /* Don't let recent searches reorder menus that keep their order. */
+  const blender::string_search::RecentCache *recent_cache =
+      data->keep_order ? nullptr : string_search::get_recent_cache_or_null();
+  blender::string_search::StringSearch<MenuSearch_Item> search(
+      recent_cache, blender::string_search::MainWordsHeuristic::LastGroup);
 
   for (MenuSearch_Item &item : data->items) {
     search.add(item.drawwstr_full, &item, item.weight);
@@ -1146,8 +1160,8 @@ void button_func_menu_search(Button *but, const char *single_menu_idname)
                          searchbox_create_menu,
                          menu_search_update_fn,
                          data,
-                         false,
                          menu_search_arg_free_fn,
+                         nullptr,
                          menu_search_exec_fn,
                          nullptr);
 
@@ -1165,8 +1179,7 @@ void uiTemplateMenuSearch(Layout *layout)
   block = layout->block();
   block_layout_set_current(block, layout);
 
-  but = uiDefSearchBut(
-      block, search, ICON_VIEWZOOM, sizeof(search), 0, 0, UI_UNIT_X * 6, UI_UNIT_Y, "");
+  but = uiDefSearchBut(block, search, ICON_VIEWZOOM, 0, 0, UI_UNIT_X * 6, UI_UNIT_Y, "");
   button_func_menu_search(but);
 }
 

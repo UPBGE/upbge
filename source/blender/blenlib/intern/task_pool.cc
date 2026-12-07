@@ -9,18 +9,22 @@
  */
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 #include "MEM_guardedalloc.h"
 
 #include "DNA_listBase.h"
 
-#include "BLI_assert.h"
-#include "BLI_mempool.h"
-#include "BLI_task.h"
-#include "BLI_threads.h"
+#include "BLI_assert.hh"
+#include "BLI_mempool.hh"
+#include "BLI_simd.hh"
+#include "BLI_task_c.hh"
+#include "BLI_threads.hh"
 #include "BLI_vector.hh"
 
 #ifdef WITH_TBB
@@ -30,8 +34,6 @@
 #endif
 
 namespace blender {
-
-struct ThreadSlot;
 
 /**
  * Task
@@ -172,9 +174,11 @@ struct TaskPool {
   Vector<Task> suspended_tasks;
 
   /* Background task pool. */
-  ListBaseT<ThreadSlot> background_threads;
+  std::thread background_thread;
   ThreadQueue *background_queue;
-  volatile bool background_is_canceling = false;
+  std::mutex background_task_mutex;
+  std::condition_variable all_background_tasks_done;
+  int number_of_background_tasks = 0;
 
   eTaskPriority priority;
 
@@ -208,7 +212,7 @@ struct TaskPool {
       case TASK_POOL_BACKGROUND:
       case TASK_POOL_BACKGROUND_SERIAL: {
         this->background_queue = BLI_thread_queue_init();
-        BLI_threadpool_init(&this->background_threads, this->background_task_run, 1);
+        this->background_thread = std::thread(&TaskPool::background_task_run, this);
         break;
       }
     }
@@ -224,8 +228,8 @@ struct TaskPool {
       case TASK_POOL_BACKGROUND:
       case TASK_POOL_BACKGROUND_SERIAL: {
         this->background_task_pool_work_and_wait();
-
-        BLI_threadpool_end(&this->background_threads);
+        BLI_thread_queue_nowait(this->background_queue);
+        this->background_thread.join();
         BLI_thread_queue_free(this->background_queue);
         break;
       }
@@ -288,39 +292,6 @@ struct TaskPool {
     }
   }
 
-  /**
-   * Cancel all tasks, keep worker threads running.
-   */
-  void cancel()
-  {
-    switch (this->type) {
-      case TASK_POOL_TBB:
-      case TASK_POOL_TBB_SUSPENDED:
-      case TASK_POOL_NO_THREADS:
-        this->tbb_task_pool_cancel();
-        break;
-      case TASK_POOL_BACKGROUND:
-      case TASK_POOL_BACKGROUND_SERIAL:
-        this->background_task_pool_cancel();
-        break;
-    }
-  }
-
-  bool current_canceled()
-  {
-    switch (this->type) {
-      case TASK_POOL_TBB:
-      case TASK_POOL_TBB_SUSPENDED:
-      case TASK_POOL_NO_THREADS:
-        return this->tbb_task_pool_canceled();
-      case TASK_POOL_BACKGROUND:
-      case TASK_POOL_BACKGROUND_SERIAL:
-        return this->background_task_pool_canceled();
-    }
-    BLI_assert_msg(0, "TaskPool::current_canceled: Control flow should not come here!");
-    return false;
-  }
-
  private:
   /* TBB Task Pool.
    *
@@ -331,17 +302,13 @@ struct TaskPool {
    * initialize data structures and create tasks in a single pass. */
   void tbb_task_pool_run(Task &&task);
   void tbb_task_pool_work_and_wait();
-  void tbb_task_pool_cancel();
-  bool tbb_task_pool_canceled();
 
   /* Background Task Pool.
    *
    * Fallback for running background tasks when building without TBB. */
   void background_task_pool_run(Task &&task);
   void background_task_pool_work_and_wait();
-  void background_task_pool_cancel();
-  bool background_task_pool_canceled();
-  static void *background_task_run(void *userdata);
+  void background_task_run();
 };
 
 void TaskPool::tbb_task_pool_run(Task &&task)
@@ -400,87 +367,49 @@ void TaskPool::tbb_task_pool_work_and_wait()
 #endif
 }
 
-void TaskPool::tbb_task_pool_cancel()
-{
-  BLI_assert(ELEM(this->type, TASK_POOL_TBB, TASK_POOL_TBB_SUSPENDED, TASK_POOL_NO_THREADS));
-#ifdef WITH_TBB
-  if (this->use_threads) {
-    this->tbb_group->cancel();
-    this->tbb_group->wait();
-  }
-#endif
-}
-
-bool TaskPool::tbb_task_pool_canceled()
-{
-  BLI_assert(ELEM(this->type, TASK_POOL_TBB, TASK_POOL_TBB_SUSPENDED, TASK_POOL_NO_THREADS));
-#ifdef WITH_TBB
-  if (this->use_threads) {
-    return tbb::is_current_task_group_canceling();
-  }
-#endif
-  return false;
-}
-
 void TaskPool::background_task_pool_run(Task &&task)
 {
   BLI_assert(ELEM(this->type, TASK_POOL_BACKGROUND, TASK_POOL_BACKGROUND_SERIAL));
 
   Task *task_mem = MEM_new<Task>(__func__, std::move(task));
+
+  {
+    std::scoped_lock lock(this->background_task_mutex);
+    this->number_of_background_tasks++;
+  }
+
   BLI_thread_queue_push(this->background_queue,
                         task_mem,
                         this->priority == TASK_PRIORITY_HIGH ?
                             BLI_THREAD_QUEUE_WORK_PRIORITY_HIGH :
                             BLI_THREAD_QUEUE_WORK_PRIORITY_NORMAL);
-
-  if (BLI_available_threads(&this->background_threads)) {
-    BLI_threadpool_insert(&this->background_threads, this);
-  }
 }
 
 void TaskPool::background_task_pool_work_and_wait()
 {
   BLI_assert(ELEM(this->type, TASK_POOL_BACKGROUND, TASK_POOL_BACKGROUND_SERIAL));
 
-  /* Signal background thread to stop waiting for new tasks if none are
-   * left, and wait for tasks and thread to finish. */
-  BLI_thread_queue_nowait(this->background_queue);
-  BLI_thread_queue_wait_finish(this->background_queue);
-  BLI_threadpool_clear(&this->background_threads);
+  std::unique_lock lock(this->background_task_mutex);
+  this->all_background_tasks_done.wait(lock,
+                                       [&]() { return this->number_of_background_tasks == 0; });
 }
 
-void TaskPool::background_task_pool_cancel()
+void TaskPool::background_task_run()
 {
-  BLI_assert(ELEM(this->type, TASK_POOL_BACKGROUND, TASK_POOL_BACKGROUND_SERIAL));
+  /* Match the denormal handling of the task scheduler threads, see #BLI_task_scheduler_init. */
+  SIMD_SET_FLUSH_TO_ZERO;
 
-  this->background_is_canceling = true;
-
-  /* Remove tasks not yet started by background thread. */
-  BLI_thread_queue_nowait(this->background_queue);
   while (Task *task = static_cast<Task *>(BLI_thread_queue_pop(this->background_queue))) {
-    MEM_delete(task);
-  }
-
-  /* Let background thread finish or cancel task it is working on. */
-  BLI_threadpool_remove(&this->background_threads, this);
-  this->background_is_canceling = false;
-}
-
-bool TaskPool::background_task_pool_canceled()
-{
-  BLI_assert(ELEM(this->type, TASK_POOL_BACKGROUND, TASK_POOL_BACKGROUND_SERIAL));
-
-  return this->background_is_canceling;
-}
-
-void *TaskPool::background_task_run(void *userdata)
-{
-  TaskPool *pool = static_cast<TaskPool *>(userdata);
-  while (Task *task = static_cast<Task *>(BLI_thread_queue_pop(pool->background_queue))) {
     (*task)();
     MEM_delete(task);
+    {
+      std::scoped_lock lock(this->background_task_mutex);
+      this->number_of_background_tasks--;
+      if (this->number_of_background_tasks == 0) {
+        this->all_background_tasks_done.notify_all();
+      }
+    }
   }
-  return nullptr;
 }
 
 /* Task Pool public API. */
@@ -539,16 +468,6 @@ void BLI_task_pool_push(TaskPool *pool,
 void BLI_task_pool_work_and_wait(TaskPool *pool)
 {
   pool->work_and_wait();
-}
-
-void BLI_task_pool_cancel(TaskPool *pool)
-{
-  pool->cancel();
-}
-
-bool BLI_task_pool_current_canceled(TaskPool *pool)
-{
-  return pool->current_canceled();
 }
 
 void *BLI_task_pool_user_data(TaskPool *pool)

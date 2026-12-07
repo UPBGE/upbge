@@ -27,7 +27,7 @@ NODE_STORAGE_FUNCS(NodeCombSepColor)
 static void sh_node_sepcolor_declare(NodeDeclarationBuilder &b)
 {
   b.add_input<decl::Color>("Color"_ustr).default_value({0.8f, 0.8f, 0.8f, 1.0f});
-  b.add_output<decl::Float>("Red"_ustr).label_fn([](bNode node) {
+  b.add_output<decl::Float>("Red"_ustr).label_fn([](const bNode &node) {
     switch (node_storage(node).mode) {
       case NODE_COMBSEP_COLOR_RGB:
       default:
@@ -37,7 +37,7 @@ static void sh_node_sepcolor_declare(NodeDeclarationBuilder &b)
         return IFACE_("Hue");
     }
   });
-  b.add_output<decl::Float>("Green"_ustr).label_fn([](bNode node) {
+  b.add_output<decl::Float>("Green"_ustr).label_fn([](const bNode &node) {
     switch (node_storage(node).mode) {
       case NODE_COMBSEP_COLOR_RGB:
       default:
@@ -47,7 +47,7 @@ static void sh_node_sepcolor_declare(NodeDeclarationBuilder &b)
         return IFACE_("Saturation");
     }
   });
-  b.add_output<decl::Float>("Blue"_ustr).label_fn([](bNode node) {
+  b.add_output<decl::Float>("Blue"_ustr).label_fn([](const bNode &node) {
     switch (node_storage(node).mode) {
       case NODE_COMBSEP_COLOR_RGB:
       default:
@@ -125,15 +125,17 @@ void register_node_type_sh_sepcolor()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeSeparateColor", SH_NODE_SEPARATE_COLOR);
+  sh_node_type_base(&ntype, "ShaderNodeSeparateColor"_ustr, SH_NODE_SEPARATE_COLOR);
   ntype.ui_name = "Separate Color";
   ntype.ui_description = "Split a color into its individual components using multiple models";
   ntype.enum_name_legacy = "SEPARATE_COLOR";
   ntype.nclass = NODE_CLASS_CONVERTER;
   ntype.declare = file_ns::sh_node_sepcolor_declare;
   ntype.initfunc = node_combsep_color_init;
-  bke::node_type_storage(
-      ntype, "NodeCombSepColor", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeCombSepColor",
+                         node_free_standard_storage<NodeCombSepColor>,
+                         node_copy_standard_storage<NodeCombSepColor>);
   ntype.gpu_fn = file_ns::gpu_shader_sepcolor;
   ntype.materialx_fn = file_ns::node_shader_materialx;
 
@@ -153,7 +155,7 @@ static void sh_node_combcolor_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
-      .label_fn([](bNode node) {
+      .label_fn([](const bNode &node) {
         switch (node_storage(node).mode) {
           case NODE_COMBSEP_COLOR_RGB:
           default:
@@ -168,7 +170,7 @@ static void sh_node_combcolor_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
-      .label_fn([](bNode node) {
+      .label_fn([](const bNode &node) {
         switch (node_storage(node).mode) {
           case NODE_COMBSEP_COLOR_RGB:
           default:
@@ -183,7 +185,7 @@ static void sh_node_combcolor_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
-      .label_fn([](bNode node) {
+      .label_fn([](const bNode &node) {
         switch (node_storage(node).mode) {
           case NODE_COMBSEP_COLOR_RGB:
           default:
@@ -266,15 +268,17 @@ void register_node_type_sh_combcolor()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeCombineColor", SH_NODE_COMBINE_COLOR);
+  sh_node_type_base(&ntype, "ShaderNodeCombineColor"_ustr, SH_NODE_COMBINE_COLOR);
   ntype.ui_name = "Combine Color";
   ntype.ui_description = "Create a color from individual components using multiple models";
   ntype.enum_name_legacy = "COMBINE_COLOR";
   ntype.nclass = NODE_CLASS_CONVERTER;
   ntype.declare = file_ns::sh_node_combcolor_declare;
   ntype.initfunc = node_combsep_color_init;
-  bke::node_type_storage(
-      ntype, "NodeCombSepColor", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeCombSepColor",
+                         node_free_standard_storage<NodeCombSepColor>,
+                         node_copy_standard_storage<NodeCombSepColor>);
   ntype.gpu_fn = file_ns::gpu_shader_combcolor;
   ntype.materialx_fn = file_ns::node_shader_materialx;
 

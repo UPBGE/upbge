@@ -15,10 +15,10 @@
 
 #include "BLI_function_ref.hh"
 #include "BLI_lasso_2d.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
-#include "BLI_rect.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_rect.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_anim_types.h"
 #include "DNA_layer_types.h"
@@ -334,7 +334,7 @@ static short summary_keyframes_loop(KeyframeEditData *ked,
   }
 
   /* get F-Curves to take keyframes from */
-  filter = ANIMFILTER_DATA_VISIBLE;
+  filter = ANIMFILTER_DATA_VISIBLE | ANIMFILTER_NODUPLIS;
   ANIM_animdata_filter(
       ac, &anim_data, eAnimFilter_Flags(filter), ac->data, eAnimCont_Types(ac->datatype));
 
@@ -529,8 +529,8 @@ static short keyframe_ok_checks(
   if (check(ked, bezt, 1)) {
     ok |= KEYFRAME_OK_KEY;
   }
-  if (ked && (ked->iterflags & KEYFRAME_ITER_INCL_HANDLES))
-  { /* Only act on visible items, so check handle visibility state. */
+  /* Only act on visible items, so check handle visibility state. */
+  if (ked && (ked->iterflags & KEYFRAME_ITER_INCL_HANDLES)) {
     if (handles_visible(ked, bezt)) {
       if (check(ked, bezt, 0)) {
         ok |= KEYFRAME_OK_H1;
@@ -745,7 +745,7 @@ static short ok_bezier_channel_circle(KeyframeEditData *ked, BezTriple *bezt)
   return 0;
 }
 
-KeyframeEditFunc ANIM_editkeyframes_ok(short mode)
+KeyframeEditFunc ANIM_editkeyframes_ok(const eEditKeyframes_Validate mode)
 {
   /* eEditKeyframes_Validate */
   switch (mode) {
@@ -1130,9 +1130,18 @@ static short bezier_isfree(KeyframeEditData * /*ked*/, BezTriple *bezt)
 /* Sets selected bezier handles to type 'align' */
 static short set_bezier_align(KeyframeEditData * /*ked*/, BezTriple *bezt)
 {
-  if (BEZT_ISSEL_ANY(bezt)) {
-    /* Setting one handle to `HD_ALIGN` is not a valid state. Both need to be the same. */
+  if (bezt->f2 & SELECT) {
     bezt->h1 = bezt->h2 = HD_ALIGN;
+  }
+  else {
+    if (bezt->f1 & SELECT) {
+      bezt->h1 = HD_ALIGN;
+      BKE_fcurve_update_handle_flag_from_opposite(*bezt, HandleSide::LEFT);
+    }
+    if (bezt->f3 & SELECT) {
+      bezt->h2 = HD_ALIGN;
+      BKE_fcurve_update_handle_flag_from_opposite(*bezt, HandleSide::RIGHT);
+    }
   }
   return 0;
 }
@@ -1306,6 +1315,11 @@ void ANIM_fcurve_equalize_keyframes_loop(FCurve *fcu,
                                          const float handle_length,
                                          const bool flatten)
 {
+  /* F-Curve must not have samples - samples are mutually exclusive of keyframes. */
+  if (fcu->fpt) {
+    return;
+  }
+
   uint i;
   BezTriple *bezt;
   const float flat_direction_left[2] = {-handle_length, 0.0f};
@@ -1526,13 +1540,13 @@ static short select_bezier_add(KeyframeEditData *ked, BezTriple *bezt)
   /* if we've got info on what to select, use it, otherwise select all */
   if ((ked) && (ked->iterflags & KEYFRAME_ITER_INCL_HANDLES) && handles_visible(ked, bezt)) {
     if (ked->curflags & KEYFRAME_OK_KEY) {
-      bezt->f2 |= SELECT;
+      bezt->f2 |= BEZT_FLAG_SELECT;
     }
     if (ked->curflags & KEYFRAME_OK_H1) {
-      bezt->f1 |= SELECT;
+      bezt->f1 |= BEZT_FLAG_SELECT;
     }
     if (ked->curflags & KEYFRAME_OK_H2) {
-      bezt->f3 |= SELECT;
+      bezt->f3 |= BEZT_FLAG_SELECT;
     }
   }
   else {
@@ -1548,13 +1562,13 @@ static short select_bezier_subtract(KeyframeEditData *ked, BezTriple *bezt)
   /* if we've got info on what to deselect, use it, otherwise deselect all */
   if ((ked) && (ked->iterflags & KEYFRAME_ITER_INCL_HANDLES) && handles_visible(ked, bezt)) {
     if (ked->curflags & KEYFRAME_OK_KEY) {
-      bezt->f2 &= ~SELECT;
+      bezt->f2 &= ~BEZT_FLAG_SELECT;
     }
     if (ked->curflags & KEYFRAME_OK_H1) {
-      bezt->f1 &= ~SELECT;
+      bezt->f1 &= ~BEZT_FLAG_SELECT;
     }
     if (ked->curflags & KEYFRAME_OK_H2) {
-      bezt->f3 &= ~SELECT;
+      bezt->f3 &= ~BEZT_FLAG_SELECT;
     }
   }
   else {
@@ -1567,14 +1581,14 @@ static short select_bezier_subtract(KeyframeEditData *ked, BezTriple *bezt)
 static short select_bezier_invert(KeyframeEditData * /*ked*/, BezTriple *bezt)
 {
   /* Invert the selection for the whole bezier triple */
-  bezt->f2 ^= SELECT;
+  bezt->f2 ^= BEZT_FLAG_SELECT;
   if (bezt->f2 & SELECT) {
-    bezt->f1 |= SELECT;
-    bezt->f3 |= SELECT;
+    bezt->f1 |= BEZT_FLAG_SELECT;
+    bezt->f3 |= BEZT_FLAG_SELECT;
   }
   else {
-    bezt->f1 &= ~SELECT;
-    bezt->f3 &= ~SELECT;
+    bezt->f1 &= ~BEZT_FLAG_SELECT;
+    bezt->f3 &= ~BEZT_FLAG_SELECT;
   }
   return 0;
 }

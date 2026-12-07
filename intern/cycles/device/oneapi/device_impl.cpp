@@ -23,6 +23,7 @@
 #    endif
 #  endif
 
+#  include "kernel/device/gpu/block_sizes.h"
 #  include "kernel/device/oneapi/globals.h"
 #  include "kernel/device/oneapi/kernel.h"
 
@@ -38,7 +39,12 @@ extern "C" void rtcSetDeviceSYCLDevice(RTCDevice device, const sycl::device sycl
 
 CCL_NAMESPACE_BEGIN
 
-static std::vector<sycl::device> available_sycl_devices(
+struct SyclDeviceEntry {
+  sycl::device device;
+  bool meets_driver_requirement;
+};
+
+static std::vector<SyclDeviceEntry> available_sycl_devices(
     bool *multiple_level_zero_platforms_detected);
 static int parse_driver_build_version(const sycl::device &device);
 
@@ -52,11 +58,13 @@ static void queue_error_cb(const char *message, void *user_ptr)
 OneapiDevice::OneapiDevice(const DeviceInfo &info, Stats &stats, Profiler &profiler, bool headless)
     : GPUDevice(info, stats, profiler, headless)
 {
+#  ifndef WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING
   /* Verify that base class types can be used with specific backend types */
   static_assert(sizeof(texMemObject) ==
                 sizeof(sycl::ext::oneapi::experimental::sampled_image_handle));
   static_assert(sizeof(arrayMemObject) ==
                 sizeof(sycl::ext::oneapi::experimental::image_mem_handle));
+#  endif
 
   need_image_info = false;
   use_hardware_raytracing = info.use_hardware_raytracing;
@@ -113,22 +121,8 @@ OneapiDevice::OneapiDevice(const DeviceInfo &info, Stats &stats, Profiler &profi
     LOG_INFO << "oneAPI will use hardware ray tracing for intersection acceleration.";
   }
 
-  size_t globals_segment_size;
-  is_finished_ok = kernel_globals_size(globals_segment_size);
-  if (is_finished_ok == false) {
-    set_error("oneAPI constant memory initialization got runtime exception \"" +
-              oneapi_error_string_ + "\"");
-  }
-  else {
-    LOG_TRACE << "Successfully created global/constant memory segment (kernel globals object)";
-  }
-
-  kg_memory_ = usm_aligned_alloc_host(device_queue_, globals_segment_size, 16);
-  usm_memset(device_queue_, kg_memory_, 0, globals_segment_size);
-
-  kg_memory_device_ = usm_alloc_device(device_queue_, globals_segment_size);
-
-  kg_memory_size_ = globals_segment_size;
+  kernel_params_ = usm_alloc_device(device_queue_, sizeof(KernelParamsOneAPI));
+  usm_memset(device_queue_, kernel_params_, 0, sizeof(KernelParamsOneAPI));
 
   max_memory_on_device_ = get_memcapacity();
   init_host_memory();
@@ -153,10 +147,7 @@ OneapiDevice::~OneapiDevice()
 #  endif
 
   image_info.free();
-  usm_free(device_queue_, kg_memory_);
-  usm_free(device_queue_, kg_memory_device_);
-
-  const_mem_map_.clear();
+  usm_free(device_queue_, kernel_params_);
 
   if (device_queue_) {
     free_queue(device_queue_);
@@ -168,7 +159,8 @@ bool OneapiDevice::check_peer_access(Device * /*peer_device*/)
   return false;
 }
 
-bool OneapiDevice::can_use_hardware_raytracing_for_features(const uint requested_features) const
+bool OneapiDevice::can_use_hardware_raytracing_for_features(
+    const uint64_t requested_features) const
 {
   /* MNEE and Ray-trace kernels work correctly with Hardware Ray-tracing starting with Embree 4.1.
    */
@@ -180,7 +172,7 @@ bool OneapiDevice::can_use_hardware_raytracing_for_features(const uint requested
 #  endif
 }
 
-BVHLayoutMask OneapiDevice::get_bvh_layout_mask(const uint requested_features) const
+BVHLayoutMask OneapiDevice::get_bvh_layout_mask(const uint64_t requested_features) const
 {
   return (use_hardware_raytracing &&
           can_use_hardware_raytracing_for_features(requested_features)) ?
@@ -200,7 +192,13 @@ void OneapiDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
       bvh_embree->build(progress, &stats, embree_device, true);
     }
 
-#    if RTC_VERSION >= 40302
+    const RTCError error_code = rtcGetDeviceError(embree_device);
+    if (error_code != RTC_ERROR_NONE && error_code != RTC_ERROR_CANCELLED) {
+      set_error(string_printf("Failed to build BVH for the GPU due to Embree library error (%s)",
+                              bvh_embree->get_error_string(error_code)));
+    }
+
+#    if RTC_VERSION >= 40302 && RTC_VERSION < 40400
     thread_scoped_lock lock(scene_data_mutex);
     all_embree_scenes.push_back(bvh_embree->scene);
 #    endif
@@ -211,9 +209,9 @@ void OneapiDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
 #    else
       embree_traversable = bvh_embree->scene;
 #    endif
-#    if RTC_VERSION >= 40302
+#    if RTC_VERSION >= 40302 && RTC_VERSION < 40400
       RTCError error_code = bvh_embree->offload_scenes_to_gpu(all_embree_scenes);
-      if (error_code != RTC_ERROR_NONE) {
+      if (error_code != RTC_ERROR_NONE && error_code != RTC_ERROR_CANCELLED) {
         set_error(
             string_printf("BVH failed to migrate to the GPU due to Embree library error (%s)",
                           bvh_embree->get_error_string(error_code)));
@@ -230,23 +228,26 @@ void OneapiDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
 
 size_t OneapiDevice::get_free_mem() const
 {
-  /* Accurate: Use device info, which is practically useful only on dGPU.
-   * This is because for non-discrete GPUs, all GPU memory allocations would
-   * be in the RAM, thus having the same performance for device and host pointers,
-   * so there is no need to be very accurate about what would end where. */
-  const sycl::device &device = reinterpret_cast<sycl::queue *>(device_queue_)->get_device();
-  const bool is_integrated_gpu = device.get_info<sycl::info::device::host_unified_memory>();
-  if (device.has(sycl::aspect::ext_intel_free_memory) && is_integrated_gpu == false) {
-    return device.get_info<sycl::ext::intel::info::device::free_memory>();
-  }
+  size_t free_memory = 0;
+
   /* Estimate: Capacity - in use. */
-  if (device_mem_in_use < max_memory_on_device_) {
-    return max_memory_on_device_ - device_mem_in_use;
+  const size_t resident_memory = stats.mem_used.load() - map_host_used;
+  if (resident_memory < max_memory_on_device_) {
+    free_memory = max_memory_on_device_ - resident_memory;
   }
-  return 0;
+
+  /* Accurate: Use device info.
+   * Some drivers don't update free memory promptly after allocations, so we
+   * clamp to previous estimate to avoid over-reporting. */
+  const sycl::device &device = reinterpret_cast<sycl::queue *>(device_queue_)->get_device();
+  if (device.has(sycl::aspect::ext_intel_free_memory)) {
+    free_memory = min(device.get_info<sycl::ext::intel::info::device::free_memory>(), free_memory);
+  }
+
+  return free_memory;
 }
 
-bool OneapiDevice::load_kernels(const uint requested_features)
+bool OneapiDevice::load_kernels(const uint64_t requested_features)
 {
   assert(device_queue_);
 
@@ -274,12 +275,28 @@ bool OneapiDevice::load_kernels(const uint requested_features)
   }
 
   is_finished_ok = oneapi_load_kernels(
-      device_queue_, (const unsigned int)requested_features, use_hardware_raytracing);
+      device_queue_, requested_features, use_hardware_raytracing, kernel_infos_);
   if (is_finished_ok == false) {
     set_error("oneAPI kernels loading: got a runtime exception \"" + oneapi_error_string_ + "\"");
   }
   else {
     LOG_INFO << "Kernels loading (compilation) has been done for \"" << info.description << "\"";
+    if (LOG_IS_ON(LOG_LEVEL_DEBUG)) {
+      for (int i = 0; i < DEVICE_KERNEL_NUM; i++) {
+        const DeviceKernel kernel = DeviceKernel(i);
+        const OneAPIKernelInfo &kernel_info = kernel_infos_[kernel];
+        if (kernel_info.max_sub_group_size == 0) {
+          continue;
+        }
+        size_t global_size = 0;
+        size_t local_size = 0;
+        get_adjusted_global_and_local_sizes(device_queue_, kernel, global_size, local_size);
+        LOG_DEBUG << "Kernel " << device_kernel_as_string(kernel) << ": SIMD"
+                  << kernel_info.max_sub_group_size << ", max work-group size "
+                  << kernel_info.max_work_group_size << ", concurrent work-groups per EU "
+                  << kernel_info.max_num_work_groups << ", using work-group size " << local_size;
+      }
+    }
   }
 
   if (is_finished_ok) {
@@ -290,15 +307,13 @@ bool OneapiDevice::load_kernels(const uint requested_features)
   return is_finished_ok;
 }
 
-void OneapiDevice::reserve_private_memory(const uint kernel_features)
+void OneapiDevice::reserve_private_memory(const uint64_t kernel_features)
 {
   size_t free_before = get_free_mem();
 
   /* Use the biggest kernel for estimation. */
   const DeviceKernel test_kernel = (kernel_features & KERNEL_FEATURE_NODE_RAYTRACE) ?
                                        DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE :
-                                   (kernel_features & KERNEL_FEATURE_MNEE) ?
-                                       DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_MNEE :
                                        DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE;
 
   {
@@ -362,7 +377,7 @@ bool OneapiDevice::shared_alloc(void *&shared_pointer, const size_t size)
   return shared_pointer != nullptr;
 }
 
-void OneapiDevice::shared_free(void *shared_pointer)
+void OneapiDevice::shared_free(void *shared_pointer, const size_t /*size*/)
 {
   usm_free(device_queue_, shared_pointer);
 }
@@ -395,9 +410,9 @@ int OneapiDevice::scene_max_shaders()
   return scene_max_shaders_;
 }
 
-void *OneapiDevice::kernel_globals_device_pointer()
+void *OneapiDevice::kernel_params_device_pointer()
 {
-  return kg_memory_device_;
+  return kernel_params_;
 }
 
 void *OneapiDevice::host_alloc(const MemoryType type, const size_t size)
@@ -632,27 +647,20 @@ void OneapiDevice::const_copy_to(const char *name, void *host, const size_t size
 #  endif
   }
 
-  ConstMemMap::iterator i = const_mem_map_.find(name);
-  device_vector<uchar> *data;
-
-  if (i == const_mem_map_.end()) {
-    unique_ptr<device_vector<uchar>> data_ptr = make_unique<device_vector<uchar>>(
-        this, name, MEM_READ_ONLY);
-    data_ptr->alloc(size);
-    data = data_ptr.get();
-    const_mem_map_.insert(ConstMemMap::value_type(name, std::move(data_ptr)));
-  }
-  else {
-    data = i->second.get();
-  }
-
-  assert(data->memory_size() <= size);
-  memcpy(data->data(), host, size);
-  data->copy_to_device();
-
-  set_global_memory(device_queue_, kg_memory_, name, (void *)data->device_pointer);
-
-  usm_memcpy(device_queue_, kg_memory_device_, kg_memory_, kg_memory_size_);
+  /* Update data storage pointers in launch parameters. */
+#  define KERNEL_DATA_ARRAY(data_type, data_name) \
+    if (strcmp(name, #data_name) == 0) { \
+      assert(size <= sizeof(KernelParamsOneAPI::data_name)); \
+      usm_memcpy(device_queue_, \
+                 static_cast<char *>(kernel_params_) + offsetof(KernelParamsOneAPI, data_name), \
+                 host, \
+                 size); \
+      return; \
+    }
+  KERNEL_DATA_ARRAY(KernelData, data)
+  KERNEL_DATA_ARRAY(IntegratorStateGPU, integrator_state)
+#  include "kernel/data_arrays.h"
+#  undef KERNEL_DATA_ARRAY
 }
 
 void OneapiDevice::global_alloc(device_memory &mem)
@@ -665,9 +673,7 @@ void OneapiDevice::global_alloc(device_memory &mem)
   generic_alloc(mem);
   generic_copy_to(mem);
 
-  set_global_memory(device_queue_, kg_memory_, mem.global_name(), (void *)mem.device_pointer);
-
-  usm_memcpy(device_queue_, kg_memory_device_, kg_memory_, kg_memory_size_);
+  const_copy_to(mem.global_name(), &mem.device_pointer, sizeof(mem.device_pointer));
 }
 
 void OneapiDevice::global_copy_to(device_memory &mem)
@@ -687,6 +693,7 @@ void OneapiDevice::global_free(device_memory &mem)
   }
 }
 
+#  ifndef WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING
 static sycl::ext::oneapi::experimental::image_descriptor image_desc(const device_image &mem)
 {
   /* Image Texture Storage */
@@ -721,11 +728,13 @@ static sycl::ext::oneapi::experimental::image_descriptor image_desc(const device
 
   return param;
 }
+#  endif /* !WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING */
 
 void OneapiDevice::image_alloc(device_image &mem)
 {
   assert(device_queue_);
 
+#  ifndef WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING
   size_t size = mem.memory_size();
 
   sycl::addressing_mode address_mode = sycl::addressing_mode::none;
@@ -807,8 +816,7 @@ void OneapiDevice::image_alloc(device_image &mem)
                 << string_human_readable_number(mem.memory_size()) << " bytes. ("
                 << string_human_readable_size(mem.memory_size()) << ")";
 
-      sycl::ext::oneapi::experimental::image_mem_handle memHandle =
-          sycl::ext::oneapi::experimental::alloc_image_mem(desc, *queue);
+      memHandle = sycl::ext::oneapi::experimental::alloc_image_mem(desc, *queue);
       if (!memHandle.raw_handle) {
         set_error("GPU image allocation failed: Raw handle is null");
         return;
@@ -869,22 +877,24 @@ void OneapiDevice::image_alloc(device_image &mem)
       tex_info.data = (uint64_t)mem.device_pointer;
     }
 
-    {
-      /* Update image info. */
-      thread_scoped_lock lock(image_info_mutex);
-      const uint image_info_id = mem.image_info_id;
-      if (image_info_id >= image_info.size()) {
-        /* Geometric growth to amortize reallocation cost. */
-        const size_t new_size = max(size_t(image_info_id) + 128, image_info.size() * 2);
-        image_info.host_only_resize(new_size);
-      }
-      image_info[image_info_id] = tex_info;
-      need_image_info = true;
-    }
+    /* Update image info. */
+    image_info_update(mem.image_info_id, tex_info);
   }
   catch (sycl::exception const &e) {
     set_error("GPU image allocation failed: runtime exception \"" + string(e.what()) + "\"");
   }
+#  else  /* !WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING */
+  LOG_DEBUG << "Image allocate: " << mem.log_name() << ", "
+            << string_human_readable_number(mem.memory_size()) << " bytes. ("
+            << string_human_readable_size(mem.memory_size()) << ")";
+
+  generic_alloc(mem);
+  generic_copy_to(mem);
+  /* Update image info; device upload happens lazily in load_image_info(). */
+  KernelImageInfo tex_info = mem.info;
+  tex_info.data = (uint64_t)mem.device_pointer;
+  image_info_update(mem.image_info_id, tex_info);
+#  endif /* !WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING */
 }
 
 void OneapiDevice::image_copy_to(device_image &mem)
@@ -893,6 +903,7 @@ void OneapiDevice::image_copy_to(device_image &mem)
     image_alloc(mem);
   }
   else {
+#  ifndef WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING
     if (mem.data_height > 0) {
       /* 2D/3D image -- Tile optimized */
       sycl::ext::oneapi::experimental::image_descriptor desc = image_desc(mem);
@@ -907,9 +918,9 @@ void OneapiDevice::image_copy_to(device_image &mem)
             (sycl::ext::oneapi::experimental::image_mem_handle::raw_handle_type)cmem.array};
         queue->ext_oneapi_copy(mem.host_pointer, image_handle, desc);
 
-#  ifdef WITH_CYCLES_DEBUG
+#    ifdef WITH_CYCLES_DEBUG
         queue->wait_and_throw();
-#  endif
+#    endif
       }
       catch (sycl::exception const &e) {
         set_error("oneAPI image copy error: got runtime exception \"" + string(e.what()) + "\"");
@@ -918,12 +929,16 @@ void OneapiDevice::image_copy_to(device_image &mem)
     else {
       generic_copy_to(mem);
     }
+#  else  /* !WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING */
+    generic_copy_to(mem);
+#  endif /* !WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING */
   }
 }
 
 void OneapiDevice::image_free(device_image &mem)
 {
   if (mem.device_pointer) {
+#  ifndef WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING
     thread_scoped_lock lock(device_mem_map_mutex);
     DCHECK(device_mem_map.find(&mem) != device_mem_map.end());
     const Mem &cmem = device_mem_map[&mem];
@@ -942,7 +957,7 @@ void OneapiDevice::image_free(device_image &mem)
           (sycl::ext::oneapi::experimental::image_mem_handle::raw_handle_type)cmem.array};
 
       try {
-        /* We have allocated only standard image, so we also deallocate only them. */
+        /* We have allocated only standard images, so we also deallocate only them. */
         sycl::ext::oneapi::experimental::free_image_mem(
             imgHandle, sycl::ext::oneapi::experimental::image_type::standard, *queue);
       }
@@ -960,6 +975,9 @@ void OneapiDevice::image_free(device_image &mem)
       lock.unlock();
       generic_free(mem);
     }
+#  else  /* !WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING */
+    generic_free(mem);
+#  endif /* !WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING */
   }
 }
 
@@ -1053,13 +1071,21 @@ bool OneapiDevice::create_queue(SyclQueue *&external_queue,
   *multiple_level_zero_platforms_detected_pointer = false;
 
   try {
-    std::vector<sycl::device> devices = available_sycl_devices(
+    std::vector<SyclDeviceEntry> devices = available_sycl_devices(
         multiple_level_zero_platforms_detected_pointer);
+
     if (device_index < 0 || device_index >= devices.size()) {
       return false;
     }
 
-    sycl::queue *created_queue = new sycl::queue(devices[device_index],
+    if (devices[device_index].meets_driver_requirement == false) {
+      oneapi_error_string_ = "The device driver is too old.";
+      LOG_ERROR << "Internal error: The SYCL device does not meet minimum driver requirement, but "
+                   "it was used anyway. Please report a bug.";
+      return false;
+    }
+
+    sycl::queue *created_queue = new sycl::queue(devices[device_index].device,
                                                  sycl::property::queue::in_order());
     external_queue = reinterpret_cast<SyclQueue *>(created_queue);
 
@@ -1074,7 +1100,7 @@ bool OneapiDevice::create_queue(SyclQueue *&external_queue,
             "\"intel-level-zero-gpu-raytracing\" to enable it or disable Embree on GPU.";
       }
       else {
-        rtcSetDeviceSYCLDevice(*device_object_ptr, devices[device_index]);
+        rtcSetDeviceSYCLDevice(*device_object_ptr, devices[device_index].device);
       }
     }
 #  else
@@ -1228,50 +1254,6 @@ bool OneapiDevice::queue_synchronize(SyclQueue *queue_)
   }
 }
 
-bool OneapiDevice::kernel_globals_size(size_t &kernel_global_size)
-{
-  kernel_global_size = sizeof(KernelGlobalsGPU);
-
-  return true;
-}
-
-void OneapiDevice::set_global_memory(SyclQueue *queue_,
-                                     void *kernel_globals,
-                                     const char *memory_name,
-                                     void *memory_device_pointer)
-{
-  assert(queue_);
-  assert(kernel_globals);
-  assert(memory_name);
-  assert(memory_device_pointer);
-  KernelGlobalsGPU *globals = (KernelGlobalsGPU *)kernel_globals;
-  OneapiDevice::check_usm(queue_, memory_device_pointer, true);
-  OneapiDevice::check_usm(queue_, kernel_globals, true);
-
-  std::string matched_name(memory_name);
-
-/* This macro will change global ptr of KernelGlobals via name matching. */
-#  define KERNEL_DATA_ARRAY(type, name) \
-    else if (#name == matched_name) { \
-      globals->__##name = (type *)memory_device_pointer; \
-      return; \
-    }
-  if (false) {
-  }
-  else if ("integrator_state" == matched_name) {
-    globals->integrator_state = (IntegratorStateGPU *)memory_device_pointer;
-    return;
-  }
-  KERNEL_DATA_ARRAY(KernelData, data)
-#  include "kernel/data_arrays.h"
-  else {
-    std::cerr << "Can't found global/constant memory with name \"" << matched_name << "\"!"
-              << std::endl;
-    assert(false);
-  }
-#  undef KERNEL_DATA_ARRAY
-}
-
 bool OneapiDevice::enqueue_kernel(KernelContext *kernel_context,
                                   const int kernel,
                                   const size_t global_size,
@@ -1287,6 +1269,52 @@ bool OneapiDevice::enqueue_kernel(KernelContext *kernel_context,
                                args);
 }
 
+/* Number of sub-groups to put in each work-group of a kernel, at most max_sub_groups.
+ *
+ * All sub-groups of a work-group run on the same Xe-core. An Xe-core can run
+ * sub_groups_per_xe_core sub-groups of the kernel, depending on its register usage, and only as
+ * many work-groups as fit in its local memory. Kernels that need a fixed number of work-groups
+ * pass it as num_work_groups, others pass zero.
+ *
+ * Among the sizes that keep the most sub-groups running on the device, the largest one is used.
+ * Without memory or work-group limits, that is the largest number of sub-groups that divides
+ * sub_groups_per_xe_core, so that work-groups fill Xe-cores without leaving thread slots unused.
+ */
+static size_t oneapi_sub_groups_per_work_group(const size_t max_sub_groups,
+                                               const size_t sub_groups_per_xe_core,
+                                               const size_t num_xe_cores,
+                                               const size_t local_mem_per_xe_core,
+                                               const size_t local_mem_per_work_group,
+                                               const size_t num_work_groups)
+{
+  /* Local memory is allocated per work-group in steps that are at most the next power of two of
+   * the requested size, so rounding up to it never overestimates the number of work-groups. */
+  size_t max_work_groups_per_xe_core = sub_groups_per_xe_core;
+  if (local_mem_per_work_group > 0) {
+    size_t allocated_local_mem = std::max(local_mem_per_work_group, size_t(1024));
+    if (!is_power_of_two(allocated_local_mem)) {
+      allocated_local_mem = next_power_of_two(uint32_t(allocated_local_mem));
+    }
+    max_work_groups_per_xe_core = std::max(local_mem_per_xe_core / allocated_local_mem, size_t(1));
+  }
+
+  size_t best_sub_groups = 1;
+  size_t best_running_sub_groups = 0;
+  for (size_t sub_groups = max_sub_groups; sub_groups > 0; sub_groups--) {
+    const size_t work_groups_per_xe_core = std::min(sub_groups_per_xe_core / sub_groups,
+                                                    max_work_groups_per_xe_core);
+    size_t running_work_groups = work_groups_per_xe_core * num_xe_cores;
+    if (num_work_groups > 0) {
+      running_work_groups = std::min(running_work_groups, num_work_groups);
+    }
+    if (running_work_groups * sub_groups > best_running_sub_groups) {
+      best_running_sub_groups = running_work_groups * sub_groups;
+      best_sub_groups = sub_groups;
+    }
+  }
+  return best_sub_groups;
+}
+
 void OneapiDevice::get_adjusted_global_and_local_sizes(SyclQueue *queue,
                                                        const DeviceKernel kernel,
                                                        size_t &kernel_global_size,
@@ -1296,18 +1324,17 @@ void OneapiDevice::get_adjusted_global_and_local_sizes(SyclQueue *queue,
   static const size_t preferred_work_group_size_intersect = 128;
   static const size_t preferred_work_group_size_shading = 256;
   static const size_t preferred_work_group_size_shading_simd8 = 64;
-  /* Shader evaluation kernels seems to use some amount of shared memory, so better
-   * to avoid usage of maximum work group sizes for them. */
-  static const size_t preferred_work_group_size_shader_evaluation = 256;
-  /* NOTE(@nsirgien): 1024 currently may lead to issues with cryptomatte kernels, so
-   * for now their work-group size is restricted to 512. */
-  static const size_t preferred_work_group_size_cryptomatte = 512;
   static const size_t preferred_work_group_size_default = 1024;
-
-  const sycl::device &device = reinterpret_cast<sycl::queue *>(queue)->get_device();
-  const size_t max_work_group_size = device.get_info<sycl::info::device::max_work_group_size>();
-
   size_t preferred_work_group_size = 0;
+
+  const OneAPIKernelInfo &kernel_info = kernel_infos_[kernel];
+  const sycl::device &device = reinterpret_cast<sycl::queue *>(queue)->get_device();
+
+  /* Work-groups needed by kernels processing one partition per work-group, zero otherwise. */
+  size_t num_work_groups = 0;
+  /* Local memory that each work-group of the kernel allocates when enqueued. */
+  size_t local_mem_size = 0;
+
   switch (kernel) {
     case DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA:
     case DEVICE_KERNEL_INTEGRATOR_INIT_FROM_BAKE:
@@ -1316,6 +1343,7 @@ void OneapiDevice::get_adjusted_global_and_local_sizes(SyclQueue *queue,
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SUBSURFACE:
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK:
     case DEVICE_KERNEL_INTEGRATOR_INTERSECT_DEDICATED_LIGHT:
+    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE:
       preferred_work_group_size = preferred_work_group_size_intersect;
       break;
 
@@ -1324,11 +1352,14 @@ void OneapiDevice::get_adjusted_global_and_local_sizes(SyclQueue *queue,
     case DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_FORWARD:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE:
-    case DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_MNEE:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING:
     case DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW:
-    case DEVICE_KERNEL_INTEGRATOR_SHADE_DEDICATED_LIGHT: {
+    case DEVICE_KERNEL_INTEGRATOR_SHADE_DEDICATED_LIGHT:
+    case DEVICE_KERNEL_SHADER_EVAL_DISPLACE:
+    case DEVICE_KERNEL_SHADER_EVAL_BACKGROUND:
+    case DEVICE_KERNEL_SHADER_EVAL_CURVE_SHADOW_TRANSPARENCY:
+    case DEVICE_KERNEL_SHADER_EVAL_VOLUME_DENSITY: {
       const bool device_is_simd8 =
           (device.has(sycl::aspect::ext_intel_gpu_eu_simd_width) &&
            device.get_info<sycl::ext::intel::info::device::gpu_eu_simd_width>() == 8);
@@ -1336,38 +1367,85 @@ void OneapiDevice::get_adjusted_global_and_local_sizes(SyclQueue *queue,
                                                       preferred_work_group_size_shading;
     } break;
 
-    case DEVICE_KERNEL_CRYPTOMATTE_POSTPROCESS:
-      preferred_work_group_size = preferred_work_group_size_cryptomatte;
+    case DEVICE_KERNEL_INTEGRATOR_QUEUED_PATHS_ARRAY:
+    case DEVICE_KERNEL_INTEGRATOR_QUEUED_SHADOW_PATHS_ARRAY:
+    case DEVICE_KERNEL_INTEGRATOR_ACTIVE_PATHS_ARRAY:
+    case DEVICE_KERNEL_INTEGRATOR_TERMINATED_PATHS_ARRAY:
+    case DEVICE_KERNEL_INTEGRATOR_TERMINATED_SHADOW_PATHS_ARRAY:
+    case DEVICE_KERNEL_INTEGRATOR_COMPACT_PATHS_ARRAY:
+    case DEVICE_KERNEL_INTEGRATOR_COMPACT_SHADOW_PATHS_ARRAY:
+      preferred_work_group_size = GPU_PARALLEL_ACTIVE_INDEX_DEFAULT_BLOCK_SIZE;
       break;
 
-    case DEVICE_KERNEL_SHADER_EVAL_DISPLACE:
-    case DEVICE_KERNEL_SHADER_EVAL_BACKGROUND:
-    case DEVICE_KERNEL_SHADER_EVAL_CURVE_SHADOW_TRANSPARENCY:
-    case DEVICE_KERNEL_SHADER_EVAL_VOLUME_DENSITY:
-      preferred_work_group_size = preferred_work_group_size_shader_evaluation;
+    case DEVICE_KERNEL_INTEGRATOR_SORTED_PATHS_ARRAY:
+    case DEVICE_KERNEL_INTEGRATOR_COMPACT_STATES:
+    case DEVICE_KERNEL_INTEGRATOR_COMPACT_SHADOW_STATES:
+      preferred_work_group_size = GPU_PARALLEL_SORTED_INDEX_DEFAULT_BLOCK_SIZE;
+      break;
+
+    case DEVICE_KERNEL_INTEGRATOR_SORT_BUCKET_PASS:
+    case DEVICE_KERNEL_INTEGRATOR_SORT_WRITE_PASS:
+      /* These kernels process one partition per work-group, get enqueued with
+       * GPU_PARALLEL_SORT_BLOCK_SIZE work-items per partition, and use local memory for one
+       * counter per shader. They work with any work-group size, but need this exact number of
+       * work-groups. */
+      assert(kernel_global_size % GPU_PARALLEL_SORT_BLOCK_SIZE == 0);
+      preferred_work_group_size = GPU_PARALLEL_SORT_BLOCK_SIZE;
+      num_work_groups = kernel_global_size / GPU_PARALLEL_SORT_BLOCK_SIZE;
+      local_mem_size = scene_max_shaders_ * sizeof(int);
+      break;
+
+    case DEVICE_KERNEL_PREFIX_SUM:
+      preferred_work_group_size = GPU_PARALLEL_PREFIX_SUM_DEFAULT_BLOCK_SIZE;
+      num_work_groups = 1;
       break;
 
     default:
-      /* Do nothing and keep initial zero value. */
+      preferred_work_group_size = preferred_work_group_size_default;
       break;
   }
 
-  /* Such order of logic allow us to override Blender default values, if needed,
-   * yet respect them otherwise. */
-  if (preferred_work_group_size == 0) {
-    preferred_work_group_size = oneapi_suggested_gpu_kernel_size((::DeviceKernel)kernel);
-  }
-
-  /* If there is no recommendation, then use manual default value. */
-  if (preferred_work_group_size == 0) {
-    preferred_work_group_size = preferred_work_group_size_default;
+  /* The maximum work-group size of a kernel depends on its SIMD width and register usage, and can
+   * be lower than the maximum of the device. */
+  size_t max_work_group_size = kernel_info.max_work_group_size;
+  if (max_work_group_size == 0) {
+    max_work_group_size = device.get_info<sycl::info::device::max_work_group_size>();
   }
 
   kernel_local_size = std::min(max_work_group_size, preferred_work_group_size);
 
-  /* NOTE(@nsirgien): As for now non-uniform work-groups don't work on most oneAPI devices,
-   * we extend work size to fit uniformity requirements. */
-  kernel_global_size = round_up(kernel_global_size, kernel_local_size);
+  /* Use fewer sub-groups per work-group when that keeps more of them running. Compute units are
+   * Xe-cores, whose local memory size is the one of the device. The occupancy query uses
+   * work-groups of one sub-group per EU of an Xe-core, and devices without support for it
+   * return 1. */
+  const size_t simd_width = kernel_info.max_sub_group_size;
+  const size_t num_xe_cores =
+      device.get_info<sycl::ext::oneapi::info::device::num_compute_units>();
+  const size_t eus_per_xe_core =
+      device.has(sycl::aspect::ext_intel_eus_per_xe_core) ?
+          device.get_info<sycl::ext::intel::info::device::eus_per_xe_core>() :
+          0;
+  if (simd_width > 0 && num_xe_cores > 0 && eus_per_xe_core > 0 &&
+      kernel_info.max_num_work_groups >= num_xe_cores)
+  {
+    const size_t sub_groups = oneapi_sub_groups_per_work_group(
+        std::max(kernel_local_size / simd_width, size_t(1)),
+        kernel_info.max_num_work_groups / num_xe_cores * eus_per_xe_core,
+        num_xe_cores,
+        get_local_mem_size(),
+        local_mem_size,
+        num_work_groups);
+    kernel_local_size = sub_groups * simd_width;
+  }
+
+  if (num_work_groups > 0) {
+    kernel_global_size = num_work_groups * kernel_local_size;
+  }
+  else {
+    /* NOTE(@nsirgien): As for now non-uniform work-groups don't work on most oneAPI devices,
+     * we extend work size to fit uniformity requirements. */
+    kernel_global_size = round_up(kernel_global_size, kernel_local_size);
+  }
 
   assert(kernel_global_size % kernel_local_size == 0);
 }
@@ -1386,7 +1464,15 @@ static const int lowest_supported_driver_version_win = 1018306;
  * This information is returned by `ocloc query OCL_DRIVER_VERSION`. */
 static const int lowest_supported_driver_version_neo = 35716;
 #  else
-static const int lowest_supported_driver_version_neo = 34666;
+/* For Linux, according to Blender version file
+ * build_files\build_environment\cmake\versions.cmake we
+ * at the moment are using Intel Graphics Compiler v2.30.1.
+ * According to the Intel Linux Driver releases page:
+ * https://github.com/intel/compute-runtime/releases the first driver
+ * which supports this IGC version is 26.09.37435.1, which you can
+ * confirm by checking "Additional components revisions used in build"
+ * section. Thus, this version is our minimal one. */
+static const int lowest_supported_driver_version_neo = 37435;
 #  endif
 
 int parse_driver_build_version(const sycl::device &device)
@@ -1433,10 +1519,10 @@ int parse_driver_build_version(const sycl::device &device)
   return driver_build_version;
 }
 
-std::vector<sycl::device> available_sycl_devices(
+std::vector<SyclDeviceEntry> available_sycl_devices(
     bool *multiple_level_zero_platforms_detected = nullptr)
 {
-  std::vector<sycl::device> available_devices;
+  std::vector<SyclDeviceEntry> available_devices;
   bool allow_all_devices = false;
   if (getenv("CYCLES_ONEAPI_ALL_DEVICES") != nullptr) {
     allow_all_devices = true;
@@ -1464,6 +1550,7 @@ std::vector<sycl::device> available_sycl_devices(
 
       for (const sycl::device &device : oneapi_devices) {
         bool filter_out = false;
+        bool meets_driver_requirement = true;
 
         if (!allow_all_devices) {
           /* For now we support all Intel(R) Arc(TM) devices and likely any future GPU,
@@ -1487,7 +1574,18 @@ std::vector<sycl::device> available_sycl_devices(
             if (number_of_eus <= 96 && threads_per_eu == 7) {
               filter_out = true;
             }
-            /* if not already filtered out, check driver version. */
+#  ifndef WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING
+            /* If not already filtered out, check support for bindless images. */
+            if (!filter_out && !device.has(sycl::aspect::ext_oneapi_bindless_images)) {
+              filter_out = true;
+
+              LOG_WARNING << "Device \"" << device.get_info<sycl::info::device::name>()
+                          << "\" does not support bindless images, which Cycles oneAPI"
+                          << " requires. Build Blender with "
+                          << "WITH_CYCLES_ONEAPI_SOFTWARE_TEXTURING to use this device.";
+            }
+#  endif
+            /* If not already filtered out, check driver version. */
             bool check_driver_version = !filter_out;
             /* We don't know how to check driver version strings for non-Intel GPUs. */
             if (check_driver_version &&
@@ -1514,7 +1612,7 @@ std::vector<sycl::device> available_sycl_devices(
                                                               lowest_supported_driver_version_win :
                                                               lowest_supported_driver_version_neo;
               if (driver_build_version < lowest_supported_driver_version) {
-                filter_out = true;
+                meets_driver_requirement = false;
 
                 LOG_WARNING << "Driver version for device \""
                             << device.get_info<sycl::info::device::name>()
@@ -1533,8 +1631,8 @@ std::vector<sycl::device> available_sycl_devices(
         /* The order of adding devices is not important, as both duplicated GPUs are fully
          * functional and performant, so we can pick up the first one we find. */
         if (!filter_out) {
-          for (const sycl::device &already_available_device : available_devices) {
-            std::array<sycl::device, 2> devices = {already_available_device, device};
+          for (const SyclDeviceEntry &available_entry : available_devices) {
+            std::array<sycl::device, 2> devices = {available_entry.device, device};
             std::vector<sycl::ext::intel::info::device::uuid::return_type> uuids;
             for (int i = 0; i < 2; i++) {
               /* As this is an Intel-specific enumeration issue - we are collecting Intel UUID
@@ -1571,7 +1669,7 @@ std::vector<sycl::device> available_sycl_devices(
         }
 
         if (!filter_out) {
-          available_devices.push_back(device);
+          available_devices.push_back(SyclDeviceEntry{device, meets_driver_requirement});
         }
       }
     }
@@ -1595,10 +1693,10 @@ void OneapiDevice::architecture_information(const SyclDevice *device,
       reinterpret_cast<const sycl::device *>(device)
           ->get_info<sycl::ext::oneapi::experimental::info::device::architecture>();
 
-#  define FILL_ARCH_INFO(architecture_code, is_arch_optimised) \
+#  define FILL_ARCH_INFO(architecture_code, is_arch_optimized) \
     case sycl::ext::oneapi::experimental::architecture ::architecture_code: \
       name = #architecture_code; \
-      is_optimized = is_arch_optimised; \
+      is_optimized = is_arch_optimized; \
       break;
 
   /* List of architectures that have been optimized by Intel and Blender developers.
@@ -1664,8 +1762,10 @@ char *OneapiDevice::device_capabilities()
 {
   std::stringstream capabilities;
 
-  const std::vector<sycl::device> &oneapi_devices = available_sycl_devices();
-  for (const sycl::device &device : oneapi_devices) {
+  const std::vector<SyclDeviceEntry> &entries = available_sycl_devices();
+  for (const SyclDeviceEntry &entry : entries) {
+    const sycl::device &device = entry.device;
+
     const std::string &name = device.get_info<sycl::info::device::name>();
 
     capabilities << std::string("\t") << name << "\n";
@@ -1673,13 +1773,15 @@ char *OneapiDevice::device_capabilities()
                  << device.get_platform().get_info<sycl::info::platform::name>() << "\n";
 
     string arch_name;
-    bool is_optimised_for_arch;
+    bool is_optimized_for_arch;
     architecture_information(
-        reinterpret_cast<const SyclDevice *>(&device), arch_name, is_optimised_for_arch);
+        reinterpret_cast<const SyclDevice *>(&device), arch_name, is_optimized_for_arch);
     capabilities << "\t\tsycl::info::device::architecture\t\t\t";
     capabilities << arch_name << "\n";
     capabilities << "\t\tsycl::info::device::is_cycles_optimized\t\t\t";
-    capabilities << is_optimised_for_arch << "\n";
+    capabilities << is_optimized_for_arch << "\n";
+    capabilities << "\t\tsycl::info::device::meets_driver_requirement\t\t\t";
+    capabilities << entry.meets_driver_requirement << "\n";
 
 #  define WRITE_ATTR(attribute_name, attribute_variable) \
     capabilities << "\t\tsycl::info::device::" #attribute_name "\t\t\t" << attribute_variable \
@@ -1779,8 +1881,10 @@ char *OneapiDevice::device_capabilities()
 void OneapiDevice::iterate_devices(OneAPIDeviceIteratorCallback cb, void *user_ptr)
 {
   int num = 0;
-  std::vector<sycl::device> devices = available_sycl_devices();
-  for (sycl::device &device : devices) {
+  std::vector<SyclDeviceEntry> entries = available_sycl_devices();
+  for (const SyclDeviceEntry &entry : entries) {
+    const sycl::device &device = entry.device;
+
     const std::string &platform_name =
         device.get_platform().get_info<sycl::info::platform::name>();
     std::string name = device.get_info<sycl::info::device::name>();
@@ -1797,9 +1901,9 @@ void OneapiDevice::iterate_devices(OneAPIDeviceIteratorCallback cb, void *user_p
     std::string id = "ONEAPI_" + platform_name + "_" + name;
 
     string arch_name;
-    bool is_optimised_for_arch;
+    bool is_optimized_for_arch;
     architecture_information(
-        reinterpret_cast<const SyclDevice *>(&device), arch_name, is_optimised_for_arch);
+        reinterpret_cast<const SyclDevice *>(&device), arch_name, is_optimized_for_arch);
 
     if (device.has(sycl::aspect::ext_intel_pci_address)) {
       id.append("_" + device.get_info<sycl::ext::intel::info::device::pci_address>());
@@ -1809,7 +1913,8 @@ void OneapiDevice::iterate_devices(OneAPIDeviceIteratorCallback cb, void *user_p
          num,
          hwrt_support,
          oidn_support,
-         is_optimised_for_arch,
+         is_optimized_for_arch,
+         entry.meets_driver_requirement,
          user_ptr);
     num++;
   }
@@ -1843,6 +1948,13 @@ int OneapiDevice::get_max_num_threads_per_multiprocessor()
   /* We'd want sycl::info::device::max_threads_per_compute_unit which doesn't exist yet.
    * max_work_group_size is the closest approximation but it can still be several times off. */
   return device.get_info<sycl::info::device::max_work_group_size>();
+}
+
+size_t OneapiDevice::get_local_mem_size()
+{
+  return reinterpret_cast<sycl::queue *>(device_queue_)
+      ->get_device()
+      .get_info<sycl::info::device::local_mem_size>();
 }
 
 CCL_NAMESPACE_END

@@ -48,13 +48,13 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("The height of the cylinder");
   b.add_output<decl::Geometry>("Mesh"_ustr);
   b.add_output<decl::Bool>("Top"_ustr)
-      .field_on_all()
+      .anonymous_attribute_output()
       .translation_context(BLT_I18NCONTEXT_ID_NODETREE);
-  b.add_output<decl::Bool>("Side"_ustr).field_on_all();
+  b.add_output<decl::Bool>("Side"_ustr).anonymous_attribute_output();
   b.add_output<decl::Bool>("Bottom"_ustr)
-      .field_on_all()
+      .anonymous_attribute_output()
       .translation_context(BLT_I18NCONTEXT_ID_NODETREE);
-  b.add_output<decl::Vector>("UV Map"_ustr).field_on_all();
+  b.add_output<decl::Vector>("UV Map"_ustr).anonymous_attribute_output();
 
   const bNode *node = b.node_or_null();
   if (node != nullptr) {
@@ -146,14 +146,16 @@ static void node_rna(StructRNA *srna)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeMeshCylinder", GEO_NODE_MESH_PRIMITIVE_CYLINDER);
+  geo_node_type_base(&ntype, "GeometryNodeMeshCylinder"_ustr, GEO_NODE_MESH_PRIMITIVE_CYLINDER);
   ntype.ui_name = "Cylinder";
   ntype.ui_description = "Generate a cylinder mesh";
   ntype.enum_name_legacy = "MESH_PRIMITIVE_CYLINDER";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeGeometryMeshCylinder", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryMeshCylinder",
+                         node_free_standard_storage<NodeGeometryMeshCylinder>,
+                         node_copy_standard_storage<NodeGeometryMeshCylinder>);
   ntype.declare = node_declare;
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;

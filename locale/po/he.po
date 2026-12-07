@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.2.0 Alpha (b'227100a72567')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'62e45a516c66')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-03-30 09:56+0000\n"
+"POT-Creation-Date: 2026-11-30 08:37+0000\n"
 "PO-Revision-Date: 2026-01-20 15:20+0000\n"
 "Last-Translator: golden dragon <trmhtk2@gmail.com>\n"
 "Language-Team: Hebrew <https://translate.blender.org/projects/blender-ui/ui/he/>\n"
@@ -556,7 +556,7 @@ msgstr "קיר"
 
 
 msgid "UV/Image Editor"
-msgstr "UV\\תונומתה ךרוע"
+msgstr "\\‬UV‪תונומתה ךרוע"
 
 
 msgid "View and edit images and UV Maps"
@@ -597,10 +597,6 @@ msgstr "הליעפ םצע"
 
 msgid "Regions for quick access to assets"
 msgstr "םיסכנל הריהמ השיגל םירוזא"
-
-
-msgid "Show the basic building blocks and utilities coming with Blender"
-msgstr "Blender םע םיעיגמש םירזעו היינבה יקולב תא גצה"
 
 
 msgid "Options"
@@ -1050,6 +1046,14 @@ msgid "Collection of worlds"
 msgstr "תומלוע ףסוא"
 
 
+msgid "Blender"
+msgstr "Blender"
+
+
+msgid "Path"
+msgstr "ביתנ"
+
+
 msgid "Separate"
 msgstr "הדרפה"
 
@@ -1126,10 +1130,6 @@ msgstr "המצוע"
 
 msgid "Saturation"
 msgstr "היוור"
-
-
-msgid "Both"
-msgstr "םהינש"
 
 
 msgctxt "File browser"
@@ -1234,20 +1234,12 @@ msgid "Input color space settings"
 msgstr "טלק יעבצ בחרמ תורדגה"
 
 
-msgid "Input Color Space"
-msgstr "טלק יעבצ בחרמ"
-
-
 msgid "Color space in the image file, to convert to and from when saving and loading the image"
 msgstr "הנומת תניעטו תרימשב וילאו ונממ הרמהל ,הנומתה ץבוקב םיעבצ בחרמ"
 
 
 msgid "Gamma"
 msgstr "אמג"
-
-
-msgid "View"
-msgstr "הגוצת"
 
 
 msgid "Adjust the brightness of the texture"
@@ -1390,6 +1382,10 @@ msgstr "חטש-ינפ"
 
 msgid "Plane"
 msgstr "חטשמ"
+
+
+msgid "View"
+msgstr "הגוצת"
 
 
 msgid "Scene"
@@ -1736,7 +1732,7 @@ msgstr "קלח"
 
 
 msgid "Rotate/Twist"
-msgstr "לתפ\\בבוס"
+msgstr "לתפ\\‬‪בבוס"
 
 
 msgctxt "Brush"
@@ -1770,10 +1766,6 @@ msgstr "ילאוטריווה לילגה לש סוידר"
 
 msgid "Twist Method"
 msgstr "לותיפ תטיש"
-
-
-msgid "Path"
-msgstr "ביתנ"
 
 
 msgid "Mean"
@@ -1825,10 +1817,6 @@ msgstr "דוקדוק יעבצ"
 
 msgid "Vertices"
 msgstr "םידוקדוק"
-
-
-msgid "Use Proxy / Timecode"
-msgstr "ןמז דוק \\ יסקורפב שמתשה"
 
 
 msgid "Tool"
@@ -2036,7 +2024,7 @@ msgstr "Python -ב ()frame_set -מ היצמינאה ינותנ ןוכדעל ,ת�
 
 
 msgid "Final frame of the playback/rendering range"
-msgstr "הגצה\\דוביעה חווט לש תיפוס תרגסמ"
+msgstr "הגצה\\‬‪דוביעה חווט לש תיפוס תרגסמ"
 
 
 msgid "Current Subframe"
@@ -2060,11 +2048,11 @@ msgstr "שמתשמה קשממב הגצהל תיפולח הלחתה תרגסמ"
 
 
 msgid "First frame of the playback/rendering range"
-msgstr "הגצה\\דוביעה חווט לש הנושאר תרגסמ"
+msgstr "הגצה\\‬‪דוביעה חווט לש הנושאר תרגסמ"
 
 
 msgid "Number of frames to skip forward while rendering/playing back each frame"
-msgstr "תרגסמ לכ רובע הגצה\\דוביע ןמזב המידק גולידל תורגסמ רפסמ"
+msgstr "תרגסמ לכ רובע הגצה\\‬‪דוביע ןמזב המידק גולידל תורגסמ רפסמ"
 
 
 msgid "Outer Cone Volume"
@@ -2249,16 +2237,16 @@ msgid "Mirror"
 msgstr "הארמ"
 
 
+msgid "Layout"
+msgstr "הסירפ"
+
+
 msgid "Apply"
 msgstr "לחה"
 
 
 msgid "Convert"
 msgstr "רמה"
-
-
-msgid "Layout"
-msgstr "הסירפ"
 
 
 msgid "Face Data"
@@ -2285,10 +2273,6 @@ msgid "Effect Strip"
 msgstr "טקפא תעוצר"
 
 
-msgid "Movie Strip"
-msgstr "ואידיו תעוצר"
-
-
 msgid "Retiming"
 msgstr "ןמז יוניש"
 
@@ -2303,10 +2287,6 @@ msgstr "תוינבת"
 
 msgid "Python"
 msgstr "Python"
-
-
-msgid "Blender"
-msgstr "Blender"
 
 
 msgid "System"
@@ -2435,6 +2415,10 @@ msgstr "לילג תרוצ רוצ"
 
 msgid "UV Sphere"
 msgstr "UV רודכ"
+
+
+msgid "Both"
+msgstr "םהינש"
 
 
 msgid "Set Position"
@@ -2573,6 +2557,11 @@ msgid "Eraser"
 msgstr "קחמ"
 
 
+msgctxt "Operator"
+msgid "Select Linked Pick"
+msgstr "תרשוקמ הריחב רחב"
+
+
 msgid "Image Name"
 msgstr "הנומת םש"
 
@@ -2622,11 +2611,11 @@ msgstr "תעבטה לש תינשמה הרוגחה לש םיחלפה רפסמ"
 
 
 msgid "Use the major/minor radii for torus dimensions"
-msgstr "תעבטה ידממ ליבשב ינשמ\\ירקיעה סוידרב שמתשה"
+msgstr "תעבטה ידממ ליבשב ינשמ\\‬‪ירקיעה סוידרב שמתשה"
 
 
 msgid "Use the exterior/interior radii for torus dimensions"
-msgstr "תעבטה ידממל ימינפ\\ינוציחה סוידרב שמתשה"
+msgstr "תעבטה ידממל ימינפ\\‬‪ינוציחה סוידרב שמתשה"
 
 
 msgctxt "Mesh"
@@ -2644,7 +2633,7 @@ msgstr "תשר ינותנ תסירפ רבעה"
 
 
 msgid "Transfer layout of data layer(s) from active to selected meshes"
-msgstr "תורחבנ תותשרל הליעפ תשרמ םינותנ תובכש\\הבכש לש הסירפ רבעה"
+msgstr "תורחבנ תותשרל הליעפ תשרמ םינותנ תובכש\\‬‪הבכש לש הסירפ רבעה"
 
 
 msgid "Toggle object's edit mode"
@@ -2693,11 +2682,6 @@ msgid "Reset"
 msgstr "לוחתא"
 
 
-msgctxt "Operator"
-msgid "Select Linked Pick"
-msgstr "תרשוקמ הריחב רחב"
-
-
 msgid "Affect only faces facing towards the view"
 msgstr "הגוצתה ןוויכל תונופה תואפ לע קר עפשה"
 
@@ -2743,6 +2727,10 @@ msgstr "תכרעמ תורדגהו שמתשמ תופדעה ךורע"
 
 msgid "To Current Frame"
 msgstr "תיחכונה תרגסמל"
+
+
+msgid "Movie"
+msgstr "טרס"
 
 
 msgctxt "Operator"
@@ -2914,10 +2902,6 @@ msgid "Particle system name"
 msgstr "םיקיקלח תכרעמ םש"
 
 
-msgid "Use texture painting in Sculpt Mode"
-msgstr "לוסיפ בצמב םקרמ תעיבצב שמתשה"
-
-
 msgid "Show Recent Locations"
 msgstr "םינורחא םימוקימ גצה"
 
@@ -2980,6 +2964,10 @@ msgid "Movie"
 msgstr "טרס"
 
 
+msgid "Movie Strip"
+msgstr "ואידיו תעוצר"
+
+
 msgid "Lift"
 msgstr "יוליע"
 
@@ -3019,6 +3007,10 @@ msgstr "דבלב ליעפ טקייבוא"
 
 msgid "Error Message"
 msgstr "האיגש תעדוה"
+
+
+msgid "Cancel"
+msgstr "לוטיב"
 
 
 msgctxt "WindowManager"
@@ -3129,10 +3121,6 @@ msgid "Video_Editing"
 msgstr "ואידיו_תכירע"
 
 
-msgid "Cancel"
-msgstr "לוטיב"
-
-
 msgid "Nothing selected"
 msgstr "רבד רחבנ אל"
 
@@ -3167,10 +3155,6 @@ msgid "Saturation:"
 msgstr ":היוור"
 
 
-msgid "Movie"
-msgstr "טרס"
-
-
 msgid "Sort By:"
 msgstr ":יפל ןיימ"
 
@@ -3195,6 +3179,10 @@ msgstr "םינייפאמ אלל"
 
 msgid "Stop this job"
 msgstr "וז הדובע רוצע"
+
+
+msgid "Warnings"
+msgstr "תורהזא"
 
 
 msgctxt "Mesh"
@@ -3362,10 +3350,6 @@ msgstr "תשר"
 
 msgid "Volume to convert to a mesh"
 msgstr "תשרל רמויש חפנ"
-
-
-msgid "Warnings"
-msgstr "תורהזא"
 
 
 msgid "Bake Path"

@@ -15,8 +15,8 @@
 
 #include <cstring> /* required for STREQ later on. */
 
-#include "BLI_hash.h"
-#include "BLI_sys_types.h"
+#include "BLI_hash_c.hh"
+#include "BLI_sys_types.hh"
 
 #include "GPU_format.hh"
 #include "GPU_shader.hh"
@@ -48,8 +48,19 @@ struct ShaderInput {
  */
 class ShaderInterface {
   friend shader::ShaderCreateInfo;
-  /* TODO(fclem): should be protected. */
+
  public:
+  using Key = uint64_t;
+
+  /**
+   * Unique id for identifying this shader interface. It is unique for the whole runtime of
+   * Blender.
+   */
+  Key uid = 0;
+
+  /* TODO(fclem): should be protected. */
+  static std::atomic<Key> next_uid_;
+
   /** Flat array. In this order: Attributes, Ubos, Uniforms, SSBOs, Constants. */
   ShaderInput *inputs_ = nullptr;
   /** Buffer containing all inputs names separated by '\0'. */
@@ -59,6 +70,7 @@ class ShaderInterface {
   uint ubo_len_ = 0;
   uint uniform_len_ = 0;
   uint ssbo_len_ = 0;
+  uint tlas_len_ = 0;
   uint constant_len_ = 0;
   /** Enabled bind-points that needs to be fed with data. */
   uint16_t enabled_attr_mask_ = 0;
@@ -82,8 +94,17 @@ class ShaderInterface {
   /* Formats of all image units. */
   std::array<TextureWriteFormat, GPU_MAX_IMAGE> image_formats_;
 
+  /** Builtins used by the shader, declared in its `ShaderCreateInfo`. */
+  shader::BuiltinBits shader_builtins_ = shader::BuiltinBits::NONE;
+
   ShaderInterface();
   virtual ~ShaderInterface();
+
+  /** Return true if the shader is a point shader, i.e. it writes `gl_PointSize`. */
+  bool is_point_shader() const
+  {
+    return (shader_builtins_ & shader::BuiltinBits::POINT_SIZE) == shader::BuiltinBits::POINT_SIZE;
+  }
 
   void debug_print() const;
 
@@ -124,10 +145,22 @@ class ShaderInterface {
     return input_lookup(inputs_ + attr_len_ + ubo_len_ + uniform_len_, ssbo_len_, binding);
   }
 
-  const ShaderInput *constant_get(const StringRefNull name) const
+  const ShaderInput *tlas_get(const StringRefNull name) const
   {
     return input_lookup(
-        inputs_ + attr_len_ + ubo_len_ + uniform_len_ + ssbo_len_, constant_len_, name);
+        inputs_ + attr_len_ + ubo_len_ + uniform_len_ + ssbo_len_, tlas_len_, name);
+  }
+  const ShaderInput *tlas_get(const int binding) const
+  {
+    return input_lookup(
+        inputs_ + attr_len_ + ubo_len_ + uniform_len_ + ssbo_len_, tlas_len_, binding);
+  }
+
+  const ShaderInput *constant_get(const StringRefNull name) const
+  {
+    return input_lookup(inputs_ + attr_len_ + ubo_len_ + uniform_len_ + ssbo_len_ + tlas_len_,
+                        constant_len_,
+                        name);
   }
 
   const char *input_name_get(const ShaderInput *input) const

@@ -2,22 +2,26 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup geo
+ */
+
 #include "BLI_array_utils.hh"
 #include "BLI_enumerable_thread_specific.hh"
 #include "BLI_index_mask.hh"
 #include "BLI_index_mask_expression.hh"
 #include "BLI_index_ranges_builder.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_polyfill_2d.h"
-#include "BLI_polyfill_2d_beautify.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector.hh"
+#include "BLI_polyfill_2d.hh"
+#include "BLI_polyfill_2d_beautify.hh"
 #include "BLI_vector_set.hh"
 
-#include "BLI_heap.h"
-#include "BLI_memarena.h"
+#include "BLI_heap.hh"
+#include "BLI_memarena.hh"
 
 #include "BKE_attribute.hh"
-#include "BKE_attribute_math.hh"
 #include "BKE_attribute_storage.hh"
 #include "BKE_customdata.hh"
 #include "BKE_mesh.hh"
@@ -101,10 +105,10 @@ static QuadDirection calc_quad_direction_beauty(const float3 &v0,
                                                 const float3 &v3)
 {
   const int flip_flag = is_quad_flip_v3(v1, v2, v3, v0);
-  if (UNLIKELY(flip_flag & (1 << 0))) {
+  if (flip_flag & (1 << 0)) [[unlikely]] {
     return QuadDirection::Edge_0_2;
   }
-  if (UNLIKELY(flip_flag & (1 << 1))) {
+  if (flip_flag & (1 << 1)) [[unlikely]] {
     return QuadDirection::Edge_1_3;
   }
   return BLI_polyfill_edge_calc_rotate_beauty__area(v1, v2, v3, v0, false) > 0.0f ?
@@ -310,7 +314,7 @@ static void calc_corner_tris(const Span<float3> positions,
 
         if (ngon_mode == TriangulateNGonMode::Beauty) {
           if (!data.arena) {
-            data.arena = BLI_memarena_new(BLI_POLYFILL_ARENA_SIZE, __func__);
+            data.arena = BLI_memarena_new(BLI_POLYFILL_ARENA_SIZE, "calc_corner_tris data.arena");
           }
           if (!data.heap) {
             data.heap = BLI_heap_new_ex(BLI_POLYFILL_ALLOC_NGON_RESERVE);
@@ -321,11 +325,8 @@ static void calc_corner_tris(const Span<float3> positions,
         for (const int i : ngons.index_range()) {
           const Span<float2> positions_2d = projected_positions.slice(local_corner_offsets[i]);
           const IndexRange tris_range = tris_by_ngon[pos + i];
-          MutableSpan<int> map = corner_tris.slice(tris_range).cast<int>();
-          BLI_polyfill_calc(reinterpret_cast<const float (*)[2]>(positions_2d.data()),
-                            positions_2d.size(),
-                            1,
-                            reinterpret_cast<uint(*)[3]>(map.data()));
+          MutableSpan<uint3> map = corner_tris.slice(tris_range).cast<uint3>();
+          BLI_polyfill_calc(positions_2d, 1, map);
           if (ngon_mode == TriangulateNGonMode::Beauty) {
             BLI_polyfill_beautify(reinterpret_cast<const float (*)[2]>(positions_2d.data()),
                                   positions_2d.size(),
@@ -627,7 +628,7 @@ std::optional<Mesh *> mesh_triangulate(const Mesh &src_mesh,
     if (!ELEM(attr.domain(), bke::AttrDomain::Point, bke::AttrDomain::Edge)) {
       continue;
     }
-    mesh->attribute_storage.wrap().add(attr.name(), attr.domain(), attr.data_type(), attr.data());
+    mesh->attribute_storage.wrap().add(attr.name(), attr.domain(), attr.data());
   }
 
   bke::MutableAttributeAccessor attributes = mesh->attributes_for_write();
@@ -662,7 +663,7 @@ std::optional<Mesh *> mesh_triangulate(const Mesh &src_mesh,
   for (auto &attribute : bke::retrieve_attributes_for_transfer(
            src_attributes, attributes, {bke::AttrDomain::Face}, attribute_filter))
   {
-    bke::attribute_math::gather(
+    array_utils::gather(
         attribute.src, dst_tri_to_src_face.as_span(), attribute.dst.span.slice(unique_tri_range));
     array_utils::gather(
         attribute.src, unique_src_faces, attribute.dst.span.slice(unique_src_faces_range));
@@ -699,15 +700,15 @@ std::optional<Mesh *> mesh_triangulate(const Mesh &src_mesh,
            bke::attribute_filter_with_skip_ref(attribute_filter,
                                                {".corner_vert", ".corner_edge"})))
   {
-    bke::attribute_math::gather_group_to_group(
+    array_utils::gather_group_to_group(
         src_faces,
         faces.slice(IndexRange(unique_tri_num, unique_src_faces.size())),
         unique_src_faces,
         attribute.src,
         attribute.dst.span);
-    bke::attribute_math::gather(attribute.src,
-                                unique_corner_tris.cast<int>(),
-                                attribute.dst.span.slice(0, unique_tri_num * 3));
+    array_utils::gather(attribute.src,
+                        unique_corner_tris.cast<int>(),
+                        attribute.dst.span.slice(0, unique_tri_num * 3));
     attribute.dst.finish();
   }
 

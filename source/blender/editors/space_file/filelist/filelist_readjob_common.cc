@@ -8,11 +8,11 @@
 
 #include "AS_asset_library.hh"
 
-#include "BLI_linklist.h"
-#include "BLI_listbase.h"
+#include "BLI_linklist.hh"
+#include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_stack.h"
-#include "BLI_string.h"
+#include "BLI_stack_c.hh"
+#include "BLI_string.hh"
 #include "BLI_string_utils.hh"
 
 #include "BKE_asset.hh"
@@ -22,7 +22,7 @@
 #ifdef WIN32
 #  include "BKE_appdir.hh"
 #  include "BLF_api.hh"
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #endif
 
 #include "DNA_space_enums.h"
@@ -68,12 +68,11 @@ char *current_relpath_append(const FileListReadJob *job_params, const char *file
     return BLI_strdup(filename);
   }
 
-  BLI_path_slash_ensure(relbase, sizeof(relbase));
+  BLI_path_slash_ensure(relbase);
 
   char relpath[FILE_MAX_LIBEXTRA];
   /* Using #BLI_path_join works but isn't needed as `rel_subdir` has a trailing slash. */
   BLI_string_join(relpath,
-                  sizeof(relpath),
                   /* + 2 to remove "//" relative path prefix. */
                   BLI_path_is_rel(relbase) ? relbase + 2 : relbase,
                   filename);
@@ -153,7 +152,7 @@ bool filelist_readjob_append_entries(FileListReadJob *job_params,
                                      ListBaseT<FileListInternEntry> *from_entries,
                                      int from_entries_num)
 {
-  BLI_assert(BLI_listbase_count(from_entries) == from_entries_num);
+  BLI_assert(from_entries->count() == from_entries_num);
   if (from_entries_num <= 0) {
     return false;
   }
@@ -202,7 +201,7 @@ static int filelist_add_userfonts_regpath(HKEY hKeyParent,
       /* Find last slash to determine basename/relpath portion. */
       const char *val_str = (const char *)KeyValue;
       const char *lslash_str = BLI_path_slash_rfind(val_str);
-      const size_t lslash = lslash_str ? (size_t)(lslash_str - val_str) + 1 : 0;
+      const size_t lslash = lslash_str ? size_t(lslash_str - val_str) + 1 : 0;
 
       BLI_stat(val_str, &entry->st);
       entry->relpath = BLI_strdup(val_str + lslash);
@@ -257,8 +256,8 @@ static int filelist_readjob_list_dir(FileListReadJob *job_params,
 
 #ifdef WIN32
   char fonts_path[FILE_MAXDIR] = {0};
-  BKE_appdir_font_folder_default(fonts_path, sizeof(fonts_path));
-  BLI_path_slash_ensure(fonts_path, sizeof(fonts_path));
+  BKE_appdir_font_folder_default(fonts_path);
+  BLI_path_slash_ensure(fonts_path);
   if (STREQ(root, fonts_path)) {
     entries_num += filelist_add_userfonts(entries);
   }
@@ -278,7 +277,7 @@ static int filelist_readjob_list_dir(FileListReadJob *job_params,
       entry->relpath = current_relpath_append(job_params, files[i].relname);
       entry->st = files[i].s;
 
-      BLI_path_join(full_path, FILE_MAX, root, files[i].relname);
+      BLI_path_join(full_path, root, files[i].relname);
       char *target = full_path;
 
       /* Set initial file type and attributes. */
@@ -298,7 +297,7 @@ static int filelist_readjob_list_dir(FileListReadJob *job_params,
         if (BLI_file_alias_target(full_path, entry->redirection_path)) {
           if (BLI_is_dir(entry->redirection_path)) {
             entry->typeflag = FILE_TYPE_DIR;
-            BLI_path_slash_ensure(entry->redirection_path, FILE_MAXDIR);
+            BLI_path_slash_ensure(MutableCStr(entry->redirection_path, FILE_MAXDIR));
           }
           else {
             entry->typeflag = eFileSel_File_Types(ED_path_extension_type(entry->redirection_path));
@@ -327,11 +326,10 @@ static int filelist_readjob_list_dir(FileListReadJob *job_params,
         }
         else {
           entry->typeflag = eFileSel_File_Types(ED_path_extension_type(target));
-          if (filter_glob[0] && BLI_path_extension_check_glob(target, filter_glob)) {
-            entry->typeflag |= FILE_TYPE_OPERATOR;
-          }
         }
       }
+
+      filelist_entry_glob_tag(entry, filter_glob);
 
 #ifndef WIN32
       /* Set linux-style dot files hidden too. */
@@ -697,15 +695,19 @@ void filelist_readjob_recursive_dir_add_items(const bool do_lib,
   const int max_recursion = filelist->max_recursion;
   int dirs_done_count = 0, dirs_todo_count = 1;
 
+  /* The code below assumes the root ends in a slash. It's also not just the code below; weird
+   * things happen when it doesn't end in a slash. Better to just enforce it. */
+  BLI_assert_msg(StringRef(filelist->filelist.root).endswith(SEP_STR), filelist->filelist.root);
+
   todo_dirs = BLI_stack_new(sizeof(*td_dir), __func__);
   td_dir = static_cast<TodoDir *>(BLI_stack_push_r(todo_dirs));
   td_dir->level = 1;
 
   STRNCPY(dir, filelist->filelist.root);
-  STRNCPY(filter_glob, filelist->filter_data.filter_glob);
+  STRNCPY(filter_glob, filelist->filter_glob);
 
   BLI_path_abs(dir, job_params->main_filepath);
-  BLI_path_normalize_dir(dir, sizeof(dir));
+  BLI_path_normalize_dir(dir);
   td_dir->dir = BLI_strdup(dir);
 
   /* Init the file indexer. */
@@ -737,7 +739,7 @@ void filelist_readjob_recursive_dir_add_items(const bool do_lib,
      * this is actually better. */
     STRNCPY(rel_subdir, subdir);
     BLI_path_abs(rel_subdir, root);
-    BLI_path_normalize_dir(rel_subdir, sizeof(rel_subdir));
+    BLI_path_normalize_dir(rel_subdir);
     BLI_path_rel(rel_subdir, root);
 
     /* Update the current relative base path within the filelist root. */
@@ -790,9 +792,9 @@ void filelist_readjob_recursive_dir_add_items(const bool do_lib,
       {
         /* We have a directory we want to list, add it to todo list!
          * Using #BLI_path_join works but isn't needed as `root` has a trailing slash. */
-        BLI_string_join(dir, sizeof(dir), root, entry.relpath);
+        BLI_string_join(dir, root, entry.relpath);
         BLI_path_abs(dir, job_params->main_filepath);
-        BLI_path_normalize_dir(dir, sizeof(dir));
+        BLI_path_normalize_dir(dir);
         td_dir = static_cast<TodoDir *>(BLI_stack_push_r(todo_dirs));
         td_dir->level = recursion_level + 1;
         td_dir->dir = BLI_strdup(dir);
@@ -837,7 +839,7 @@ void filelist_readjob_directories_and_libraries(const bool do_lib,
   FileList *filelist = job_params->tmp_filelist; /* Use the thread-safe filelist queue. */
 
   //  BLI_assert(filelist->filtered == nullptr);
-  BLI_assert(BLI_listbase_is_empty(&filelist->filelist.entries) &&
+  BLI_assert(filelist->filelist.entries.is_empty() &&
              (filelist->filelist.entries_num == FILEDIR_NBR_ENTRIES_UNSET));
 
   /* A valid, but empty directory from now. */

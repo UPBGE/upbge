@@ -17,7 +17,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::IntVector>("Size"_ustr)
       .dimensions(2)
       .default_value(int2(1920, 1080))
-      .subtype(PROP_UNSIGNED)
+      .subtype(PROP_PIXEL)
       .min(1)
       .description("The size of the image");
 
@@ -34,11 +34,13 @@ class BlankImageOperation : public NodeOperation {
 
   void execute() override
   {
+    const float2 pixel_size = this->context().get_compositing_domain().pixel_size;
     const int2 size = this->get_input("Size").get_single_value_default<int2>();
-    const int2 image_size = math::max(int2(1), size);
+    const int2 image_size = int2(math::max(float2(1), float2(size) * pixel_size));
 
     Result &output = this->get_result("Image");
     output.allocate_texture(Domain(image_size));
+    output.domain().pixel_size = pixel_size;
     const Color color = this->get_input("Color").get_single_value_default<Color>();
     if (this->context().use_gpu()) {
       GPU_texture_clear(output, GPU_DATA_FLOAT, color);
@@ -59,7 +61,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeBlankImage");
+  cmp_node_type_base(&ntype, "CompositorNodeBlankImage"_ustr);
   ntype.ui_name = "Blank Image";
   ntype.ui_description = "Returns an image with the given size and constant color";
   ntype.nclass = NODE_CLASS_INPUT;

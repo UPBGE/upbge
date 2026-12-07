@@ -90,14 +90,7 @@ endif()
 # -----------------------------------------------------------------------------
 # Configure OpenColorIO
 
-add_library(bf_deps_optional_opencolorio INTERFACE)
-add_library(bf::dependencies::optional::opencolorio ALIAS bf_deps_optional_opencolorio)
-
-if(WITH_OPENCOLORIO)
-  target_compile_definitions(bf_deps_optional_opencolorio INTERFACE WITH_OPENCOLORIO)
-  target_include_directories(bf_deps_optional_opencolorio SYSTEM INTERFACE ${OPENCOLORIO_INCLUDE_DIRS})
-  target_link_libraries(bf_deps_optional_opencolorio INTERFACE ${OPENCOLORIO_LIBRARIES})
-endif()
+add_library(bf::dependencies::opencolorio ALIAS OpenColorIO::OpenColorIO)
 
 # -----------------------------------------------------------------------------
 # Configure Zlib
@@ -125,6 +118,23 @@ add_library(bf::dependencies::freetype ALIAS bf_deps_freetype)
 
 target_include_directories(bf_deps_freetype SYSTEM INTERFACE ${FREETYPE_INCLUDE_DIRS})
 target_link_libraries(bf_deps_freetype INTERFACE ${FREETYPE_LIBRARIES} ${BROTLI_LIBRARIES})
+
+# -----------------------------------------------------------------------------
+# Configure ThorVG
+
+add_library(bf_deps_thorvg INTERFACE)
+add_library(bf::dependencies::thorvg ALIAS bf_deps_thorvg)
+
+target_include_directories(bf_deps_thorvg SYSTEM INTERFACE ${THORVG_INCLUDE_DIRS})
+target_link_libraries(bf_deps_thorvg INTERFACE ${THORVG_LIBRARIES})
+# ThorVG is always linked statically. Without this, `thorvg.h` declares its API as
+# `__declspec(dllimport)` on Windows.
+target_compile_definitions(bf_deps_thorvg INTERFACE TVG_STATIC)
+# ThorVG is built without RTTI, so its `typeinfo` symbols required by UBSan's `vptr` check
+# are missing causing linking to fail. Fix temporarily by turning that off in affected code.
+if(WITH_COMPILER_ASAN AND NOT MSVC)
+  target_compile_options(bf_deps_thorvg INTERFACE -fno-sanitize=vptr)
+endif()
 
 # -----------------------------------------------------------------------------
 # Configure JPEG
@@ -163,6 +173,17 @@ if(WITH_USD)
 endif()
 
 # -----------------------------------------------------------------------------
+# Configure MaterialX
+
+add_library(bf_deps_optional_materialx INTERFACE)
+add_library(bf::dependencies::optional::materialx ALIAS bf_deps_optional_materialx)
+
+if(WITH_MATERIALX)
+  target_compile_definitions(bf_deps_optional_materialx INTERFACE WITH_MATERIALX)
+  target_link_libraries(bf_deps_optional_materialx INTERFACE MaterialXCore MaterialXFormat)
+endif()
+
+# -----------------------------------------------------------------------------
 # Configure Alembic
 
 add_library(bf_deps_optional_alembic INTERFACE)
@@ -189,13 +210,7 @@ endif()
 # -----------------------------------------------------------------------------
 # Configure OpenEXR
 
-add_library(bf_deps_optional_openexr INTERFACE)
-add_library(bf::dependencies::optional::openexr ALIAS bf_deps_optional_openexr)
-
-if(WITH_IMAGE_OPENEXR)
-  target_compile_definitions(bf_deps_optional_openexr INTERFACE WITH_IMAGE_OPENEXR)
-  target_link_libraries(bf_deps_optional_openexr INTERFACE OpenEXR::OpenEXR)
-endif()
+add_library(bf::dependencies::openexr ALIAS OpenEXR::OpenEXR)
 
 # -----------------------------------------------------------------------------
 # Configure WebP
@@ -229,9 +244,7 @@ add_library(bf_deps_optional_sdl INTERFACE)
 add_library(bf::dependencies::optional::sdl ALIAS bf_deps_optional_sdl)
 
 if(WITH_SDL)
-  target_compile_definitions(bf_deps_optional_sdl INTERFACE WITH_SDL)
-  target_include_directories(bf_deps_optional_sdl SYSTEM INTERFACE ${SDL_INCLUDE_DIR})
-  target_link_libraries(bf_deps_optional_sdl INTERFACE ${SDL_LIBRARY})
+  target_link_libraries(bf_deps_optional_sdl INTERFACE SDL3::SDL3)
 endif()
 
 # -----------------------------------------------------------------------------
@@ -331,7 +344,7 @@ endif()
 add_library(bf_deps_optional_embree INTERFACE)
 add_library(bf::dependencies::optional::embree ALIAS bf_deps_optional_embree)
 
-if(WITH_CYCLES_EMBREE)
+if(WITH_EMBREE)
   target_include_directories(bf_deps_optional_embree SYSTEM INTERFACE ${EMBREE_INCLUDE_DIRS})
   target_link_libraries(bf_deps_optional_embree INTERFACE ${EMBREE_LIBRARIES})
 endif()
@@ -363,8 +376,8 @@ endif()
 add_library(bf_deps_epoxy INTERFACE)
 add_library(bf::dependencies::epoxy ALIAS bf_deps_epoxy)
 
-target_include_directories(bf_deps_epoxy SYSTEM INTERFACE ${Epoxy_INCLUDE_DIRS})
-target_link_libraries(bf_deps_epoxy INTERFACE ${Epoxy_LIBRARIES})
+target_include_directories(bf_deps_epoxy SYSTEM INTERFACE ${EPOXY_INCLUDE_DIRS})
+target_link_libraries(bf_deps_epoxy INTERFACE ${EPOXY_LIBRARIES})
 
 # -----------------------------------------------------------------------------
 # Configure Gflags
@@ -504,4 +517,70 @@ if(WITH_CYCLES_OSL)
 else()
   add_library(bf_deps_optional_osl INTERFACE)
   add_library(bf::dependencies::optional::osl ALIAS bf_deps_optional_osl)
+endif()
+
+# -----------------------------------------------------------------------------
+# Configure Draco
+
+add_library(bf_deps_optional_draco INTERFACE)
+add_library(bf::dependencies::optional::draco ALIAS bf_deps_optional_draco)
+
+if(TARGET draco::draco)
+  target_compile_definitions(bf_deps_optional_draco INTERFACE WITH_DRACO)
+  target_link_libraries(bf_deps_optional_draco INTERFACE draco::draco)
+endif()
+
+# -----------------------------------------------------------------------------
+# Configure meshoptimizer
+
+add_library(bf_deps_optional_meshoptimizer INTERFACE)
+add_library(bf::dependencies::optional::meshoptimizer ALIAS bf_deps_optional_meshoptimizer)
+
+if(TARGET meshoptimizer::meshoptimizer)
+  target_compile_definitions(bf_deps_optional_meshoptimizer INTERFACE WITH_MESHOPTIMIZER)
+  target_link_libraries(bf_deps_optional_meshoptimizer INTERFACE meshoptimizer::meshoptimizer)
+endif()
+
+# -----------------------------------------------------------------------------
+# Configure KTX
+
+add_library(bf_deps_optional_ktx INTERFACE)
+add_library(bf::dependencies::optional::ktx ALIAS bf_deps_optional_ktx)
+
+if(TARGET KTX::ktx)
+  target_compile_definitions(bf_deps_optional_ktx INTERFACE WITH_KTX)
+  target_link_libraries(bf_deps_optional_ktx INTERFACE KTX::ktx)
+endif()
+
+# -----------------------------------------------------------------------------
+# Configure TracyClient
+
+add_library(bf_deps_optional_tracy_client INTERFACE)
+add_library(bf::dependencies::optional::tracy_client ALIAS bf_deps_optional_tracy_client)
+
+if(TARGET Tracy::TracyClient)
+  target_compile_definitions(bf_deps_optional_tracy_client INTERFACE WITH_TRACY)
+  target_link_libraries(bf_deps_optional_tracy_client INTERFACE Tracy::TracyClient)
+endif()
+
+# -----------------------------------------------------------------------------
+# Configure Jolt
+
+add_library(bf_deps_optional_jolt INTERFACE)
+add_library(bf::dependencies::optional::jolt ALIAS bf_deps_optional_jolt)
+
+if(TARGET Jolt::Jolt)
+  target_compile_definitions(bf_deps_optional_jolt INTERFACE WITH_JOLT)
+  target_link_libraries(bf_deps_optional_jolt INTERFACE Jolt::Jolt)
+endif()
+
+# -----------------------------------------------------------------------------
+# Configure OpenTimelineIO
+
+add_library(bf_deps_optional_opentimelineio INTERFACE)
+add_library(bf::dependencies::optional::opentimelineio ALIAS bf_deps_optional_opentimelineio)
+
+if(TARGET OTIO::opentimelineio)
+  target_compile_definitions(bf_deps_optional_opentimelineio INTERFACE WITH_OPENTIMELINEIO)
+  target_link_libraries(bf_deps_optional_opentimelineio INTERFACE OTIO::opentimelineio)
 endif()

@@ -19,11 +19,12 @@ from .search_node_tree import get_texture_node_from_socket, detect_anisotropy_no
 def gather_image(
         blender_shader_sockets: typing.Tuple[bpy.types.NodeSocket],
         use_tile: bool,
+        is_data: bool,
         export_settings):
     if not __filter_image(blender_shader_sockets, export_settings):
         return None, None, None, None
 
-    export_image, udim_image = __get_image_data(blender_shader_sockets, use_tile, export_settings)
+    export_image, udim_image = __get_image_data(blender_shader_sockets, use_tile, is_data, export_settings)
 
     if udim_image is not None:
         # We are in a UDIM case, so we return no image data
@@ -82,7 +83,12 @@ def gather_image(
 
 
 def __gather_original_uri(original_uri, library, export_settings):
-    path_to_image = bpy.path.abspath(original_uri, library=library)
+    # Issue #2492: bpy.path.abspath() can return an absolute path that still
+    # contains relative segments (e.g. '..' through a non-existent directory),
+    # which makes the os.path.exists() check below fail and silently drops the
+    # texture from the export. normpath() collapses those segments without
+    # resolving symlinks, keeping the relpath() against gltf_filedirectory stable.
+    path_to_image = os.path.normpath(bpy.path.abspath(original_uri, library=library))
 
     if not os.path.exists(path_to_image):
         return None
@@ -137,14 +143,18 @@ def __gather_extras(sockets, export_settings):
 def __gather_mime_type(sockets, export_image, export_settings):
     # force png or webp if Alpha contained so we can export alpha
     for socket in sockets:
-        if socket.socket.name == "Alpha":
+        if socket.socket.identifier == "Alpha":
             if export_settings["gltf_image_format"] == "WEBP":
                 return "image/webp"
+            elif export_settings["gltf_image_format"] == "KTX2":
+                return "image/ktx2"
             else:
                 # If we keep image as is (no channel composition), we need to keep original format (for WebP)
                 image = export_image.blender_image(export_settings)
                 if image is not None and __is_blender_image_a_webp(image):
                     return "image/webp"
+                elif image is not None and __is_blender_image_a_ktx2(image):
+                    return "image/ktx2"
                 return "image/png"
 
     if export_settings["gltf_image_format"] == "AUTO":
@@ -158,12 +168,16 @@ def __gather_mime_type(sockets, export_image, export_settings):
             return "image/jpeg"
         elif image is not None and __is_blender_image_a_webp(image):
             return "image/webp"
+        elif image is not None and __is_blender_image_a_ktx2(image):
+            return "image/ktx2"
         return "image/png"
 
     elif export_settings["gltf_image_format"] == "WEBP":
         return "image/webp"
     elif export_settings["gltf_image_format"] == "JPEG":
         return "image/jpeg"
+    elif export_settings["gltf_image_format"] == "KTX2":
+        return "image/ktx2"
 
 
 def __gather_name(export_image, use_tile, export_settings):
@@ -195,6 +209,11 @@ def __gather_name(export_image, use_tile, export_settings):
         names = []
         for img in imgs:
             name, extension = os.path.splitext(img.name)
+            # img.name is a datablock name, not a filename, so only strip a
+            # genuine image extension. Otherwise names like "Image.001" lose
+            # their suffix and collide with "Image" (#2691).
+            if extension.lower() not in ['.png', '.jpg', '.jpeg', '.webp', '.ktx2']:
+                name = img.name
             names.append(name)
         name = '-'.join(names)
         return name or 'Image'
@@ -244,7 +263,7 @@ def set_real_uri(image, export_settings):
     image.uri = uri
 
 
-def __get_image_data(sockets, use_tile, export_settings) -> ExportImage:
+def __get_image_data(sockets, use_tile, is_data, export_settings) -> ExportImage:
     # For shared resources, such as images, we just store the portion of data that is needed in the glTF property
     # in a helper class. During generation of the glTF in the exporter these will then be combined to actual binary
     # resources.
@@ -255,7 +274,9 @@ def __get_image_data(sockets, use_tile, export_settings) -> ExportImage:
         # In that case, we return no texture data for now, and only get that this texture is UDIM
         # This will be used later
         if any([r.shader_node.image.source == "TILED" for r in results if r is not None and r.shader_node.image is not None]):
-            return ExportImage(), [
+            export_image = ExportImage()
+            export_image.set_is_data(is_data)
+            return export_image, [
                 r.shader_node.image for r in results if r is not None and r.shader_node.image is not None and r.shader_node.image.source == "TILED"][0]
 
     # If we are here, we are in UDIM split process
@@ -268,9 +289,9 @@ def __get_image_data(sockets, use_tile, export_settings) -> ExportImage:
 
     need_to_check_anisotropy = is_anisotropy = False
     try:
-        anisotropy_socket = [s for s in sockets if s.socket.name == 'Anisotropic'][0]
-        anisotropy_rotation_socket = [s for s in sockets if s.socket.name == 'Anisotropic Rotation'][0]
-        anisotropy_tangent_socket = [s for s in sockets if s.socket.name == 'Tangent'][0]
+        anisotropy_socket = [s for s in sockets if s.socket.identifier == 'Anisotropic'][0]
+        anisotropy_rotation_socket = [s for s in sockets if s.socket.identifier == 'Anisotropic Rotation'][0]
+        anisotropy_tangent_socket = [s for s in sockets if s.socket.identifier == 'Tangent'][0]
         need_to_check_anisotropy = True
     except Exception as _e:
         need_to_check_anisotropy = False
@@ -287,15 +308,16 @@ def __get_image_data(sockets, use_tile, export_settings) -> ExportImage:
         # We are not in complex node setup, so we can try to get the image data from grayscale textures
         return __get_image_data_grayscale_anisotropy(sockets, results, export_settings), None
 
-    return __get_image_data_mapping(sockets, results, use_tile, export_settings), None
+    return __get_image_data_mapping(sockets, results, use_tile, is_data, export_settings), None
 
 
-def __get_image_data_mapping(sockets, results, use_tile, export_settings) -> ExportImage:
+def __get_image_data_mapping(sockets, results, use_tile, is_data, export_settings) -> ExportImage:
     """
     Simple mapping
     Will fit for most of exported textures : RoughnessMetallic, Basecolor, normal, ...
     """
     composed_image = ExportImage()
+    composed_image.set_is_data(is_data)
 
     for result, socket in zip(results, sockets):
         # Assume that user know what he does, and that channels/images are already combined correctly for pbr
@@ -305,6 +327,7 @@ def __get_image_data_mapping(sockets, results, use_tile, export_settings) -> Exp
         # This Warning is displayed in UI of this option
         if export_settings['gltf_keep_original_textures']:
             composed_image = ExportImage.from_original(result.shader_node.image)
+            composed_image.set_is_data(is_data)
 
         else:
             # rudimentarily try follow the node tree to find the correct image data.
@@ -315,37 +338,37 @@ def __get_image_data_mapping(sockets, results, use_tile, export_settings) -> Exp
                         'Red': Channel.R,
                         'Green': Channel.G,
                         'Blue': Channel.B,
-                    }[elem.from_socket.name]
-                if elem.from_socket.name == 'Alpha':
+                    }[elem.from_socket.identifier]
+                if elem.from_socket.identifier == 'Alpha':
                     src_chan = Channel.A
 
             if src_chan is None:
                 # No SeparateColor node found, so take the specification channel that is needed
                 # So export is correct if user plug the texture directly to the socket
-                if socket.socket.name == 'Metallic':
+                if socket.socket.identifier == 'Metallic':
                     src_chan = Channel.B
-                elif socket.socket.name == 'Roughness':
+                elif socket.socket.identifier == 'Roughness':
                     src_chan = Channel.G
                 elif socket.socket.name == 'Occlusion':
                     src_chan = Channel.R
-                elif socket.socket.name == 'Alpha':
+                elif socket.socket.identifier == 'Alpha':
                     # For alpha, we need to check if we have a texture plugged in a Color socket
                     # In that case, we will convert RGB to BW
                     if elem.from_socket.type == "RGBA":
                         src_chan = Channel.RGB2BW
                     else:
                         src_chan = Channel.A
-                elif socket.socket.name == 'Coat Weight':
+                elif socket.socket.identifier == 'Coat Weight':
                     src_chan = Channel.R
-                elif socket.socket.name == 'Coat Roughness':
+                elif socket.socket.identifier == 'Coat Roughness':
                     src_chan = Channel.G
-                elif socket.socket.name == 'Thickness':  # For KHR_materials_volume
+                elif socket.socket.identifier == 'Thickness':  # For KHR_materials_volume
                     src_chan = Channel.G
 
             if src_chan is None:
                 # Seems we can't find the channel
                 # We are in a case where user plugged a texture in a Color socket, but we may have used the alpha one
-                if socket.socket.name in ["Alpha", "Specular IOR Level", "Sheen Roughness"]:
+                if socket.socket.identifier in ["Alpha", "Specular IOR Level", "Sheen Roughness"]:
                     src_chan = Channel.A
 
             if src_chan is None:
@@ -355,23 +378,23 @@ def __get_image_data_mapping(sockets, results, use_tile, export_settings) -> Exp
             dst_chan = None
 
             # some sockets need channel rewriting (gltf pbr defines fixed channels for some attributes)
-            if socket.socket.name == 'Metallic':
+            if socket.socket.identifier == 'Metallic':
                 dst_chan = Channel.B
-            elif socket.socket.name == 'Roughness':
+            elif socket.socket.identifier == 'Roughness':
                 dst_chan = Channel.G
             elif socket.socket.name == 'Occlusion':
                 dst_chan = Channel.R
-            elif socket.socket.name == 'Alpha':
+            elif socket.socket.identifier == 'Alpha':
                 dst_chan = Channel.A
-            elif socket.socket.name == 'Coat Weight':
+            elif socket.socket.identifier == 'Coat Weight':
                 dst_chan = Channel.R
-            elif socket.socket.name == 'Coat Roughness':
+            elif socket.socket.identifier == 'Coat Roughness':
                 dst_chan = Channel.G
-            elif socket.socket.name == 'Thickness':  # For KHR_materials_volume
+            elif socket.socket.identifier == 'Thickness':  # For KHR_materials_volume
                 dst_chan = Channel.G
-            elif socket.socket.name == "Specular IOR Level":  # For KHR_materials_specular
+            elif socket.socket.identifier == "Specular IOR Level":  # For KHR_materials_specular
                 dst_chan = Channel.A
-            elif socket.socket.name == "Sheen Roughness":  # For KHR_materials_sheen
+            elif socket.socket.identifier == "Sheen Roughness":  # For KHR_materials_sheen
                 dst_chan = Channel.A
 
             if dst_chan is not None:
@@ -393,27 +416,29 @@ def __get_image_data_mapping(sockets, results, use_tile, export_settings) -> Exp
 
                 # Since metal/roughness are always used together, make sure
                 # the other channel is filled.
-                if socket.socket.name == 'Metallic' and not composed_image.is_filled(Channel.G):
+                if socket.socket.identifier == 'Metallic' and not composed_image.is_filled(Channel.G):
                     composed_image.fill_white(Channel.G)
-                elif socket.socket.name == 'Roughness' and not composed_image.is_filled(Channel.B):
+                elif socket.socket.identifier == 'Roughness' and not composed_image.is_filled(Channel.B):
                     composed_image.fill_white(Channel.B)
 
                 # Since Alpha is always used together with BaseColor in glTF, make sure
                 # the other channels are filled.
                 # All these channels may be overwritten later by BaseColor socket
-                if socket.socket.name == 'Alpha' and not composed_image.is_filled(Channel.R):
+                if socket.socket.identifier == 'Alpha' and not composed_image.is_filled(Channel.R):
                     composed_image.fill_white(Channel.R)
-                if socket.socket.name == 'Alpha' and not composed_image.is_filled(Channel.G):
+                if socket.socket.identifier == 'Alpha' and not composed_image.is_filled(Channel.G):
                     composed_image.fill_white(Channel.G)
-                if socket.socket.name == 'Alpha' and not composed_image.is_filled(Channel.B):
+                if socket.socket.identifier == 'Alpha' and not composed_image.is_filled(Channel.B):
                     composed_image.fill_white(Channel.B)
 
             else:
                 # copy full image...eventually following sockets might overwrite things
                 if use_tile is None:
                     composed_image = ExportImage.from_blender_image(result.shader_node.image)
+                    composed_image.set_is_data(is_data)
                 else:
                     composed_image = ExportImage.from_blender_image_tile(export_settings)
+                    composed_image.set_is_data(is_data)
 
     # Check that we don't have some empty channels (based on weird images without any size for example)
     keys = list(composed_image.fills.keys())  # do not loop on dict, we may have to delete an element
@@ -437,6 +462,7 @@ def __get_image_data_grayscale_anisotropy(sockets, results, export_settings) -> 
     """
     from .extensions.anisotropy import grayscale_anisotropy_calculation
     composed_image = ExportImage()
+    composed_image.set_is_data(False)
     composed_image.set_calc(grayscale_anisotropy_calculation)
 
     results = [get_texture_node_from_socket(socket, export_settings)
@@ -476,6 +502,17 @@ def __is_blender_image_a_webp(image: bpy.types.Image) -> bool:
         return path.endswith('.webp')
 
 
+def __is_blender_image_a_ktx2(image: bpy.types.Image) -> bool:
+    if image.source not in ['FILE', 'TILED']:
+        return False
+    if image.filepath_raw == '' and image.packed_file:
+        # Magic of ktx2
+        return image.packed_file.data[:12] == b'\xABKTX 22\xBB\r\n\x1A\n'
+    else:
+        path = image.filepath_raw.lower()
+        return path.endswith('.ktx2')
+
+
 def get_gltf_image_from_blender_image(blender_image_name, export_settings):
     export_image = ExportImage.from_blender_image(bpy.data.images[blender_image_name])
 
@@ -508,7 +545,15 @@ def __get_mime_type_of_image(blender_image_name, export_settings):
             return "image/jpeg"
         elif __is_blender_image_a_webp(image):
             return "image/webp"
+        elif __is_blender_image_a_ktx2(image):
+            return "image/ktx2"
         return "image/png"
 
     elif export_settings["gltf_image_format"] == "JPEG":
         return "image/jpeg"
+    elif export_settings["gltf_image_format"] == "WEBP":
+        return "image/webp"
+    elif export_settings["gltf_image_format"] == "KTX2":
+        return "image/ktx2"
+    else:
+        return "image/png"

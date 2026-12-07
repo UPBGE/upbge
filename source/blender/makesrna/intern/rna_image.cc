@@ -51,13 +51,14 @@ static const EnumPropertyItem image_source_items[] = {
 #  include <algorithm>
 #  include <fmt/format.h>
 
-#  include "BLI_listbase.h"
-#  include "BLI_math_base.h"
-#  include "BLI_math_vector.h"
+#  include "BLI_listbase.hh"
+#  include "BLI_math_base_c.hh"
+#  include "BLI_math_vector_c.hh"
 
 #  include "BKE_global.hh"
 #  include "BKE_image.hh"
 #  include "BKE_image_format.hh"
+#  include "BKE_image_gpu.hh"
 #  include "BKE_lib_id.hh"
 #  include "BKE_main.hh"
 #  include "BKE_main_invariants.hh"
@@ -68,6 +69,7 @@ static const EnumPropertyItem image_source_items[] = {
 
 #  include "IMB_imbuf.hh"
 #  include "IMB_imbuf_types.hh"
+#  include "IMB_partial_update.hh"
 
 #  include "MOV_read.hh"
 
@@ -107,16 +109,16 @@ static void rna_Image_source_set(PointerRNA *ptr, int value)
   Image *ima = id_cast<Image *>(ptr->owner_id);
 
   if (value != ima->source) {
-    ima->source = value;
-    BLI_assert(BKE_id_is_in_global_main(&ima->id));
-    BKE_image_signal(G_MAIN, ima, nullptr, IMA_SIGNAL_SRC_CHANGE);
+    ima->source = eImageSource(value);
+    Main *bmain = ima->id.owner_bmain_for_write();
+    BKE_image_signal(bmain, ima, nullptr, IMA_SIGNAL_SRC_CHANGE);
     if (ima->source == IMA_SRC_TILED) {
-      BKE_image_signal(G_MAIN, ima, nullptr, IMA_SIGNAL_RELOAD);
+      BKE_image_signal(bmain, ima, nullptr, IMA_SIGNAL_RELOAD);
     }
 
     DEG_id_tag_update(&ima->id, 0);
     DEG_id_tag_update(&ima->id, ID_RECALC_EDITORS | ID_RECALC_SOURCE);
-    DEG_relations_tag_update(G_MAIN);
+    DEG_relations_tag_update(bmain);
   }
 }
 
@@ -140,7 +142,7 @@ static void rna_Image_generated_type_set(PointerRNA *ptr, int value)
 {
   Image *ima = static_cast<Image *>(ptr->data);
   ImageTile *base_tile = BKE_image_get_tile(ima, 0);
-  base_tile->gen_type = value;
+  base_tile->gen_type = eImageGenType(value);
 }
 
 static int rna_Image_generated_width_get(PointerRNA *ptr)
@@ -210,7 +212,6 @@ static void rna_Image_generated_update(Main *bmain, Scene * /*scene*/, PointerRN
 {
   Image *ima = id_cast<Image *>(ptr->owner_id);
   BKE_image_signal(bmain, ima, nullptr, IMA_SIGNAL_FREE);
-  BKE_image_partial_update_mark_full_update(ima);
   DEG_id_tag_update(&ima->id, ID_RECALC_EDITORS | ID_RECALC_SOURCE);
 }
 
@@ -250,7 +251,6 @@ static void rna_Image_views_format_update(Main *bmain, Scene *scene, PointerRNA 
   }
 
   BKE_image_release_ibuf(ima, ibuf, lock);
-  BKE_image_partial_update_mark_full_update(ima);
   DEG_id_tag_update(&ima->id, ID_RECALC_EDITORS | ID_RECALC_SOURCE);
 }
 
@@ -259,7 +259,8 @@ static void rna_ImageUser_update(Main *bmain, Scene *scene, PointerRNA *ptr)
   ImageUser *iuser = static_cast<ImageUser *>(ptr->data);
   ID *id = ptr->owner_id;
 
-  if (scene != nullptr) {
+  /* Without Auto Refresh the stored frame must be kept, nothing recomputes it afterwards. */
+  if (scene != nullptr && (iuser->flag & IMA_ANIM_ALWAYS)) {
     BKE_image_user_frame_calc(nullptr, iuser, scene->r.cfra);
   }
 
@@ -294,6 +295,22 @@ static std::optional<std::string> rna_ImageUser_path(const PointerRNA *ptr)
         return rna_Node_ImageUser_path(ptr);
       case ID_CA:
         return rna_CameraBackgroundImage_image_or_movieclip_user_path(ptr);
+      case ID_MA: {
+        const Material *material = reinterpret_cast<Material *>(ptr->owner_id);
+        const ImageUser *iuser = static_cast<ImageUser *>(ptr->data);
+
+        if (!material->gp_style) {
+          break;
+        }
+
+        if (material->gp_style->stroke_iuser == iuser) {
+          return "grease_pencil.stroke_image_user";
+        }
+        if (material->gp_style->fill_iuser == iuser) {
+          return "grease_pencil.fill_image_user";
+        }
+        break;
+      }
       case ID_SCR: {
         const bScreen *screen = reinterpret_cast<bScreen *>(ptr->owner_id);
         const ImageUser *iuser = static_cast<ImageUser *>(ptr->data);
@@ -322,9 +339,7 @@ static void rna_Image_gpu_texture_update(Main * /*bmain*/, Scene * /*scene*/, Po
 {
   Image *ima = id_cast<Image *>(ptr->owner_id);
 
-  if (!G.background) {
-    BKE_image_free_gputextures(ima);
-  }
+  BKE_image_free_gpu_texture_caches(ima);
 
   WM_main_add_notifier(NC_IMAGE | ND_DISPLAY, &ima->id);
 }
@@ -429,7 +444,7 @@ static void rna_UDIMTile_label_get(PointerRNA *ptr, char *value)
 
   /* Pass in a fixed size buffer as the value may be allocated based on the callbacks length. */
   char value_buf[sizeof(tile->label)];
-  int len = BKE_image_get_tile_label(image, tile, value_buf, sizeof(tile->label));
+  int len = BKE_image_get_tile_label(image, tile, value_buf);
   memcpy(value, value_buf, len + 1);
 }
 
@@ -439,7 +454,7 @@ static int rna_UDIMTile_label_length(PointerRNA *ptr)
   const Image *image = id_cast<Image *>(ptr->owner_id);
 
   char label[sizeof(tile->label)];
-  return BKE_image_get_tile_label(image, tile, label, sizeof(label));
+  return BKE_image_get_tile_label(image, tile, label);
 }
 
 static void rna_UDIMTile_tile_number_set(PointerRNA *ptr, int value)
@@ -462,7 +477,6 @@ static void rna_UDIMTile_generated_update(Main * /*bmain*/, Scene * /*scene*/, P
   /* If the tile is still marked as generated, then update the tile as requested. */
   if ((tile->gen_flag & IMA_GEN_TILE) != 0) {
     BKE_image_fill_tile(ima, tile);
-    BKE_image_partial_update_mark_full_update(ima);
   }
 }
 
@@ -475,7 +489,7 @@ static int rna_Image_active_tile_index_get(PointerRNA *ptr)
 static void rna_Image_active_tile_index_set(PointerRNA *ptr, int value)
 {
   Image *image = static_cast<Image *>(ptr->data);
-  int num_tiles = BLI_listbase_count(&image->tiles);
+  int num_tiles = image->tiles.count();
 
   image->active_tile_index = min_ii(value, num_tiles - 1);
 }
@@ -484,7 +498,7 @@ static void rna_Image_active_tile_index_range(
     PointerRNA *ptr, int *min, int *max, int * /*softmin*/, int * /*softmax*/)
 {
   Image *image = static_cast<Image *>(ptr->data);
-  int num_tiles = BLI_listbase_count(&image->tiles);
+  int num_tiles = image->tiles.count();
 
   *min = 0;
   *max = max_ii(0, num_tiles - 1);
@@ -572,25 +586,23 @@ static void rna_Image_resolution_set(PointerRNA *ptr, const float *values)
 static int rna_Image_depth_get(PointerRNA *ptr)
 {
   Image *im = static_cast<Image *>(ptr->data);
-  ImBuf *ibuf;
   void *lock;
-  int planes;
+  ImBuf *ibuf = BKE_image_acquire_ibuf(im, nullptr, &lock);
 
-  ibuf = BKE_image_acquire_ibuf(im, nullptr, &lock);
-
+  int depth = 0;
   if (!ibuf) {
-    planes = 0;
+    depth = 0;
   }
-  else if (ibuf->float_buffer.data) {
-    planes = ibuf->planes * 4;
+  else if (ibuf->float_data()) {
+    depth = ibuf->color_mode_channels_get() * 8 * 4;
   }
   else {
-    planes = ibuf->planes;
+    depth = ibuf->color_mode_channels_get() * 8;
   }
 
   BKE_image_release_ibuf(im, ibuf, lock);
 
-  return planes;
+  return depth;
 }
 
 static int rna_Image_frame_duration_get(PointerRNA *ptr)
@@ -606,9 +618,9 @@ static int rna_Image_frame_duration_get(PointerRNA *ptr)
   }
 
   if (BKE_image_has_anim(ima)) {
-    MovieReader *anim = (static_cast<ImageAnim *>(ima->anims.first))->anim;
+    MovieReader *anim = (ima->anims.first())->anim;
     if (anim) {
-      duration = MOV_get_duration_frames(anim, IMB_TC_RECORD_RUN);
+      duration = MOV_get_duration_frames(anim);
     }
   }
 
@@ -646,12 +658,13 @@ static void rna_Image_pixels_get(PointerRNA *ptr, float *values)
   if (ibuf) {
     const size_t size = IMB_get_pixel_count(ibuf) * size_t(ibuf->channels);
 
-    if (ibuf->float_buffer.data) {
-      memcpy(values, ibuf->float_buffer.data, sizeof(float) * size);
+    if (ibuf->float_data()) {
+      memcpy(values, ibuf->float_data(), sizeof(float) * size);
     }
     else {
+      const uchar *byte_data = ibuf->byte_data();
       for (size_t i = 0; i < size; i++) {
-        values[i] = ibuf->byte_buffer.data[i] * (1.0f / 255.0f);
+        values[i] = byte_data[i] * (1.0f / 255.0f);
       }
     }
   }
@@ -670,25 +683,21 @@ static void rna_Image_pixels_set(PointerRNA *ptr, const float *values)
   if (ibuf) {
     const size_t size = IMB_get_pixel_count(ibuf) * size_t(ibuf->channels);
 
-    if (ibuf->float_buffer.data) {
-      memcpy(ibuf->float_buffer.data, values, sizeof(float) * size);
+    if (float *float_data = ibuf->float_data_for_write()) {
+      memcpy(float_data, values, sizeof(float) * size);
     }
     else {
+      uchar *byte_data = ibuf->byte_data_for_write();
       for (size_t i = 0; i < size; i++) {
-        ibuf->byte_buffer.data[i] = unit_float_to_uchar_clamp(values[i]);
+        byte_data[i] = unit_float_to_uchar_clamp(values[i]);
       }
     }
 
     /* NOTE: Do update from the set() because typically pixels.foreach_set() is used to update
      * the values, and it does not invoke the update(). */
 
-    ibuf->userflags |= IB_DISPLAY_BUFFER_INVALID;
-    BKE_image_mark_dirty(ima, ibuf);
-    if (!G.background) {
-      BKE_image_free_gputextures(ima);
-    }
-
-    BKE_image_partial_update_mark_full_update(ima);
+    IMB_partial_update_mark_full(ibuf);
+    IMB_mark_dirty(ibuf);
     WM_main_add_notifier(NC_IMAGE | ND_DISPLAY, &ima->id);
   }
 
@@ -721,7 +730,7 @@ static bool rna_Image_is_float_get(PointerRNA *ptr)
 
   ibuf = BKE_image_acquire_ibuf(im, nullptr, &lock);
   if (ibuf) {
-    is_float = ibuf->float_buffer.data != nullptr;
+    is_float = ibuf->float_data() != nullptr;
   }
 
   BKE_image_release_ibuf(im, ibuf, lock);
@@ -734,10 +743,10 @@ static PointerRNA rna_Image_packed_file_get(PointerRNA *ptr)
   Image *ima = id_cast<Image *>(ptr->owner_id);
 
   if (BKE_image_has_packedfile(ima)) {
-    ImagePackedFile *imapf = static_cast<ImagePackedFile *>(ima->packedfiles.first);
+    ImagePackedFile *imapf = ima->packedfiles.first();
     return RNA_pointer_create_with_parent(*ptr, RNA_PackedFile, imapf->packedfile);
   }
-  return PointerRNA_NULL;
+  return {};
 }
 
 static void rna_RenderSlot_clear(ID *id, RenderSlot *slot, ImageUser *iuser)
@@ -767,7 +776,6 @@ static void rna_render_slots_active_set(PointerRNA *ptr,
     int index = BLI_findindex(&image->renderslots, slot);
     if (index != -1) {
       image->render_slot = index;
-      BKE_image_partial_update_mark_full_update(image);
     }
   }
 }
@@ -781,9 +789,8 @@ static int rna_render_slots_active_index_get(PointerRNA *ptr)
 static void rna_render_slots_active_index_set(PointerRNA *ptr, int value)
 {
   Image *image = id_cast<Image *>(ptr->owner_id);
-  int num_slots = BLI_listbase_count(&image->renderslots);
+  int num_slots = image->renderslots.count();
   image->render_slot = value;
-  BKE_image_partial_update_mark_full_update(image);
   CLAMP(image->render_slot, 0, num_slots - 1);
 }
 
@@ -792,7 +799,7 @@ static void rna_render_slots_active_index_range(
 {
   Image *image = id_cast<Image *>(ptr->owner_id);
   *min = 0;
-  *max = max_ii(0, BLI_listbase_count(&image->renderslots) - 1);
+  *max = max_ii(0, image->renderslots.count() - 1);
 }
 
 static ImageTile *rna_UDIMTile_new(Image *image, int tile_number, const char *label)
@@ -982,6 +989,7 @@ static void rna_def_render_slots(BlenderRNA *brna, PropertyRNA *cprop)
   RNA_def_function_ui_description(func, "Add a render slot to the image");
   parm = RNA_def_string(func, "name", nullptr, 0, "Name", "New name for the render slot");
   parm = RNA_def_pointer(func, "result", "RenderSlot", "", "Newly created render layer");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 }
 
@@ -1189,6 +1197,7 @@ static void rna_def_image(BlenderRNA *brna)
   RNA_def_property_enum_items(prop, image_source_items);
   RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_IMAGE);
   RNA_def_property_enum_funcs(prop, nullptr, "rna_Image_source_set", "rna_Image_source_itemf");
+  RNA_def_property_editable_func(prop, "rna_ID_owner_editable_if_in_bmain");
   RNA_def_property_ui_text(prop, "Source", "Where the image comes from");
   RNA_def_property_update(prop, NC_IMAGE | ND_DISPLAY, nullptr);
 

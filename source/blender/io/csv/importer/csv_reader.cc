@@ -262,17 +262,15 @@ static Array<std::optional<GArray<>>> flatten_valid_attribute_chunks(
 
 PointCloud *import_csv_as_pointcloud(const CSVImportParams &import_params)
 {
-  size_t buffer_len;
-  char *buffer = BLI_file_read_text_as_mem(import_params.filepath, 0, &buffer_len);
-  if (buffer == nullptr) {
+  const std::optional<Vector<char>> buffer = BLI_file_read_text_as_mem(import_params.filepath);
+  if (!buffer) {
     BKE_reportf(import_params.reports,
                 RPT_ERROR,
                 "CSV Import: Cannot open file '%s'",
                 import_params.filepath);
     return nullptr;
   }
-  BLI_SCOPED_DEFER([&]() { MEM_delete(buffer); });
-  if (buffer_len == 0) {
+  if (buffer->is_empty()) {
     BKE_reportf(
         import_params.reports, RPT_ERROR, "CSV Import: empty file '%s'", import_params.filepath);
     return nullptr;
@@ -302,9 +300,8 @@ PointCloud *import_csv_as_pointcloud(const CSVImportParams &import_params)
     return parse_records_chunk(records, columns_info);
   };
 
-  const Span<char> buffer_span{buffer, int64_t(buffer_len)};
   std::optional<Vector<ChunkResult>> parsed_chunks = csv_parse::parse_csv_in_chunks<ChunkResult>(
-      buffer_span, parse_options, parse_header, parse_data_chunk);
+      *buffer, parse_options, parse_header, parse_data_chunk);
 
   if (!parsed_chunks.has_value()) {
     BKE_reportf(import_params.reports,
@@ -324,7 +321,7 @@ PointCloud *import_csv_as_pointcloud(const CSVImportParams &import_params)
   const OffsetIndices<int> chunk_offsets(chunk_offsets_vec);
   const int points_num = chunk_offsets_vec.last();
 
-  PointCloud *pointcloud = BKE_pointcloud_new_nomain(points_num);
+  PointCloud *pointcloud = BKE_pointcloud_new_nomain(PointCloudType::Points, points_num);
 
   Array<std::optional<GArray<>>> flattened_attributes;
   threading::memory_bandwidth_bound_task(points_num * 16, [&]() {

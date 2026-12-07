@@ -10,7 +10,7 @@
 #include "BKE_library.hh"
 #include "BKE_screen.hh"
 
-#include "BLI_math_color.h"
+#include "BLI_math_color_c.hh"
 #include "BLI_string_ref.hh"
 
 #include "ED_fileselect.hh"
@@ -35,7 +35,7 @@ int template_search_textbut_width(PointerRNA *ptr, PropertyRNA *name_prop)
 
   BLI_assert(RNA_property_type(name_prop) == PROP_STRING);
 
-  const char *name = RNA_property_string_get_alloc(ptr, name_prop, str, sizeof(str), &buf_len);
+  const char *name = RNA_property_string_get_alloc(ptr, name_prop, str, &buf_len);
 
   const uiFontStyle *fstyle = UI_FSTYLE_WIDGET;
   const int margin = UI_UNIT_X * 0.75f;
@@ -60,7 +60,7 @@ void template_add_button_search_menu(const bContext *C,
                                      Block *block,
                                      PointerRNA *ptr,
                                      PropertyRNA *prop,
-                                     BlockCreateFunc block_func,
+                                     PopupBlockCreateFunc block_func,
                                      void *block_argN,
                                      const std::optional<StringRef> tip,
                                      const bool use_previews,
@@ -70,12 +70,15 @@ void template_add_button_search_menu(const bContext *C,
                                      ButtonArgNCopy func_argN_copy_fn)
 {
   const PointerRNA active_ptr = RNA_property_pointer_get(ptr, prop);
-  ID *id = (active_ptr.data && RNA_struct_is_ID(active_ptr.type)) ?
-               static_cast<ID *>(active_ptr.data) :
-               nullptr;
+  ID *id = (active_ptr && RNA_struct_is_ID(active_ptr.type)) ? static_cast<ID *>(active_ptr.data) :
+                                                               nullptr;
   const ID *idfrom = ptr->owner_id;
   const StructRNA *type = active_ptr.type ? active_ptr.type : RNA_property_pointer_type(ptr, prop);
   Button *but;
+
+  const bool use_new_datablock_id_selector = USER_EXPERIMENTAL_TEST(&U,
+                                                                    use_new_datablock_id_selector);
+  const float id_search_button_width = use_new_datablock_id_selector ? 1.7f : 1.6f;
 
   if (use_previews) {
     ARegion *region = CTX_wm_region(C);
@@ -84,7 +87,7 @@ void template_add_button_search_menu(const bContext *C,
     /* Ugly exception for screens here,
      * drawing their preview in icon size looks ugly/useless */
     const bool use_preview_icon = use_big_size || (id && (GS(id->name) != ID_SCR));
-    const short width = UI_UNIT_X * (use_big_size ? 6 : 1.6f);
+    const short width = UI_UNIT_X * (use_big_size ? 6.0f : id_search_button_width);
     const short height = UI_UNIT_Y * (use_big_size ? 6 : 1);
     Layout *col = nullptr;
 
@@ -105,6 +108,10 @@ void template_add_button_search_menu(const bContext *C,
                          tip,
                          func_argN_free_fn,
                          func_argN_copy_fn);
+    const int users = id ? ID_REAL_USERS(id) : 0;
+    if (use_new_datablock_id_selector && users > 1) {
+      button_icon_indicator_number_set(but, users);
+    }
     if (use_preview_icon) {
       const int icon = id ? id_icon_get(C, id, use_big_size) : RNA_struct_ui_icon(type);
       def_but_icon(but, icon, UI_HAS_ICON | BUT_ICON_PREVIEW);
@@ -128,12 +135,15 @@ void template_add_button_search_menu(const bContext *C,
                          "",
                          0,
                          0,
-                         UI_UNIT_X * 1.6,
+                         UI_UNIT_X * id_search_button_width,
                          UI_UNIT_Y,
                          tip,
                          func_argN_free_fn,
                          func_argN_copy_fn);
-
+    const int users = id ? ID_REAL_USERS(id) : 0;
+    if (use_new_datablock_id_selector && users > 1) {
+      button_icon_indicator_number_set(but, users);
+    }
     if (live_icon) {
       const int icon = id ? id_icon_get(C, id, false) : RNA_struct_ui_icon(type);
       def_but_icon(but, icon, UI_HAS_ICON | BUT_ICON_PREVIEW);
@@ -183,7 +193,7 @@ Block *template_common_search_menu(const bContext *C,
 
     /* fake button, it holds space for search items */
     uiDefBut(block, ButtonType::Label, "", 0, UI_UNIT_Y, w, h, nullptr, 0, 0, std::nullopt);
-    but = uiDefSearchBut(block, search, ICON_VIEWZOOM, sizeof(search), 0, 0, w, UI_UNIT_Y, "");
+    but = uiDefSearchBut(block, search, ICON_VIEWZOOM, 0, 0, w, UI_UNIT_Y, "");
     button_search_preview_grid_size_set(but, preview_rows, preview_cols);
   }
   /* list view */
@@ -208,7 +218,6 @@ Block *template_common_search_menu(const bContext *C,
                          search,
 
                          ICON_VIEWZOOM,
-                         sizeof(search),
                          0,
                          0,
                          searchbox_width,
@@ -219,7 +228,7 @@ Block *template_common_search_menu(const bContext *C,
                          searchbox_create_generic,
                          search_update_fn,
                          search_arg,
-                         false,
+                         nullptr,
                          nullptr,
                          search_exec_fn,
                          active_item);
@@ -298,6 +307,8 @@ void template_node_socket(Layout *layout, bContext * /*C*/, const float color[4]
 
   block_align_end(block);
 }
+
+/** \} */
 
 /* -------------------------------------------------------------------- */
 /** \name FileSelectParams Path Button Template

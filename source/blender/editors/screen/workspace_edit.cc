@@ -11,15 +11,16 @@
 
 #include <fmt/format.h>
 
-#include "BLI_fileops.h"
-#include "BLI_listbase.h"
+#include "BLI_fileops.hh"
+#include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_appdir.hh"
 #include "BKE_blendfile.hh"
+#include "BKE_compositor.hh"
 #include "BKE_context.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
@@ -171,7 +172,7 @@ static WorkSpaceLayout *workspace_change_get_new_layout(Main *bmain,
   else {
     layout_new = BKE_workspace_active_layout_for_workspace_get(win->workspace_hook, workspace_new);
     if (!layout_new) {
-      layout_new = static_cast<WorkSpaceLayout *>(workspace_new->layouts.first);
+      layout_new = workspace_new->layouts.first();
     }
   }
 
@@ -245,8 +246,8 @@ WorkSpace *ED_workspace_duplicate(WorkSpace *workspace_old, Main *bmain, wmWindo
 
   /* Try to keep active the layout from the new workspace matching the current active one from
    * the old workspace. */
-  WorkSpaceLayout *layout_old = static_cast<WorkSpaceLayout *>(workspace_old->layouts.first);
-  WorkSpaceLayout *layout_new = static_cast<WorkSpaceLayout *>(workspace_new->layouts.first);
+  WorkSpaceLayout *layout_old = workspace_old->layouts.first();
+  WorkSpaceLayout *layout_new = workspace_new->layouts.first();
   for (; layout_old && layout_new; layout_old = layout_old->next, layout_new = layout_new->next) {
     if (layout_old == layout_active_old) {
       win->workspace_hook->temp_layout_store = layout_new;
@@ -257,7 +258,7 @@ WorkSpace *ED_workspace_duplicate(WorkSpace *workspace_old, Main *bmain, wmWindo
 
 bool ED_workspace_delete(WorkSpace *workspace, Main *bmain, bContext *C, wmWindowManager *wm)
 {
-  if (BLI_listbase_is_single(&bmain->workspaces)) {
+  if (bmain->workspaces.is_single()) {
     return false;
   }
 
@@ -397,6 +398,11 @@ static wmOperatorStatus workspace_append_activate_exec(bContext *C, wmOperator *
   }
   RNA_string_get(op->ptr, "idname", idname);
   RNA_string_get(op->ptr, "filepath", filepath);
+  /* Not expected, but a blank filename causes an assert
+   * (trips up the "importing from self" assert as both paths are blank). */
+  if (idname[0] == '\0' || filepath[0] == '\0') {
+    return OPERATOR_CANCELLED;
+  }
 
   WorkSpace *appended_workspace = nullptr;
   /* NOTE: Need to check `filepath`, in the rare case where the usual source of work-spaces
@@ -478,8 +484,7 @@ static WorkspaceConfigFileData *workspace_config_file_read(const char *app_templ
   char startup_file_path[FILE_MAX] = {0};
 
   if (cfgdir.has_value()) {
-    BLI_path_join(
-        startup_file_path, sizeof(startup_file_path), cfgdir->c_str(), BLENDER_STARTUP_FILE);
+    BLI_path_join(startup_file_path, cfgdir->c_str(), BLENDER_STARTUP_FILE);
   }
 
   bool has_path = BLI_exists(startup_file_path);
@@ -495,12 +500,12 @@ static WorkspaceConfigFileData *workspace_system_file_read(const char *app_templ
   }
 
   char template_dir[FILE_MAX];
-  if (!BKE_appdir_app_template_id_search(app_template, template_dir, sizeof(template_dir))) {
+  if (!BKE_appdir_app_template_id_search(app_template, template_dir)) {
     return nullptr;
   }
 
   char startup_file_path[FILE_MAX];
-  BLI_path_join(startup_file_path, sizeof(startup_file_path), template_dir, BLENDER_STARTUP_FILE);
+  BLI_path_join(startup_file_path, template_dir, BLENDER_STARTUP_FILE);
 
   bool has_path = BLI_exists(startup_file_path);
   return (has_path) ? BKE_blendfile_workspace_config_read(startup_file_path, nullptr, 0, nullptr) :
@@ -533,7 +538,8 @@ static void workspace_append_button(ui::Layout &layout,
 
 static void workspace_add_menu(bContext * /*C*/, ui::Layout *layout, void *template_v)
 {
-  const char *app_template = static_cast<const char *>(template_v);
+  const std::string *app_template_str = static_cast<const std::string *>(template_v);
+  const char *app_template = app_template_str ? app_template_str->c_str() : nullptr;
   bool has_startup_items = false;
 
   wmOperatorType *ot_append = WM_operatortype_find("WORKSPACE_OT_append_activate", true);
@@ -582,7 +588,7 @@ static void workspace_add_menu_draw(ui::Layout &layout)
 {
   {
     PointerRNA props = layout.op("WM_OT_search_single_menu",
-                                 "Search...",
+                                 CTX_IFACE_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Search..."),
                                  ICON_VIEWZOOM,
                                  wm::OpCallContext::InvokeDefault,
                                  UI_ITEM_NONE);
@@ -599,13 +605,18 @@ static void workspace_add_menu_draw(ui::Layout &layout)
     char *app_template = static_cast<char *>(link.data);
     char display_name[FILE_MAX];
 
-    BLI_path_to_display_name(display_name, sizeof(display_name), IFACE_(app_template));
+    BLI_path_to_display_name(display_name, IFACE_(app_template));
 
-    /* Steals ownership of link data string. */
-    layout.menu_fn_argN_free(display_name, ICON_NONE, workspace_add_menu, app_template);
+    layout.menu_fn_argN_free(display_name,
+                             ICON_NONE,
+                             workspace_add_menu,
+                             MEM_new<std::string>(__func__, app_template),
+                             ui::but_func_argN_free<std::string>,
+                             ui::but_func_argN_copy<std::string>);
+    MEM_delete(app_template);
   }
 
-  BLI_freelistN(&templates);
+  templates.free_no_destruct();
 
   layout.separator();
   layout.op("WORKSPACE_OT_duplicate",
@@ -696,6 +707,71 @@ static void WORKSPACE_OT_reorder_to_front(wmOperatorType *ot)
   ot->exec = workspace_reorder_to_front_exec;
 }
 
+enum ReorderDirection : short {
+  LEFT = 0,
+  RIGHT = 1,
+};
+
+static wmOperatorStatus workspace_reorder_to_left_right_exec(bContext *C, wmOperator *op)
+{
+  Main *bmain = CTX_data_main(C);
+  WorkSpace *workspace = workspace_context_get(C);
+  const ReorderDirection direction = RNA_enum_get<ReorderDirection>(op->ptr, "direction");
+
+  const Vector<ID *> ordered_workspaces = BKE_id_ordered_list(&bmain->workspaces.cast<ID>());
+  const int active_index = ordered_workspaces.first_index_of(&workspace->id);
+
+  const int target_index = active_index + (direction == ReorderDirection::LEFT ? -1 : 1);
+
+  if (target_index < 0 || target_index >= ordered_workspaces.size()) {
+    return OPERATOR_CANCELLED;
+  }
+
+  WorkSpace *target_workspace = reinterpret_cast<WorkSpace *>(ordered_workspaces[target_index]);
+
+  std::swap(workspace->order, target_workspace->order);
+
+  WM_event_add_notifier(C, NC_WINDOW, nullptr);
+
+  return OPERATOR_INTERFACE;
+}
+
+static const EnumPropertyItem rna_enum_order_direction_items[] = {
+    {ReorderDirection::LEFT, "LEFT", 0, "Left", ""},
+    {ReorderDirection::RIGHT, "RIGHT", 0, "Right", ""},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static std::string workspace_reorder_to_left_right_description(bContext * /*C*/,
+                                                               wmOperatorType * /*ot*/,
+                                                               PointerRNA *ptr)
+{
+  if (RNA_enum_get<ReorderDirection>(ptr, "direction") == ReorderDirection::RIGHT) {
+    return TIP_("Reorder workspace to the right in the list");
+  }
+  return TIP_("Reorder workspace to the left in the list");
+}
+
+static void WORKSPACE_OT_reorder_to_left_right(wmOperatorType *ot)
+{
+  /* identifiers */
+  ot->name = "Workspace Reorder";
+  ot->description = "Reorder workspace to be left or right in the list";
+  ot->idname = "WORKSPACE_OT_reorder_to_left_right";
+
+  /* API callbacks. */
+  ot->poll = workspace_context_poll;
+  ot->exec = workspace_reorder_to_left_right_exec;
+  ot->get_description = workspace_reorder_to_left_right_description;
+
+  ot->prop = RNA_def_enum(ot->srna,
+                          "direction",
+                          rna_enum_order_direction_items,
+                          ReorderDirection::LEFT,
+                          "Direction",
+                          "Move the workspace towards left or right");
+}
+
 static wmOperatorStatus workspace_scene_pin_toggle_exec(bContext *C, wmOperator * /*op*/)
 {
   WorkSpace *workspace = workspace_context_get(C);
@@ -736,6 +812,7 @@ void ED_operatortypes_workspace()
   WM_operatortype_append(WORKSPACE_OT_append_activate);
   WM_operatortype_append(WORKSPACE_OT_reorder_to_back);
   WM_operatortype_append(WORKSPACE_OT_reorder_to_front);
+  WM_operatortype_append(WORKSPACE_OT_reorder_to_left_right);
   WM_operatortype_append(WORKSPACE_OT_scene_pin_toggle);
 }
 

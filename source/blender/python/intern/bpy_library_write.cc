@@ -13,12 +13,14 @@
 #include <cstddef>
 
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "BKE_blendfile.hh"
 #include "BKE_global.hh"
+#include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
+#include "BKE_main_invariants.hh"
 #include "BKE_report.hh"
 
 #include "BLO_writefile.hh"
@@ -93,7 +95,7 @@ static PyObject *bpy_lib_write(BPy_PropertyRNA *self, PyObject *args, PyObject *
   static _PyArg_Parser _parser = {
       "O&" /* `filepath` */
       "O!" /* `datablocks` */
-      "|$" /* Optional keyword only arguments. */
+      "|$" /* Optional, keyword only arguments. */
       "O&" /* `path_remap` */
       "O&" /* `fake_user` */
       "O&" /* `compress` */
@@ -119,6 +121,11 @@ static PyObject *bpy_lib_write(BPy_PropertyRNA *self, PyObject *args, PyObject *
   }
 
   Main *bmain_src = static_cast<Main *>(self->ptr->data); /* Typically #G_MAIN */
+
+  /* Ensure invariants before writing, or writing process may fail. See e.g. #165588. */
+  BKE_main_view_layers_synced_ensure(bmain_src);
+  BKE_main_ensure_invariants(*bmain_src);
+
   int write_flags = 0;
 
   if (use_compress) {
@@ -128,7 +135,12 @@ static PyObject *bpy_lib_write(BPy_PropertyRNA *self, PyObject *args, PyObject *
   STRNCPY(filepath_abs, filepath_data.value);
   Py_XDECREF(filepath_data.value_coerce);
 
-  BLI_path_abs(filepath_abs, BKE_main_blendfile_path_from_global());
+  const bool was_relative = BLI_path_abs(filepath_abs, BKE_main_blendfile_path_from_global());
+  if (!was_relative) {
+    /* If this was a blendfile-relative path, it's been made absolute now. However, BLI_path_abs()
+     * doesn't turn normal relative paths into absolute ones, so that still has to happen. */
+    BLI_path_abs_from_cwd(filepath_abs);
+  }
 
   PartialWriteContext partial_write_ctx{*bmain_src};
   const PartialWriteContext::IDAddOptions add_options{

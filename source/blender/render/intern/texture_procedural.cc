@@ -11,10 +11,10 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "BLI_math_geom.h"
-#include "BLI_noise.h"
-#include "BLI_rand.h"
-#include "BLI_utildefines.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_noise_c.hh"
+#include "BLI_rand_c.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_material_types.h"
 #include "DNA_node_types.h"
@@ -485,7 +485,7 @@ static int mg_distNoiseTex(const Tex *tex, const float texvec[3], TexResult *tex
 /* ------------------------------------------------------------------------- */
 /* newnoise: Voronoi texture type
  *
- * probably the slowest, especially with minkovsky, bump-mapping, could be done another way.
+ * probably the slowest, especially with Minkowski, bump-mapping, could be done another way.
  */
 
 static int voronoiTex(const Tex *tex, const float texvec[3], TexResult *texres)
@@ -721,10 +721,11 @@ static int multitex(Tex *tex,
         tex->nodetree, texres, texvec, thread, tex, which_output, cfra, texnode_preview, nullptr);
   }
   else {
+    if (tex->type == eTex_Type(0)) {
+      texres->tin = 0.0f;
+      return 0;
+    }
     switch (tex->type) {
-      case 0:
-        texres->tin = 0.0f;
-        return 0;
       case TEX_CLOUDS:
         retval = clouds(tex, texvec, texres);
         break;
@@ -748,9 +749,6 @@ static int multitex(Tex *tex,
         break;
       case TEX_IMAGE:
         retval = imagewrap(tex, tex->ima, texvec, texres, pool, skip_load_image);
-        if (tex->ima) {
-          BKE_image_tag_time(tex->ima);
-        }
         break;
       case TEX_MUSGRAVE:
         /* newnoise: musgrave types */
@@ -848,7 +846,7 @@ static int multitex_nodes_intern(Tex *tex,
         ImBuf *ibuf = BKE_image_pool_acquire_ibuf(tex->ima, &tex->iuser, pool);
 
         /* don't linearize float buffers, assumed to be linear */
-        if (ibuf != nullptr && ibuf->float_buffer.data == nullptr && (retval & TEX_RGB) &&
+        if (ibuf != nullptr && ibuf->float_data() == nullptr && (retval & TEX_RGB) &&
             scene_color_manage)
         {
           IMB_colormanagement_colorspace_to_scene_linear_v3(texres->trgba,
@@ -885,7 +883,7 @@ static int multitex_nodes_intern(Tex *tex,
         ImBuf *ibuf = BKE_image_pool_acquire_ibuf(tex->ima, &tex->iuser, pool);
 
         /* don't linearize float buffers, assumed to be linear */
-        if (ibuf != nullptr && ibuf->float_buffer.data == nullptr && (retval & TEX_RGB) &&
+        if (ibuf != nullptr && ibuf->float_data() == nullptr && (retval & TEX_RGB) &&
             scene_color_manage)
         {
           IMB_colormanagement_colorspace_to_scene_linear_v3(texres->trgba,

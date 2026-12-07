@@ -18,22 +18,23 @@
 #include "DNA_curve_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_view3d_types.h"
 #include "DNA_world_types.h"
 
 #include "RNA_path.hh"
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_array_utils.h"
-#include "BLI_bitmap_draw_2d.h"
-#include "BLI_listbase.h"
-#include "BLI_math_color.h"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
-#include "BLI_rect.h"
-#include "BLI_utildefines.h"
+#include "BLI_bitmap_draw_2d.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_color_c.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_rect.hh"
+#include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_camera.h"
@@ -42,6 +43,7 @@
 #include "BKE_object.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
+#include "BKE_view3d_runtime.hh"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
@@ -224,6 +226,18 @@ bool ED_view3d_viewplane_get(const Depsgraph *depsgraph,
   return params.is_ortho;
 }
 
+ARegion *ED_view3d_area_main_region(const ScrArea *area, const View3D *v3d)
+{
+  const ListBaseT<ARegion> *regionbase = (area && v3d == area->spacedata.first_) ?
+                                             &area->regionbase :
+                                             &v3d->regionbase;
+
+  /* Other regions are always inserted before the window region. */
+  ARegion *region = regionbase->last();
+  BLI_assert(region == nullptr || region->regiontype == RGN_TYPE_WINDOW);
+  return region;
+}
+
 /** \} */
 
 /* -------------------------------------------------------------------- */
@@ -310,7 +324,7 @@ void ED_view3d_clipping_calc_from_boundbox(float clip[4][4],
 {
   for (int val = 0; val < 4; val++) {
     normal_tri_v3(clip[val], bb->vec[val], bb->vec[val == 3 ? 0 : val + 1], bb->vec[val + 4]);
-    if (UNLIKELY(is_flip)) {
+    if (is_flip) [[unlikely]] {
       negate_v3(clip[val]);
     }
 
@@ -390,7 +404,7 @@ bool ED_view3d_clipping_clamp_minmax(const RegionView3D *rv3d, float min[3], flo
 
   /* Copy planes from the viewport & flip. */
   int planes_len = 6;
-  int clip_len = (RV3D_LOCK_FLAGS(rv3d) & RV3D_BOXCLIP) ? 4 : 6;
+  int clip_len = (bke::region_view3d_lock_flags_get(rv3d) & RV3D_BOXCLIP) ? 4 : 6;
   for (int i = 0; i < clip_len; i++) {
     negate_v4_v4(planes[planes_len], rv3d->clip[i]);
     planes_len += 1;
@@ -479,7 +493,7 @@ bool ED_view3d_boundbox_clip(RegionView3D *rv3d, const BoundBox *bb)
   if (bb == nullptr) {
     return true;
   }
-  return view3d_boundbox_clip_m4(bb, rv3d->persmatob);
+  return view3d_boundbox_clip_m4(bb, rv3d->runtime->persmatob);
 }
 
 /** \} */
@@ -517,7 +531,7 @@ void ED_view3d_lock_clear(View3D *v3d)
 void ED_view3d_persp_switch_from_camera(const Depsgraph *depsgraph,
                                         View3D *v3d,
                                         RegionView3D *rv3d,
-                                        const char persp)
+                                        const eRegionView3D_Persp persp)
 {
   BLI_assert(rv3d->persp == RV3D_CAMOB);
   BLI_assert(persp != RV3D_CAMOB);
@@ -526,7 +540,8 @@ void ED_view3d_persp_switch_from_camera(const Depsgraph *depsgraph,
     Object *ob_camera_eval = DEG_get_evaluated(depsgraph, v3d->camera);
     rv3d->dist = ED_view3d_offset_distance(
         ob_camera_eval->object_to_world().ptr(), rv3d->ofs, VIEW3D_DIST_FALLBACK);
-    ED_view3d_from_object(ob_camera_eval, rv3d->ofs, rv3d->viewquat, &rv3d->dist, nullptr);
+    ED_view3d_from_object(
+        ob_camera_eval, rv3d->ofs, rv3d->viewquat, &rv3d->dist, rv3d->camroll, nullptr);
     WM_main_add_notifier(NC_SPACE | ND_SPACE_VIEW3D, v3d);
   }
 
@@ -539,7 +554,7 @@ bool ED_view3d_persp_ensure(const Depsgraph *depsgraph, View3D *v3d, ARegion *re
   RegionView3D *rv3d = static_cast<RegionView3D *>(region->regiondata);
   const bool autopersp = (U.uiflag & USER_AUTOPERSP) != 0;
 
-  BLI_assert((RV3D_LOCK_FLAGS(rv3d) & RV3D_LOCK_ANY_TRANSFORM) == 0);
+  BLI_assert((bke::region_view3d_lock_flags_get(rv3d) & RV3D_LOCK_ANY_TRANSFORM) == 0);
 
   if (ED_view3d_camera_lock_check(v3d, rv3d)) {
     return false;
@@ -549,7 +564,8 @@ bool ED_view3d_persp_ensure(const Depsgraph *depsgraph, View3D *v3d, ARegion *re
     if (rv3d->persp == RV3D_CAMOB) {
       /* If autopersp and previous view was an axis one,
        * switch back to PERSP mode, else reuse previous mode. */
-      char persp = (autopersp && RV3D_VIEW_IS_AXIS(rv3d->lview)) ? char(RV3D_PERSP) : rv3d->lpersp;
+      eRegionView3D_Persp persp = (autopersp && RV3D_VIEW_IS_AXIS(rv3d->lview)) ? RV3D_PERSP :
+                                                                                  rv3d->lpersp;
       ED_view3d_persp_switch_from_camera(depsgraph, v3d, rv3d, persp);
     }
     else if (autopersp && RV3D_VIEW_IS_AXIS(rv3d->view)) {
@@ -587,8 +603,29 @@ bool ED_view3d_camera_view_pan(ARegion *region, const float event_ofs[2])
   RegionView3D *rv3d = static_cast<RegionView3D *>(region->regiondata);
   const float camdxy_init[2] = {rv3d->camdx, rv3d->camdy};
   const float zoomfac = BKE_screen_view3d_zoom_to_fac(rv3d->camzoom) * 2.0f;
-  rv3d->camdx += event_ofs[0] / (region->winx * zoomfac);
-  rv3d->camdy += event_ofs[1] / (region->winy * zoomfac);
+  float2 xy = {
+      event_ofs[0] / (region->winx * zoomfac),
+      event_ofs[1] / (region->winy * zoomfac),
+  };
+
+  if ((rv3d->rflag & RV3D_FLIP_X) != 0) {
+    xy.x = -xy.x;
+  }
+
+  /* Calculate pan direction after roll. */
+  if (rv3d->camroll != 0.0f) {
+    const float aspect = float(region->winx) / float(region->winy);
+    xy.x *= aspect;
+
+    const float2x2 rot_invert = math::from_rotation<float2x2>(math::AngleRadian(-rv3d->camroll));
+    xy = rot_invert * xy;
+
+    xy.x /= aspect;
+  }
+
+  rv3d->camdx += xy.x;
+  rv3d->camdy += xy.y;
+
   CLAMP(rv3d->camdx, -1.0f, 1.0f);
   CLAMP(rv3d->camdy, -1.0f, 1.0f);
   return (camdxy_init[0] != rv3d->camdx) || (camdxy_init[1] != rv3d->camdy);
@@ -620,7 +657,9 @@ void ED_view3d_camera_lock_init_ex(const Depsgraph *depsgraph,
       rv3d->dist = ED_view3d_offset_distance(
           ob_camera_eval->object_to_world().ptr(), rv3d->ofs, VIEW3D_DIST_FALLBACK);
     }
-    ED_view3d_from_object(ob_camera_eval, rv3d->ofs, rv3d->viewquat, &rv3d->dist, nullptr);
+    /* Restore the roll removed when syncing from the camera object. */
+    ED_view3d_from_object(
+        ob_camera_eval, rv3d->ofs, rv3d->viewquat, &rv3d->dist, rv3d->camroll, nullptr);
   }
 }
 
@@ -651,7 +690,7 @@ bool ED_view3d_camera_lock_sync(const Depsgraph *depsgraph, View3D *v3d, RegionV
       Object *ob_camera_eval = DEG_get_evaluated(depsgraph, v3d->camera);
       Object *root_parent_eval = DEG_get_evaluated(depsgraph, root_parent);
 
-      ED_view3d_to_m4(view_mat, rv3d->ofs, rv3d->viewquat, rv3d->dist);
+      ED_view3d_to_m4(view_mat, rv3d->ofs, rv3d->viewquat, rv3d->dist, rv3d->camroll);
 
       normalize_m4_m4(tmat, ob_camera_eval->object_to_world().ptr());
 
@@ -675,7 +714,8 @@ bool ED_view3d_camera_lock_sync(const Depsgraph *depsgraph, View3D *v3d, RegionV
       /* always maintain the same scale */
       const short protect_scale_all = (OB_LOCK_SCALEX | OB_LOCK_SCALEY | OB_LOCK_SCALEZ);
       BKE_object_tfm_protected_backup(v3d->camera, &obtfm);
-      ED_view3d_to_object(depsgraph, v3d->camera, rv3d->ofs, rv3d->viewquat, rv3d->dist);
+      ED_view3d_to_object(
+          depsgraph, v3d->camera, rv3d->ofs, rv3d->viewquat, rv3d->dist, rv3d->camroll);
       BKE_object_tfm_protected_restore(
           v3d->camera, &obtfm, v3d->camera->protectflag | protect_scale_all);
 
@@ -823,7 +863,7 @@ static void view3d_boxview_clip(ScrArea *area)
     if (region.regiontype == RGN_TYPE_WINDOW) {
       RegionView3D *rv3d = static_cast<RegionView3D *>(region.regiondata);
 
-      if (RV3D_LOCK_FLAGS(rv3d) & RV3D_BOXCLIP) {
+      if (bke::region_view3d_lock_flags_get(rv3d) & RV3D_BOXCLIP) {
         if (ELEM(rv3d->view, RV3D_VIEW_TOP, RV3D_VIEW_BOTTOM)) {
           if (region.winx > region.winy) {
             x1 = rv3d->dist;
@@ -895,7 +935,7 @@ static void view3d_boxview_clip(ScrArea *area)
     if (region.regiontype == RGN_TYPE_WINDOW) {
       RegionView3D *rv3d = static_cast<RegionView3D *>(region.regiondata);
 
-      if (RV3D_LOCK_FLAGS(rv3d) & RV3D_BOXCLIP) {
+      if (bke::region_view3d_lock_flags_get(rv3d) & RV3D_BOXCLIP) {
         rv3d->rflag |= RV3D_CLIPPING;
         memcpy(rv3d->clip, clip, sizeof(clip));
         if (rv3d->clipbb) {
@@ -930,8 +970,8 @@ static void view3d_boxview_sync_axis(RegionView3D *rv3d_dst, RegionView3D *rv3d_
   int i;
 
   /* we could use rv3d->viewinv, but better not depend on view matrix being updated */
-  if (UNLIKELY(ED_view3d_quat_from_axis_view(rv3d_src->view, rv3d_src->view_axis_roll, viewinv) ==
-               false))
+  if (ED_view3d_quat_from_axis_view(rv3d_src->view, rv3d_src->view_axis_roll, viewinv) == false)
+      [[unlikely]]
   {
     return;
   }
@@ -939,8 +979,8 @@ static void view3d_boxview_sync_axis(RegionView3D *rv3d_dst, RegionView3D *rv3d_
   mul_qt_v3(viewinv, view_src_x);
   mul_qt_v3(viewinv, view_src_y);
 
-  if (UNLIKELY(ED_view3d_quat_from_axis_view(rv3d_dst->view, rv3d_dst->view_axis_roll, viewinv) ==
-               false))
+  if (ED_view3d_quat_from_axis_view(rv3d_dst->view, rv3d_dst->view_axis_roll, viewinv) == false)
+      [[unlikely]]
   {
     return;
   }
@@ -967,10 +1007,10 @@ void view3d_boxview_sync(ScrArea *area, ARegion *region)
     if (&region_test != region && region_test.regiontype == RGN_TYPE_WINDOW) {
       RegionView3D *rv3dtest = static_cast<RegionView3D *>(region_test.regiondata);
 
-      if (RV3D_LOCK_FLAGS(rv3dtest) & RV3D_LOCK_ROTATION) {
+      if (bke::region_view3d_lock_flags_get(rv3dtest) & RV3D_LOCK_ROTATION) {
         rv3dtest->dist = rv3d->dist;
         view3d_boxview_sync_axis(rv3dtest, rv3d);
-        clip |= RV3D_LOCK_FLAGS(rv3dtest) & RV3D_BOXCLIP;
+        clip |= bke::region_view3d_lock_flags_get(rv3dtest) & RV3D_BOXCLIP;
 
         ED_region_tag_redraw(&region_test);
       }
@@ -991,12 +1031,12 @@ void view3d_boxview_copy(ScrArea *area, ARegion *region)
     if (&region_test != region && region_test.regiontype == RGN_TYPE_WINDOW) {
       RegionView3D *rv3dtest = static_cast<RegionView3D *>(region_test.regiondata);
 
-      if (RV3D_LOCK_FLAGS(rv3dtest)) {
+      if (bke::region_view3d_lock_flags_get(rv3dtest)) {
         rv3dtest->dist = rv3d->dist;
         copy_v3_v3(rv3dtest->ofs, rv3d->ofs);
         ED_region_tag_redraw(&region_test);
 
-        clip |= ((RV3D_LOCK_FLAGS(rv3dtest) & RV3D_BOXCLIP) != 0);
+        clip |= ((bke::region_view3d_lock_flags_get(rv3dtest) & RV3D_BOXCLIP) != 0);
       }
     }
   }
@@ -1013,11 +1053,11 @@ void ED_view3d_quadview_update(ScrArea *area, ARegion *region, bool do_clip)
   /* this function copies flags from the first of the 3 other quadview
    * regions to the 2 other, so it assumes this is the region whose
    * properties are always being edited, weak */
-  short viewlock = rv3d->viewlock;
+  eRegionView3D_ViewLock viewlock = rv3d->viewlock;
 
   if ((viewlock & RV3D_LOCK_ROTATION) == 0) {
     do_clip = (viewlock & RV3D_BOXCLIP) != 0;
-    viewlock = 0;
+    viewlock = eRegionView3D_ViewLock{};
   }
   else if ((viewlock & RV3D_BOXVIEW) == 0 && (viewlock & RV3D_BOXCLIP) != 0) {
     do_clip = true;
@@ -1030,7 +1070,7 @@ void ED_view3d_quadview_update(ScrArea *area, ARegion *region, bool do_clip)
       rv3d->viewlock = viewlock;
 
       if (do_clip && (viewlock & RV3D_BOXCLIP) == 0) {
-        rv3d->rflag &= ~RV3D_BOXCLIP;
+        rv3d->rflag &= ~RV3D_CLIPPING;
       }
 
       /* use region_sync so we sync with one of the aligned views below
@@ -1040,9 +1080,11 @@ void ED_view3d_quadview_update(ScrArea *area, ARegion *region, bool do_clip)
     }
   }
 
-  if (RV3D_LOCK_FLAGS(rv3d) & RV3D_BOXVIEW) {
+  if (bke::region_view3d_lock_flags_get(rv3d) & RV3D_BOXVIEW) {
     view3d_boxview_sync(area,
-                        static_cast<ARegion *>(region_sync ? region_sync : area->regionbase.last));
+                        region_sync ?
+                            region_sync :
+                            ED_view3d_area_main_region(area, area->spacedata.first_as<View3D>()));
   }
 
   /* ensure locked regions have an axis, locked user views don't make much sense */
@@ -1288,7 +1330,7 @@ float ED_view3d_radius_to_dist_ortho(const float lens, const float radius)
 float ED_view3d_radius_to_dist(const View3D *v3d,
                                const ARegion *region,
                                const Depsgraph *depsgraph,
-                               const char persp,
+                               const eRegionView3D_Persp persp,
                                const bool use_aspect,
                                const float radius)
 {
@@ -1339,8 +1381,8 @@ float ED_view3d_radius_to_dist(const View3D *v3d,
 
     if (persp == RV3D_CAMOB) {
       /* camera frame x/y in pixels */
-      winx = region->winx / rv3d->viewcamtexcofac[0];
-      winy = region->winy / rv3d->viewcamtexcofac[1];
+      winx = region->winx / rv3d->runtime->viewcamtexcofac[0];
+      winy = region->winy / rv3d->runtime->viewcamtexcofac[1];
     }
     else {
       winx = region->winx;
@@ -1388,7 +1430,6 @@ float ED_view3d_offset_distance(const float mat[4][4],
 
 void ED_view3d_distance_set(RegionView3D *rv3d, const float dist)
 {
-  float viewinv[4];
   float tvec[3];
 
   BLI_assert(dist >= 0.0f);
@@ -1398,8 +1439,11 @@ void ED_view3d_distance_set(RegionView3D *rv3d, const float dist)
 #if 0
   mul_mat3_m4_v3(rv3d->viewinv, tvec);
 #else
-  invert_qt_qt_normalized(viewinv, rv3d->viewquat);
-  mul_qt_v3(viewinv, tvec);
+  /* Rotate the distance delta by the inverse of the rotation the view matrix is built from. */
+  float mat[3][3];
+  quat_to_mat3(mat, rv3d->viewquat);
+  invert_m3(mat);
+  mul_m3_v3(mat, tvec);
 #endif
   sub_v3_v3(rv3d->ofs, tvec);
 
@@ -1481,7 +1525,9 @@ static float view3d_quat_axis[6][4][4] = {
 
 };
 
-bool ED_view3d_quat_from_axis_view(const char view, const char view_axis_roll, float r_quat[4])
+bool ED_view3d_quat_from_axis_view(const eRegionView3D_View view,
+                                   const eRegionView3D_ViewAxisRoll view_axis_roll,
+                                   float r_quat[4])
 {
   BLI_assert(view_axis_roll <= RV3D_VIEW_AXIS_ROLL_270);
   if (RV3D_VIEW_IS_AXIS(view)) {
@@ -1493,8 +1539,8 @@ bool ED_view3d_quat_from_axis_view(const char view, const char view_axis_roll, f
 
 bool ED_view3d_quat_to_axis_view(const float quat[4],
                                  const float epsilon,
-                                 char *r_view,
-                                 char *r_view_axis_roll)
+                                 eRegionView3D_View *r_view,
+                                 eRegionView3D_ViewAxisRoll *r_view_axis_roll)
 {
   *r_view = RV3D_VIEW_USER;
   *r_view_axis_roll = RV3D_VIEW_AXIS_ROLL_0;
@@ -1510,8 +1556,8 @@ bool ED_view3d_quat_to_axis_view(const float quat[4],
         if (fabsf(angle_signed_qtqt(
                 quat, view3d_quat_axis[view - RV3D_VIEW_FRONT][view_axis_roll])) < epsilon)
         {
-          *r_view = view;
-          *r_view_axis_roll = view_axis_roll;
+          *r_view = eRegionView3D_View(view);
+          *r_view_axis_roll = eRegionView3D_ViewAxisRoll(view_axis_roll);
           return true;
         }
       }
@@ -1528,8 +1574,8 @@ bool ED_view3d_quat_to_axis_view(const float quat[4],
             angle_signed_qtqt(quat, view3d_quat_axis[view - RV3D_VIEW_FRONT][view_axis_roll]));
         if (delta_best > delta_test) {
           delta_best = delta_test;
-          *r_view = view;
-          *r_view_axis_roll = view_axis_roll;
+          *r_view = eRegionView3D_View(view);
+          *r_view_axis_roll = eRegionView3D_ViewAxisRoll(view_axis_roll);
         }
       }
     }
@@ -1543,8 +1589,8 @@ bool ED_view3d_quat_to_axis_view(const float quat[4],
 
 bool ED_view3d_quat_to_axis_view_and_reset_quat(float quat[4],
                                                 const float epsilon,
-                                                char *r_view,
-                                                char *r_view_axis_roll)
+                                                eRegionView3D_View *r_view,
+                                                eRegionView3D_ViewAxisRoll *r_view_axis_roll)
 {
   const bool is_axis_view = ED_view3d_quat_to_axis_view(quat, epsilon, r_view, r_view_axis_roll);
   if (is_axis_view) {
@@ -1555,7 +1601,7 @@ bool ED_view3d_quat_to_axis_view_and_reset_quat(float quat[4],
   return is_axis_view;
 }
 
-char ED_view3d_lock_view_from_index(int index)
+eRegionView3D_View ED_view3d_lock_view_from_index(int index)
 {
   switch (index) {
     case 0:
@@ -1569,7 +1615,7 @@ char ED_view3d_lock_view_from_index(int index)
   }
 }
 
-char ED_view3d_axis_view_opposite(char view)
+eRegionView3D_View ED_view3d_axis_view_opposite(const eRegionView3D_View view)
 {
   switch (view) {
     case RV3D_VIEW_FRONT:
@@ -1584,6 +1630,9 @@ char ED_view3d_axis_view_opposite(char view)
       return RV3D_VIEW_BOTTOM;
     case RV3D_VIEW_BOTTOM:
       return RV3D_VIEW_TOP;
+    case RV3D_VIEW_USER:
+    case RV3D_VIEW_CAMERA:
+      break;
   }
 
   return RV3D_VIEW_USER;
@@ -1594,13 +1643,55 @@ bool ED_view3d_lock(RegionView3D *rv3d)
   return ED_view3d_quat_from_axis_view(rv3d->view, rv3d->view_axis_roll, rv3d->viewquat);
 }
 
+eRegionView3D_ViewFlipRoll ED_view3d_effective_flip_axis(const RegionView3D *rv3d)
+{
+  constexpr float angle_threshold = 0.02f;
+
+  if ((rv3d->rflag & RV3D_FLIP_X) != 0) {
+    if (math::abs(rv3d->camroll) < angle_threshold) {
+      return eRegionView3D_ViewFlipRoll::FlipX;
+    }
+
+    if (math::abs(rv3d->camroll - M_PI) < angle_threshold ||
+        math::abs(rv3d->camroll + M_PI) < angle_threshold)
+    {
+      return eRegionView3D_ViewFlipRoll::FlipY;
+    }
+
+    return eRegionView3D_ViewFlipRoll::FlipOther;
+  }
+
+  if (math::abs(rv3d->camroll) < angle_threshold) {
+    return eRegionView3D_ViewFlipRoll::Roll0;
+  }
+
+  if (math::abs(rv3d->camroll - M_PI / 2.0f) < angle_threshold) {
+    return eRegionView3D_ViewFlipRoll::Roll90;
+  }
+
+  if (math::abs(rv3d->camroll - M_PI) < angle_threshold ||
+      math::abs(rv3d->camroll + M_PI) < angle_threshold)
+  {
+    return eRegionView3D_ViewFlipRoll::Roll180;
+  }
+
+  if (math::abs(rv3d->camroll - M_PI * 3.0f / 2.0f) < angle_threshold ||
+      math::abs(rv3d->camroll + M_PI / 2.0f) < angle_threshold)
+  {
+    return eRegionView3D_ViewFlipRoll::Roll270;
+  }
+
+  return eRegionView3D_ViewFlipRoll::RollOther;
+}
+
 /** \} */
 
 /* -------------------------------------------------------------------- */
 /** \name View Transform Utilities
  * \{ */
 
-void ED_view3d_from_m4(const float mat[4][4], float ofs[3], float quat[4], const float *dist)
+void ED_view3d_from_m4(
+    const float mat[4][4], float ofs[3], float quat[4], const float *dist, const float roll)
 {
   float nmat[3][3];
 
@@ -1619,6 +1710,12 @@ void ED_view3d_from_m4(const float mat[4][4], float ofs[3], float quat[4], const
   if (quat) {
     mat3_normalized_to_quat(quat, nmat);
     invert_qt_normalized(quat);
+
+    if (roll != 0.0f) {
+      float quat_roll[4];
+      axis_angle_to_quat_single(quat_roll, 'Z', roll);
+      mul_qt_qtqt(quat, quat_roll, quat);
+    }
   }
 
   if (ofs && dist) {
@@ -1626,9 +1723,19 @@ void ED_view3d_from_m4(const float mat[4][4], float ofs[3], float quat[4], const
   }
 }
 
-void ED_view3d_to_m4(float mat[4][4], const float ofs[3], const float quat[4], const float dist)
+void ED_view3d_to_m4(
+    float mat[4][4], const float ofs[3], const float quat[4], const float dist, const float roll)
 {
-  const float iviewquat[4] = {-quat[0], quat[1], quat[2], quat[3]};
+  float quat_no_roll[4];
+  const float *quat_p = quat;
+  if (roll != 0.0f) {
+    /* Remove roll. */
+    axis_angle_to_quat_single(quat_no_roll, 'Z', -roll);
+    mul_qt_qtqt(quat_no_roll, quat_no_roll, quat);
+    quat_p = quat_no_roll;
+  }
+
+  const float iviewquat[4] = {-quat_p[0], quat_p[1], quat_p[2], quat_p[3]};
   float dvec[3] = {0.0f, 0.0f, dist};
 
   quat_to_mat4(mat, iviewquat);
@@ -1636,17 +1743,21 @@ void ED_view3d_to_m4(float mat[4][4], const float ofs[3], const float quat[4], c
   sub_v3_v3v3(mat[3], dvec, ofs);
 }
 
-void ED_view3d_from_object(
-    const Object *ob, float ofs[3], float quat[4], const float *dist, float *lens)
+void ED_view3d_from_object(const Object *ob,
+                           float ofs[3],
+                           float quat[4],
+                           const float *dist,
+                           const float roll,
+                           float *r_lens)
 {
-  ED_view3d_from_m4(ob->object_to_world().ptr(), ofs, quat, dist);
+  ED_view3d_from_m4(ob->object_to_world().ptr(), ofs, quat, dist, roll);
 
-  if (lens) {
+  if (r_lens) {
     CameraParams params;
 
     BKE_camera_params_init(&params);
     BKE_camera_params_from_object(&params, ob);
-    *lens = params.lens;
+    *r_lens = params.lens;
   }
 }
 
@@ -1654,10 +1765,11 @@ void ED_view3d_to_object(const Depsgraph *depsgraph,
                          Object *ob,
                          const float ofs[3],
                          const float quat[4],
-                         const float dist)
+                         const float dist,
+                         const float roll)
 {
   float mat[4][4];
-  ED_view3d_to_m4(mat, ofs, quat, dist);
+  ED_view3d_to_m4(mat, ofs, quat, dist, roll);
 
   Object *ob_eval = DEG_get_evaluated(depsgraph, ob);
   BKE_object_apply_mat4_ex(ob, mat, ob_eval->parent, ob_eval->parentinv, true);
@@ -1746,26 +1858,6 @@ bool ED_view3d_camera_to_view_selected_with_set_clipping(Main *bmain,
 /* -------------------------------------------------------------------- */
 /** \name Depth Buffer Utilities
  * \{ */
-
-struct ReadData {
-  int count;
-  int count_max;
-  float r_depth;
-};
-
-static bool depth_read_test_fn(const void *value, void *userdata)
-{
-  ReadData *data = static_cast<ReadData *>(userdata);
-  float depth = *static_cast<float *>(const_cast<void *>(value));
-  data->r_depth = std::min(depth, data->r_depth);
-
-  if ((++data->count) >= data->count_max) {
-    /* Outside the margin. */
-    return true;
-  }
-  return false;
-}
-
 bool ED_view3d_depth_read_cached(const ViewDepths *vd,
                                  const int mval[2],
                                  int margin,
@@ -1786,18 +1878,16 @@ bool ED_view3d_depth_read_cached(const ViewDepths *vd,
 
   float depth = 1.0f;
   if (margin) {
-    int shape[2] = {vd->w, vd->h};
-    int pixel_count = (min_ii(x + margin + 1, shape[1]) - max_ii(x - margin, 0)) *
-                      (min_ii(y + margin + 1, shape[0]) - max_ii(y - margin, 0));
+    const int xmin = max_ii(x - margin, 0);
+    const int xmax = min_ii(x + margin + 1, vd->w);
+    const int ymin = max_ii(y - margin, 0);
+    const int ymax = min_ii(y + margin + 1, vd->h);
 
-    ReadData data;
-    data.count = 0;
-    data.count_max = pixel_count;
-    data.r_depth = 1.0f;
-
-    /* TODO: No need to go spiral. */
-    BLI_array_iter_spiral_square(vd->depths, shape, mval, depth_read_test_fn, &data);
-    depth = data.r_depth;
+    for (int yi = ymin; yi < ymax; yi++) {
+      for (int xi = xmin; xi < xmax; xi++) {
+        depth = std::min(depth, vd->depths[yi * vd->w + xi]);
+      }
+    }
   }
   else {
     depth = vd->depths[y * vd->w + x];

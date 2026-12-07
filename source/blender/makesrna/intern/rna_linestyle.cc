@@ -8,7 +8,7 @@
 
 #include <cstdlib>
 
-#include "BLI_math_rotation.h"
+#include "BLI_math_rotation_c.hh"
 
 #include "BLT_translation.hh"
 
@@ -119,8 +119,8 @@ const EnumPropertyItem rna_enum_linestyle_geometry_modifier_type_items[] = {
 
 #  include <fmt/format.h>
 
-#  include "BLI_string.h"
-#  include "BLI_string_utf8.h"
+#  include "BLI_string.hh"
+#  include "BLI_string_utf8.hh"
 #  include "BLI_string_utils.hh"
 
 #  include "BKE_context.hh"
@@ -257,7 +257,7 @@ static std::optional<std::string> rna_LineStyle_color_modifier_path(const Pointe
 {
   const LineStyleModifier *m = static_cast<LineStyleModifier *>(ptr->data);
   char name_esc[sizeof(m->name) * 2];
-  BLI_str_escape(name_esc, m->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, m->name);
   return fmt::format("color_modifiers[\"{}\"]", name_esc);
 }
 
@@ -265,7 +265,7 @@ static std::optional<std::string> rna_LineStyle_alpha_modifier_path(const Pointe
 {
   const LineStyleModifier *m = static_cast<LineStyleModifier *>(ptr->data);
   char name_esc[sizeof(m->name) * 2];
-  BLI_str_escape(name_esc, m->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, m->name);
   return fmt::format("alpha_modifiers[\"{}\"]", name_esc);
 }
 
@@ -273,7 +273,7 @@ static std::optional<std::string> rna_LineStyle_thickness_modifier_path(const Po
 {
   const LineStyleModifier *m = static_cast<LineStyleModifier *>(ptr->data);
   char name_esc[sizeof(m->name) * 2];
-  BLI_str_escape(name_esc, m->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, m->name);
   return fmt::format("thickness_modifiers[\"{}\"]", name_esc);
 }
 
@@ -281,7 +281,7 @@ static std::optional<std::string> rna_LineStyle_geometry_modifier_path(const Poi
 {
   const LineStyleModifier *m = static_cast<LineStyleModifier *>(ptr->data);
   char name_esc[sizeof(m->name) * 2];
-  BLI_str_escape(name_esc, m->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, m->name);
   return fmt::format("geometry_modifiers[\"{}\"]", name_esc);
 }
 
@@ -390,7 +390,8 @@ static LineStyleModifier *rna_LineStyle_color_modifier_add(FreestyleLineStyle *l
                                                            const char *name,
                                                            int type)
 {
-  LineStyleModifier *modifier = BKE_linestyle_color_modifier_add(linestyle, name, type);
+  LineStyleModifier *modifier = BKE_linestyle_color_modifier_add(
+      linestyle, name, eLineStyleModifier_Type(type));
 
   if (!modifier) {
     BKE_report(reports, RPT_ERROR, "Failed to add the color modifier");
@@ -425,7 +426,8 @@ static LineStyleModifier *rna_LineStyle_alpha_modifier_add(FreestyleLineStyle *l
                                                            const char *name,
                                                            int type)
 {
-  LineStyleModifier *modifier = BKE_linestyle_alpha_modifier_add(linestyle, name, type);
+  LineStyleModifier *modifier = BKE_linestyle_alpha_modifier_add(
+      linestyle, name, eLineStyleModifier_Type(type));
 
   if (!modifier) {
     BKE_report(reports, RPT_ERROR, "Failed to add the alpha modifier");
@@ -460,7 +462,8 @@ static LineStyleModifier *rna_LineStyle_thickness_modifier_add(FreestyleLineStyl
                                                                const char *name,
                                                                int type)
 {
-  LineStyleModifier *modifier = BKE_linestyle_thickness_modifier_add(linestyle, name, type);
+  LineStyleModifier *modifier = BKE_linestyle_thickness_modifier_add(
+      linestyle, name, eLineStyleModifier_Type(type));
 
   if (!modifier) {
     BKE_report(reports, RPT_ERROR, "Failed to add the thickness modifier");
@@ -496,7 +499,8 @@ static LineStyleModifier *rna_LineStyle_geometry_modifier_add(FreestyleLineStyle
                                                               const char *name,
                                                               int type)
 {
-  LineStyleModifier *modifier = BKE_linestyle_geometry_modifier_add(linestyle, name, type);
+  LineStyleModifier *modifier = BKE_linestyle_geometry_modifier_add(
+      linestyle, name, eLineStyleModifier_Type(type));
 
   if (!modifier) {
     BKE_report(reports, RPT_ERROR, "Failed to add the geometry modifier");
@@ -1644,6 +1648,7 @@ static void rna_def_freestyle_color_modifiers(BlenderRNA *brna, PropertyRNA *cpr
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_pointer(
       func, "modifier", "LineStyleColorModifier", "", "Newly added color modifier");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_LineStyle_color_modifier_remove");
@@ -1681,6 +1686,7 @@ static void rna_def_freestyle_alpha_modifiers(BlenderRNA *brna, PropertyRNA *cpr
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_pointer(
       func, "modifier", "LineStyleAlphaModifier", "", "Newly added alpha modifier");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_LineStyle_alpha_modifier_remove");
@@ -1723,6 +1729,7 @@ static void rna_def_freestyle_thickness_modifiers(BlenderRNA *brna, PropertyRNA 
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_pointer(
       func, "modifier", "LineStyleThicknessModifier", "", "Newly added thickness modifier");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_LineStyle_thickness_modifier_remove");
@@ -1761,6 +1768,7 @@ static void rna_def_freestyle_geometry_modifiers(BlenderRNA *brna, PropertyRNA *
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_pointer(
       func, "modifier", "LineStyleGeometryModifier", "", "Newly added geometry modifier");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_LineStyle_geometry_modifier_remove");

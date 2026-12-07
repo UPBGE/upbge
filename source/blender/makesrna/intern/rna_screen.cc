@@ -42,6 +42,7 @@ const EnumPropertyItem rna_enum_region_type_items[] = {
     {RGN_TYPE_FOOTER, "FOOTER", 0, "Footer", ""},
     {RGN_TYPE_TOOL_HEADER, "TOOL_HEADER", 0, "Tool Header", ""},
     {RGN_TYPE_XR, "XR", 0, "XR", ""},
+    {RGN_TYPE_SCRUBBING, "SCRUBBING", 0, "Scrubbing", ""},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -54,7 +55,7 @@ const EnumPropertyItem rna_enum_region_panel_category_items[] = {
 
 #ifdef RNA_RUNTIME
 
-#  include "BLI_listbase.h"
+#  include "BLI_listbase.hh"
 
 #  include "RNA_access.hh"
 
@@ -69,6 +70,7 @@ const EnumPropertyItem rna_enum_region_panel_category_items[] = {
 #  include "ED_node.hh"
 #  include "ED_screen.hh"
 
+#  include "UI_interface.hh"
 #  include "UI_view2d.hh"
 
 #  include "BLT_translation.hh"
@@ -101,7 +103,7 @@ static void rna_Screen_redraw_update(Main * /*bmain*/, Scene * /*scene*/, Pointe
 static bool rna_Screen_is_animation_playing_get(PointerRNA * /*ptr*/)
 {
   /* can be nullptr on file load, #42619 */
-  wmWindowManager *wm = static_cast<wmWindowManager *>(G_MAIN->wm.first);
+  wmWindowManager *wm = G_MAIN->wm.first();
   return wm ? (ED_screen_animation_playing(wm) != nullptr) : 0;
 }
 
@@ -162,7 +164,7 @@ static void rna_Area_type_update(bContext *C, PointerRNA *ptr)
   wmWindowManager *wm = CTX_wm_manager(C);
   wmWindow *win;
   /* XXX this call still use context, so we trick it to work in the right context */
-  for (win = static_cast<wmWindow *>(wm->windows.first); win; win = win->next) {
+  for (win = wm->windows.first(); win; win = win->next) {
     if (screen == WM_window_get_active_screen(win)) {
       wmWindow *prevwin = CTX_wm_window(C);
       ScrArea *prevsa = CTX_wm_area(C);
@@ -240,7 +242,7 @@ static int rna_Area_ui_type_get(PointerRNA *ptr)
 {
   ScrArea *area = static_cast<ScrArea *>(ptr->data);
   /* This is for the Python API which may inspect empty areas. */
-  if (UNLIKELY(area->spacetype == SPACE_EMPTY)) {
+  if (area->spacetype == SPACE_EMPTY) [[unlikely]] {
     return SPACE_EMPTY;
   }
   const int area_type = rna_Area_type_get(ptr);
@@ -295,7 +297,6 @@ static void rna_Area_ui_type_update(bContext *C, PointerRNA *ptr)
 
 static PointerRNA rna_Region_data_get(PointerRNA *ptr)
 {
-  bScreen *screen = id_cast<bScreen *>(ptr->owner_id);
   ARegion *region = static_cast<ARegion *>(ptr->data);
 
   if (region->regiondata != nullptr) {
@@ -304,17 +305,17 @@ static PointerRNA rna_Region_data_get(PointerRNA *ptr)
       SpaceType *st = BKE_spacetype_from_id(SPACE_VIEW3D);
       if (region->runtime->type == BKE_regiontype_from_id(st, region->regiontype)) {
         PointerRNA newptr = RNA_pointer_create_discrete(
-            &screen->id, RNA_RegionView3D, region->regiondata);
+            ptr->owner_id, RNA_RegionView3D, region->regiondata);
         return newptr;
       }
     }
   }
-  return PointerRNA_NULL;
+  return {};
 }
 
 static int rna_region_has_panel_categories(const ARegion *region)
 {
-  return !BLI_listbase_is_empty(&region->runtime->panels_category);
+  return !region->runtime->panels_category.is_empty();
 }
 
 static int rna_Region_active_panel_category_editable_get(const PointerRNA *ptr,
@@ -414,6 +415,67 @@ static void rna_Region_tag_refresh_ui(ARegion *region, ReportList *reports)
   ED_region_tag_refresh_ui(region);
 }
 
+static int rna_Region_active_item_index_get(ARegion *region,
+                                            const char *listtype_name,
+                                            const char *list_id)
+{
+  char full_list_id[UI_MAX_NAME_STR];
+  WM_uilisttype_to_full_list_id(listtype_name, list_id, full_list_id);
+  const uiActiveItemState *state = BKE_region_active_item_state_find(region, full_list_id);
+  return state ? state->active_index : 0;
+}
+
+static void rna_Region_active_item_index_set(
+    ARegion *region, bContext *C, const char *listtype_name, const char *list_id, const int index)
+{
+  char full_list_id[UI_MAX_NAME_STR];
+  WM_uilisttype_to_full_list_id(listtype_name, list_id, full_list_id);
+  uiActiveItemState *state = BKE_region_active_item_state_ensure(region, full_list_id);
+  state->active_index = index;
+  state->flag |= UI_ACTIVE_ITEM_STATE_FLAG_PENDING;
+  ED_region_tag_redraw(region);
+  /* Pop-ups only rebuild their buttons when refreshed, the list is likely drawn in the popup
+   * from the context (the active item is stored in the region it was opened from). */
+  if (ARegion *region_popup = CTX_wm_region_popup(C)) {
+    ED_region_tag_refresh_ui(region_popup);
+  }
+}
+
+static void rna_Region_search_filter_get(PointerRNA *ptr, char *value)
+{
+  ARegion *region = static_cast<ARegion *>(ptr->data);
+  strcpy(value, region->runtime->search_filter.c_str());
+}
+
+static int rna_Region_search_filter_length(PointerRNA *ptr)
+{
+  ARegion *region = static_cast<ARegion *>(ptr->data);
+  return region->runtime->search_filter.size();
+}
+
+static void rna_Region_search_filter_set(PointerRNA *ptr, const char *value)
+{
+  ARegion *region = static_cast<ARegion *>(ptr->data);
+  region->runtime->search_filter = value ? value : "";
+}
+
+static int rna_Region_search_filter_editable(const PointerRNA *ptr, const char **r_info)
+{
+  ARegion *region = static_cast<ARegion *>(ptr->data);
+
+  if (!BKE_region_panel_categories_search_filter_visible(region)) {
+    *r_info = N_("Only for side-panels");
+    return 0;
+  }
+  return PROP_EDITABLE;
+}
+
+static void rna_Region_search_filter_update(Main * /*bmain*/, Scene * /*scene*/, PointerRNA *ptr)
+{
+  ARegion *region = static_cast<ARegion *>(ptr->data);
+  ED_region_search_filter_update(nullptr, region);
+}
+
 }  // namespace blender
 
 #else
@@ -432,7 +494,7 @@ static void rna_def_area_spaces(BlenderRNA *brna, PropertyRNA *cprop)
   RNA_def_struct_ui_text(srna, "Area Spaces", "Collection of spaces");
 
   prop = RNA_def_property(srna, "active", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "spacedata.first");
+  RNA_def_property_pointer_sdna(prop, nullptr, "spacedata.first_");
   RNA_def_property_struct_type(prop, "Space");
   RNA_def_property_ui_text(prop, "Active Space", "Space currently being displayed in this area");
 }
@@ -459,6 +521,7 @@ static void rna_def_area(BlenderRNA *brna)
 
   srna = RNA_def_struct(brna, "Area", nullptr);
   RNA_def_struct_ui_text(srna, "Area", "Area in a subdivided screen, containing an editor");
+  RNA_def_struct_path_func(srna, "BKE_screen_path_to_area");
   RNA_def_struct_sdna(srna, "ScrArea");
 
   prop = RNA_def_property(srna, "spaces", PROP_COLLECTION, PROP_NONE);
@@ -598,13 +661,68 @@ static void rna_def_view2d(BlenderRNA *brna)
 static void rna_def_region_api(StructRNA *srna)
 {
   FunctionRNA *func;
-  // PropertyRNA *parm;
+  PropertyRNA *parm;
 
   RNA_def_function(srna, "tag_redraw", "ED_region_tag_redraw");
 
   /* Wrap #ED_region_tag_refresh_ui (with some additional checks). */
   func = RNA_def_function(srna, "tag_refresh_ui", "rna_Region_tag_refresh_ui");
   RNA_def_function_flag(func, FUNC_USE_REPORTS);
+
+  func = RNA_def_function(srna, "active_item_index_get", "rna_Region_active_item_index_get");
+  RNA_def_function_ui_description(
+      func,
+      "Get the active item of a list drawn in this region, for lists that store their active "
+      "item in the region instead of the data they display (template_list without an active "
+      "property). Lists drawn in a popup store their active item in the region the popup was "
+      "opened from");
+  parm = RNA_def_string(func,
+                        "listtype_name",
+                        nullptr,
+                        0,
+                        "",
+                        "Identifier of the list type, the listtype_name of template_list");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_string(
+      func, "list_id", nullptr, 0, "", "Identifier of the list, the list_id of template_list");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_int(func,
+                     "index",
+                     0,
+                     0,
+                     INT_MAX,
+                     "",
+                     "Index of the active item in the order of the data the list displays, "
+                     "the first item when none is stored. "
+                     "Callers must check the index is within the range of the data",
+                     0,
+                     INT_MAX);
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(srna, "active_item_index_set", "rna_Region_active_item_index_set");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  RNA_def_function_ui_description(
+      func, "Set the active item of a list drawn in this region, see active_item_index_get");
+  parm = RNA_def_string(func,
+                        "listtype_name",
+                        nullptr,
+                        0,
+                        "",
+                        "Identifier of the list type, see active_item_index_get");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_string(
+      func, "list_id", nullptr, 0, "", "Identifier of the list, see active_item_index_get");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_int(func,
+                     "index",
+                     0,
+                     0,
+                     INT_MAX,
+                     "",
+                     "Index of the active item in the order of the data the list displays",
+                     0,
+                     INT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
 }
 
 static void rna_def_region(BlenderRNA *brna)
@@ -698,6 +816,18 @@ static void rna_def_region(BlenderRNA *brna)
       "support this feature (NOTE: these categories are generated at runtime, so list may be "
       "empty at initialization, before any drawing took place)");
 
+  prop = RNA_def_property(srna, "search_filter", PROP_STRING, PROP_NONE);
+  /* The search filter is stored in the region's runtime as #std::string, so use the getter /
+   * setter here. */
+  RNA_def_property_string_funcs(prop,
+                                "rna_Region_search_filter_get",
+                                "rna_Region_search_filter_length",
+                                "rna_Region_search_filter_set");
+  RNA_def_property_editable_func(prop, "rna_Region_search_filter_editable");
+  RNA_def_property_ui_text(prop, "Display Filter", "Live search filtering string");
+  RNA_def_property_flag(prop, PROP_TEXTEDIT_UPDATE);
+  RNA_def_property_update(prop, 0, "rna_Region_search_filter_update");
+
   rna_def_region_api(srna);
 }
 
@@ -710,7 +840,7 @@ static void rna_def_screen(BlenderRNA *brna)
   PropertyRNA *parm;
 
   srna = RNA_def_struct(brna, "Screen", "ID");
-  RNA_def_struct_sdna(srna, "Screen"); /* Actually #bScreen but for 2.5 the DNA is patched! */
+  RNA_def_struct_sdna(srna, "bScreen");
   RNA_def_struct_ui_text(
       srna, "Screen", "Screen data-block, defining the layout of areas in a window");
   RNA_def_struct_ui_icon(srna, ICON_WORKSPACE);

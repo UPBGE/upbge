@@ -8,6 +8,7 @@
  * \ingroup bke
  */
 
+#include "BLI_cache_mutex.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_collection.hh"
@@ -32,10 +33,20 @@ struct Scene;
 struct View3D;
 struct ViewLayer;
 
+enum eObject_Flag : short;
+enum ObjectType : short;
+
 enum eViewLayerCopyMethod {
   VIEWLAYER_ADD_NEW = 0,
   VIEWLAYER_ADD_EMPTY = 1,
   VIEWLAYER_ADD_COPY = 2,
+};
+
+struct ViewLayerRuntime {
+  Vector<Base *> object_bases_array;
+  CacheMutex object_bases_array_mutex;
+
+  ObjectBasesMap *object_bases_hash = nullptr;
 };
 
 /**
@@ -54,7 +65,7 @@ ViewLayer *BKE_view_layer_find(const Scene *scene, const char *layer_name);
 /**
  * Add a new view layer by default, a view layer has the master collection.
  *
- * \params bmain Main data-base containing the affect scene. May be null, in which case no
+ * \param bmain: Main data-base containing the affect scene. May be null, in which case no
  * view-layer/collection re-synchronize will happen.
  */
 ViewLayer *BKE_view_layer_add(
@@ -86,7 +97,7 @@ void BKE_view_layer_free_object_content(ViewLayer *view_layer);
 void BKE_view_layer_selected_objects_tag(const Main &bmain,
                                          const Scene *scene,
                                          ViewLayer *view_layer,
-                                         int tag);
+                                         eObject_Flag tag);
 
 /**
  * Fallback for when a Scene has no camera to use.
@@ -164,11 +175,11 @@ void BKE_layer_collection_resync_allow(Main &bmain);
 void BKE_layer_collection_doversion_2_80(const Scene *scene, ViewLayer *view_layer);
 
 /**
- * Tag all viewlayers of all the scenes of the given `main` as being #VIEW_LAYER_OUT_OF_SYNC.
+ * Tag all view layers of all the scenes of the given `main` as being #VIEW_LAYER_OUT_OF_SYNC.
  *
- * Also directly update all local viewlayers (used in 3DView in local mode).
+ * Also directly update all local view layers (used in 3DView in local mode).
  *
- * \return `true` if all viewlayers were successfully tagged (or resynced for the local ones),
+ * \return `true` if all view layers were successfully tagged (or resynced for the local ones),
  * `false` otherwise. See also #BKE_layer_collection_sync.
  */
 bool BKE_main_collection_sync(const Main *bmain);
@@ -178,7 +189,7 @@ bool BKE_scene_collection_sync(const Main &bmain, const Scene *scene);
  * Similar to #BKE_main_collection_sync, but does additional cache cleanups and depsgraph tagging,
  * required after remapping objects/collections ID pointers.
  *
- * \return `true` if all viewlayers were successfully tagged (or resynced for the local ones),
+ * \return `true` if all view layers were successfully tagged (or resynced for the local ones),
  * `false` otherwise. See also #BKE_layer_collection_sync.
  */
 bool BKE_main_collection_sync_remap(const Main *bmain);
@@ -259,6 +270,12 @@ void BKE_base_set_visible(
 bool BKE_base_is_visible(const View3D *v3d, const Base *base);
 bool BKE_object_is_visible_in_viewport(const View3D *v3d, const Object *ob);
 /**
+ * A version of #BKE_object_is_visible_in_viewport which checks the object type visibility
+ * against `ob_type` instead of `ob->type`, for the temporary object of a dupli
+ * whose type comes from its data rather than the object it instances.
+ */
+bool BKE_object_is_visible_in_viewport_ex(const View3D *v3d, const Object *ob, ObjectType ob_type);
+/**
  * Isolate the collection - hide all other collections but this one.
  * Make sure to show all the direct parents and all children of the layer collection as well.
  * When extending we simply show the collections and its direct family.
@@ -292,7 +309,7 @@ void BKE_layer_collection_set_visible(const Main &bmain,
                                       LayerCollection *lc,
                                       bool visible,
                                       bool hierarchy);
-void BKE_layer_collection_set_flag(LayerCollection *lc, int flag, bool value);
+void BKE_layer_collection_set_flag(LayerCollection *lc, eLayerCollection_Flag flag, bool value);
 
 /* Evaluation. */
 
@@ -414,7 +431,7 @@ void _BKE_view_layer_synced_ensure_or_assert(const Main *bmain,
                                              ViewLayer *view_layer);
 
 /**
- * \param _bmain a pointer to Main, may be null, in which case the view layer is assumed in sync.
+ * \param _bmain: a pointer to Main, may be null, in which case the view layer is assumed in sync.
  */
 #define FOREACH_BASE_IN_MODE_BEGIN( \
     _bmain, _scene, _view_layer, _v3d, _object_type, _object_mode, _instance) \
@@ -440,7 +457,7 @@ void _BKE_view_layer_synced_ensure_or_assert(const Main *bmain,
   ((void)0)
 
 /**
- * \param _bmain a pointer to Main, may be null, in which case the view layer is assumed in sync.
+ * \param _bmain: a pointer to Main, may be null, in which case the view layer is assumed in sync.
  */
 #define FOREACH_BASE_IN_EDIT_MODE_BEGIN(_bmain, _scene, _view_layer, _v3d, _instance) \
   FOREACH_BASE_IN_MODE_BEGIN ((_bmain), _scene, _view_layer, _v3d, -1, OB_MODE_EDIT, _instance)
@@ -448,7 +465,7 @@ void _BKE_view_layer_synced_ensure_or_assert(const Main *bmain,
 #define FOREACH_BASE_IN_EDIT_MODE_END FOREACH_BASE_IN_MODE_END
 
 /**
- * \param _bmain a pointer to Main, may be null, in which case the view layer is assumed in sync.
+ * \param _bmain: a pointer to Main, may be null, in which case the view layer is assumed in sync.
  */
 #define FOREACH_OBJECT_IN_MODE_BEGIN( \
     _bmain, _scene, _view_layer, _v3d, _object_type, _object_mode, _instance) \
@@ -462,7 +479,7 @@ void _BKE_view_layer_synced_ensure_or_assert(const Main *bmain,
   FOREACH_BASE_IN_MODE_END
 
 /**
- * \param _bmain a pointer to Main, may be null, in which case the view layer is assumed in sync.
+ * \param _bmain: a pointer to Main, may be null, in which case the view layer is assumed in sync.
  */
 #define FOREACH_OBJECT_IN_EDIT_MODE_BEGIN(_bmain, _scene, _view_layer, _v3d, _instance) \
   FOREACH_BASE_IN_EDIT_MODE_BEGIN ((_bmain), _scene, _view_layer, _v3d, _base) { \
@@ -483,7 +500,7 @@ void _BKE_view_layer_synced_ensure_or_assert(const Main *bmain,
 #define FOREACH_SELECTED_BASE_END ITER_END
 
 /**
- * \param _bmain a pointer to Main, may be null, in which case the view layer is assumed in sync.
+ * \param _bmain: a pointer to Main, may be null, in which case the view layer is assumed in sync.
  */
 #define FOREACH_VISIBLE_BASE_BEGIN(_bmain, _scene, _view_layer, _v3d, _instance) \
   { \
@@ -508,7 +525,7 @@ void _BKE_view_layer_synced_ensure_or_assert(const Main *bmain,
     Object *_instance; \
     Base *_base; \
     _BKE_view_layer_synced_ensure_or_assert(_bmain, _scene, _view_layer); \
-    for (_base = (Base *)BKE_view_layer_object_bases_get(_view_layer)->first; _base; \
+    for (_base = BKE_view_layer_object_bases_get(_view_layer)->first(); _base; \
          _base = _base->next) \
     { \
       _instance = _base->object;
@@ -519,7 +536,7 @@ void _BKE_view_layer_synced_ensure_or_assert(const Main *bmain,
   ((void)0)
 
 /**
- * \param _bmain a pointer to Main, may be null, in which case the view layer is assumed in sync.
+ * \param _bmain: a pointer to Main, may be null, in which case the view layer is assumed in sync.
  */
 #define FOREACH_OBJECT_FLAG_BEGIN(_bmain, _scene, _view_layer, _v3d, _flag, _instance) \
   { \
@@ -676,12 +693,12 @@ bool BKE_view_layer_is_synced(const ViewLayer &view_layer);
  */
 bool BKE_view_layer_synced_ensure(const Main &bmain, const Scene *scene, ViewLayer *view_layer);
 /**
- * \return `true` if all viewlayers were successfully resynced, `false` otherwise. See also
+ * \return `true` if all view layers were successfully resynced, `false` otherwise. See also
  * #BKE_layer_collection_sync.
  */
 bool BKE_scene_view_layers_synced_ensure(const Main &bmain, const Scene *scene);
 /**
- * \return `true` if all viewlayers were successfully resynced, `false` otherwise. See also
+ * \return `true` if all view layers were successfully resynced, `false` otherwise. See also
  * #BKE_layer_collection_sync.
  */
 bool BKE_main_view_layers_synced_ensure(const Main *bmain);

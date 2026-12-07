@@ -13,12 +13,12 @@
 #include <optional>
 
 #ifdef WIN32
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #endif
 
 #include "BLI_enum_flags.hh"
-#include "BLI_fileops.h"
-#include "BLI_filereader.h"
+#include "BLI_fileops.hh"
+#include "BLI_filereader.hh"
 #include "BLI_map.hh"
 
 #include "DNA_sdna_types.h"
@@ -96,17 +96,19 @@ struct FileData {
    */
   int undo_direction = 0;
 
-  /** Used for relative paths handling.
+  /**
+   * Used for relative paths handling.
    *
    * Typically the actual filepath of the read blend-file, except when recovering
    * save-on-exit/autosave files. In the latter case, it will be the path of the file that
    * generated the auto-saved one being recovered.
    *
-   * NOTE: Currently expected to be the same path as #BlendFileData.filepath. */
+   * NOTE: Currently expected to be the same path as #BlendFileData.filepath.
+   */
   char relabase[FILE_MAX] = {};
 
   /** General reading variables. */
-  SDNA *filesdna = nullptr;
+  std::unique_ptr<SDNA> filesdna;
   const SDNA *memsdna = nullptr;
   /** Array of #eSDNA_StructCompare. */
   const char *compflags = nullptr;
@@ -121,11 +123,19 @@ struct FileData {
 
   /** Used to retrieve ID names from (bhead+1). */
   int id_name_offset = 0;
-  /** Used to retrieve asset data from (bhead+1). NOTE: This may not be available in old files,
-   * will be -1 then! */
+  /**
+   * Used to retrieve asset data from (bhead+1). NOTE: This may not be available in old files,
+   * will be -1 then!
+   */
   int id_asset_data_offset = 0;
   int id_flag_offset = 0;
   int id_deep_hash_offset = 0;
+  /**
+   * Gives access to libraries' filepath and flag, useful for introspection of blend-files'
+   * dependencies _without_ having to fully read them.
+   */
+  int library_filepath_offset = 0;
+  int library_flag_offset = 0;
   /** For do_versions patching. */
   int globalf = 0;
   int fileflags = 0;
@@ -139,9 +149,23 @@ struct FileData {
    * \note This is initialized from #LibraryLink_Params.id_tag_extra since passing it as an
    * argument would need an additional argument to be passed around when expanding library data.
    */
-  int id_tag_extra = 0;
+  eID_Tag id_tag_extra = {};
 
+  /**
+   * Store mapping from old sub-data pointers (the values they have in the .blend file) to new
+   * ones, typically from value in `bhead->old` to address in memory where the sub-data was read.
+   *
+   * Lifetime of its entries has a limited scope (typically during a single ID reading, and a few
+   * other cases like user preferences reading), and the map is cleared and reused afterwards.
+   */
   OldNewMap *datamap = nullptr;
+  /**
+   * Store mapping from old global data pointers (the values they have in the .blend file) to new
+   * ones, typically from value in `bhead->old` to address in memory where the global data was
+   * read.
+   *
+   * Lifetime of its entries is similar to its FileData owner.
+   */
   OldNewMap *globmap = nullptr;
   /** Used to keep track of already loaded packed IDs to avoid loading them multiple times. */
   std::shared_ptr<Map<IDHash, ID *>> id_by_deep_hash;
@@ -150,6 +174,8 @@ struct FileData {
    * Store mapping from old ID pointers (the values they have in the .blend file) to new ones,
    * typically from value in `bhead->old` to address in memory where the ID was read.
    * Used during library-linking process (see #lib_link_all).
+   *
+   * Lifetime of its entries is similar to its FileData owner.
    */
   OldNewMap *libmap = nullptr;
 
@@ -180,7 +206,8 @@ struct FileData {
 
   /**
    * IDMap using UID's as keys of all the old IDs in the old bmain. Used during undo to find a
-   * matching old data when reading a new ID. */
+   * matching old data when reading a new ID.
+   */
   IDNameLib_Map *old_idmap_uid = nullptr;
   /**
    * IDMap using uids as keys of the IDs read (or moved) in the new main(s).
@@ -190,7 +217,8 @@ struct FileData {
    * step, so they could point e.g. to an ID that does not exist in the newly read undo step).
    *
    * Also used to find current valid pointers (or none) of these 'no undo' IDs existing in
-   * read memfile. */
+   * read memfile.
+   */
   IDNameLib_Map *new_idmap_uid = nullptr;
 
   BlendFileReadReport *reports = nullptr;
@@ -202,6 +230,18 @@ struct FileData {
    * Set when reading a file from undo with incomplete preview, to trigger restart of preview jobs.
    */
   bool need_preview_render_restart = false;
+
+  /**
+   * Allow readfile code to accept references from linked to local data.
+   *
+   * \warning Use with caution! This can produce fully invalid data for a regular global Main
+   * data-base!
+   *
+   * \note Typically used for specific situation, e.g. the
+   * eBLOLibLinkFlags::BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES flag from linking code, to allow
+   * copy-pasting data with (linked) dependencies into the current open blendfile.
+   */
+  bool allow_linked_to_local_references = false;
 };
 
 /**
@@ -236,7 +276,7 @@ FileData *blo_filedata_from_memfile(MemFile *memfile,
 
 /**
  * Build a #IDNameLib_Map of old main (we only care about local data here,
- * so we can do that after #blo_split_main() call.
+ * so we can do that after #blo_split_main() call).
  */
 void blo_make_old_idmap_from_main(FileData *fd, Main *bmain) ATTR_NONNULL(1, 2);
 
@@ -257,7 +297,8 @@ BHead *blo_bhead_prev(FileData *fd, BHead *thisblock) ATTR_NONNULL(1, 2);
  * Warning! Caller's responsibility to ensure given bhead **is** an ID one!
  *
  * Will return `nullptr` if the name is not valid (e.g. because it has no null-char terminator, if
- * it was saved in a version of Blender with higher MAX_ID_NAME value).
+ * it was saved in a version of Blender with higher MAX_ID_NAME value, or if the data block is too
+ * small to contain it).
  */
 const char *blo_bhead_id_name(FileData *fd, const BHead *bhead);
 /**
@@ -271,6 +312,20 @@ short blo_bhead_id_flag(const FileData *fd, const BHead *bhead);
  * Warning! Caller's responsibility to ensure given bhead **is** an ID one!
  */
 AssetMetaData *blo_bhead_id_asset_data_address(const FileData *fd, const BHead *bhead);
+
+/**
+ * Return the stored filepath (may be relative) of a library ID, or `nullptr` if the data block
+ * does not contain a valid one.
+ *
+ * Warning! Caller's responsibility to ensure that the given bhead **is** a Library ID one!
+ */
+const char *blo_bhead_library_filepath(const FileData *fd, const BHead *bhead);
+/**
+ * Return the stored flags of a library ID.
+ *
+ * Warning! Caller's responsibility to ensure that the given bhead **is** a Library ID one!
+ */
+LibraryFlag blo_bhead_library_flag(const FileData *fd, const BHead *bhead);
 
 /* do versions stuff */
 
@@ -314,14 +369,16 @@ void blo_do_versions_280(FileData *fd, Library *lib, Main *bmain);
 void blo_do_versions_290(FileData *fd, Library *lib, Main *bmain);
 void blo_do_versions_300(FileData *fd, Library *lib, Main *bmain);
 void blo_do_versions_400(FileData *fd, Library *lib, Main *bmain);
-void blo_do_versions_410(FileData *fd, Library *lib, Main *bmain);
-void blo_do_versions_420(FileData *fd, Library *lib, Main *bmain);
-void blo_do_versions_430(FileData *fd, Library *lib, Main *bmain);
-void blo_do_versions_440(FileData *fd, Library *lib, Main *bmain);
-void blo_do_versions_450(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_401(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_402(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_403(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_404(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_405(FileData *fd, Library *lib, Main *bmain);
 void blo_do_versions_500(FileData *fd, Library *lib, Main *bmain);
-void blo_do_versions_510(FileData *fd, Library *lib, Main *bmain);
-void blo_do_versions_520(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_501(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_502(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_503(FileData *fd, Library *lib, Main *bmain);
+void blo_do_versions_504(FileData *fd, Library *lib, Main *bmain);
 void blo_do_versions_upbge(FileData *fd, Library *lib, Main *bmain);
 
 void do_versions_after_linking_250(Main *bmain);
@@ -331,14 +388,16 @@ void do_versions_after_linking_280(FileData *fd, Main *bmain);
 void do_versions_after_linking_290(FileData *fd, Main *bmain);
 void do_versions_after_linking_300(FileData *fd, Main *bmain);
 void do_versions_after_linking_400(FileData *fd, Main *bmain);
-void do_versions_after_linking_410(FileData *fd, Main *bmain);
-void do_versions_after_linking_420(FileData *fd, Main *bmain);
-void do_versions_after_linking_430(FileData *fd, Main *bmain);
-void do_versions_after_linking_440(FileData *fd, Main *bmain);
-void do_versions_after_linking_450(FileData *fd, Main *bmain);
+void do_versions_after_linking_401(FileData *fd, Main *bmain);
+void do_versions_after_linking_402(FileData *fd, Main *bmain);
+void do_versions_after_linking_403(FileData *fd, Main *bmain);
+void do_versions_after_linking_404(FileData *fd, Main *bmain);
+void do_versions_after_linking_405(FileData *fd, Main *bmain);
 void do_versions_after_linking_500(FileData *fd, Main *bmain);
-void do_versions_after_linking_510(FileData *fd, Main *bmain);
-void do_versions_after_linking_520(FileData *fd, Main *bmain);
+void do_versions_after_linking_501(FileData *fd, Main *bmain);
+void do_versions_after_linking_502(FileData *fd, Main *bmain);
+void do_versions_after_linking_503(FileData *fd, Main *bmain);
+void do_versions_after_linking_504(FileData *fd, Main *bmain);
 
 void do_versions_after_setup(Main *new_bmain,
                              BlendfileLinkAppendContext *lapp_context,

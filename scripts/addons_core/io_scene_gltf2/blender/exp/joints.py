@@ -4,6 +4,7 @@
 
 from mathutils import Quaternion, Vector
 from ...io.com import gltf2_io
+from ...io.com import gltf2_io_extensions
 from ...io.exp.user_extensions import export_user_extensions
 from ..com.extras import generate_extras
 from .cache import cached
@@ -85,7 +86,7 @@ def gather_joint_vnode(vnode, export_settings):
     node = gltf2_io.Node(
         camera=None,
         children=children,
-        extensions=None,
+        extensions=__gather_extensions(vnode, export_settings),
         extras=__gather_extras(blender_bone, export_settings),
         matrix=None,
         mesh=None,
@@ -97,6 +98,15 @@ def gather_joint_vnode(vnode, export_settings):
         translation=translation,
         weights=None
     )
+    if export_settings['gltf_extras'] and export_settings['gltf_export_anim_pointer']:
+        export_settings['KHR_animation_pointer']['extras']['bones'][id(blender_bone)]['glTF_extras'] = node
+        arma_uuid = vtree.nodes[vnode].armature
+        export_settings['KHR_animation_pointer']['extras']['bones'][id(
+            blender_bone)]['blender_armature_object'] = vtree.nodes[arma_uuid].blender_object
+        export_settings['KHR_animation_pointer']['extras']['bones'][id(
+            blender_bone)]['blender_armature_uuid'] = arma_uuid
+        export_settings['KHR_animation_pointer']['extras']['bones'][id(
+            blender_bone)]['blender_bone_name'] = blender_bone.name
 
     export_user_extensions('gather_joint_hook', export_settings, node, blender_bone)
 
@@ -107,5 +117,23 @@ def gather_joint_vnode(vnode, export_settings):
 
 def __gather_extras(blender_bone, export_settings):
     if export_settings['gltf_extras']:
-        return generate_extras(blender_bone.bone)
+        return generate_extras(blender_bone, 'bones', export_settings)
     return None
+
+
+def __gather_extensions(vnode, export_settings):
+
+    extensions = {}
+
+    if not export_settings['gltf_khr_node_visibility']:
+        return None
+
+    # Check visibility, base of the flag defined during Vtree processing
+    if export_settings['vtree'].nodes[vnode].flag_status.is_visible is False:
+        extensions["KHR_node_visibility"] = gltf2_io_extensions.Extension(
+            name="KHR_node_visibility",
+            extension={"visible": False},
+            required=False
+        )
+
+    return extensions if extensions else None

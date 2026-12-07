@@ -8,24 +8,22 @@
  * Wrapper between `ED_undo.hh` and `BKE_undo_system.hh` API's.
  */
 
-#include "BLI_sys_types.h"
+#include "BLI_sys_types.hh"
 
-#include "BLI_ghash.h"
-#include "BLI_listbase.h"
+#include "BLI_ghash.hh"
+#include "BLI_listbase.hh"
 
 #include "DNA_ID.h"
-#include "DNA_collection_types.h"
 #include "DNA_mesh_types.h"
-#include "DNA_node_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 
 #include "BKE_blender_undo.hh"
+#include "BKE_compositor.hh"
 #include "BKE_context.hh"
-#include "BKE_global.hh" //UPBGE
+#include "BKE_idtype.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_main.hh"
-#include "BKE_node.hh"
 #include "BKE_preview_image.hh"
 #include "BKE_scene.hh"
 #include "BKE_scene_runtime.hh"
@@ -79,7 +77,7 @@ static bool memfile_undosys_step_encode(bContext * /*C*/, Main *bmain, UndoStep 
   UndoStack *ustack = ED_undo_stack_get();
 
   if (bmain->is_memfile_undo_flush_needed) {
-    ED_editors_flush_edits_ex(bmain, false, true);
+    ED_editors_flush_edits_ex(bmain, true);
   }
 
   /* can be null, use when set. */
@@ -115,11 +113,11 @@ static int memfile_undosys_step_id_reused_cb(LibraryIDLinkCallbackData *cb_data)
   ID *id = *id_pointer;
   if (id != nullptr && !ID_IS_LINKED(id) && (id->tag & ID_TAG_UNDO_OLD_ID_REUSED_UNCHANGED) == 0) {
     bool do_stop_iter = true;
-    if (GS(self_id->name) == ID_OB) {
+    if (self_id->id_type() == ID_OB) {
       Object *ob_self = id_cast<Object *>(self_id);
       if (ob_self->type == OB_ARMATURE) {
         if (ob_self->data == id) {
-          BLI_assert(GS(id->name) == ID_AR);
+          BLI_assert(id->id_type() == ID_AR);
           if (ob_self->pose != nullptr) {
             /* We have a changed/re-read armature used by an unchanged armature object: our beloved
              * Bone pointers from the object's pose need their usual special treatment. */
@@ -158,11 +156,6 @@ static void memfile_undosys_step_decode(
       use_old_bmain_data = false;
     }
   }
-  /* UPBGE (we force undo legacy at bge exit only (while we try to fix new fast undo for) UPBGE */
-  else if (G.is_undo_at_exit == true) {
-    use_old_bmain_data = false;
-  }
-  /* End UPBGE */
   else if (undo_direction == STEP_UNDO) {
     /* Here we do not care whether current step is an undo barrier, since we are coming from
      * 'the future' we can still re-use old data. However, if *next* undo step
@@ -189,7 +182,8 @@ static void memfile_undosys_step_decode(
   ED_editors_exit(bmain, false);
   /* Ensure there's no preview job running. Unfinished previews will be scheduled for regeneration
    * via #PRV_TAG_RESTART_RENDERING in BKE_previewimg_blend_read. */
-  ED_preview_kill_jobs(CTX_wm_manager(C), bmain);
+  ED_preview_kill_jobs_for_undo(CTX_wm_manager(C), bmain);
+  const bool need_preview_render_restart = bmain->need_preview_render_restart;
 
   MemFileUndoStep *us = reinterpret_cast<MemFileUndoStep *>(us_p);
   BKE_memfile_undo_decode(us->data, undo_direction, use_old_bmain_data, C);
@@ -211,6 +205,10 @@ static void memfile_undosys_step_decode(
   bmain = CTX_data_main(C);
   ED_editors_init_for_undo(bmain);
 
+  /* Cancelled preview jobs set this on the old bmain, carry it over to
+   * restart previews that were interrupted. */
+  bmain->need_preview_render_restart |= need_preview_render_restart;
+
   if (use_old_bmain_data) {
     /* Restore previous depsgraphs into current bmain. */
     BKE_scene_undo_depsgraphs_restore(bmain, depsgraphs);
@@ -224,13 +222,13 @@ static void memfile_undosys_step_decode(
             bmain, id, memfile_undosys_step_id_reused_cb, nullptr, IDWALK_READONLY);
       }
 
-      if (GS(id->name) == ID_SCE) {
+      if (id->id_type() == ID_SCE) {
         Scene *scene = reinterpret_cast<Scene *>(id);
         /* TODO: We should be able to restore these depsgraphs properly as part of
          * #BKE_scene_undo_depsgraphs_restore but this is currently only done for depsgraphs in the
          * scene.depsgraph_hash map. So the safest option is to just delete the following
          * depsgraphs for now. */
-        if (scene->compositing_node_group) {
+        if (bke::compositor::is_enabled(*scene, bke::compositor::ExecutionMode::Preview)) {
           /* Ensure undo calls from the UI update the interactive compositor preview depsgraph, see
            * #compo_initjob. */
           bke::CompositorRuntime &compositor_runtime = scene->runtime->compositor;
@@ -259,28 +257,15 @@ static void memfile_undosys_step_decode(
         DEG_id_tag_update_ex(bmain, id, recalc_flags);
       }
 
-      bNodeTree *nodetree = bke::node_tree_from_id(id);
-      if (nodetree != nullptr) {
-        recalc_flags = nodetree->id.recalc;
-        if (id->tag & ID_TAG_UNDO_OLD_ID_REREAD_IN_PLACE) {
-          recalc_flags |= ID_RECALC_SYNC_TO_EVAL;
+      BKE_idtype_id_foreach_embedded_id(id, [&](ID &embedded_id) {
+        const uint embedded_recalc_flags = embedded_id.recalc |
+                                           ((id->tag & ID_TAG_UNDO_OLD_ID_REREAD_IN_PLACE) ?
+                                                ID_RECALC_SYNC_TO_EVAL :
+                                                IDRecalcFlag(0));
+        if (embedded_recalc_flags != 0) {
+          DEG_id_tag_update_ex(bmain, &embedded_id, embedded_recalc_flags);
         }
-        if (recalc_flags != 0) {
-          DEG_id_tag_update_ex(bmain, &nodetree->id, recalc_flags);
-        }
-      }
-      if (GS(id->name) == ID_SCE) {
-        Scene *scene = id_cast<Scene *>(id);
-        if (scene->master_collection != nullptr) {
-          recalc_flags = scene->master_collection->id.recalc;
-          if (id->tag & ID_TAG_UNDO_OLD_ID_REREAD_IN_PLACE) {
-            recalc_flags |= ID_RECALC_SYNC_TO_EVAL;
-          }
-          if (recalc_flags != 0) {
-            DEG_id_tag_update_ex(bmain, &scene->master_collection->id, recalc_flags);
-          }
-        }
-      }
+      });
     }
     FOREACH_MAIN_ID_END;
 
@@ -293,32 +278,8 @@ static void memfile_undosys_step_decode(
        * are already part of the current undo state. This is done in a second
        * loop because DEG_id_tag_update may set tags on other datablocks. */
       id->recalc_after_undo_push = 0;
-      bNodeTree *nodetree = bke::node_tree_from_id(id);
-      if (nodetree != nullptr) {
-        nodetree->id.recalc_after_undo_push = 0;
-      }
-      if (GS(id->name) == ID_SCE) {
-        Scene *scene = id_cast<Scene *>(id);
-        if (scene->master_collection != nullptr) {
-          scene->master_collection->id.recalc_after_undo_push = 0;
-        }
-      }
-      else if (GS(id->name) == ID_OB) {
-        /* In some cases when using memfile undo in sculpt mode, the object but not the
-         * corresponding mesh will be tagged for an update, leading to invalid data and crashes.
-         *
-         * This is a band-aid mitigation for the 5.1 release, not a proper fix of the underlying
-         * problem.
-         *
-         * See #152087 for more details. */
-        Object *object = reinterpret_cast<Object *>(id);
-        if (object->type == OB_MESH) {
-          Mesh *mesh = id_cast<Mesh *>(object->data);
-          if (object->mode == OB_MODE_SCULPT && mesh) {
-            DEG_id_tag_update_ex(bmain, &mesh->id, ID_RECALC_GEOMETRY);
-          }
-        }
-      }
+      BKE_idtype_id_foreach_embedded_id(
+          id, [](ID &embedded_id) { embedded_id.recalc_after_undo_push = 0; });
     }
     FOREACH_MAIN_ID_END;
   }
@@ -344,7 +305,7 @@ static void memfile_undosys_step_free(UndoStep *us_p)
 
 void ED_memfile_undosys_type(UndoType *ut)
 {
-  ut->name = "Global Undo";
+  ut->identifier = "GLOBAL_UNDO";
   ut->poll = memfile_undosys_poll;
   ut->step_encode = memfile_undosys_step_encode;
   ut->step_decode = memfile_undosys_step_decode;
@@ -360,26 +321,13 @@ void ED_memfile_undosys_type(UndoType *ut)
 /* -------------------------------------------------------------------- */
 /** \name Utilities
  * \{ */
-
-/**
- * Ideally we wouldn't need to export global undo internals,
- * there are some cases where it's needed though.
- */
-static MemFile *ed_undosys_step_get_memfile(UndoStep *us_p)
-{
-  MemFileUndoStep *us = reinterpret_cast<MemFileUndoStep *>(us_p);
-  return &us->data->memfile;
-}
-
-MemFile *ED_undosys_stack_memfile_get_if_active(UndoStack *ustack)
+bool ED_undosys_autosave_compatible(UndoStack *ustack)
 {
   if (!ustack->step_active) {
-    return nullptr;
+    return false;
   }
-  if (ustack->step_active->type != BKE_UNDOSYS_TYPE_MEMFILE) {
-    return nullptr;
-  }
-  return ed_undosys_step_get_memfile(ustack->step_active);
+
+  return ELEM(ustack->step_active->type, BKE_UNDOSYS_TYPE_MEMFILE, BKE_UNDOSYS_TYPE_IMAGE);
 }
 
 void ED_undosys_stack_memfile_id_changed_tag(UndoStack *ustack, ID *id)

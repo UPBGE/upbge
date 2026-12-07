@@ -25,13 +25,13 @@ set(SRC
   graph_view.cc
   space_graph.cc
 
-  ED_space_graph.hh
   graph_intern.hh
 )
 
 set(LIB
   PRIVATE bf::blenkernel
   PRIVATE bf::blenlib
+  PRIVATE bf::blenfont
   PRIVATE bf::blenloader
   PRIVATE bf::blentranslation
   PRIVATE bf::depsgraph

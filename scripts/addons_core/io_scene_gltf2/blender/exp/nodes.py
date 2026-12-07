@@ -67,6 +67,10 @@ def gather_node(vnode, export_settings):
         translation=None,
         weights=__gather_weights(blender_object, export_settings)
     )
+    vnode.blender_object_id = id(blender_object)
+
+    if export_settings['gltf_extras'] and export_settings['gltf_export_anim_pointer']:
+        export_settings['KHR_animation_pointer']['extras']['objects'][vnode.blender_object_id]['glTF_extras'] = node
 
     # If node mesh is skined, transforms should be ignored at import, so no need to set them here
     if node.skin is None:
@@ -90,12 +94,16 @@ def __gather_camera(vnode, export_settings):
     cam = gltf2_blender_gather_cameras.gather_camera(vnode.blender_object.data, export_settings)
 
     if len(export_settings['current_paths']) > 0:
-        export_settings['KHR_animation_pointer']['cameras'][id(vnode.blender_object.data)] = {}
-        export_settings['KHR_animation_pointer']['cameras'][id(
+        export_settings['KHR_animation_pointer'][None]['cameras'][id(vnode.blender_object.data)] = {}
+        export_settings['KHR_animation_pointer'][None]['cameras'][id(
             vnode.blender_object.data)]['paths'] = export_settings['current_paths'].copy()
-        export_settings['KHR_animation_pointer']['cameras'][id(vnode.blender_object.data)]['glTF_camera'] = cam
+        export_settings['KHR_animation_pointer'][None]['cameras'][id(vnode.blender_object.data)]['glTF_camera'] = cam
 
     export_settings['current_paths'] = {}
+
+    if 'camera_identifiers' not in export_settings.keys():
+        export_settings['camera_identifiers'] = {}
+    export_settings['camera_identifiers'][id(vnode.blender_object.data)] = {}
 
     return cam
 
@@ -204,8 +212,24 @@ def __gather_extensions(vnode, export_settings):
     extensions = {}
 
     blender_lamp = None
+
+    if export_settings['gltf_khr_node_visibility']:
+        if vnode.blender_type == VExportNode.COLLECTION:
+            # Check visibility ?
+            # Currently, no filtering is set on collection, but the status is propagated to nodes inside the collection
+            pass
+
+        else:
+            # Check visibility
+            if vnode.flag_status.is_visible is False:
+                extensions["KHR_node_visibility"] = gltf2_io_extensions.Extension(
+                    name="KHR_node_visibility",
+                    extension={"visible": False},
+                    required=False
+                )
+
     if vnode.blender_type == VExportNode.COLLECTION:
-        return None
+        return extensions if extensions else None
 
     if export_settings["gltf_lights"] and vnode.blender_type == VExportNode.INSTANCE and vnode.data is not None:
         if vnode.data.id_type in LIGHTS:
@@ -232,20 +256,31 @@ def __gather_extensions(vnode, export_settings):
                     "light": light_extension
                 }
             )
+
+            # Link for KHR_animation_pointer on extras
+            if export_settings['gltf_extras'] and export_settings['gltf_export_anim_pointer']:
+                export_settings['KHR_animation_pointer']['extras']['lights'][id(
+                    blender_lamp)]['glTF_extras'] = light_extension
+
             if len(export_settings['current_paths']) > 0:
-                export_settings['KHR_animation_pointer']['lights'][id(blender_lamp)] = {}
-                export_settings['KHR_animation_pointer']['lights'][id(
+                export_settings['KHR_animation_pointer'][None]['lights'][id(blender_lamp)] = {}
+                export_settings['KHR_animation_pointer'][None]['lights'][id(
                     blender_lamp)]['paths'] = export_settings['current_paths'].copy()
-                export_settings['KHR_animation_pointer']['lights'][id(blender_lamp)]['glTF_light'] = light_extension
+                export_settings['KHR_animation_pointer'][None]['lights'][id(
+                    blender_lamp)]['glTF_light'] = light_extension
 
             export_settings['current_paths'] = {}
+
+        if 'lamp_identifiers' not in export_settings.keys():
+            export_settings['lamp_identifiers'] = {}
+        export_settings['lamp_identifiers'][id(blender_lamp)] = {}
 
     return extensions if extensions else None
 
 
 def __gather_extras(blender_object, export_settings):
     if export_settings['gltf_extras']:
-        return generate_extras(blender_object)
+        return generate_extras(blender_object, 'objects', export_settings)
     return None
 
 
@@ -258,7 +293,7 @@ def __gather_mesh(vnode, blender_object, export_settings):
     if vnode.blender_type == VExportNode.COLLECTION:
         return None
     if blender_object and blender_object.type in ['CURVE', 'SURFACE', 'FONT']:
-        return __gather_mesh_from_blender_nonmesh(blender_object, export_settings)
+        return __gather_mesh_from_blender_nonmesh(vnode, blender_object, export_settings)
     if blender_object is None and type(vnode.data).__name__ not in ["Mesh", "PointCloud"]:
         return None  # TODO
     if blender_object is None:
@@ -301,6 +336,7 @@ def __gather_mesh(vnode, blender_object, export_settings):
                 # modifiers changed them
                 materials = tuple(ms.material for ms in blender_object.material_slots)
                 __keep_material_info(materials, True, export_settings)
+                __keep_mesh_info(blender_object.data, blender_data, export_settings)
             else:
                 armature_modifiers = {}
                 if export_settings['gltf_skins']:
@@ -313,21 +349,28 @@ def __gather_mesh(vnode, blender_object, export_settings):
                 depsgraph = bpy.context.evaluated_depsgraph_get()
                 blender_data_owner = blender_object.evaluated_get(depsgraph)
                 blender_data = blender_data_owner.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
-                # Seems now (from 4.2) the custom properties are Statically Typed
-                # so no need to copy them in that case, because overwriting them will crash
+                # We have different behavior depending if the file was created before 4.2 or after
+                # Before 4.2:
+                # - Custom properties are duplicated in Custom Props & Sys Prop, and are propagated to the evaluated mesh
+                # After 4.2:
+                # - Custom properties & system properties are not propagated to the evaluated mesh
                 if len(blender_data.keys()) == 0:
-                    # Copy custom properties
-                    for prop in [p for p in blender_object.data.keys() if (
-                            (p not in BLACK_LIST) or p.startswith("gltf"))]:
+                    # Data were created by a recent Blender version (4.2 or later)
+                    # So we need to copy custom properties to the evaluated mesh
+                    for prop in blender_object.data.keys():
                         blender_data[prop] = blender_object.data[prop]
+                    # We can not copy sys props into the new evaluated mesh, as some of them are read-only
+                    # So we will store the original mesh into a custom prop, and then access it when needed
                 else:
-                    # But we need to remove some properties that are not needed
-                    for prop in [p for p in blender_object.data.keys() if (
-                            p in BLACK_LIST and not p.startswith("gltf"))]:
-                        del blender_data[prop]
+                    # Data were created by an older Blender version (before 4.2)
+                    # So custom properties & sys props are already propagated to the evaluated mesh
+                    pass
                 # Store the fact that this evaluated data has been created by the
                 # exporter, and is not a GN instance data
                 blender_data['gltf2_mesh_applied'] = True
+
+                # Used with sys props (and internally for Variants)
+                blender_data['gltf2_original_mesh'] = blender_object.data
 
                 if export_settings['gltf_skins']:
                     # restore Armature modifiers
@@ -339,6 +382,7 @@ def __gather_mesh(vnode, blender_object, export_settings):
                 # We need to store link between the original material and the tmp data material,
                 # Because of animation pointer NLA that will still have the original
                 __keep_material_info(materials, False, export_settings)
+                __keep_mesh_info(blender_object.data, blender_data, export_settings)
                 if len(materials) == 1 and materials[0] is None:
                     materials = tuple(ms.material for ms in blender_object.material_slots)
                     __keep_material_info(materials, True, export_settings)
@@ -348,7 +392,7 @@ def __gather_mesh(vnode, blender_object, export_settings):
             if not export_settings['gltf_skins']:
                 modifiers = None
             else:
-                # Check if there is an armature modidier
+                # Check if there is an armature modifier
                 if len([mod for mod in blender_object.modifiers if mod.type == "ARMATURE"]) == 0:
                     modifiers = None
 
@@ -356,6 +400,7 @@ def __gather_mesh(vnode, blender_object, export_settings):
             # modifiers changed them
             materials = tuple(ms.material for ms in blender_object.material_slots)
             __keep_material_info(materials, True, export_settings)
+            __keep_mesh_info(blender_object.data, blender_data, export_settings)
 
         # retrieve armature
         # Because data will be transforms to skeleton space,
@@ -373,23 +418,31 @@ def __gather_mesh(vnode, blender_object, export_settings):
                                                    materials,
                                                    None,
                                                    export_settings)
+    vnode.mesh_id = id(blender_data)
 
     if export_settings['gltf_apply'] and modifiers is not None:
         blender_data_owner.to_mesh_clear()
     return result
 
 
+def __keep_mesh_info(original, mesh, export_settings):
+    export_settings['mesh_identifiers'][id(mesh)] = {}
+    export_settings['mesh_identifiers'][id(mesh)]['blender'] = original
+
+
 def __keep_material_info(materials, originals, export_settings):
     for m in [m for m in materials if m is not None]:
-        if 'material_identifiers' not in export_settings.keys():
-            export_settings['material_identifiers'] = {}
         if originals is True:
-            export_settings['material_identifiers'][id(m)] = m
+            export_settings['material_identifiers'][id(m)] = {}
+            export_settings['material_identifiers'][id(m)]['blender'] = m
         else:
-            export_settings['material_identifiers'][id(m)] = m.original
+            export_settings['material_identifiers'][id(m)] = {}
+            export_settings['material_identifiers'][id(m)]['blender'] = m.original
+            export_settings['material_identifiers'][id(m.original)] = {}
+            export_settings['material_identifiers'][id(m.original)]['blender'] = m.original
 
 
-def __gather_mesh_from_blender_nonmesh(blender_object, export_settings):
+def __gather_mesh_from_blender_nonmesh(vnode, blender_object, export_settings):
     """Handles curves, surfaces, text, etc."""
     needs_to_mesh_clear = False
     try:
@@ -415,6 +468,7 @@ def __gather_mesh_from_blender_nonmesh(blender_object, export_settings):
         needs_to_mesh_clear = True
 
         materials = tuple([ms.material for ms in blender_object.material_slots if ms.material is not None])
+        __keep_material_info(materials, True, export_settings)
         modifiers = None
         blender_object_for_skined_data = None
 
@@ -425,6 +479,8 @@ def __gather_mesh_from_blender_nonmesh(blender_object, export_settings):
                                                        materials,
                                                        blender_object.data,
                                                        export_settings)
+
+        vnode.mesh_id = id(blender_mesh)
 
     finally:
         if needs_to_mesh_clear:
@@ -449,13 +505,10 @@ def __gather_name(blender_object, export_settings):
 def __gather_trans_rot_scale(vnode, export_settings):
     if vnode.parent_uuid is None:
         # No parent, so matrix is world matrix, except if we export a collection
-        if export_settings['gltf_collection'] and export_settings['gltf_at_collection_center']:
+        trans, rot, sca = vnode.matrix_world.decompose()
+        if export_settings['gltf_collection'] and export_settings['gltf_collection_center_mode'] != 'WORLD_ORIGIN':
             # If collection, we need to take into account the collection offset
-            trans, rot, sca = vnode.matrix_world.decompose()
             trans -= export_settings['gltf_collection_center']
-        else:
-            # No parent, so matrix is world matrix
-            trans, rot, sca = vnode.matrix_world.decompose()
     else:
         # calculate local matrix
         if export_settings['vtree'].nodes[vnode.parent_uuid].skin is None:
@@ -541,13 +594,17 @@ def gather_skin(vnode, export_settings):
         return None
 
     # Prevent infinite recursive error. A data can't have an Armature modifier
-    # and be bone parented to a bone of this armature
+    # and be bone parented to a bone of this armature, directly or through an
+    # ancestor. Otherwise the skin's joint becomes an ancestor of this node in
+    # the exported hierarchy, forming a cycle (skin -> joint -> ... -> node).
     # In that case, ignore the armature modifier, keep only the bone parenting
-    if blender_object.parent is not None \
-            and blender_object.parent_type == 'BONE' \
-            and blender_object.parent.name == modifiers["ARMATURE"].object.name:
-
-        return None
+    ancestor = blender_object
+    while ancestor is not None:
+        if ancestor.parent is not None \
+                and ancestor.parent_type == 'BONE' \
+                and ancestor.parent.name == modifiers["ARMATURE"].object.name:
+            return None
+        ancestor = ancestor.parent
 
     # glTF Skins and mesh must be in the same glTF node, which is different from how blender handles armatures
     return gltf2_blender_gather_skins.gather_skin(export_settings['vtree'].nodes[vnode].armature, export_settings)

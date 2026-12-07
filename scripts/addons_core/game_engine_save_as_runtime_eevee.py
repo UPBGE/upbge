@@ -225,8 +225,11 @@ def WriteRuntime(player_path, output_path, new_icon_path, copy_python, overwrite
         runtime_config_folder = os.path.join(version_string, "config")
         runtime_config_folder_path = os.path.join(runtime_dir, runtime_config_folder)
         os.makedirs(runtime_config_folder_path)
-        shutil.copy2(user_config_userpref_path, runtime_config_folder_path)
-        print("done")
+        if os.path.isfile(user_config_userpref_path):
+            shutil.copy2(user_config_userpref_path, runtime_config_folder_path)
+            print("done")
+        else:
+            print("skipped (no user preferences saved yet, the player will use factory defaults)")
 
     # Copy logic nodes game folder
     if copy_logic_nodes:
@@ -273,10 +276,14 @@ def WriteRuntime(player_path, output_path, new_icon_path, copy_python, overwrite
     src = os.path.join(blender_dir, "license")
     dst = os.path.join(runtime_dir, "engine.license")
     shutil.copytree(src, dst)
-    license_folder = os.path.join(runtime_dir, "engine.license")
-    src = os.path.join(blender_dir, "copyright.txt")
-    dst = os.path.join(license_folder, "copyright.txt")
-    shutil.copy2(src, dst)
+    # I comment the following part of the script as copyright.txt
+    # (source/release/text/copyright.txt) file
+    # sounds not bundled in compiled release. License folder has already many
+    # files, including upbge related things (youle).
+    #license_folder = os.path.join(runtime_dir, "engine.license")
+    #src = os.path.join(blender_dir, "copyright.txt")
+    #dst = os.path.join(license_folder, "copyright.txt")
+    #shutil.copy2(src, dst)
     print("done")
 
 from bpy.props import *

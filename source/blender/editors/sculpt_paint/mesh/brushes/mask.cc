@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup edsculpt
+ */
+
 #include "editors/sculpt_paint/mesh/brushes/brushes.hh"
 
 #include "DNA_brush_types.h"
@@ -40,6 +44,7 @@ BLI_NOINLINE static void apply_factors(const float strength,
                                        const Span<float> factors,
                                        const MutableSpan<float> masks)
 {
+  PRF_scope(ProfileCategory::Editor);
   BLI_assert(current_masks.size() == masks.size());
   BLI_assert(factors.size() == masks.size());
   for (const int i : masks.index_range()) {
@@ -49,6 +54,7 @@ BLI_NOINLINE static void apply_factors(const float strength,
 
 BLI_NOINLINE static void clamp_mask(const MutableSpan<float> masks)
 {
+  PRF_scope(ProfileCategory::Editor);
   for (float &mask : masks) {
     mask = std::clamp(mask, 0.0f, 1.0f);
   }
@@ -62,7 +68,6 @@ static void calc_faces(const Depsgraph &depsgraph,
                        const bke::pbvh::MeshNode &node,
                        Object &object,
                        const Span<bool> hide_vert,
-                       LocalData &tls,
                        const MutableSpan<float> mask)
 {
   SculptSession &ss = *object.runtime->sculpt_session;
@@ -70,16 +75,14 @@ static void calc_faces(const Depsgraph &depsgraph,
 
   const Span<int> verts = node.verts();
 
-  tls.factors.resize(verts.size());
-  const MutableSpan<float> factors = tls.factors;
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> factors(verts.size());
   fill_factor_from_hide(hide_vert, verts, factors);
   filter_region_clip_factors(ss, positions, verts, factors);
   if (brush.flag & BRUSH_FRONTFACE) {
     calc_front_face(cache.view_normal_symm, vert_normals, verts, factors);
   }
 
-  tls.distances.resize(verts.size());
-  const MutableSpan<float> distances = tls.distances;
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> distances(verts.size());
   calc_brush_distances(ss, positions, verts, eBrushFalloffShape(brush.falloff_shape), distances);
   filter_distances_with_radius(cache.radius, distances, factors);
   apply_hardness_to_distances(cache, distances);
@@ -87,14 +90,12 @@ static void calc_faces(const Depsgraph &depsgraph,
 
   auto_mask::calc_vert_factors(depsgraph, object, cache.automasking.get(), node, verts, factors);
 
-  calc_brush_texture_factors(ss, brush, positions, verts, factors);
+  calc_brush_texture_factors(PaintMode::Sculpt, ss, brush, positions, verts, factors);
 
-  tls.new_masks.resize(verts.size());
-  const MutableSpan<float> new_masks = tls.new_masks;
-  gather_data_mesh(mask.as_span(), verts, new_masks);
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> new_masks(verts.size());
+  gather_data_mesh<float>(mask.as_span(), verts, new_masks);
 
-  tls.current_masks = tls.new_masks;
-  const MutableSpan<float> current_masks = tls.current_masks;
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> current_masks = new_masks;
   if (strength > 0.0f) {
     mask::invert_mask(current_masks);
   }
@@ -135,7 +136,7 @@ static void calc_grids(const Depsgraph &depsgraph,
 
   auto_mask::calc_grids_factors(depsgraph, object, cache.automasking.get(), node, grids, factors);
 
-  calc_brush_texture_factors(ss, brush, positions, factors);
+  calc_brush_texture_factors(PaintMode::Sculpt, ss, brush, positions, factors);
 
   tls.new_masks.resize(positions.size());
   const MutableSpan<float> new_masks = tls.new_masks;
@@ -183,7 +184,7 @@ static void calc_bmesh(const Depsgraph &depsgraph,
 
   auto_mask::calc_vert_factors(depsgraph, object, cache.automasking.get(), node, verts, factors);
 
-  calc_brush_texture_factors(ss, brush, positions, factors);
+  calc_brush_texture_factors(PaintMode::Sculpt, ss, brush, positions, factors);
 
   tls.new_masks.resize(verts.size());
   const MutableSpan<float> new_masks = tls.new_masks;
@@ -207,6 +208,7 @@ void do_mask_brush(const Depsgraph &depsgraph,
                    Object &object,
                    const IndexMask &node_mask)
 {
+  PRF_scope(ProfileCategory::Editor);
   SculptSession &ss = *object.runtime->sculpt_session;
   bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(object);
   const Brush &brush = *BKE_paint_brush_for_read(&sd.paint);
@@ -222,13 +224,12 @@ void do_mask_brush(const Depsgraph &depsgraph,
 
       bke::MutableAttributeAccessor attributes = mesh.attributes_for_write();
 
-      bke::SpanAttributeWriter<float> mask = attributes.lookup_or_add_for_write_span<float>(
+      bke::SpanAttributeWriter<float> mask = attributes.ensure_for_write_span<float>(
           ".sculpt_mask", bke::AttrDomain::Point);
       const VArraySpan hide_vert = *attributes.lookup<bool>(".hide_vert", bke::AttrDomain::Point);
 
       node_mask.foreach_index(
           [&](const int i) {
-            LocalData &tls = all_tls.local();
             calc_faces(depsgraph,
                        brush,
                        bstrength,
@@ -237,7 +238,6 @@ void do_mask_brush(const Depsgraph &depsgraph,
                        nodes[i],
                        object,
                        hide_vert,
-                       tls,
                        mask.span);
             bke::pbvh::node_update_mask_mesh(mask.span, nodes[i]);
           },

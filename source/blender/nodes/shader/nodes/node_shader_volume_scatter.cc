@@ -2,9 +2,13 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
@@ -17,6 +21,9 @@ namespace nodes::node_shader_volume_scatter_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  const bNodeTree *ntree = b.tree_or_null();
+  const bool is_gpu_internal = ntree && (ntree->flag & NTREE_IS_GPU_SHADER_INTERNAL);
+
   b.add_input<decl::Color>("Color"_ustr).default_value({0.8f, 0.8f, 0.8f, 1.0f});
 #define SOCK_COLOR_ID 0
   b.add_input<decl::Float>("Density"_ustr).default_value(1.0f).min(0.0f).max(1000.0f);
@@ -55,7 +62,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(50.0f)
       .description("Diameter of the water droplets, in micrometers")
       .make_available([](bNode &node) { node.custom1 = SHD_PHASE_MIE; });
-  b.add_input<decl::Float>("Weight"_ustr).available(false);
+  b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_output<decl::Shader>("Volume"_ustr).translation_context(BLT_I18NCONTEXT_ID_ID);
 }
 
@@ -101,7 +108,8 @@ static int node_shader_gpu_volume_scatter(GPUMaterial *mat,
      * `extinction = scattering + absorption`. */
     GPU_material_flag_set(mat, GPU_MATFLAG_VOLUME_SCATTER | GPU_MATFLAG_VOLUME_ABSORPTION);
   }
-  return GPU_stack_link(mat, node, "node_volume_scatter", in, out);
+  return GPU_stack_link(
+      mat, node, "node_volume_scatter", in, out, GPU_kernel_globals(), GPU_shading_data());
 }
 
 #undef SOCK_COLOR_ID
@@ -116,7 +124,7 @@ void register_node_type_sh_volume_scatter()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeVolumeScatter", SH_NODE_VOLUME_SCATTER);
+  sh_node_type_base(&ntype, "ShaderNodeVolumeScatter"_ustr, SH_NODE_VOLUME_SCATTER);
   ntype.ui_name = "Volume Scatter";
   ntype.ui_description =
       "Scatter light as it passes through the volume, often used to add fog to a scene";
@@ -126,7 +134,7 @@ void register_node_type_sh_volume_scatter()
   ntype.gather_link_search_ops = search_link_ops_for_shader_bsdf_node;
   ntype.add_ui_poll = object_shader_nodes_poll;
   ntype.draw_buttons = file_ns::node_shader_buts_scatter;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Middle);
+  ntype.default_width = bke::NodeWidth::_160;
   ntype.initfunc = file_ns::node_shader_init_scatter;
   ntype.gpu_fn = file_ns::node_shader_gpu_volume_scatter;
   ntype.updatefunc = file_ns::node_shader_update_scatter;

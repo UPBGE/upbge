@@ -81,7 +81,8 @@ class MTLShaderInterface : public ShaderInterface {
    * This references the Metal Buffer bind space, not the GPU one. */
   uint32_t vertex_buffer_mask_ = ~(0xFFFFFFFFu << MTL_MAX_BUFFER_BINDINGS);
 
-  shader::BuiltinBits shader_builtins_ = shader::BuiltinBits::NONE;
+  /* Bit mask of bound top-level acceleration structure slots. */
+  uint32_t enabled_accel_mask_ = 0;
 
   /* Used for texture atomic workaround. */
   int image_names_offsets_[MTL_MAX_IMAGE_SLOTS];
@@ -101,6 +102,11 @@ class MTLShaderInterface : public ShaderInterface {
     return vertex_buffer_mask_;
   }
 
+  uint32_t enabled_accel_mask() const
+  {
+    return enabled_accel_mask_;
+  }
+
   bool use_layer() const
   {
     return bool(shader_builtins_ & shader::BuiltinBits::LAYER);
@@ -116,11 +122,6 @@ class MTLShaderInterface : public ShaderInterface {
   bool use_texture_atomic() const
   {
     return bool(shader_builtins_ & shader::BuiltinBits::TEXTURE_ATOMIC);
-  }
-
-  bool is_point_shader() const
-  {
-    return (shader_builtins_ & shader::BuiltinBits::POINT_SIZE) == shader::BuiltinBits::POINT_SIZE;
   }
 
   /* Name buffer fetching. */

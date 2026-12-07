@@ -2,9 +2,13 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 
-#include "BLI_noise.hh"
+#include "BLI_noise_varray.hh"
 
 #include "FN_multi_function.hh"
 
@@ -20,18 +24,28 @@ namespace nodes::node_shader_tex_white_noise_cc {
 static void sh_node_tex_white_noise_declare(NodeDeclarationBuilder &b)
 {
   b.is_function_node();
+
+  const int dimensions = b.node_or_null() ? b.node_or_null()->custom1 : 3;
+  const bool is_compositor = b.tree_or_null() && b.tree_or_null()->type == NTREE_COMPOSIT;
+  const NodeDefaultInputType default_input_type =
+      is_compositor ? NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES :
+                      NODE_DEFAULT_INPUT_POSITION_FIELD;
   b.add_input<decl::Vector>("Vector"_ustr)
       .min(-10000.0f)
       .max(10000.0f)
-      .implicit_field(NODE_DEFAULT_INPUT_POSITION_FIELD);
+      .default_input_type(default_input_type)
+      .available(dimensions != 1);
+
   b.add_input<decl::Float>("W"_ustr)
       .min(-10000.0f)
       .max(10000.0f)
+      .available(ELEM(dimensions, 1, 4))
       .make_available([](bNode &node) {
         /* Default to 1 instead of 4, because it is faster. */
         node.custom1 = 1;
       })
       .description("Value used as seed in 1D and 4D dimensions");
+
   b.add_output<decl::Float>("Value"_ustr);
   b.add_output<decl::Color>("Color"_ustr);
 }
@@ -41,9 +55,9 @@ static void node_shader_buts_white_noise(ui::Layout &layout, bContext * /*C*/, P
   layout.prop(ptr, "noise_dimensions", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
 }
 
-static void node_shader_init_tex_white_noise(bNodeTree * /*ntree*/, bNode *node)
+static void node_shader_init_tex_white_noise(bNodeTree *node_tree, bNode *node)
 {
-  node->custom1 = 3;
+  node->custom1 = node_tree->type == NTREE_COMPOSIT ? 2 : 3;
 }
 
 static const char *gpu_shader_get_name(const int dimensions)
@@ -63,15 +77,6 @@ static int gpu_shader_tex_white_noise(GPUMaterial *mat,
 {
   const char *name = gpu_shader_get_name(node->custom1);
   return GPU_stack_link(mat, node, name, in, out);
-}
-
-static void node_shader_update_tex_white_noise(bNodeTree *ntree, bNode *node)
-{
-  bNodeSocket *sockVector = bke::node_find_socket(*node, SOCK_IN, "Vector");
-  bNodeSocket *sockW = bke::node_find_socket(*node, SOCK_IN, "W");
-
-  bke::node_set_socket_availability(*ntree, *sockVector, node->custom1 != 1);
-  bke::node_set_socket_availability(*ntree, *sockW, node->custom1 == 1 || node->custom1 == 4);
 }
 
 class WhiteNoiseFunction : public mf::MultiFunction {
@@ -125,43 +130,30 @@ class WhiteNoiseFunction : public mf::MultiFunction {
       case 1: {
         const VArray<float> &w = params.readonly_single_input<float>(0, "W");
         if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 c = noise::hash_float_to_float3(w[i]);
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
-          });
+          noise::white_noise_color_1d(mask, w, r_color);
         }
         if (compute_value) {
-          mask.foreach_index(
-              [&](const int64_t i) { r_value[i] = noise::hash_float_to_float(w[i]); });
+          noise::white_noise_float_1d(mask, w, r_value);
         }
         break;
       }
       case 2: {
         const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
         if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 c = noise::hash_float_to_float3(float2(vector[i].x, vector[i].y));
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
-          });
+          noise::white_noise_color_2d(mask, vector, r_color);
         }
         if (compute_value) {
-          mask.foreach_index([&](const int64_t i) {
-            r_value[i] = noise::hash_float_to_float(float2(vector[i].x, vector[i].y));
-          });
+          noise::white_noise_float_2d(mask, vector, r_value);
         }
         break;
       }
       case 3: {
         const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
         if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 c = noise::hash_float_to_float3(vector[i]);
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
-          });
+          noise::white_noise_color_3d(mask, vector, r_color);
         }
         if (compute_value) {
-          mask.foreach_index(
-              [&](const int64_t i) { r_value[i] = noise::hash_float_to_float(vector[i]); });
+          noise::white_noise_float_3d(mask, vector, r_value);
         }
         break;
       }
@@ -169,21 +161,21 @@ class WhiteNoiseFunction : public mf::MultiFunction {
         const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
         const VArray<float> &w = params.readonly_single_input<float>(1, "W");
         if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 c = noise::hash_float_to_float3(
-                float4(vector[i].x, vector[i].y, vector[i].z, w[i]));
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
-          });
+          noise::white_noise_color_4d(mask, vector, w, r_color);
         }
         if (compute_value) {
-          mask.foreach_index([&](const int64_t i) {
-            r_value[i] = noise::hash_float_to_float(
-                float4(vector[i].x, vector[i].y, vector[i].z, w[i]));
-          });
+          noise::white_noise_float_4d(mask, vector, w, r_value);
         }
         break;
       }
     }
+  }
+
+  void hash_unique(UniqueHashBytes &hash) const override
+  {
+    static constexpr int8_t id = 0;
+    hash.add(&id);
+    hash.add(dimensions_);
   }
 };
 
@@ -264,7 +256,7 @@ void register_node_type_sh_tex_white_noise()
 
   static bke::bNodeType ntype;
 
-  common_node_type_base(&ntype, "ShaderNodeTexWhiteNoise", SH_NODE_TEX_WHITE_NOISE);
+  common_node_type_base(&ntype, "ShaderNodeTexWhiteNoise"_ustr, SH_NODE_TEX_WHITE_NOISE);
   ntype.ui_name = "White Noise Texture";
   ntype.ui_description = "Calculate a random value or color based on an input seed";
   ntype.enum_name_legacy = "TEX_WHITE_NOISE";
@@ -273,7 +265,6 @@ void register_node_type_sh_tex_white_noise()
   ntype.draw_buttons = file_ns::node_shader_buts_white_noise;
   ntype.initfunc = file_ns::node_shader_init_tex_white_noise;
   ntype.gpu_fn = file_ns::gpu_shader_tex_white_noise;
-  ntype.updatefunc = file_ns::node_shader_update_tex_white_noise;
   ntype.build_multi_function = file_ns::sh_node_noise_build_multi_function;
   ntype.materialx_fn = file_ns::node_shader_materialx;
 

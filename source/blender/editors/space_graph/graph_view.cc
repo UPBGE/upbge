@@ -10,9 +10,10 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_base.h"
-#include "BLI_rect.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_base_c.hh"
+#include "BLI_rect.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_anim_types.h"
 #include "DNA_curve_types.h"
@@ -24,7 +25,9 @@
 
 #include "BKE_context.hh"
 #include "BKE_fcurve.hh"
+#include "BKE_main.hh"
 #include "BKE_nla.hh"
+#include "BKE_scene.hh"
 
 #include "UI_view2d.hh"
 
@@ -59,10 +62,10 @@ static void keyframe_bounds_defaults(bAnimContext &ac, rctf &r_bounds)
 {
   /* Set default range. */
   if (ac.scene) {
-    Scene *scene = ac.scene;
-    r_bounds.xmin = float(PSFRA);
+    const ScenePlaybackRange playback_range = BKE_scene_get_playback_range(ac.scene);
+    r_bounds.xmin = float(playback_range.start_frame);
     /* The scene range can have the same start and end frame. */
-    r_bounds.xmax = max_ff(float(PEFRA), r_bounds.xmin + 1);
+    r_bounds.xmax = max_ff(float(playback_range.end_frame), r_bounds.xmin + 1);
   }
   else {
     /* The hardcoded values for x and y are completely arbitrary. */
@@ -88,7 +91,7 @@ static bool calculate_keyframe_bounds(const ListBaseT<bAnimListElem> &anim_data,
                                       rctf &r_bounds)
 {
   /* Check if any channels to set range with. */
-  if (!anim_data.first) {
+  if (!anim_data.first_) {
     return false;
   }
   constexpr float inf = std::numeric_limits<float>::infinity();
@@ -113,13 +116,9 @@ static bool calculate_keyframe_bounds(const ListBaseT<bAnimListElem> &anim_data,
     fcu_bounds.xmax = ANIM_nla_tweakedit_remap(&ale, fcu_bounds.xmax, NLATIME_CONVERT_MAP);
 
     /* Apply unit corrections. */
-    float offset;
-    const float unitFac = ANIM_unit_mapping_get_factor(
-        ac.scene, ale.id, fcu, mapping_flag, &offset);
-    fcu_bounds.ymin += offset;
-    fcu_bounds.ymax += offset;
-    fcu_bounds.ymin *= unitFac;
-    fcu_bounds.ymax *= unitFac;
+    const UnitMapping unit_mapping = ANIM_unit_mapping_get(ac.scene, ale.id, fcu, mapping_flag);
+    fcu_bounds.ymin = unit_mapping.map(fcu_bounds.ymin);
+    fcu_bounds.ymax = unit_mapping.map(fcu_bounds.ymax);
     BLI_rctf_sanitize(&fcu_bounds);
     BLI_rctf_union(&r_bounds, &fcu_bounds);
   }
@@ -183,20 +182,18 @@ static void add_contextual_padding(bAnimContext &ac,
     if (!fcu->bezt || fcu->totvert == 0) {
       continue;
     }
-    float offset;
-    const float unit_factor = ANIM_unit_mapping_get_factor(
-        ac.scene, ale.id, fcu, mapping_flag, &offset);
+    const UnitMapping unit_mapping = ANIM_unit_mapping_get(ac.scene, ale.id, fcu, mapping_flag);
     for (int i : IndexRange(fcu->totvert)) {
       BezTriple *bezt = &fcu->bezt[i];
       if (!BEZT_ISSEL_ANY(bezt)) {
         continue;
       }
-      const float2 key(bezt->vec[1][0], (bezt->vec[1][1] + offset) * unit_factor);
+      const float2 key(bezt->vec[1][0], unit_mapping.map(bezt->vec[1][1]));
       /* Check the previous/next key if they exist and add half the distance to them as padding to
        * the bounds. */
       if (i - 1 >= 0) {
         const float2 prev_key(fcu->bezt[i - 1].vec[1][0],
-                              (fcu->bezt[i - 1].vec[1][1] + offset) * unit_factor);
+                              unit_mapping.map(fcu->bezt[i - 1].vec[1][1]));
         if (pad_x) {
           const float pad = (key.x - prev_key.x) / 2.0;
           BLI_rctf_union_x(&r_bounds, key.x - pad);
@@ -210,7 +207,7 @@ static void add_contextual_padding(bAnimContext &ac,
       }
       if (i + 1 < fcu->totvert) {
         const float2 next_key(fcu->bezt[i + 1].vec[1][0],
-                              (fcu->bezt[i + 1].vec[1][1] + offset) * unit_factor);
+                              unit_mapping.map(fcu->bezt[i + 1].vec[1][1]));
         if (pad_x) {
           const float pad = (next_key.x - key.x) / 2.0;
           BLI_rctf_union_x(&r_bounds, key.x + pad);
@@ -323,6 +320,15 @@ void GRAPH_OT_previewrange_set(wmOperatorType *ot)
 /** \name View-All Operator
  * \{ */
 
+static bool graphkeys_viewall_poll(bContext *C)
+{
+  if (!ED_operator_graphedit_active(C)) {
+    return false;
+  }
+  const ARegion *region = CTX_wm_region(C);
+  return region && ELEM(region->regiontype, RGN_TYPE_WINDOW, RGN_TYPE_CHANNELS);
+}
+
 static wmOperatorStatus graphkeys_viewall(bContext *C,
                                           const bool do_sel_only,
                                           const bool include_handles,
@@ -336,6 +342,16 @@ static wmOperatorStatus graphkeys_viewall(bContext *C,
     return OPERATOR_CANCELLED;
   }
 
+  if (ac.regiontype != RGN_TYPE_WINDOW) {
+    /* It is possible that operator is invoked from other regions like the Graph Editor's channel
+     * list. Main region is required here for smooth view function. */
+    for (ARegion &region : ac.area->regionbase) {
+      if (region.regiontype == RGN_TYPE_WINDOW) {
+        ac.region = &region;
+        break;
+      }
+    }
+  }
   /* Set the horizontal range, with an extra offset so that the extreme keys will be in view. */
   get_graph_view_bounds(&ac, cur_new, do_sel_only, include_handles);
 
@@ -385,8 +401,7 @@ void GRAPH_OT_view_all(wmOperatorType *ot)
 
   /* API callbacks */
   ot->exec = graphkeys_viewall_exec;
-  /* XXX: Unchecked poll to get F-samples working too, but makes modifier damage trickier. */
-  ot->poll = ED_operator_graphedit_active;
+  ot->poll = graphkeys_viewall_poll;
 
   /* Flags */
   ot->flag = 0;
@@ -408,8 +423,7 @@ void GRAPH_OT_view_selected(wmOperatorType *ot)
 
   /* API callbacks */
   ot->exec = graphkeys_view_selected_exec;
-  /* XXX: Unchecked poll to get F-samples working too, but makes modifier damage trickier. */
-  ot->poll = ED_operator_graphedit_active;
+  ot->poll = graphkeys_viewall_poll;
 
   /* Flags */
   ot->flag = 0;
@@ -444,7 +458,7 @@ void GRAPH_OT_view_frame(wmOperatorType *ot)
 
   /* API callbacks */
   ot->exec = graphkeys_view_frame_exec;
-  ot->poll = ED_operator_graphedit_active;
+  ot->poll = ED_operator_region_graphedit_active;
 
   /* Flags */
   ot->flag = 0;
@@ -467,7 +481,7 @@ static void create_ghost_curves(bAnimContext *ac, int start, int end)
   int filter;
 
   /* Free existing ghost curves. */
-  BKE_fcurves_free(&sipo->runtime.ghost_curves);
+  BKE_fcurves_free(&sipo->runtime->ghost_curves);
 
   /* Sanity check. */
   if (start >= end) {
@@ -487,7 +501,6 @@ static void create_ghost_curves(bAnimContext *ac, int start, int end)
     FCurve *gcu = BKE_fcurve_create();
     ChannelDriver *driver = fcu->driver;
     FPoint *fpt;
-    float unitFac, offset;
     int cfra;
     short mapping_flag = ANIM_get_normalization_flags(ac->sl);
 
@@ -495,7 +508,7 @@ static void create_ghost_curves(bAnimContext *ac, int start, int end)
     fcu->driver = nullptr;
 
     /* Calculate unit-mapping factor. */
-    unitFac = ANIM_unit_mapping_get_factor(ac->scene, ale.id, fcu, mapping_flag, &offset);
+    const UnitMapping unit_mapping = ANIM_unit_mapping_get(ac->scene, ale.id, fcu, mapping_flag);
 
     /* Create samples, but store them in a new curve
      * - we cannot use fcurve_store_samples() as that will only overwrite the original curve.
@@ -508,7 +521,7 @@ static void create_ghost_curves(bAnimContext *ac, int start, int end)
       const float cfrae = ANIM_nla_tweakedit_remap(&ale, cfra, NLATIME_CONVERT_UNMAP);
 
       fpt->vec[0] = cfrae;
-      fpt->vec[1] = (fcurve_samplingcb_evalcurve(fcu, nullptr, cfrae) + offset) * unitFac;
+      fpt->vec[1] = unit_mapping.map(fcurve_samplingcb_evalcurve(fcu, nullptr, cfrae));
     }
 
     /* Set color of ghost curve
@@ -519,7 +532,7 @@ static void create_ghost_curves(bAnimContext *ac, int start, int end)
     gcu->color[2] = fcu->color[2] - 0.07f;
 
     /* Store new ghost curve. */
-    BLI_addtail(&sipo->runtime.ghost_curves, gcu);
+    BLI_addtail(&sipo->runtime->ghost_curves, gcu);
 
     /* Restore driver. */
     fcu->driver = driver;
@@ -595,11 +608,11 @@ static wmOperatorStatus graphkeys_clear_ghostcurves_exec(bContext *C, wmOperator
   sipo = reinterpret_cast<SpaceGraph *>(ac.sl);
 
   /* If no ghost curves, don't do anything. */
-  if (BLI_listbase_is_empty(&sipo->runtime.ghost_curves)) {
+  if (sipo->runtime->ghost_curves.is_empty()) {
     return OPERATOR_CANCELLED;
   }
   /* Free ghost curves. */
-  BKE_fcurves_free(&sipo->runtime.ghost_curves);
+  BKE_fcurves_free(&sipo->runtime->ghost_curves);
 
   /* Update this editor only. */
   ED_area_tag_redraw(CTX_wm_area(C));
@@ -620,6 +633,194 @@ void GRAPH_OT_ghost_curves_clear(wmOperatorType *ot)
 
   /* Flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+}
+
+/* Returns the free bit */
+static uint16_t find_free_localview_bit(const Main *bmain)
+{
+  uint16_t local_view_bits = 0;
+  static_assert(std::is_same_v<decltype(SpaceGraph::local_view_bit), decltype(local_view_bits)>);
+
+  /* Check all areas to see which local view bits are already in use. */
+  for (const bScreen &screen : bmain->screens) {
+    for (const ScrArea &area : screen.areabase) {
+      for (const SpaceLink &sl : area.spacedata) {
+        if (sl.spacetype == SPACE_GRAPH) {
+          const SpaceGraph *sipo = reinterpret_cast<const SpaceGraph *>(&sl);
+          local_view_bits |= sipo->local_view_bit;
+        }
+      }
+    }
+  }
+
+  for (int i = 0; i < 8 * sizeof(SpaceGraph::local_view_bit); i++) {
+    if ((local_view_bits & (1 << i)) == 0) {
+      return (1 << i);
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * Returns true if entered in local view.
+ */
+static bool local_view_enter(bContext *C,
+                             SpaceGraph &sipo,
+                             const ARegion &region,
+                             const Span<FCurve *> fcurves,
+                             const bool frame_selected)
+{
+  bool is_selected = false;
+  /* Find a free bit and set local view for graph editor in current context. */
+  const uint16_t free_bit = find_free_localview_bit(CTX_data_main(C));
+
+  for (FCurve *fcu : fcurves) {
+    if (fcu->flag & FCURVE_SELECTED) {
+      /* Set bit for selected Fcurves to draw them in local view. */
+      fcu->local_view_bits |= free_bit;
+      is_selected = true;
+    }
+  }
+
+  /* Only enter local view when Fcurve is selected. */
+  if (!is_selected) {
+    return false;
+  }
+
+  sipo.local_view_bit = free_bit;
+  sipo.local_view_visible_region_before = region.v2d.cur;
+  if (frame_selected) {
+    graphkeys_viewall(C, false, true, 200);
+  }
+
+  return true;
+}
+
+/**
+ * Returns true if exited from the local view.
+ */
+static bool local_view_exit(bContext *C,
+                            SpaceGraph &sipo,
+                            ARegion &region,
+                            const Span<FCurve *> fcurves,
+                            const bool frame_selected)
+{
+  bool changed = false;
+  for (FCurve *fcu : fcurves) {
+    fcu->local_view_bits &= ~sipo.local_view_bit;
+    changed = true;
+  }
+
+  sipo.local_view_bit = 0;
+  if (frame_selected) {
+    /* Restore view. */
+    ui::view2d_smooth_view(C, &region, &sipo.local_view_visible_region_before, 200);
+  }
+
+  return changed;
+}
+
+static wmOperatorStatus graph_local_view_exec(bContext *C, wmOperator *op)
+{
+  ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
+  SpaceGraph *sipo = CTX_wm_space_graph(C);
+  const bool frame_selected = RNA_boolean_get(op->ptr, "frame_selected");
+  const bool enter_local_view = (sipo->local_view_bit == 0);
+
+  ARegion *window_region = CTX_wm_region(C);
+  if (window_region->regiontype != RGN_TYPE_WINDOW) {
+    ScrArea *area = CTX_wm_area(C);
+    /* It is possible that operator is invoked from other regions like the Graph Editor's channel
+     * list. Main region is required here for current bounds and smooth view function. */
+    for (ARegion &region : area->regionbase) {
+      if (region.regiontype == RGN_TYPE_WINDOW) {
+        window_region = &region;
+        break;
+      }
+    }
+  }
+  if (window_region->regiontype != RGN_TYPE_WINDOW) {
+    return OPERATOR_CANCELLED;
+  }
+
+  Vector<FCurve *> fcurves;
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    using namespace ed::animfilter;
+    ChannelArena &arena = ed::graph::get_summary_tree(*C);
+    for (DataChannel *channel : arena.data_channels) {
+      if (channel->data_type() != DataChannelType::FCURVE) {
+        continue;
+      }
+      if (!channel->is_selected()) {
+        continue;
+      }
+      fcurves.append(channel->get_source<FCurve>());
+    }
+  }
+  else {
+    bAnimContext ac;
+    if (ANIM_animdata_get_context(C, &ac) == 0) {
+      return OPERATOR_CANCELLED;
+    }
+    ac.region = window_region;
+
+    const eAnimFilter_Flags filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_CHANNELS |
+                                      ANIMFILTER_NODUPLIS | ANIMFILTER_FCURVESONLY);
+    ANIM_animdata_filter(&ac, &anim_data, filter, ac.data, ac.datatype);
+    for (bAnimListElem &ale : anim_data) {
+      if (ale.type == ANIMTYPE_FCURVE) {
+        fcurves.append(static_cast<FCurve *>(ale.key_data));
+      }
+    }
+    ANIM_animdata_freelist(&anim_data);
+  }
+
+  const bool changed = enter_local_view ?
+                           local_view_enter(C, *sipo, *window_region, fcurves, frame_selected) :
+                           local_view_exit(C, *sipo, *window_region, fcurves, frame_selected);
+
+  if (!changed) {
+    return OPERATOR_CANCELLED;
+  }
+
+  WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, nullptr);
+  return OPERATOR_FINISHED;
+}
+
+static bool graph_local_view_poll(bContext *C)
+{
+  if (!ED_operator_graphedit_active(C)) {
+    return false;
+  }
+
+  const SpaceGraph *sipo = CTX_wm_space_graph(C);
+  /* Operator is not supported yet in driver editor. */
+  return sipo->mode != SIPO_MODE_DRIVERS;
+}
+
+void GRAPH_OT_local_view(wmOperatorType *ot)
+{
+  /* identifiers */
+  ot->name = "Local View";
+  ot->idname = "GRAPH_OT_local_view";
+  ot->description = "Isolate selected F-Curves in Graph Editor view";
+
+  /* API callbacks. */
+  ot->exec = graph_local_view_exec;
+  ot->poll = graph_local_view_poll;
+
+  /* flags */
+  ot->flag = OPTYPE_UNDO;
+
+  /* Props */
+  PropertyRNA *prop = RNA_def_boolean(
+      ot->srna,
+      "frame_selected",
+      true,
+      "Frame selected",
+      "Zoom current view to draw selected fcurves in visible range");
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
 }
 
 /** \} */

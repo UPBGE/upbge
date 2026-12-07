@@ -17,12 +17,12 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_time.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_time.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -30,6 +30,7 @@
 #include "DNA_userdef_types.h"
 
 #include "BKE_context.hh"
+#include "BKE_recents.hh"
 #include "BKE_screen.hh"
 
 #include "RNA_access.hh"
@@ -50,6 +51,8 @@
 #include "GPU_immediate.hh"
 #include "GPU_matrix.hh"
 #include "GPU_state.hh"
+
+#include "RNA_prototypes.hh"
 
 #include "interface_intern.hh"
 
@@ -183,7 +186,7 @@ static bool panel_active_animation_changed(ListBaseT<Panel> *lb,
 static bool properties_space_needs_realign(const ScrArea *area, const ARegion *region)
 {
   if (area->spacetype == SPACE_PROPERTIES && region->regiontype == RGN_TYPE_WINDOW) {
-    const SpaceProperties *sbuts = static_cast<SpaceProperties *>(area->spacedata.first);
+    const SpaceProperties *sbuts = area->spacedata.first_as<SpaceProperties>();
 
     if (sbuts->mainbo != sbuts->mainb) {
       return true;
@@ -275,7 +278,7 @@ Panel *panel_add_instanced(const bContext *C,
 
   Panel *new_panel = panel_add_instanced(panels, panel_type, custom_data);
 
-  /* Do this after #panel_add_instatnced so all sub-panels are added. */
+  /* Do this after #panel_add_instanced so all sub-panels are added. */
   panel_set_expansion_from_list_data(C, new_panel);
 
   return new_panel;
@@ -301,7 +304,7 @@ static void panel_delete(ARegion *region, ListBaseT<Panel> *panels, Panel *panel
   for (Panel &child : panel->children.items_mutable()) {
     panel_delete(region, &panel->children, &child);
   }
-  BLI_freelistN(&panel->children);
+  panel->children.free_no_destruct();
 
   BLI_remlink(panels, panel);
   BKE_panel_free(panel);
@@ -356,7 +359,7 @@ bool panel_list_matches_data(ARegion *region,
   }
   else {
     data_len = BLI_listbase_count(data);
-    data_link = static_cast<Link *>(data->first);
+    data_link = static_cast<Link *>(data->first_);
   }
 
   int i = 0;
@@ -563,7 +566,7 @@ static bool panel_custom_pin_to_last_get(const Panel *panel)
 {
   if (panel->type->pin_to_last_property[0] != '\0') {
     PointerRNA *ptr = panel_custom_data_get(panel);
-    if (ptr != nullptr && !RNA_pointer_is_null(ptr)) {
+    if (ptr != nullptr && *ptr) {
       return RNA_boolean_get(ptr, panel->type->pin_to_last_property);
     }
   }
@@ -575,7 +578,7 @@ static void panel_custom_pin_to_last_set(const bContext *C, const Panel *panel, 
 {
   if (panel->type->pin_to_last_property[0] != '\0') {
     PointerRNA *ptr = panel_custom_data_get(panel);
-    if (ptr != nullptr && !RNA_pointer_is_null(ptr)) {
+    if (ptr != nullptr && *ptr) {
       PropertyRNA *prop = RNA_struct_find_property(ptr, panel->type->pin_to_last_property);
       RNA_boolean_set(ptr, panel->type->pin_to_last_property, value);
       RNA_property_update(const_cast<bContext *>(C), ptr, prop);
@@ -591,7 +594,7 @@ static bool panel_custom_data_active_get(const Panel *panel)
 
   if (panel->type->active_property[0] != '\0') {
     PointerRNA *ptr = panel_custom_data_get(panel);
-    if (ptr != nullptr && !RNA_pointer_is_null(ptr)) {
+    if (ptr != nullptr && *ptr) {
       return RNA_boolean_get(ptr, panel->type->active_property);
     }
   }
@@ -608,7 +611,7 @@ static void panel_custom_data_active_set(Panel *panel)
   if (panel->type->active_property[0] != '\0') {
     PointerRNA *ptr = panel_custom_data_get(panel);
     BLI_assert(RNA_struct_find_property(ptr, panel->type->active_property) != nullptr);
-    if (ptr != nullptr && !RNA_pointer_is_null(ptr)) {
+    if (ptr != nullptr && *ptr) {
       RNA_boolean_set(ptr, panel->type->active_property, true);
     }
   }
@@ -617,7 +620,7 @@ static void panel_custom_data_active_set(Panel *panel)
 /**
  * Set flag state for a panel and its sub-panels.
  */
-static void panel_set_flag_recursive(Panel *panel, short flag, bool value)
+static void panel_set_flag_recursive(Panel *panel, ePanel_Flag flag, bool value)
 {
   SET_FLAG_FROM_TEST(panel->flag, value, flag);
 
@@ -664,7 +667,7 @@ static bool panel_type_context_poll(ARegion *region,
                                     const PanelType *panel_type,
                                     const char *context)
 {
-  if (!BLI_listbase_is_empty(&region->runtime->panels_category)) {
+  if (!region->runtime->panels_category.is_empty()) {
     return STREQ(panel_type->category, panel_category_active_get(region, false));
   }
 
@@ -723,7 +726,7 @@ Panel *panel_begin(
 
   /* If a new panel is added, we insert it right after the panel that was last added.
    * This way new panels are inserted in the right place between versions. */
-  for (panel_last = static_cast<Panel *>(lb->first); panel_last; panel_last = panel_last->next) {
+  for (panel_last = lb->first(); panel_last; panel_last = panel_last->next) {
     if (panel_last->runtime_flag & PANEL_LAST_ADDED) {
       BLI_remlink(lb, panel);
       BLI_insertlinkafter(lb, panel_last, panel);
@@ -738,6 +741,18 @@ Panel *panel_begin(
       if (&panel_next != panel && panel_next.sortorder >= panel->sortorder) {
         panel_next.sortorder++;
       }
+    }
+  }
+
+  if (newpanel && region->regiontype == RGN_TYPE_TOOLS &&
+      STRPREFIX(panel->panelname, "FILEBROWSER_PT_"))
+  {
+    const std::string panel_name_str = panel->panelname;
+    const int order = recents::Section("panel.sortorder").get<int>(panel_name_str);
+    if (order >= 0) {
+      panel->sortorder = order;
+      SET_FLAG_FROM_TEST(
+          panel->flag, !recents::Section("panel.open").get<bool>(panel_name_str), PNL_CLOSED);
     }
   }
 
@@ -1042,6 +1057,18 @@ void panels_draw(const bContext *C, ARegion *region)
   }
 }
 
+void panels_do_after_block_layout_fns(const bContext *C, ARegion *region)
+{
+  for (ui::Block &block : region->runtime->uiblocks) {
+    if (block.panel) {
+      block.post_block_layout_fns_pending = false;
+      if (block.active) {
+        block_post_layout_callbacks_exec(C, region, &block);
+      }
+    }
+  }
+}
+
 #define PNL_ICON UI_UNIT_X /* Could be UI_UNIT_Y too. */
 
 void panel_label_offset(const Block *block, int *r_x, int *r_y)
@@ -1062,17 +1089,17 @@ static void panel_title_color_get(const Panel *panel,
                                   const bool region_search_filter_active,
                                   uchar r_color[4])
 {
+  const bTheme *btheme = theme::theme_get();
+
   if (!show_background) {
     /* Use menu colors for floating panels. */
-    bTheme *btheme = theme::theme_get();
     const uiWidgetColors *wcol = &btheme->tui.wcol_menu_back;
     copy_v4_v4_uchar(r_color, static_cast<const uchar *>(wcol->text));
     return;
   }
 
   const bool search_match = panel_matches_search_filter(panel);
-
-  theme::get_color_4ubv(TH_TITLE, r_color);
+  copy_v4_v4_uchar(r_color, static_cast<const uchar *>(btheme->tui.panel_title));
   if (region_search_filter_active && !search_match) {
     r_color[0] *= 0.5;
     r_color[1] *= 0.5;
@@ -1325,8 +1352,14 @@ static void panel_draw_aligned_backdrop(const ARegion *region,
   /* Panel header backdrops for non sub-panels. */
   if (!is_subpanel && has_header) {
     float panel_headercolor[4];
-    theme::get_color_4fv(panel_matches_search_filter(panel) ? TH_MATCH : TH_PANEL_HEADER,
-                         panel_headercolor);
+    if (panel_matches_search_filter(panel)) {
+      /* NOTE: This should be replaced by global theme color. */
+      theme::get_color_type_4fv(TH_MATCH, SPACE_PROPERTIES, panel_headercolor);
+    }
+    else {
+      theme::get_color_4fv(TH_PANEL_HEADER, panel_headercolor);
+    }
+
     draw_roundbox_corner_set(is_open ? CNR_TOP_RIGHT | CNR_TOP_LEFT : CNR_ALL);
 
     /* Change the width a little bit to line up with the sides. */
@@ -1413,251 +1446,258 @@ bool panel_should_show_background(const ARegion *region, const PanelType *panel_
 #define TABS_PADDING_BETWEEN_FACTOR 4.0f
 #define TABS_PADDING_TEXT_FACTOR 6.0f
 
-void panel_category_tabs_draw_all(ARegion *region, const char *category_id_active)
+static constexpr const char *panel_category_tabs_block_name = "panel_category_tabs";
+
+static void expand_panel_region(bContext &C, ARegion *region)
 {
-  // #define USE_FLAT_INACTIVE
+  const float aspect = BLI_rctf_size_y(&region->v2d.cur) /
+                       (BLI_rcti_size_y(&region->v2d.mask) + 1);
+  const bool too_narrow = BLI_rcti_size_x(&region->winrct) <=
+                          int((UI_PANEL_CATEGORY_MIN_WIDTH + PANEL_MIN_DRAW_WIDTH) * UI_SCALE_FAC /
+                              aspect);
+  if (!too_narrow) {
+    return;
+  }
+  /* Enlarge region. */
+  int new_width = region->runtime->type->prefsizex ? region->runtime->type->prefsizex : 250;
+
+  if (new_width < int(UI_PANEL_CATEGORY_MIN_WIDTH + PANEL_MIN_DRAW_WIDTH)) {
+    region->runtime->type->prefsizex = UI_SIDEBAR_PANEL_WIDTH;
+    new_width = UI_SIDEBAR_PANEL_WIDTH;
+  }
+
+  panel_region_width_set(region, aspect, new_width);
+  WM_event_add_notifier(&C, NC_SCREEN | NA_EDITED, nullptr);
+  ED_region_tag_redraw(region);
+  /* Reset scroll to the top (#38348). */
+  view2d_offset(&region->v2d, -1.0f, 1.0f);
+}
+
+static void expand_panel_region_on_category_change(bContext &C,
+                                                   StringRef category,
+                                                   StringRef active)
+{
+  ARegion *region = CTX_wm_region(&C);
+  if (category == active) {
+    return;
+  }
+  expand_panel_region(C, region);
+}
+
+void panel_category_tabs_draw_all(const bContext *C,
+                                  ARegion *region,
+                                  const char *category_id_active)
+{
   const bool is_left = RGN_ALIGN_ENUM_FROM_MASK(region->alignment) != RGN_ALIGN_RIGHT;
   View2D *v2d = &region->v2d;
   const uiStyle *style = style_get();
   const uiFontStyle *fstyle = &style->widget;
   fontstyle_set(fstyle);
   const int fontid = fstyle->uifont_id;
-  float fstyle_points = fstyle->points;
   const float aspect = BLI_rctf_size_y(&region->v2d.cur) /
                        (BLI_rcti_size_y(&region->v2d.mask) + 1);
   const float zoom = 1.0f / aspect;
   const int px = U.pixelsize;
-  const int category_tabs_width = round_fl_to_int(UI_PANEL_CATEGORY_MARGIN_WIDTH * zoom);
+  const int category_tabs_width = std::round(UI_PANEL_CATEGORY_MARGIN_WIDTH * zoom);
   const float dpi_fac = UI_SCALE_FAC;
   /* Padding of tabs around text. */
   const int tab_v_pad_text = round_fl_to_int(TABS_PADDING_TEXT_FACTOR * dpi_fac * zoom) + 2 * px;
   /* Padding between tabs. */
   const int tab_v_pad = round_fl_to_int(TABS_PADDING_BETWEEN_FACTOR * dpi_fac * zoom);
-  bTheme *btheme = theme::theme_get();
-  const float tab_curve_radius = btheme->tui.wcol_tab.roundness * U.widget_unit * zoom;
-  /* Round all corners when region overlap is on. */
-  const int roundboxtype = region->overlap ? CNR_ALL :
-                                             (is_left ? (CNR_TOP_LEFT | CNR_BOTTOM_LEFT) :
-                                                        (CNR_TOP_RIGHT | CNR_BOTTOM_RIGHT));
-  bool is_alpha;
-#ifdef USE_FLAT_INACTIVE
-  bool is_active_prev = false;
-#endif
-  /* Same for all tabs. */
-  /* Intentionally don't scale by 'px'. */
-  const int rct_xmin = is_left ? v2d->mask.xmin + 3 : (v2d->mask.xmax - category_tabs_width);
-  const int rct_xmax = is_left ? v2d->mask.xmin + category_tabs_width : (v2d->mask.xmax - 3);
-  int y_ofs = tab_v_pad;
 
   /* Primary theme colors. */
   uchar theme_col_back[4];
-
-  /* Tab colors. */
+  /* Draw the background. */
   uchar theme_col_tab_bg[4];
-  uchar theme_col_tab_text[3];
-  uchar theme_col_tab_text_sel[3];
-  float theme_col_tab_active[4];
-  float theme_col_tab_inactive[4];
-  float theme_col_tab_outline[4];
-  float theme_col_tab_outline_sel[4];
-
-  theme::get_color_4ubv(TH_BACK, theme_col_back);
-  theme::get_color_3ubv(TH_TAB_TEXT, theme_col_tab_text);
-  theme::get_color_3ubv(TH_TAB_TEXT_HI, theme_col_tab_text_sel);
   theme::get_color_4ubv(TH_TAB_BACK, theme_col_tab_bg);
-  theme::get_color_4fv(TH_TAB_ACTIVE, theme_col_tab_active);
-  theme::get_color_4fv(TH_TAB_INACTIVE, theme_col_tab_inactive);
-  theme::get_color_4fv(TH_TAB_OUTLINE, theme_col_tab_outline);
-  theme::get_color_4fv(TH_TAB_OUTLINE_ACTIVE, theme_col_tab_outline_sel);
+  theme::get_color_4ubv(TH_BACK, theme_col_back);
+  const bool is_alpha = (region->overlap && (theme_col_back[3] != 255));
 
-  is_alpha = (region->overlap && (theme_col_back[3] != 255));
+  /* Draw background. */
+  if (!is_alpha || theme_col_tab_bg[3] != 0) {
+    uint pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
+    immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
 
-  BLF_enable(fontid, BLF_ROTATION);
-  BLF_rotation(fontid, is_left ? M_PI_2 : -M_PI_2);
-  fontscale(&fstyle_points, aspect);
-  BLF_size(fontid, fstyle_points * UI_SCALE_FAC);
+    if (is_alpha) {
+      GPU_blend(GPU_BLEND_ALPHA);
+      immUniformColor4ubv(theme_col_tab_bg);
+    }
+    else {
+      immUniformColor3ubv(theme_col_tab_bg);
+    }
+
+    if (is_left) {
+      immRectf(pos,
+               v2d->mask.xmin,
+               v2d->mask.ymin,
+               v2d->mask.xmin + category_tabs_width,
+               v2d->mask.ymax);
+    }
+    else {
+      immRectf(pos,
+               v2d->mask.xmax - category_tabs_width,
+               v2d->mask.ymin,
+               v2d->mask.xmax + 1,
+               v2d->mask.ymax);
+    }
+
+    if (is_alpha) {
+      GPU_blend(GPU_BLEND_NONE);
+    }
+
+    immUnbindProgram();
+  }
+  /* If the area is too small to show panels, then don't show any tabs as active. */
+  const bool too_narrow = BLI_rcti_size_x(&region->winrct) <
+                          int((UI_PANEL_CATEGORY_MIN_WIDTH + PANEL_MIN_DRAW_WIDTH) * UI_SCALE_FAC /
+                              aspect);
+  /* #widget_roundbox_set has this correction, keep in sync. */
+  const int align_pad = (!region->overlap && !is_left) ? px : 0;
+  /* Same for all tabs. */
+  const int rct_xmin = is_left ? (v2d->mask.xmin + 3) :
+                                 (v2d->mask.xmax - category_tabs_width + align_pad);
+  const int rct_xmax = is_left ? (v2d->mask.xmin + category_tabs_width) : (v2d->mask.xmax - 3);
+  /* NOTE: This block is created in window coordinates. */
+  Block *block = block_begin(C, region, panel_category_tabs_block_name, EmbossType::Emboss);
+
+  const int w = (rct_xmax - rct_xmin);
+
+  Layout &layout = block_layout(block,
+                                LayoutDirection::Vertical,
+                                LayoutType::VerticalBar,
+                                rct_xmin,
+                                v2d->mask.ymax - 1,
+                                w,
+                                0,
+                                0,
+                                ui::style_get_dpi());
+  Layout &col = layout.column(true);
+  col.alignment_set(LayoutAlign::Center);
+
+  uiDefBut(block, ButtonType::Sepr, "", 0, 0, w, tab_v_pad, nullptr, 0.0, 0.0, "");
+
+  const bool compact = U.uiflag2 & USER_UIFLAG2_PANEL_TABS_COMPACT;
 
   /* Check the region type supports categories to avoid an assert
    * for showing 3D view panels in the properties space. */
   if (BKE_regiontype_uses_category_tabs(region->runtime->type)) {
     BLI_assert(panel_category_is_visible(region));
   }
+  float fstyle_points = fstyle->points;
+  fontscale(&fstyle_points, aspect);
+  BLF_size(fontid, fstyle_points * UI_SCALE_FAC);
 
-  /* Calculate tab rectangle for each panel. */
-  for (PanelCategoryDyn &pc_dyn : region->runtime->panels_category) {
-    rcti *rct = &pc_dyn.rect;
+  PointerRNA ptr = RNA_pointer_create_discrete(
+      reinterpret_cast<ID *>(CTX_wm_screen(C)), RNA_Region, region);
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, "active_panel_category");
+  for (auto [i, pc_dyn] : region->runtime->panels_category.enumerate()) {
+    Button *button = nullptr;
     const char *category_id = pc_dyn.idname;
     const char *category_id_draw = IFACE_(category_id);
     const int category_width = round_fl_to_int(
-        BLF_width(fontid, category_id_draw, BLF_DRAW_STR_DUMMY_MAX));
+        compact ? 0 : BLF_width(fontid, category_id_draw, BLF_DRAW_STR_DUMMY_MAX));
 
-    rct->xmin = rct_xmin;
-    rct->xmax = rct_xmax;
+    const int h = compact ? w + align_pad : category_width + tab_v_pad_text * 2;
 
-    rct->ymin = v2d->mask.ymax - (y_ofs + category_width + (tab_v_pad_text * 2));
-    rct->ymax = v2d->mask.ymax - (y_ofs);
-
-    y_ofs += category_width + tab_v_pad + (tab_v_pad_text * 2);
-  }
-
-  const int max_scroll = max_ii(y_ofs - BLI_rcti_size_y(&v2d->mask), 0);
-  const int scroll = clamp_i(region->category_scroll, 0, max_scroll);
-  region->category_scroll = scroll;
-  for (PanelCategoryDyn &pc_dyn : region->runtime->panels_category) {
-    rcti *rct = &pc_dyn.rect;
-    rct->ymin += scroll;
-    rct->ymax += scroll;
-  }
-
-  /* Begin drawing. */
-  GPU_line_smooth(true);
-
-  uint pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
-  immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
-
-  /* Draw the background. */
-  if (is_alpha) {
-    GPU_blend(GPU_BLEND_ALPHA);
-    immUniformColor4ubv(theme_col_tab_bg);
-  }
-  else {
-    immUniformColor3ubv(theme_col_tab_bg);
-  }
-
-  if (is_left) {
-    immRectf(
-        pos, v2d->mask.xmin, v2d->mask.ymin, v2d->mask.xmin + category_tabs_width, v2d->mask.ymax);
-  }
-  else {
-    immRectf(pos,
-             v2d->mask.xmax - category_tabs_width,
-             v2d->mask.ymin,
-             v2d->mask.xmax + 1,
-             v2d->mask.ymax);
-  }
-
-  if (is_alpha) {
-    GPU_blend(GPU_BLEND_NONE);
-  }
-
-  immUnbindProgram();
-
-  /* If the area is too small to show panels, then don't show any tabs as active. */
-  const bool too_narrow = BLI_rcti_size_x(&region->winrct) <=
-                          int(UI_PANEL_CATEGORY_MIN_WIDTH * UI_SCALE_FAC / aspect);
-
-  for (PanelCategoryDyn &pc_dyn : region->runtime->panels_category) {
-    const rcti *rct = &pc_dyn.rect;
-    if (rct->ymin > v2d->mask.ymax) {
-      /* Scrolled outside the top of the view, check the next tab. */
-      continue;
-    }
-    if (rct->ymax < v2d->mask.ymin) {
-      /* Scrolled past visible bounds, no need to draw other tabs. */
-      break;
-    }
-    const char *category_id = pc_dyn.idname;
-    const char *category_id_draw = IFACE_(category_id);
-    size_t category_draw_len = BLF_DRAW_STR_DUMMY_MAX;
-    const bool is_active = !too_narrow && STREQ(category_id, category_id_active);
-
-    GPU_blend(GPU_BLEND_ALPHA);
-
-#ifdef USE_FLAT_INACTIVE
-    /* Draw line between inactive tabs. */
-    if (is_active == false && is_active_prev == false && pc_dyn->prev) {
-      pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
-      immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
-      immUniformColor3fvAlpha(theme_col_tab_outline, 0.3f);
-      immRectf(pos,
-               is_left ? v2d->mask.xmin + (category_tabs_width / 5) :
-                         v2d->mask.xmax - (category_tabs_width / 5),
-               rct->ymax + px,
-               is_left ? (v2d->mask.xmin + category_tabs_width) - (category_tabs_width / 5) :
-                         (v2d->mask.xmax - category_tabs_width) + (category_tabs_width / 5),
-               rct->ymax + (px * 3));
-      immUnbindProgram();
-    }
-
-    is_active_prev = is_active;
-
-    if (is_active)
-#endif
-    {
-      /* Draw filled rectangle and outline for tab. */
-      draw_roundbox_corner_set(roundboxtype);
-      rctf box_rect;
-      box_rect.xmin = rct->xmin;
-      box_rect.xmax = rct->xmax;
-      box_rect.ymin = rct->ymin;
-      box_rect.ymax = rct->ymax;
-
-      draw_roundbox_4fv(&box_rect,
-                        true,
-                        tab_curve_radius,
-                        is_active ? theme_col_tab_active : theme_col_tab_inactive);
-      draw_roundbox_4fv(&box_rect,
-                        false,
-                        tab_curve_radius,
-                        is_active ? theme_col_tab_outline_sel : theme_col_tab_outline);
-
-      /* Disguise the outline on one side to join the tab to the panel. */
-      if (!region->overlap) {
-        pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
-        immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
-
-        immUniformColor4fv(is_active ? theme_col_tab_active : theme_col_tab_inactive);
-        immRectf(pos,
-                 is_left ? rct->xmax - px : rct->xmin,
-                 rct->ymin + px,
-                 is_left ? rct->xmax : rct->xmin + px,
-                 rct->ymax - px);
-        immUnbindProgram();
-      }
-    }
-
-    /* Tab titles. */
-
-    /* Offset toward the middle of the rect. */
-    const int text_v_ofs = round_fl_to_int(float(rct_xmax - rct_xmin) * 0.5f);
-    /* Offset down as the font size increases. */
-    const int text_size_offset = round_fl_to_int(fstyle_points * UI_SCALE_FAC * 0.35f);
-
-    BLF_position(fontid,
-                 is_left ? rct->xmax - text_v_ofs + text_size_offset :
-                           rct->xmin + text_v_ofs - text_size_offset,
-                 is_left ? rct->ymin + tab_v_pad_text : rct->ymax - tab_v_pad_text,
-                 0.0f);
-    BLF_color3ubv(fontid, is_active ? theme_col_tab_text_sel : theme_col_tab_text);
-
-    if (fstyle->shadow) {
-      BLF_enable(fontid, BLF_SHADOW);
-      const float shadow_color[4] = {
-          fstyle->shadowcolor, fstyle->shadowcolor, fstyle->shadowcolor, fstyle->shadowalpha};
-      BLF_shadow(fontid, FontShadowType(fstyle->shadow), shadow_color);
-      BLF_shadow_offset(fontid, fstyle->shadx, fstyle->shady);
-    }
-
-    BLF_draw(fontid, category_id_draw, category_draw_len);
-
-    if (fstyle->shadow) {
-      BLF_disable(fontid, BLF_SHADOW);
-    }
-
-    GPU_blend(GPU_BLEND_NONE);
-
-    /* Not essential, but allows events to be handled right up to the region edge (#38171). */
-    if (is_left) {
-      pc_dyn.rect.xmin = v2d->mask.xmin;
+    if (compact && pc_dyn.icon != ICON_NONE) {
+      button = uiDefIconButR_prop(
+          block, ButtonType::Tab, pc_dyn.icon, 0, 0, w, h, &ptr, prop, -1, 0, i, nullptr);
     }
     else {
-      pc_dyn.rect.xmax = v2d->mask.xmax;
+      std::string title = category_id_draw;
+      if (compact) {
+        size_t category_draw_len = BLF_DRAW_STR_DUMMY_MAX;
+
+        int char_offset1 = BLI_str_utf8_offset_from_index(category_id_draw, category_draw_len, 1);
+        if (char_offset1 > 2) {
+          /* Only a single complex character, symbol, or emoji. */
+          title = std::string(category_id_draw, char_offset1);
+        }
+        else {
+          int char_offset2 = BLI_str_utf8_offset_from_index(
+              category_id_draw, category_draw_len, 2);
+          char *space = BLI_strcasestr(category_id_draw, " ");
+          if (char_offset2 == 2 && isupper(category_id_draw[1])) {
+            /* First two characters are Latin with second uppercase. */
+            title = std::string(category_id_draw, char_offset2);
+          }
+          else if (space && category_draw_len > (space - category_id_draw)) {
+            /* First characters from each of the first two words. */
+            title = std::string(category_id_draw, char_offset1) + std::string(space + 1, 1);
+          }
+          else {
+            /* First two characters of a single word. */
+            title = std::string(category_id_draw, char_offset2);
+          }
+        }
+      }
+      button = uiDefIconTextButR_prop(
+          block, ButtonType::Tab, ICON_NONE, title, 0, 0, w, h, &ptr, prop, -1, 0, i, nullptr);
+      button->text_direction = compact ? TextDirection::Default :
+                                         (is_left ? TextDirection::Up : TextDirection::Down);
+    }
+    button->flag |= ui::BUT_DRAG_LOCK_X;
+    if (compact) {
+      button_func_quick_tooltip_set(
+          button, [category = std::string(category_id)](const blender::ui::Button * /*but*/) {
+            return TIP_(category);
+          });
+      /* Avoid default enum button tooltip for `RNA_Region::active_panel_category`. */
+      button_func_tooltip_custom_set_cpp(
+          *button, [category = std::string(category_id)](bContext & /*C*/, ui::TooltipData &data) {
+            tooltip_text_field_add(
+                data, TIP_(category), {}, TIP_STYLE_HEADER, TIP_LC_NORMAL, false);
+          });
+    }
+    else {
+      /* Avoid default enum button tooltip for `RNA_Region::active_panel_category`. */
+      button_drawflag_enable(button, BUT_NO_TOOLTIP);
+    }
+    button_func_set(button,
+                    [category = std::string(category_id),
+                     active = std::string(category_id_active)](bContext &C) -> void {
+                      expand_panel_region_on_category_change(C, category, active);
+                    });
+    button_func_pushed_state_set(
+        button,
+        [category = std::string(category_id),
+         active = std::string(category_id_active),
+         too_narrow](const Button &) -> bool { return category == active && !too_narrow; });
+
+    if (!too_narrow && !region->runtime->search_filter.empty() &&
+        !region->runtime->categories_search_match.contains_as(pc_dyn.idname))
+    {
+      button_flag_enable(button, BUT_INACTIVE);
+    }
+
+    if (pc_dyn.next) {
+      uiDefBut(block, ButtonType::Sepr, "", 0, 0, w, tab_v_pad, nullptr, 0.0, 0.0, "");
+    }
+  }
+  uiDefBut(block, ButtonType::Sepr, "", 0, 0, w, tab_v_pad, nullptr, 0.0, 0.0, "");
+
+  const int2 co = block_layout_resolve(block);
+  const int max_scroll = std::max(-co.y, 0);
+  const int scroll = std::clamp(region->category_scroll, 0, max_scroll);
+  region->category_scroll = scroll;
+  block_end(C, block);
+  block->aspect = aspect;
+
+  block_translate(block, 0, region->category_scroll);
+
+  /* Align buttons the panel content when region overlap is disabled. */
+  if (!is_alpha) {
+    for (Button &button : block->buttons()) {
+      button.drawflag |= is_left ? BUT_ALIGN_RIGHT : BUT_ALIGN_LEFT;
     }
   }
 
-  GPU_line_smooth(false);
+  block_draw(C, block);
 
-  BLF_disable(fontid, BLF_ROTATION);
+  /* Avoid buttons being aligned to the region on redraws. */
+  for (Button &button : block->buttons()) {
+    button.drawflag &= ~BUT_ALIGN_ALL;
+  }
 }
 
 #undef TABS_PADDING_BETWEEN_FACTOR
@@ -1665,33 +1705,44 @@ void panel_category_tabs_draw_all(ARegion *region, const char *category_id_activ
 
 /** \} */
 
-static int panel_category_show_active_tab(ARegion *region, const int mval[2])
+void panel_category_show_tab(const bContext &C, ARegion *region, StringRef category)
 {
-  if (!ED_region_panel_category_gutter_isect_xy(region, mval)) {
-    return WM_UI_HANDLER_CONTINUE;
-  }
-
   BLI_assert(BKE_regiontype_uses_category_tabs(region->runtime->type));
-
   const View2D *v2d = &region->v2d;
-  for (PanelCategoryDyn &pc_dyn : region->runtime->panels_category) {
-    const bool is_active = STREQ(pc_dyn.idname, region->runtime->category);
-    if (!is_active) {
+  const Block *block = region->runtime->block_name_map.lookup_as(panel_category_tabs_block_name);
+  if (!block) {
+    return;
+  }
+  PointerRNA ptr = RNA_pointer_create_discrete(
+      reinterpret_cast<ID *>(CTX_wm_screen(&C)), RNA_Region, region);
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, "active_panel_category");
+  for (auto [i, pc_dyn] : region->runtime->panels_category.enumerate()) {
+    const bool found = category == pc_dyn.idname;
+    if (!found) {
       continue;
     }
-    const rcti *rct = &pc_dyn.rect;
-    region->category_scroll = v2d->mask.ymax - (rct->ymax - region->category_scroll);
-
-    if (pc_dyn.next) {
-      const PanelCategoryDyn *pc_dyn_next = static_cast<PanelCategoryDyn *>(pc_dyn.next);
-      const int tab_v_pad = rct->ymin - pc_dyn_next->rect.ymax;
-      region->category_scroll -= tab_v_pad;
+    for (Button &button : block->buttons()) {
+      if (button.rnapoin.data == region && button.rnaprop == prop && button.hardmax == i) {
+        region->category_scroll = -(button.rect.ymax - region->category_scroll - v2d->mask.ymax);
+        break;
+      }
     }
     break;
   }
   ED_region_tag_redraw(region);
+  return;
+}
+
+static int panel_category_show_active_tab(const bContext &C, ARegion *region, const int mval[2])
+{
+  if (!ED_region_panel_category_gutter_isect_xy(region, mval)) {
+    return WM_UI_HANDLER_CONTINUE;
+  }
+  BLI_assert(BKE_regiontype_uses_category_tabs(region->runtime->type));
+  panel_category_show_tab(C, region, region->runtime->category);
   return WM_UI_HANDLER_BREAK;
 }
+
 /* -------------------------------------------------------------------- */
 /** \name Panel Alignment
  * \{ */
@@ -1794,7 +1845,7 @@ static void align_sub_panels(Panel *panel)
       pachild.ofsy = ofsy - get_panel_size_y(&pachild);
       ofsy -= get_panel_real_size_y(&pachild);
 
-      if (pachild.children.first) {
+      if (pachild.children.first_) {
         align_sub_panels(&pachild);
       }
     }
@@ -1839,6 +1890,9 @@ static bool uiAlignPanelStep(ARegion *region, const float factor, const bool dra
 
   /* Y offset. */
   int y = 0;
+  if (BKE_region_panel_categories_search_filter_visible(region)) {
+    y = -UI_PANEL_SEARCH_BLOCK_MARGIN_HEIGHT;
+  }
   for (PanelSort &ps : panel_sort) {
     const bool show_background = panel_should_show_background(region, ps.panel->type);
 
@@ -1877,7 +1931,7 @@ static bool uiAlignPanelStep(ARegion *region, const float factor, const bool dra
   /* Set locations for tabbed and sub panels. */
   for (Panel &panel : region->panels) {
     if (panel.runtime_flag & PANEL_ACTIVE) {
-      if (panel.children.first) {
+      if (panel.children.first_) {
         align_sub_panels(&panel);
       }
     }
@@ -2302,7 +2356,7 @@ static void handle_panel_header(const bContext *C,
   if (ELEM(event_type, EVT_RETKEY, EVT_PADENTER, EVT_AKEY) || mx < expansion_area_xmax) {
     if (ctrl && !is_subpanel) {
       /* For parent panels, collapse all other panels or toggle children. */
-      if (panel_is_closed(panel) || BLI_listbase_is_empty(&panel->children)) {
+      if (panel_is_closed(panel) || panel->children.is_empty()) {
         panels_collapse_all(region, panel);
 
         /* Reset the view - we don't want to display a view without content. */
@@ -2311,7 +2365,7 @@ static void handle_panel_header(const bContext *C,
       else {
         /* If a panel has sub-panels and it's open, toggle the expansion
          * of the sub-panels (based on the expansion of the first sub-panel). */
-        Panel *first_child = static_cast<Panel *>(panel->children.first);
+        Panel *first_child = panel->children.first();
         BLI_assert(first_child != nullptr);
         panel_set_flag_recursive(panel, PNL_CLOSED, !panel_is_closed(first_child));
         panel->flag |= PNL_CLOSED;
@@ -2364,8 +2418,9 @@ static void handle_panel_header(const bContext *C,
 bool panel_category_is_visible(const ARegion *region)
 {
   /* Check for more than one category. */
-  return region->runtime->panels_category.first &&
-         region->runtime->panels_category.first != region->runtime->panels_category.last;
+  return region->runtime->panels_category.first_ &&
+         (!bool(region->runtime->type->flag & ARegionTypeFlag::HideSinglePanelCategories) ||
+          region->runtime->panels_category.first_ != region->runtime->panels_category.last());
 }
 
 bool panel_category_tabs_is_visible(const ARegion *region)
@@ -2466,7 +2521,7 @@ const char *panel_category_active_get(ARegion *region, bool set_fallback)
 
   if (set_fallback) {
     PanelCategoryDyn *pc_dyn = static_cast<PanelCategoryDyn *>(
-        region->runtime->panels_category.first);
+        region->runtime->panels_category.first_);
     if (pc_dyn) {
       panel_category_active_set(region, pc_dyn->idname, true);
       return pc_dyn->idname;
@@ -2476,32 +2531,50 @@ const char *panel_category_active_get(ARegion *region, bool set_fallback)
   return nullptr;
 }
 
-static PanelCategoryDyn *panel_categories_find_mouse_over(ARegion *region, const wmEvent *event)
-{
-  BLI_assert(BKE_regiontype_uses_category_tabs(region->runtime->type));
-
-  for (PanelCategoryDyn &ptd : region->runtime->panels_category) {
-    if (BLI_rcti_isect_pt(&ptd.rect, event->mval[0], event->mval[1])) {
-      return &ptd;
-    }
-  }
-
-  return nullptr;
-}
-
-void panel_category_add(ARegion *region, const char *name)
+void panel_category_add(ARegion *region, const char *name, int icon)
 {
   PanelCategoryDyn *pc_dyn = MEM_new<PanelCategoryDyn>(__func__);
   BLI_addtail(&region->runtime->panels_category, pc_dyn);
 
   STRNCPY_UTF8(pc_dyn->idname, name);
+  pc_dyn->icon = icon;
 
   /* 'pc_dyn->rect' must be set on draw. */
 }
 
 void panel_category_clear_all(ARegion *region)
 {
-  BLI_freelistN(&region->runtime->panels_category);
+  region->runtime->panels_category.free_no_destruct();
+}
+
+static bool panel_categories_tab_is_mouse_over(ARegion *region, const wmEvent *event)
+{
+  BLI_assert(BKE_regiontype_uses_category_tabs(region->runtime->type));
+
+  const float aspect = BLI_rctf_size_y(&region->v2d.cur) /
+                       (BLI_rcti_size_y(&region->v2d.mask) + 1);
+  const float zoom = 1.0f / aspect;
+  const int category_tabs_width = round_fl_to_int(UI_PANEL_CATEGORY_MARGIN_WIDTH * zoom);
+  const bool is_left = RGN_ALIGN_ENUM_FROM_MASK(region->alignment) != RGN_ALIGN_RIGHT;
+
+  const View2D *v2d = &region->v2d;
+  int ymin = region->overlap ? region->v2d.mask.ymax : region->v2d.mask.ymin;
+  if (region->overlap) {
+    if (const Block *block = region->runtime->block_name_map.lookup_as(
+            panel_category_tabs_block_name);
+        block && !block->buttons_ptrs.is_empty())
+    {
+      ymin = std::max(region->v2d.mask.ymin, int(block->buttons_ptrs.last()->rect.ymin));
+    }
+  }
+  const rcti rect = {
+      .xmin = is_left ? v2d->mask.xmin + 3 : (v2d->mask.xmax - category_tabs_width),
+      .xmax = is_left ? v2d->mask.xmin + category_tabs_width : (v2d->mask.xmax - 3),
+      .ymin = ymin,
+      .ymax = region->v2d.mask.ymax,
+  };
+
+  return BLI_rcti_isect_pt(&rect, event->mval[0], event->mval[1]);
 }
 
 static int handle_panel_category_cycling(const wmEvent *event,
@@ -2511,12 +2584,7 @@ static int handle_panel_category_cycling(const wmEvent *event,
   BLI_assert(BKE_regiontype_uses_category_tabs(region->runtime->type));
 
   const bool is_mousewheel = ELEM(event->type, WHEELUPMOUSE, WHEELDOWNMOUSE);
-  const bool inside_tabregion =
-      ((RGN_ALIGN_ENUM_FROM_MASK(region->alignment) != RGN_ALIGN_RIGHT) ?
-           (event->mval[0] <
-            (static_cast<PanelCategoryDyn *>(region->runtime->panels_category.first))->rect.xmax) :
-           (event->mval[0] >
-            (static_cast<PanelCategoryDyn *>(region->runtime->panels_category.first))->rect.xmin));
+  const bool inside_tabregion = panel_categories_tab_is_mouse_over(region, event);
 
   /* If mouse is inside non-tab region, ctrl key is required. */
   if (is_mousewheel && (event->modifier & KM_CTRL) == 0 && !inside_tabregion) {
@@ -2528,7 +2596,7 @@ static int handle_panel_category_cycling(const wmEvent *event,
   }
   else {
     const char *category = panel_category_active_get(region, false);
-    if (LIKELY(category)) {
+    if (category) [[likely]] {
       PanelCategoryDyn *pc_dyn = panel_category_find(region, category);
       /* Cyclic behavior between categories
        * using Ctrl+Tab (+Shift for backwards) or Ctrl+Wheel Up/Down. */
@@ -2542,9 +2610,8 @@ static int handle_panel_category_cycling(const wmEvent *event,
           pc_dyn = backwards ? pc_dyn->prev : pc_dyn->next;
           if (!pc_dyn) {
             /* Proper cyclic behavior, back to first/last category (only used for ctrl+tab). */
-            pc_dyn = backwards ?
-                         static_cast<PanelCategoryDyn *>(region->runtime->panels_category.last) :
-                         static_cast<PanelCategoryDyn *>(region->runtime->panels_category.first);
+            pc_dyn = backwards ? region->runtime->panels_category.last() :
+                                 region->runtime->panels_category.first();
           }
         }
 
@@ -2561,8 +2628,9 @@ static int handle_panel_category_cycling(const wmEvent *event,
   return WM_UI_HANDLER_CONTINUE;
 }
 
-static void panel_region_width_set(ARegion *region, const float aspect, int unscaled_size)
+void panel_region_width_set(ARegion *region, const float aspect, int unscaled_size)
 {
+  BLI_assert(BKE_regiontype_uses_category_tabs(region->runtime->type));
   const float size_new = unscaled_size / aspect;
   if (region->alignment & RGN_ALIGN_RIGHT) {
     region->winrct.xmin = region->winrct.xmax - (size_new * UI_SCALE_FAC);
@@ -2585,13 +2653,7 @@ int handler_panel_region(bContext *C,
                          ARegion *region,
                          const Button *active_but)
 {
-  /* Mouse-move events are handled by separate handlers for dragging and drag collapsing. */
-  if (ISMOUSE_MOTION(event->type)) {
-    return WM_UI_HANDLER_CONTINUE;
-  }
-
-  /* We only use KM_PRESS events in this function, so it's simpler to return early. */
-  if (event->val != KM_PRESS) {
+  if (event->val == KM_RELEASE) {
     return WM_UI_HANDLER_CONTINUE;
   }
 
@@ -2604,50 +2666,52 @@ int handler_panel_region(bContext *C,
 
   /* Handle category tabs. */
   if (panel_category_tabs_is_visible(region)) {
-    if (event->type == LEFTMOUSE) {
-      PanelCategoryDyn *pc_dyn = panel_categories_find_mouse_over(region, event);
-      if (pc_dyn) {
-        const bool already_active = STREQ(pc_dyn->idname,
-                                          panel_category_active_get(region, false));
-        panel_category_active_set(region, pc_dyn->idname);
-
+    if (event->type == LEFTMOUSE && event->val == KM_PRESS &&
+        panel_categories_tab_is_mouse_over(region, event))
+    {
+      const Button *active_button = region_find_active_but(region);
+      /* Expand/collapse panels when clicking the active category button. */
+      PointerRNA ptr = RNA_pointer_create_discrete(
+          reinterpret_cast<ID *>(CTX_wm_screen(C)), RNA_Region, region);
+      const int val = RNA_enum_get(&ptr, "active_panel_category");
+      if (active_button && active_button->hardmax == val) {
         const float aspect = BLI_rctf_size_y(&region->v2d.cur) /
                              (BLI_rcti_size_y(&region->v2d.mask) + 1);
-        const bool too_narrow = BLI_rcti_size_x(&region->winrct) <=
-                                int(std::ceil(UI_PANEL_CATEGORY_MIN_WIDTH * UI_SCALE_FAC /
-                                              aspect));
+        const bool too_narrow = BLI_rcti_size_x(&region->winrct) <
+                                int(std::floor(
+                                    (UI_PANEL_CATEGORY_MIN_WIDTH + PANEL_MIN_DRAW_WIDTH) *
+                                    UI_SCALE_FAC / aspect));
         if (too_narrow) {
-          /* Enlarge region. */
-          const int new_width = region->runtime->type->prefsizex ?
-                                    region->runtime->type->prefsizex :
-                                    250;
-          panel_region_width_set(region, aspect, new_width);
-          WM_event_add_notifier(C, NC_SCREEN | NA_EDITED, nullptr);
+          expand_panel_region(*C, region);
         }
-        else if (already_active) {
+        else {
           /* Minimize region. */
           region->runtime->type->prefsizex = int(float(BLI_rcti_size_x(&region->winrct) + 1) /
                                                  UI_SCALE_FAC * aspect);
           panel_region_width_set(region, aspect, UI_PANEL_CATEGORY_MIN_WIDTH);
           WM_event_add_notifier(C, NC_SCREEN | NA_EDITED, nullptr);
+          ED_region_tag_redraw(region);
+          /* Reset scroll to the top (#38348). */
+          view2d_offset(&region->v2d, -1.0f, 1.0f);
         }
-
-        ED_region_tag_redraw(region);
-
-        /* Reset scroll to the top (#38348). */
-        view2d_offset(&region->v2d, -1.0f, 1.0f);
-
-        retval = WM_UI_HANDLER_BREAK;
+        /* Do not break event, let click drag activate panel categories. */
       }
     }
     else if (((event->type == EVT_TABKEY) && (event->modifier & KM_CTRL)) ||
              ELEM(event->type, WHEELUPMOUSE, WHEELDOWNMOUSE))
     {
       /* Cycle tabs. */
+      WM_tooltip_clear(C, CTX_wm_window(C));
       retval = handle_panel_category_cycling(event, region, active_but);
     }
-    if (event->type == EVT_PADPERIOD) {
-      retval = panel_category_show_active_tab(region, event->xy);
+    else if (event->type == EVT_PADPERIOD) {
+      WM_tooltip_clear(C, CTX_wm_window(C));
+      retval = panel_category_show_active_tab(*C, region, event->xy);
+    }
+    else if ((event->type == RIGHTMOUSE) && panel_categories_tab_is_mouse_over(region, event)) {
+      BLI_assert(retval == WM_UI_HANDLER_CONTINUE);
+      WM_tooltip_clear(C, CTX_wm_window(C));
+      retval = popup_context_menu_for_panel(C, region, nullptr);
     }
   }
 
@@ -2695,7 +2759,7 @@ int handler_panel_region(bContext *C,
       continue;
     }
 
-    if (has_panel_header && mouse_state == PANEL_MOUSE_INSIDE_HEADER) {
+    if ((has_panel_header && mouse_state == PANEL_MOUSE_INSIDE_HEADER)) {
       /* All mouse clicks inside panel headers should return in break. */
       if (ELEM(event->type, EVT_RETKEY, EVT_PADENTER, LEFTMOUSE)) {
         retval = WM_UI_HANDLER_BREAK;
@@ -2703,8 +2767,7 @@ int handler_panel_region(bContext *C,
             C, &block, mx, event->type, event->modifier & KM_CTRL, event->modifier & KM_SHIFT);
       }
       else if (event->type == RIGHTMOUSE) {
-        retval = WM_UI_HANDLER_BREAK;
-        popup_context_menu_for_panel(C, region, block.panel);
+        retval = popup_context_menu_for_panel(C, region, block.panel);
       }
       break;
     }
@@ -2902,6 +2965,17 @@ static void panel_activate_state(const bContext *C, Panel *panel, const HandlePa
       data->animtimer = nullptr;
     }
 
+    /* Save File Browser panel order and open/close state. */
+    if (CTX_wm_area(C)->spacetype == SPACE_FILE && region->regiontype == RGN_TYPE_TOOLS) {
+      for (Panel &pnl : region->panels) {
+        if (STRPREFIX(pnl.panelname, "FILEBROWSER_PT_")) {
+          const std::string pnl_name_str = pnl.panelname;
+          recents::Section("panel.sortorder").set(pnl_name_str, pnl.sortorder);
+          recents::Section("panel.open").set(pnl_name_str, !(pnl.flag & PNL_CLOSED));
+        }
+      }
+    }
+
     MEM_delete(data);
     panel->activedata = nullptr;
 
@@ -2917,6 +2991,44 @@ void panel_stop_animation(const bContext *C, Panel *panel)
   if (panel->activedata) {
     panel_activate_state(C, panel, PANEL_STATE_EXIT);
   }
+}
+
+bool region_panels_fits_only_categories(const ARegion *region)
+{
+  const float aspect = BLI_rctf_size_y(&region->v2d.cur) /
+                       (BLI_rcti_size_y(&region->v2d.mask) + 1);
+  return BLI_rcti_size_x(&region->winrct) <=
+         int(std::ceil(UI_PANEL_CATEGORY_MIN_WIDTH * UI_SCALE_FAC / aspect));
+}
+
+void region_panels_sort_for_search_filter_visibility_change(bContext *C, const ARegion *region)
+{
+  Vector<PanelSort> panel_sort;
+  for (Panel &panel : region->panels) {
+    if (panel.runtime_flag & PANEL_ACTIVE) {
+      /* These panels should have types since they are currently displayed to the user. */
+      BLI_assert(panel.type != nullptr);
+      panel_sort.append({&panel, 0, 0});
+    }
+  }
+  if (panel_sort.is_empty()) {
+    return;
+  }
+  std::stable_sort(panel_sort.begin(), panel_sort.end(), find_highest_panel);
+  panel_activate_state(C, panel_sort.first().panel, PANEL_STATE_ANIMATION);
+}
+
+bool panel_region_visible_width_ensure(ARegion *region)
+{
+  BLI_assert(BKE_regiontype_uses_category_tabs(region->runtime->type));
+  if (!region_panels_fits_only_categories(region)) {
+    return false;
+  }
+  const float aspect = BLI_rctf_size_y(&region->v2d.cur) /
+                       (BLI_rcti_size_y(&region->v2d.mask) + 1);
+  const int new_width = region->runtime->type->prefsizex ? region->runtime->type->prefsizex : 250;
+  panel_region_width_set(region, aspect, new_width);
+  return true;
 }
 
 /** \} */

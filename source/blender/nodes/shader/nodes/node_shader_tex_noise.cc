@@ -2,12 +2,17 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 #include "node_util.hh"
 
 #include "BKE_texture.h"
 
 #include "BLI_noise.hh"
+#include "BLI_noise_varray.hh"
 
 #include "NOD_multi_function.hh"
 
@@ -25,11 +30,25 @@ NODE_STORAGE_FUNCS(NodeTexNoise)
 static void sh_node_tex_noise_declare(NodeDeclarationBuilder &b)
 {
   b.is_function_node();
-  b.add_input<decl::Vector>("Vector"_ustr).implicit_field(NODE_DEFAULT_INPUT_POSITION_FIELD);
-  b.add_input<decl::Float>("W"_ustr).min(-1000.0f).max(1000.0f).make_available([](bNode &node) {
-    /* Default to 1 instead of 4, because it is much faster. */
-    node_storage(node).dimensions = 1;
-  });
+
+  const int dimensions = b.node_or_null() ? node_storage(*b.node_or_null()).dimensions : 3;
+  const bool is_compositor = b.tree_or_null() && b.tree_or_null()->type == NTREE_COMPOSIT;
+  const NodeDefaultInputType default_input_type =
+      is_compositor ? NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES :
+                      NODE_DEFAULT_INPUT_POSITION_FIELD;
+  b.add_input<decl::Vector>("Vector"_ustr)
+      .default_input_type(default_input_type)
+      .available(dimensions != 1);
+
+  b.add_input<decl::Float>("W"_ustr)
+      .min(-1000.0f)
+      .max(1000.0f)
+      .available(ELEM(dimensions, 1, 4))
+      .make_available([](bNode &node) {
+        /* Default to 1 instead of 4, because it is much faster. */
+        node_storage(node).dimensions = 1;
+      });
+
   b.add_input<decl::Float>("Scale"_ustr)
       .min(-1000.0f)
       .max(1000.0f)
@@ -58,10 +77,15 @@ static void sh_node_tex_noise_declare(NodeDeclarationBuilder &b)
       .description(
           "The difference between the scale of each two consecutive octaves. Larger values "
           "corresponds to larger scale for higher octaves");
+
+  const eNodeNoiseTexture_Type noise_type = eNodeNoiseTexture_Type(
+      b.node_or_null() ? eNodeNoiseTexture_Type(node_storage(*b.node_or_null()).type) :
+                         SHD_NOISE_FBM);
   b.add_input<decl::Float>("Offset"_ustr)
       .min(-1000.0f)
       .max(1000.0f)
       .default_value(0.0f)
+      .available(!ELEM(noise_type, SHD_NOISE_MULTIFRACTAL, SHD_NOISE_FBM))
       .make_available([](bNode &node) { node_storage(node).type = SHD_NOISE_RIDGED_MULTIFRACTAL; })
       .description(
           "An added offset to each octave, determines the level where the highest octave will "
@@ -70,6 +94,7 @@ static void sh_node_tex_noise_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1000.0f)
       .default_value(1.0f)
+      .available(ELEM(noise_type, SHD_NOISE_HYBRID_MULTIFRACTAL, SHD_NOISE_RIDGED_MULTIFRACTAL))
       .make_available([](bNode &node) { node_storage(node).type = SHD_NOISE_RIDGED_MULTIFRACTAL; })
       .description("An extra multiplier to tune the magnitude of octaves");
   b.add_input<decl::Float>("Distortion"_ustr)
@@ -90,12 +115,12 @@ static void node_shader_buts_tex_noise(ui::Layout &layout, bContext * /*C*/, Poi
   }
 }
 
-static void node_shader_init_tex_noise(bNodeTree * /*ntree*/, bNode *node)
+static void node_shader_init_tex_noise(bNodeTree *node_tree, bNode *node)
 {
   NodeTexNoise *tex = MEM_new<NodeTexNoise>(__func__);
   BKE_texture_mapping_default(&tex->base.tex_mapping, TEXMAP_TYPE_POINT);
   BKE_texture_colormapping_default(&tex->base.color_mapping);
-  tex->dimensions = 3;
+  tex->dimensions = node_tree->type == NTREE_COMPOSIT ? 2 : 3;
   tex->type = SHD_NOISE_FBM;
   tex->normalize = true;
 
@@ -153,27 +178,6 @@ static int node_shader_gpu_tex_noise(GPUMaterial *mat,
   const char *name = gpu_shader_get_name(storage.dimensions, storage.type);
   return GPU_stack_link(
       mat, node, name, in, out, GPU_constant(&normalize), GPU_constant(&compute_color));
-}
-
-static void node_shader_update_tex_noise(bNodeTree *ntree, bNode *node)
-{
-  bNodeSocket *sockVector = bke::node_find_socket(*node, SOCK_IN, "Vector");
-  bNodeSocket *sockW = bke::node_find_socket(*node, SOCK_IN, "W");
-  bNodeSocket *inOffsetSock = bke::node_find_socket(*node, SOCK_IN, "Offset");
-  bNodeSocket *inGainSock = bke::node_find_socket(*node, SOCK_IN, "Gain");
-
-  const NodeTexNoise &storage = node_storage(*node);
-  bke::node_set_socket_availability(*ntree, *sockVector, storage.dimensions != 1);
-  bke::node_set_socket_availability(
-      *ntree, *sockW, storage.dimensions == 1 || storage.dimensions == 4);
-  bke::node_set_socket_availability(*ntree,
-                                    *inOffsetSock,
-                                    storage.type != SHD_NOISE_MULTIFRACTAL &&
-                                        storage.type != SHD_NOISE_FBM);
-  bke::node_set_socket_availability(*ntree,
-                                    *inGainSock,
-                                    storage.type == SHD_NOISE_HYBRID_MULTIFRACTAL ||
-                                        storage.type == SHD_NOISE_RIDGED_MULTIFRACTAL);
 }
 
 class NoiseFunction : public mf::MultiFunction {
@@ -281,161 +285,77 @@ class NoiseFunction : public mf::MultiFunction {
     const bool compute_factor = !r_factor.is_empty();
     const bool compute_color = !r_color.is_empty();
 
-    switch (dimensions_) {
-      case 1: {
-        const VArray<float> &w = params.readonly_single_input<float>(0, "W");
-        if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float position = w[i] * scale[i];
-            const float3 c = noise::perlin_float3_fractal_distorted(
-                position,
-                math::clamp(detail[i], 0.0f, 15.0f),
-                math::max(roughness[i], 0.0f),
-                lacunarity[i],
-                offset[i],
-                gain[i],
-                distortion[i],
-                type_,
-                normalize_);
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
+    IndexMaskMemory memory;
+    /* Split the mask so that all elements in the same mask can use the same code path during noise
+     * evaluation. */
+    const Vector<IndexMask> masks = noise::perlin_split_mask(memory, mask, detail, distortion);
+
+    for (const IndexMask &split_mask : masks) {
+      const noise::CommonPerlinVArrayParams perlin_params{type_,
+                                                          normalize_,
+                                                          split_mask,
+                                                          scale,
+                                                          detail,
+                                                          roughness,
+                                                          lacunarity,
+                                                          offset,
+                                                          gain,
+                                                          distortion};
+
+      switch (dimensions_) {
+        case 1: {
+          const VArray<float> &w = params.readonly_single_input<float>(0, "W");
+          if (compute_color) {
+            noise::perlin_color_fractal_distorted_varray_1d(perlin_params, w, r_color);
             if (compute_factor) {
-              r_factor[i] = c[0];
+              split_mask.foreach_index([&](const int64_t i) { r_factor[i] = r_color[i][0]; });
             }
-          });
+          }
+          else if (compute_factor) {
+            noise::perlin_float_fractal_distorted_varray_1d(perlin_params, w, r_factor);
+          }
+          break;
         }
-        else if (compute_factor) {
-          mask.foreach_index([&](const int64_t i) {
-            const float position = w[i] * scale[i];
-            r_factor[i] = noise::perlin_fractal_distorted(position,
-                                                          math::clamp(detail[i], 0.0f, 15.0f),
-                                                          math::max(roughness[i], 0.0f),
-                                                          lacunarity[i],
-                                                          offset[i],
-                                                          gain[i],
-                                                          distortion[i],
-                                                          type_,
-                                                          normalize_);
-          });
-        }
-        break;
-      }
-      case 2: {
-        const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
-        if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float2 position = float2(vector[i] * scale[i]);
-            const float3 c = noise::perlin_float3_fractal_distorted(
-                position,
-                math::clamp(detail[i], 0.0f, 15.0f),
-                math::max(roughness[i], 0.0f),
-                lacunarity[i],
-                offset[i],
-                gain[i],
-                distortion[i],
-                type_,
-                normalize_);
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
+        case 2: {
+          const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
+          if (compute_color) {
+            noise::perlin_color_fractal_distorted_varray_2d(perlin_params, vector, r_color);
             if (compute_factor) {
-              r_factor[i] = c[0];
+              split_mask.foreach_index([&](const int64_t i) { r_factor[i] = r_color[i][0]; });
             }
-          });
+          }
+          else if (compute_factor) {
+            noise::perlin_float_fractal_distorted_varray_2d(perlin_params, vector, r_factor);
+          }
+          break;
         }
-        else if (compute_factor) {
-          mask.foreach_index([&](const int64_t i) {
-            const float2 position = float2(vector[i] * scale[i]);
-            r_factor[i] = noise::perlin_fractal_distorted(position,
-                                                          math::clamp(detail[i], 0.0f, 15.0f),
-                                                          math::max(roughness[i], 0.0f),
-                                                          lacunarity[i],
-                                                          offset[i],
-                                                          gain[i],
-                                                          distortion[i],
-                                                          type_,
-                                                          normalize_);
-          });
-        }
-        break;
-      }
-      case 3: {
-        const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
-        if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 position = vector[i] * scale[i];
-            const float3 c = noise::perlin_float3_fractal_distorted(
-                position,
-                math::clamp(detail[i], 0.0f, 15.0f),
-                math::max(roughness[i], 0.0f),
-                lacunarity[i],
-                offset[i],
-                gain[i],
-                distortion[i],
-                type_,
-                normalize_);
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
+        case 3: {
+          const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
+          if (compute_color) {
+            noise::perlin_color_fractal_distorted_varray_3d(perlin_params, vector, r_color);
             if (compute_factor) {
-              r_factor[i] = c[0];
+              split_mask.foreach_index([&](const int64_t i) { r_factor[i] = r_color[i][0]; });
             }
-          });
+          }
+          else if (compute_factor) {
+            noise::perlin_float_fractal_distorted_varray_3d(perlin_params, vector, r_factor);
+          }
+          break;
         }
-        else if (compute_factor) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 position = vector[i] * scale[i];
-            r_factor[i] = noise::perlin_fractal_distorted(position,
-                                                          math::clamp(detail[i], 0.0f, 15.0f),
-                                                          math::max(roughness[i], 0.0f),
-                                                          lacunarity[i],
-                                                          offset[i],
-                                                          gain[i],
-                                                          distortion[i],
-                                                          type_,
-                                                          normalize_);
-          });
-        }
-        break;
-      }
-      case 4: {
-        const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
-        const VArray<float> &w = params.readonly_single_input<float>(1, "W");
-        if (compute_color) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 position_vector = vector[i] * scale[i];
-            const float position_w = w[i] * scale[i];
-            const float4 position{
-                position_vector[0], position_vector[1], position_vector[2], position_w};
-            const float3 c = noise::perlin_float3_fractal_distorted(
-                position,
-                math::clamp(detail[i], 0.0f, 15.0f),
-                math::max(roughness[i], 0.0f),
-                lacunarity[i],
-                offset[i],
-                gain[i],
-                distortion[i],
-                type_,
-                normalize_);
-            r_color[i] = ColorGeometry4f(c[0], c[1], c[2], 1.0f);
+        case 4: {
+          const VArray<float3> &vector = params.readonly_single_input<float3>(0, "Vector");
+          const VArray<float> &w = params.readonly_single_input<float>(1, "W");
+          if (compute_color) {
+            noise::perlin_color_fractal_distorted_varray_4d(perlin_params, vector, w, r_color);
             if (compute_factor) {
-              r_factor[i] = c[0];
+              split_mask.foreach_index([&](const int64_t i) { r_factor[i] = r_color[i][0]; });
             }
-          });
+          }
+          else if (compute_factor) {
+            noise::perlin_float_fractal_distorted_varray_4d(perlin_params, vector, w, r_factor);
+          }
+          break;
         }
-        else if (compute_factor) {
-          mask.foreach_index([&](const int64_t i) {
-            const float3 position_vector = vector[i] * scale[i];
-            const float position_w = w[i] * scale[i];
-            const float4 position{
-                position_vector[0], position_vector[1], position_vector[2], position_w};
-            r_factor[i] = noise::perlin_fractal_distorted(position,
-                                                          math::clamp(detail[i], 0.0f, 15.0f),
-                                                          math::max(roughness[i], 0.0f),
-                                                          lacunarity[i],
-                                                          offset[i],
-                                                          gain[i],
-                                                          distortion[i],
-                                                          type_,
-                                                          normalize_);
-          });
-        }
-        break;
       }
     }
   }
@@ -444,8 +364,17 @@ class NoiseFunction : public mf::MultiFunction {
   {
     ExecutionHints hints;
     hints.allocates_array = false;
-    hints.min_grain_size = 100;
+    hints.min_grain_size = 256;
     return hints;
+  }
+
+  void hash_unique(UniqueHashBytes &hash) const override
+  {
+    static constexpr int8_t id = 0;
+    hash.add(&id);
+    hash.add(dimensions_);
+    hash.add(type_);
+    hash.add(normalize_);
   }
 };
 
@@ -485,7 +414,7 @@ void register_node_type_sh_tex_noise()
 
   static bke::bNodeType ntype;
 
-  common_node_type_base(&ntype, "ShaderNodeTexNoise", SH_NODE_TEX_NOISE);
+  common_node_type_base(&ntype, "ShaderNodeTexNoise"_ustr, SH_NODE_TEX_NOISE);
   ntype.ui_name = "Noise Texture";
   ntype.ui_description = "Generate fractal Perlin noise";
   ntype.enum_name_legacy = "TEX_NOISE";
@@ -493,13 +422,14 @@ void register_node_type_sh_tex_noise()
   ntype.declare = file_ns::sh_node_tex_noise_declare;
   ntype.draw_buttons = file_ns::node_shader_buts_tex_noise;
   ntype.initfunc = file_ns::node_shader_init_tex_noise;
-  bke::node_type_storage(
-      ntype, "NodeTexNoise", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTexNoise",
+                         node_free_standard_storage<NodeTexNoise>,
+                         node_copy_standard_storage<NodeTexNoise>);
   ntype.gpu_fn = file_ns::node_shader_gpu_tex_noise;
-  ntype.updatefunc = file_ns::node_shader_update_tex_noise;
   ntype.build_multi_function = file_ns::sh_node_noise_build_multi_function;
   ntype.materialx_fn = file_ns::node_shader_materialx;
-  bke::node_type_size(ntype, 145, 140, NODE_DEFAULT_MAX_WIDTH);
+  ntype.default_width = bke::NodeWidth::_160;
 
   bke::node_register_type(ntype);
 }

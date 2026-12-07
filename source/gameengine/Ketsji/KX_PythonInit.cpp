@@ -53,8 +53,8 @@
 #  include "BKE_library.hh"
 #  include "BKE_main.hh"
 #  include "BLI_path_utils.hh"
-#  include "BLI_string.h"
-#  include "BLI_utildefines.h"
+#  include "BLI_string.hh"
+#  include "BLI_utildefines.hh"
 #  include "CLG_log.h"
 #  include "DNA_ID.h"
 #  include "DNA_scene_types.h"
@@ -94,7 +94,7 @@
 #  include <dirent.h>
 #  include <stdlib.h>
 #else
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #  include <io.h>
 #endif
 
@@ -102,6 +102,9 @@
 #include "BL_Converter.h"
 #include "BL_Shader.h"
 #include "CM_Message.h"
+#ifdef WITH_GAMEENGINE_BINARYCRYPT
+#  include "KX_BinaryCrypt.h"
+#endif
 #include "KX_Globals.h"
 #include "KX_LibLoadStatus.h"
 #include "KX_MeshProxy.h" /* for creating a new library of mesh objects */
@@ -136,6 +139,8 @@
 #include "SCA_SteeringActuator.h"
 #include "SCA_TrackToActuator.h"
 
+using namespace blender;
+
 // 'local' copy of canvas ptr, for window height/width python scripts
 
 #ifdef WITH_PYTHON
@@ -169,7 +174,6 @@ static void KX_MACRO_addTypesToDict_fn(PyObject *dict, const char *name, long va
 #  include "EXP_Python.h"
 #  include "SCA_PythonController.h"
 
-using namespace blender;
 // List of methods defined in the module
 
 static PyObject *ErrorObject;
@@ -218,6 +222,35 @@ static PyObject *gPyExpandPath(PyObject *, PyObject *args)
   return PyC_UnicodeFromBytes(expanded);
 }
 
+#  ifdef WITH_GAMEENGINE_BINARYCRYPT
+PyDoc_STRVAR(gPyDecryptFile_doc,
+             "decryptFile(path)\n"
+             "Returns the content of a file as bytes, decrypted when UPBGE-BinaryCrypt encrypted "
+             "it as a data file. Files that are not encrypted are returned as they are, so the same "
+             "script works before and after the export.\n"
+             " path - the file path; '//' at the start is the directory of the current .blend.");
+static PyObject *gPyDecryptFile(PyObject *, PyObject *value)
+{
+  PyObject *path;
+  if (!PyUnicode_FSConverter(value, &path)) {
+    return nullptr;
+  }
+  char expanded[FILE_MAX];
+  const bool fits = size_t(PyBytes_GET_SIZE(path)) < sizeof(expanded);
+  if (fits) {
+    BLI_strncpy(expanded, PyBytes_AS_STRING(path), sizeof(expanded));
+  }
+  Py_DECREF(path);
+  if (!fits) {
+    /* Truncated, it could name another file. */
+    PyErr_SetString(PyExc_ValueError, "decryptFile: path too long");
+    return nullptr;
+  }
+  BLI_path_abs(expanded, KX_GetMainPath().c_str());
+  return KX_BinaryCrypt_ReadFile(expanded);
+}
+#  endif
+
 PyDoc_STRVAR(gPyStartGame_doc,
              "startGame(blend)\n"
              "Loads the blend file");
@@ -228,8 +261,18 @@ static PyObject *gPyStartGame(PyObject *, PyObject *args)
   if (!PyArg_ParseTuple(args, "s:startGame", &blendfile))
     return nullptr;
 
+  /* Same check as the game actuator: a missing file crashed the launchers once the running
+   * game was torn down, turn it into a regular quit instead. */
+  std::string filepath;
+  if (!KX_ResolveGameFilePath(blendfile, filepath)) {
+    CM_Error("startGame: file not found \"" << blendfile << "\" (resolved to \"" << filepath
+                                            << "\")");
+    KX_GetActiveEngine()->RequestExit(KX_ExitRequest::QUIT_GAME);
+    Py_RETURN_NONE;
+  }
+
   KX_GetActiveEngine()->RequestExit(KX_ExitRequest::START_OTHER_GAME);
-  KX_GetActiveEngine()->SetNameNextGame(blendfile);
+  KX_GetActiveEngine()->SetNameNextGame(filepath);
 
   Py_RETURN_NONE;
 }
@@ -284,13 +327,13 @@ static PyObject *gPyGetProfileInfo(PyObject *)
 }
 
 PyDoc_STRVAR(gPySendMessage_doc,
-             "sendMessage(subject, [body, to, from])\n"
+             "sendMessage(subject, body='', to='', from=None)\n"
              "sends a message in same manner as a message actuator"
              " subject = Subject of the message"
              " body = Message body"
              " to = Name of object to send the message to"
              " from = Name of object to send the string from");
-static PyObject *gPySendMessage(PyObject *, PyObject *args)
+static PyObject *gPySendMessage(PyObject *, PyObject *args, PyObject *kwds)
 {
   char *subject = (char *)"";
   char *body = (char *)"";
@@ -299,7 +342,9 @@ static PyObject *gPySendMessage(PyObject *, PyObject *args)
   KX_GameObject *from = nullptr;
   KX_Scene *scene = KX_GetActiveScene();
 
-  if (!PyArg_ParseTuple(args, "s|ssO:sendMessage", &subject, &body, &to, &pyfrom))
+  static const char *kwlist[] = {"subject", "body", "to", "from", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwds, "s|ssO:sendMessage",
+                                   const_cast<char **>(kwlist), &subject, &body, &to, &pyfrom))
     return nullptr;
 
   if (!ConvertPythonToGameObject(scene->GetLogicManager(),
@@ -509,7 +554,7 @@ static PyObject *gPyGetBlendFileList(PyObject *, PyObject *args)
   }
   else {
     /* Get the dir only */
-    BLI_path_split_dir_part(KX_GetMainPath().c_str(), cpath, sizeof(cpath));
+    BLI_path_split_dir_part(KX_GetMainPath().c_str(), cpath);
   }
 
   if ((dp = opendir(cpath)) == nullptr) {
@@ -676,6 +721,8 @@ static PyObject *gLibLoad(PyObject *, PyObject *args, PyObject *kwds)
 
 static PyObject *gLibNew(PyObject *, PyObject *args)
 {
+  EXP_ShowDeprecationWarning("bge.logic.LibNew(path, group, names)", "nothing");
+
   KX_Scene *kx_scene = KX_GetActiveScene();
   char *path = (char *)"";
   char *group;
@@ -733,6 +780,8 @@ static PyObject *gLibNew(PyObject *, PyObject *args)
 
 static PyObject *gLibFree(PyObject *, PyObject *args)
 {
+  EXP_ShowDeprecationWarning("bge.logic.LibFree(path)", "nothing");
+
   char *path = (char *)"";
 
   if (!PyArg_ParseTuple(args, "s:LibFree", &path))
@@ -748,6 +797,8 @@ static PyObject *gLibFree(PyObject *, PyObject *args)
 
 static PyObject *gLibList(PyObject *, PyObject *args)
 {
+  EXP_ShowDeprecationWarning("bge.logic.LibList()", "nothing");
+
   const std::vector<blender::Main *> &dynMaggie = KX_GetActiveEngine()->GetConverter()->GetMainDynamic();
   PyObject *list = PyList_New(dynMaggie.size());
 
@@ -778,6 +829,9 @@ static PyObject *gPyNextFrame(PyObject *)
 
 static struct PyMethodDef game_methods[] = {
     {"expandPath", (PyCFunction)gPyExpandPath, METH_VARARGS, (const char *)gPyExpandPath_doc},
+#  ifdef WITH_GAMEENGINE_BINARYCRYPT
+    {"decryptFile", (PyCFunction)gPyDecryptFile, METH_O, (const char *)gPyDecryptFile_doc},
+#  endif
     {"startGame", (PyCFunction)gPyStartGame, METH_VARARGS, (const char *)gPyStartGame_doc},
     {"endGame", (PyCFunction)gPyEndGame, METH_NOARGS, (const char *)gPyEndGame_doc},
     {"restartGame", (PyCFunction)gPyRestartGame, METH_NOARGS, (const char *)gPyRestartGame_doc},
@@ -789,7 +843,7 @@ static struct PyMethodDef game_methods[] = {
      (PyCFunction)gPyLoadGlobalDict,
      METH_NOARGS,
      (const char *)gPyLoadGlobalDict_doc},
-    {"sendMessage", (PyCFunction)gPySendMessage, METH_VARARGS, (const char *)gPySendMessage_doc},
+    {"sendMessage", (PyCFunction)gPySendMessage, METH_VARARGS | METH_KEYWORDS, (const char *)gPySendMessage_doc},
     {"getCurrentController",
      (PyCFunction)SCA_PythonController::sPyGetCurrentController,
      METH_NOARGS,
@@ -926,13 +980,13 @@ static struct PyMethodDef game_methods[] = {
 
     {nullptr, (PyCFunction) nullptr, 0, nullptr}};
 
-static PyObject *gPyGetWindowHeight(PyObject *, PyObject *args)
+static PyObject *gPyGetWindowHeight(PyObject *)
 {
   RAS_ICanvas *canvas = KX_GetActiveEngine()->GetCanvas();
   return PyLong_FromLong((canvas ? canvas->GetHeight() : 0));
 }
 
-static PyObject *gPyGetWindowWidth(PyObject *, PyObject *args)
+static PyObject *gPyGetWindowWidth(PyObject *)
 {
   RAS_ICanvas *canvas = KX_GetActiveEngine()->GetCanvas();
   return PyLong_FromLong((canvas ? canvas->GetWidth() : 0));
@@ -980,79 +1034,6 @@ static PyObject *gPySetMousePosition(PyObject *, PyObject *args)
     canvas->SetMousePosition(x, y);
 
   Py_RETURN_NONE;
-}
-
-static PyObject *gPySetEyeSeparation(PyObject *, PyObject *args)
-{
-  float sep;
-  if (!PyArg_ParseTuple(args, "f:setEyeSeparation", &sep))
-    return nullptr;
-
-  if (!KX_GetActiveEngine()->GetRasterizer()) {
-    PyErr_SetString(PyExc_RuntimeError,
-                    "Rasterizer.setEyeSeparation(float), Rasterizer not available");
-    return nullptr;
-  }
-
-  KX_GetActiveEngine()->GetRasterizer()->SetEyeSeparation(sep);
-
-  Py_RETURN_NONE;
-}
-
-static PyObject *gPyGetEyeSeparation(PyObject *)
-{
-  if (!KX_GetActiveEngine()->GetRasterizer()) {
-    PyErr_SetString(PyExc_RuntimeError, "Rasterizer.getEyeSeparation(), Rasterizer not available");
-    return nullptr;
-  }
-
-  return PyFloat_FromDouble(KX_GetActiveEngine()->GetRasterizer()->GetEyeSeparation());
-}
-
-static PyObject *gPySetFocalLength(PyObject *, PyObject *args)
-{
-  float focus;
-  if (!PyArg_ParseTuple(args, "f:setFocalLength", &focus))
-    return nullptr;
-
-  if (!KX_GetActiveEngine()->GetRasterizer()) {
-    PyErr_SetString(PyExc_RuntimeError,
-                    "Rasterizer.setFocalLength(float), Rasterizer not available");
-    return nullptr;
-  }
-
-  KX_GetActiveEngine()->GetRasterizer()->SetFocalLength(focus);
-
-  Py_RETURN_NONE;
-}
-
-static PyObject *gPyGetFocalLength(PyObject *, PyObject *, PyObject *)
-{
-  if (!KX_GetActiveEngine()->GetRasterizer()) {
-    PyErr_SetString(PyExc_RuntimeError, "Rasterizer.getFocalLength(), Rasterizer not available");
-    return nullptr;
-  }
-
-  return PyFloat_FromDouble(KX_GetActiveEngine()->GetRasterizer()->GetFocalLength());
-
-  Py_RETURN_NONE;
-}
-
-static PyObject *gPyGetStereoEye(PyObject *, PyObject *, PyObject *)
-{
-  int flag = RAS_Rasterizer::RAS_STEREO_LEFTEYE;
-
-  RAS_Rasterizer *rasterizer = KX_GetActiveEngine()->GetRasterizer();
-
-  if (!rasterizer) {
-    PyErr_SetString(PyExc_RuntimeError, "Rasterizer.getStereoEye(), Rasterizer not available");
-    return nullptr;
-  }
-
-  if (rasterizer->Stereo())
-    flag = rasterizer->GetEye();
-
-  return PyLong_FromLong(flag);
 }
 
 static PyObject *gPyMakeScreenshot(PyObject *, PyObject *args)
@@ -1254,8 +1235,8 @@ PyDoc_STRVAR(Rasterizer_module_documentation,
              "This is the Python API for the game engine of Rasterizer");
 
 static struct PyMethodDef rasterizer_methods[] = {
-    {"getWindowWidth", (PyCFunction)gPyGetWindowWidth, METH_VARARGS, "getWindowWidth doc"},
-    {"getWindowHeight", (PyCFunction)gPyGetWindowHeight, METH_VARARGS, "getWindowHeight doc"},
+    {"getWindowWidth", (PyCFunction)gPyGetWindowWidth, METH_NOARGS, "getWindowWidth doc"},
+    {"getWindowHeight", (PyCFunction)gPyGetWindowHeight, METH_NOARGS, "getWindowHeight doc"},
     {"makeScreenshot", (PyCFunction)gPyMakeScreenshot, METH_VARARGS, "make Screenshot doc"},
     {"enableVisibility", (PyCFunction)gPyEnableVisibility, METH_VARARGS, "enableVisibility doc"},
     {"showMouse", (PyCFunction)gPyShowMouse, METH_VARARGS, "showMouse(bool visible)"},
@@ -1263,27 +1244,6 @@ static struct PyMethodDef rasterizer_methods[] = {
      (PyCFunction)gPySetMousePosition,
      METH_VARARGS,
      "setMousePosition(int x,int y)"},
-
-    {"setEyeSeparation",
-     (PyCFunction)gPySetEyeSeparation,
-     METH_VARARGS,
-     "set the eye separation for stereo mode"},
-    {"getEyeSeparation",
-     (PyCFunction)gPyGetEyeSeparation,
-     METH_NOARGS,
-     "get the eye separation for stereo mode"},
-    {"setFocalLength",
-     (PyCFunction)gPySetFocalLength,
-     METH_VARARGS,
-     "set the focal length for stereo mode"},
-    {"getFocalLength",
-     (PyCFunction)gPyGetFocalLength,
-     METH_VARARGS,
-     "get the focal length for stereo mode"},
-    {"getStereoEye",
-     (PyCFunction)gPyGetStereoEye,
-     METH_VARARGS,
-     "get the current stereoscopy eye being rendered"},
     {"setMaterialMode",
      (PyCFunction)gPySetMaterialType,
      METH_VARARGS,
@@ -1517,7 +1477,6 @@ PyMODINIT_FUNC initGameLogicPythonBinding()
   KX_MACRO_addTypesToDict(d, VIEWMATRIX_INVERSETRANSPOSE, RAS_Shader::VIEWMATRIX_INVERSETRANSPOSE);
   KX_MACRO_addTypesToDict(d, CAM_POS, RAS_Shader::CAM_POS);
   KX_MACRO_addTypesToDict(d, CONSTANT_TIMER, RAS_Shader::CONSTANT_TIMER);
-  KX_MACRO_addTypesToDict(d, EYE, RAS_Shader::EYE);
 
   /* 9. state actuator */
   KX_MACRO_addTypesToDict(d, KX_STATE1, (1 << 0));
@@ -1813,7 +1772,7 @@ static void initPySysObjects__append(PyObject *sys_path, const char *filename)
   char expanded[FILE_MAX];
 
   BLI_path_split_dir_part(
-      filename, expanded, sizeof(expanded)); /* get the dir part of filename only */
+      filename, expanded); /* get the dir part of filename only */
   BLI_path_abs(expanded,
                KX_GetMainPath().c_str()); /* filename from lib->filename is (always?) absolute, so
                                              this may not be needed but it wont hurt */
@@ -1842,7 +1801,7 @@ static void initPySysObjects(blender::Main *maggie)
     PyList_SetSlice(sys_meta_path, 0, INT_MAX, gp_sys_backup.meta_path);
   }
 
-  blender::Library *lib = (blender::Library *)maggie->libraries.first;
+  blender::Library *lib = maggie->libraries.first();
 
   while (lib) {
     /* lib->name wont work in some cases (on win32),
@@ -1852,6 +1811,11 @@ static void initPySysObjects(blender::Main *maggie)
   }
 
   initPySysObjects__append(sys_path, KX_GetMainPath().c_str());
+
+#  ifdef WITH_GAMEENGINE_BINARYCRYPT
+  /* The restore above dropped it: encrypted modules of a protected game. */
+  KX_BinaryCrypt_InstallImporter(sys_meta_path);
+#  endif
 }
 
 static void restorePySysObjects(void)
@@ -2072,7 +2036,7 @@ void createPythonConsole()
   const std::optional<std::string> bge_folder_path = BKE_appdir_folder_id(BLENDER_SYSTEM_SCRIPTS,
                                                                           "bge");
   BLI_strncpy(filepath, bge_folder_path->c_str(), sizeof(filepath));
-  BLI_path_append(filepath, sizeof(filepath), "interpreter.py");
+  BLI_path_append(filepath, "interpreter.py");
 
   FILE *fp = fopen(filepath, "r+");
   // Execute the file in python.
@@ -2141,10 +2105,6 @@ PyMODINIT_FUNC initRasterizerPythonBinding()
   KX_MACRO_addTypesToDict(d, VSYNC_OFF, VSYNC_OFF);
   KX_MACRO_addTypesToDict(d, VSYNC_ON, VSYNC_ON);
   KX_MACRO_addTypesToDict(d, VSYNC_ADAPTIVE, VSYNC_ADAPTIVE);
-
-  /* stereoscopy */
-  KX_MACRO_addTypesToDict(d, LEFT_EYE, RAS_Rasterizer::RAS_STEREO_LEFTEYE);
-  KX_MACRO_addTypesToDict(d, RIGHT_EYE, RAS_Rasterizer::RAS_STEREO_RIGHTEYE);
 
   // XXXX Add constants here
 

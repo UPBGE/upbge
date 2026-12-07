@@ -2,15 +2,19 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 
 #include "BLT_translation.hh"
 
+#include "BKE_armature.hh"
 #include "BKE_global.hh"
+#include "BKE_gtest_base.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
+
+#include "MEM_guardedalloc.h"
 
 #include "ANIM_bone_collections.hh"
 #include "intern/bone_collections_internal.hh"
@@ -19,19 +23,21 @@
 
 namespace blender::animrig::tests {
 
-TEST(ANIM_bone_collections, bonecoll_new_free)
+class AnimBoneCollectionTest : public bke::BlenderGTestBase {};
+
+TEST_F(AnimBoneCollectionTest, bonecoll_new_free)
 {
   BoneCollection *bcoll = ANIM_bonecoll_new("some name");
   EXPECT_NE(nullptr, bcoll);
   EXPECT_EQ("some name", std::string(bcoll->name));
-  EXPECT_TRUE(BLI_listbase_is_empty(&bcoll->bones));
+  EXPECT_TRUE(bcoll->bones.is_empty());
   EXPECT_EQ(BONE_COLLECTION_VISIBLE | BONE_COLLECTION_SELECTABLE |
                 BONE_COLLECTION_ANCESTORS_VISIBLE,
             bcoll->flags);
   ANIM_bonecoll_free(bcoll);
 }
 
-TEST(ANIM_bone_collections, bonecoll_default_name)
+TEST_F(AnimBoneCollectionTest, bonecoll_default_name)
 {
   {
     BoneCollection *bcoll = ANIM_bonecoll_new("");
@@ -46,7 +52,7 @@ TEST(ANIM_bone_collections, bonecoll_default_name)
   }
 }
 
-class ArmatureBoneCollections : public testing::Test {
+class ArmatureBoneCollections : public bke::BlenderGTestBase {
  protected:
   bArmature arm = {};
   Bone bone1 = {}, bone2 = {}, bone3 = {};
@@ -65,6 +71,7 @@ class ArmatureBoneCollections : public testing::Test {
     BLI_addtail(&arm.bonebase, &bone2);    /* bone2 is root bone. */
     BLI_addtail(&bone2.childbase, &bone3); /* bone3 has bone2 as parent. */
 
+    arm.runtime = MEM_new<bke::bArmature_Runtime>(__func__);
     BKE_armature_bone_hash_make(&arm);
   }
 
@@ -72,9 +79,8 @@ class ArmatureBoneCollections : public testing::Test {
   {
     /* Avoid freeing the bones, as they are part of this struct and not owned by
      * the armature. */
-    BLI_listbase_clear(&arm.bonebase);
+    arm.bonebase.clear_no_delete();
 
-    BKE_idtype_init();
     BKE_libblock_free_datablock(&arm.id, 0);
 
     BKE_main_free(bmain);
@@ -530,21 +536,21 @@ TEST_F(ArmatureBoneCollections, bones_assign_unassign)
   ANIM_armature_bonecoll_assign(bcoll, &bone1);
   ANIM_armature_bonecoll_assign(bcoll, &bone2);
 
-  ASSERT_EQ(2, BLI_listbase_count(&bcoll->bones)) << "expecting two bones in collection";
+  ASSERT_EQ(2, bcoll->bones.count()) << "expecting two bones in collection";
   EXPECT_EQ(&bone1, static_cast<BoneCollectionMember *>(BLI_findlink(&bcoll->bones, 0))->bone);
   EXPECT_EQ(&bone2, static_cast<BoneCollectionMember *>(BLI_findlink(&bcoll->bones, 1))->bone);
 
-  EXPECT_EQ(bcoll, static_cast<BoneCollectionReference *>(bone1.runtime.collections.first)->bcoll)
+  EXPECT_EQ(bcoll, bone1.runtime.collections.first()->bcoll)
       << "expecting back-reference to collection in bone1 runtime data";
-  EXPECT_EQ(bcoll, static_cast<BoneCollectionReference *>(bone2.runtime.collections.first)->bcoll)
+  EXPECT_EQ(bcoll, bone2.runtime.collections.first()->bcoll)
       << "expecting back-reference to collection in bone2 runtime data";
 
   ANIM_armature_bonecoll_unassign(bcoll, &bone1);
   ANIM_armature_bonecoll_unassign(bcoll, &bone2);
 
-  EXPECT_EQ(0, BLI_listbase_count(&bone1.runtime.collections))
+  EXPECT_EQ(0, bone1.runtime.collections.count())
       << "expecting back-references in bone1 runtime data to be cleared when unassigned";
-  EXPECT_EQ(0, BLI_listbase_count(&bone2.runtime.collections))
+  EXPECT_EQ(0, bone2.runtime.collections.count())
       << "expecting back-references in bone2 runtime data to be cleared when unassigned";
 
   ANIM_armature_bonecoll_remove(&arm, bcoll);
@@ -558,10 +564,10 @@ TEST_F(ArmatureBoneCollections, bones_assign_remove)
   ANIM_armature_bonecoll_assign(bcoll, &bone2);
   ANIM_armature_bonecoll_remove(&arm, bcoll);
 
-  EXPECT_EQ(0, BLI_listbase_count(&bone1.runtime.collections))
+  EXPECT_EQ(0, bone1.runtime.collections.count())
       << "expecting back-references in bone1 runtime data to be cleared when the collection is "
          "removed";
-  EXPECT_EQ(0, BLI_listbase_count(&bone2.runtime.collections))
+  EXPECT_EQ(0, bone2.runtime.collections.count())
       << "expecting back-references in bone2 runtime data to be cleared when the collection is "
          "removed";
 }
@@ -573,23 +579,23 @@ TEST_F(ArmatureBoneCollections, active_set_clear_by_pointer)
   BoneCollection *bcoll3 = ANIM_bonecoll_new("Alien Bones");
 
   ANIM_armature_bonecoll_active_set(&arm, bcoll1);
-  EXPECT_EQ(0, arm.runtime.active_collection_index);
-  EXPECT_EQ(bcoll1, arm.runtime.active_collection);
+  EXPECT_EQ(0, arm.runtime->active_collection_index);
+  EXPECT_EQ(bcoll1, arm.runtime->active_collection);
   EXPECT_STREQ(bcoll1->name, arm.active_collection_name);
 
   ANIM_armature_bonecoll_active_set(&arm, nullptr);
-  EXPECT_EQ(-1, arm.runtime.active_collection_index);
-  EXPECT_EQ(nullptr, arm.runtime.active_collection);
+  EXPECT_EQ(-1, arm.runtime->active_collection_index);
+  EXPECT_EQ(nullptr, arm.runtime->active_collection);
   EXPECT_STREQ("", arm.active_collection_name);
 
   ANIM_armature_bonecoll_active_set(&arm, bcoll2);
-  EXPECT_EQ(1, arm.runtime.active_collection_index);
-  EXPECT_EQ(bcoll2, arm.runtime.active_collection);
+  EXPECT_EQ(1, arm.runtime->active_collection_index);
+  EXPECT_EQ(bcoll2, arm.runtime->active_collection);
   EXPECT_STREQ(bcoll2->name, arm.active_collection_name);
 
   ANIM_armature_bonecoll_active_set(&arm, bcoll3);
-  EXPECT_EQ(-1, arm.runtime.active_collection_index);
-  EXPECT_EQ(nullptr, arm.runtime.active_collection);
+  EXPECT_EQ(-1, arm.runtime->active_collection_index);
+  EXPECT_EQ(nullptr, arm.runtime->active_collection);
   EXPECT_STREQ("", arm.active_collection_name);
 
   ANIM_bonecoll_free(bcoll3);
@@ -601,23 +607,23 @@ TEST_F(ArmatureBoneCollections, active_set_clear_by_index)
   BoneCollection *bcoll2 = ANIM_armature_bonecoll_new(&arm, "Bones 2");
 
   ANIM_armature_bonecoll_active_index_set(&arm, 0);
-  EXPECT_EQ(0, arm.runtime.active_collection_index);
-  EXPECT_EQ(bcoll1, arm.runtime.active_collection);
+  EXPECT_EQ(0, arm.runtime->active_collection_index);
+  EXPECT_EQ(bcoll1, arm.runtime->active_collection);
   EXPECT_STREQ(bcoll1->name, arm.active_collection_name);
 
   ANIM_armature_bonecoll_active_index_set(&arm, -1);
-  EXPECT_EQ(-1, arm.runtime.active_collection_index);
-  EXPECT_EQ(nullptr, arm.runtime.active_collection);
+  EXPECT_EQ(-1, arm.runtime->active_collection_index);
+  EXPECT_EQ(nullptr, arm.runtime->active_collection);
   EXPECT_STREQ("", arm.active_collection_name);
 
   ANIM_armature_bonecoll_active_index_set(&arm, 1);
-  EXPECT_EQ(1, arm.runtime.active_collection_index);
-  EXPECT_EQ(bcoll2, arm.runtime.active_collection);
+  EXPECT_EQ(1, arm.runtime->active_collection_index);
+  EXPECT_EQ(bcoll2, arm.runtime->active_collection);
   EXPECT_STREQ(bcoll2->name, arm.active_collection_name);
 
   ANIM_armature_bonecoll_active_index_set(&arm, 47);
-  EXPECT_EQ(-1, arm.runtime.active_collection_index);
-  EXPECT_EQ(nullptr, arm.runtime.active_collection);
+  EXPECT_EQ(-1, arm.runtime->active_collection_index);
+  EXPECT_EQ(nullptr, arm.runtime->active_collection);
   EXPECT_STREQ("", arm.active_collection_name);
 }
 
@@ -634,7 +640,7 @@ TEST_F(ArmatureBoneCollections, bcoll_is_editable)
 
   /* Fake that the armature is linked from another blend file. */
   Library fake_lib = {};
-  arm.id.lib = &fake_lib;
+  bke::id::id_lib_set(arm.id, &fake_lib);
   EXPECT_FALSE(ANIM_armature_bonecoll_is_editable(&arm, bcoll1))
       << "Expecting local armature to not be editable";
 
@@ -643,11 +649,12 @@ TEST_F(ArmatureBoneCollections, bcoll_is_editable)
   bArmature fake_reference = {};
   fake_override.reference = &fake_reference.id;
   arm.id.override_library = &fake_override;
+  arm.id.flag |= ID_FLAG_LIB_OVERRIDE_REAL;
   EXPECT_FALSE(ANIM_armature_bonecoll_is_editable(&arm, bcoll1))
       << "Expecting linked armature override to not be editable";
 
   /* Fake that the armature is a local override. */
-  arm.id.lib = nullptr;
+  bke::id::id_lib_set(arm.id, nullptr);
   bcoll2->flags |= BONE_COLLECTION_OVERRIDE_LIBRARY_LOCAL;
   EXPECT_FALSE(ANIM_armature_bonecoll_is_editable(&arm, bcoll1))
       << "Expecting linked bone collection on local armature override to not be editable";
@@ -1286,7 +1293,7 @@ TEST_F(ArmatureBoneCollections, internal__bonecolls_rotate_block)
   EXPECT_EQ(0, arm.collection_array[5]->child_index);
 }
 
-class ArmatureBoneCollectionsTestList : public testing::Test {
+class ArmatureBoneCollectionsTestList : public bke::BlenderGTestBase {
  protected:
   bArmature arm = {};
 
@@ -1299,6 +1306,7 @@ class ArmatureBoneCollectionsTestList : public testing::Test {
   void SetUp() override
   {
     STRNCPY(arm.id.name, "ARArmature");
+    arm.runtime = MEM_new<bke::bArmature_Runtime>(__func__);
 
     root = ANIM_armature_bonecoll_new(&arm, "root");
     child0 = ANIM_armature_bonecoll_new(&arm, "child0", 0);
@@ -1315,7 +1323,6 @@ class ArmatureBoneCollectionsTestList : public testing::Test {
 
   void TearDown() override
   {
-    BKE_idtype_init();
     BKE_libblock_free_datablock(&arm.id, 0);
   }
 
@@ -1358,15 +1365,15 @@ TEST_F(ArmatureBoneCollectionsTestList, move_before_after_index__before_first_si
 {
   /* Set the active index to be one of the affected bone collections. */
   ANIM_armature_bonecoll_active_name_set(&arm, "child2");
-  ASSERT_EQ(3, arm.runtime.active_collection_index);
+  ASSERT_EQ(3, arm.runtime->active_collection_index);
 
   EXPECT_EQ(1, ANIM_armature_bonecoll_move_before_after_index(&arm, 3, 1, MoveLocation::Before));
   EXPECT_TRUE(expect_bcolls({"root", "child2", "child0", "child1", "child1_0"}));
   EXPECT_EQ(0, armature_bonecoll_find_parent_index(&arm, 1));
 
   /* The three indicators of the active collection should still be in sync. */
-  EXPECT_EQ(1, arm.runtime.active_collection_index);
-  EXPECT_EQ(child2, arm.runtime.active_collection);
+  EXPECT_EQ(1, arm.runtime->active_collection_index);
+  EXPECT_EQ(child2, arm.runtime->active_collection);
   EXPECT_STREQ("child2", arm.active_collection_name);
 }
 
@@ -1381,15 +1388,15 @@ TEST_F(ArmatureBoneCollectionsTestList, move_before_after_index__before_last_sib
 {
   /* Set the active index to be one of the affected bone collections. */
   ANIM_armature_bonecoll_active_name_set(&arm, "child1");
-  ASSERT_EQ(2, arm.runtime.active_collection_index);
+  ASSERT_EQ(2, arm.runtime->active_collection_index);
 
   EXPECT_EQ(2, ANIM_armature_bonecoll_move_before_after_index(&arm, 1, 3, MoveLocation::Before));
   EXPECT_TRUE(expect_bcolls({"root", "child1", "child0", "child2", "child1_0"}));
   EXPECT_EQ(0, armature_bonecoll_find_parent_index(&arm, 2));
 
   /* The three indicators of the active collection should still be in sync. */
-  EXPECT_EQ(1, arm.runtime.active_collection_index);
-  EXPECT_EQ(child1, arm.runtime.active_collection);
+  EXPECT_EQ(1, arm.runtime->active_collection_index);
+  EXPECT_EQ(child1, arm.runtime->active_collection);
   EXPECT_STREQ("child1", arm.active_collection_name);
 }
 
@@ -1541,6 +1548,7 @@ class ArmatureBoneCollectionsLiboverrides : public ArmatureBoneCollectionsTestLi
     /* TODO: make this clone `arm` into `dst_arm`, instead of assuming the below
      * code is still in sync with the super-class. */
     STRNCPY(dst_arm.id.name, "ARArmatureDST");
+    dst_arm.runtime = MEM_new<bke::bArmature_Runtime>(__func__);
 
     dst_root = ANIM_armature_bonecoll_new(&dst_arm, "root");
     dst_child0 = ANIM_armature_bonecoll_new(&dst_arm, "child0", 0);

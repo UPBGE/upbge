@@ -8,8 +8,8 @@
 
 #include <cstdlib>
 
-#include "BLI_math_constants.h"
-#include "BLI_string_utf8_symbols.h"
+#include "BLI_math_constants.hh"
+#include "BLI_string_utf8_symbols.hh"
 
 #include "BLT_translation.hh"
 
@@ -62,9 +62,9 @@ constexpr int COLOR_SETS_MAX_THEMED_INDEX = 20;
 
 #  include <fmt/format.h>
 
-#  include "BLI_math_vector.h"
-#  include "BLI_string.h"
-#  include "BLI_string_utf8.h"
+#  include "BLI_math_vector_c.hh"
+#  include "BLI_string.hh"
+#  include "BLI_string_utf8.hh"
 
 #  include "BKE_action.hh"
 #  include "BKE_context.hh"
@@ -118,7 +118,7 @@ static void rna_Armature_act_bone_set(PointerRNA *ptr, PointerRNA value, ReportL
 {
   bArmature *arm = static_cast<bArmature *>(ptr->data);
 
-  if (value.owner_id == nullptr && value.data == nullptr) {
+  if (!value) {
     arm->act_bone = nullptr;
   }
   else {
@@ -142,7 +142,7 @@ static void rna_Armature_act_edit_bone_set(PointerRNA *ptr,
 {
   bArmature *arm = static_cast<bArmature *>(ptr->data);
 
-  if (value.owner_id == nullptr && value.data == nullptr) {
+  if (!value) {
     arm->act_edbone = nullptr;
   }
   else {
@@ -230,6 +230,15 @@ static int rna_iterator_bone_collections_roots_length(PointerRNA *ptr)
   return arm->collection_root_count;
 }
 
+static PointerRNA rna_BoneCollections_active_get(PointerRNA *ptr)
+{
+  bArmature *arm = static_cast<bArmature *>(ptr->data);
+  BoneCollection *bcoll = arm->runtime->active_collection;
+  /* Work around an issue in the RNA code generator. Or my (Sybren) understanding of it. In any
+   * case, without this hand-written getter, the generated getter will actually use &bcoll instead
+   * of bcoll, resulting in the wrong pointer value. */
+  return RNA_pointer_create_with_parent(*ptr, RNA_BoneCollection, bcoll);
+}
 static void rna_BoneCollections_active_set(PointerRNA *ptr,
                                            PointerRNA value,
                                            struct ReportList * /*reports*/)
@@ -271,7 +280,7 @@ static PointerRNA rna_BoneCollection_parent_get(PointerRNA *ptr)
   const int parent_index = armature_bonecoll_find_parent_index(arm, bcoll_index);
 
   if (parent_index < 0) {
-    return PointerRNA_NULL;
+    return {};
   }
 
   BoneCollection *parent = arm->collection_array[parent_index];
@@ -312,7 +321,7 @@ static void rna_BoneCollection_parent_set(PointerRNA *ptr,
 static int rna_BoneCollections_active_index_get(PointerRNA *ptr)
 {
   bArmature *arm = static_cast<bArmature *>(ptr->data);
-  return arm->runtime.active_collection_index;
+  return arm->runtime->active_collection_index;
 }
 
 static void rna_BoneCollections_active_index_set(PointerRNA *ptr, const int bone_collection_index)
@@ -383,7 +392,7 @@ static void rna_BoneCollection_name_set(PointerRNA *ptr, const char *name)
   bArmature *arm = id_cast<bArmature *>(ptr->owner_id);
   BoneCollection *bcoll = static_cast<BoneCollection *>(ptr->data);
 
-  ANIM_armature_bonecoll_name_set(arm, bcoll, name);
+  ANIM_armature_bonecoll_name_set(*arm->id.owner_bmain_for_write(), arm, bcoll, name);
 }
 
 static void rna_BoneCollection_is_visible_set(PointerRNA *ptr, const bool is_visible)
@@ -419,7 +428,7 @@ static std::optional<std::string> rna_BoneCollection_path(const PointerRNA *ptr)
 {
   const BoneCollection *bcoll = static_cast<const BoneCollection *>(ptr->data);
   char name_esc[sizeof(bcoll->name) * 2];
-  BLI_str_escape(name_esc, bcoll->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, bcoll->name);
   return fmt::format("collections_all[\"{}\"]", name_esc);
 }
 
@@ -557,7 +566,9 @@ static bool rna_Armature_collections_override_apply(Main *bmain,
     bcoll->flags |= BONE_COLLECTION_OVERRIDE_LIBRARY_LOCAL;
   }
 
-  RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  if (bmain) {
+    RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  }
   return true;
 }
 
@@ -585,7 +596,7 @@ static std::optional<std::string> rna_BoneColor_path_posebone(const PointerRNA *
 #  endif
 
   char name_esc[sizeof(bone->name) * 2];
-  BLI_str_escape(name_esc, bone->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, bone->name);
   return fmt::format("pose.bones[\"{}\"].color", name_esc);
 }
 
@@ -613,7 +624,7 @@ static std::optional<std::string> rna_BoneColor_path_bone(const PointerRNA *ptr)
 #  endif
 
   char name_esc[sizeof(bone->name) * 2];
-  BLI_str_escape(name_esc, bone->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, bone->name);
   return fmt::format("bones[\"{}\"].color", name_esc);
 }
 
@@ -642,7 +653,7 @@ static std::optional<std::string> rna_BoneColor_path_editbone(const PointerRNA *
 #  endif
 
   char name_esc[sizeof(bone->name) * 2];
-  BLI_str_escape(name_esc, bone->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, bone->name);
   return fmt::format("bones[\"{}\"].color", name_esc);
 }
 
@@ -753,7 +764,7 @@ static std::optional<std::string> rna_Bone_path(const PointerRNA *ptr)
   const Bone *bone = static_cast<const Bone *>(ptr->data);
   char name_esc[sizeof(bone->name) * 2];
 
-  BLI_str_escape(name_esc, bone->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, bone->name);
 
   /* special exception for trying to get the path where ID-block is Object
    * - this will be assumed to be from a Pose Bone...
@@ -785,7 +796,7 @@ static std::optional<std::string> rna_EditBone_path(const PointerRNA *ptr)
   EditBone *ebone = static_cast<EditBone *>(ptr->data);
   char name_esc[sizeof(ebone->name) * 2];
 
-  BLI_str_escape(name_esc, ebone->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, ebone->name);
   return fmt::format("edit_bones[\"{}\"]", name_esc);
 }
 
@@ -811,8 +822,7 @@ static void rna_EditBone_name_set(PointerRNA *ptr, const char *value)
   STRNCPY_UTF8(newname, value);
   STRNCPY(oldname, ebone->name);
 
-  BLI_assert(BKE_id_is_in_global_main(&arm->id));
-  ED_armature_bone_rename(G_MAIN, arm, oldname, newname);
+  ED_armature_bone_rename(arm->id.owner_bmain_for_write(), arm, oldname, newname);
 }
 
 static void rna_Bone_name_set(PointerRNA *ptr, const char *value)
@@ -825,8 +835,7 @@ static void rna_Bone_name_set(PointerRNA *ptr, const char *value)
   STRNCPY_UTF8(newname, value);
   STRNCPY(oldname, bone->name);
 
-  BLI_assert(BKE_id_is_in_global_main(&arm->id));
-  ED_armature_bone_rename(G_MAIN, arm, oldname, newname);
+  ED_armature_bone_rename(arm->id.owner_bmain_for_write(), arm, oldname, newname);
 }
 
 static void rna_EditBone_connected_check(EditBone *ebone)
@@ -940,14 +949,12 @@ static void rna_Bone_bbone_handle_update(Main *bmain, Scene *scene, PointerRNA *
   Bone *bone = static_cast<Bone *>(ptr->data);
 
   /* Update all users of this armature after changing B-Bone handles. */
-  for (Object *obt = static_cast<Object *>(bmain->objects.first); obt;
-       obt = static_cast<Object *>(obt->id.next))
-  {
+  for (Object *obt = bmain->objects.first(); obt; obt = static_cast<Object *>(obt->id.next)) {
     if (obt->data == id_cast<ID *>(arm) && obt->pose) {
       bPoseChannel *pchan = BKE_pose_channel_find_name(obt->pose, bone->name);
 
-      if (pchan && pchan->bone == bone) {
-        BKE_pchan_rebuild_bbone_handles(obt->pose, pchan);
+      if (pchan && pchan->bone_get(*obt) == bone) {
+        BKE_pchan_rebuild_bbone_handles(obt->pose, {pchan, bone});
         DEG_id_tag_update(&obt->id, ID_RECALC_SYNC_TO_EVAL);
       }
     }
@@ -1035,7 +1042,7 @@ static void rna_Armature_editbone_transform_update(Main *bmain, Scene *scene, Po
   }
 
   /* update our children if necessary */
-  for (child = static_cast<EditBone *>(arm->edbo->first); child; child = child->next) {
+  for (child = arm->edbo->first(); child; child = child->next) {
     if (child->parent == ebone && (child->flag & BONE_CONNECTED)) {
       copy_v3_v3(child->head, ebone->tail);
       child->rad_head = ebone->rad_tail;
@@ -1054,8 +1061,8 @@ static void rna_Armature_bones_next(CollectionPropertyIterator *iter)
   ListBaseIterator *internal = &iter->internal.listbase;
   Bone *bone = reinterpret_cast<Bone *>(internal->link);
 
-  if (bone->childbase.first) {
-    internal->link = static_cast<Link *>(bone->childbase.first);
+  if (bone->childbase.first()) {
+    internal->link = bone->childbase.first_as<Link>();
   }
   else if (bone->next) {
     internal->link = reinterpret_cast<Link *>(bone->next);
@@ -1271,6 +1278,7 @@ void rna_def_bone_curved_common(StructRNA *srna, bool is_posebone, bool is_editb
   RNA_def_property_array(prop, 3);
   RNA_def_property_flag(prop, PROP_PROPORTIONAL);
   RNA_def_property_ui_range(prop, 0.0f, FLT_MAX, 1, 3);
+  RNA_def_property_float_default(prop, 1.0f);
   RNA_def_property_ui_text(
       prop,
       "Scale In",
@@ -1282,6 +1290,7 @@ void rna_def_bone_curved_common(StructRNA *srna, bool is_posebone, bool is_editb
   RNA_def_property_array(prop, 3);
   RNA_def_property_flag(prop, PROP_PROPORTIONAL);
   RNA_def_property_ui_range(prop, 0.0f, FLT_MAX, 1, 3);
+  RNA_def_property_float_default(prop, 1.0f);
   RNA_def_property_ui_text(
       prop,
       "Scale Out",
@@ -1394,6 +1403,7 @@ static void rna_def_bone_common(StructRNA *srna, int editbone)
   RNA_def_property_string_sdna(prop, nullptr, "name");
   RNA_def_property_ui_text(prop, "Name", "");
   RNA_def_struct_name_property(srna, prop);
+  RNA_def_property_editable_func(prop, "rna_ID_owner_editable_if_in_bmain");
   if (editbone) {
     RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_EditBone_name_set");
   }
@@ -1432,6 +1442,7 @@ static void rna_def_bone_common(StructRNA *srna, int editbone)
   RNA_def_property_update(prop, 0, "rna_Armature_update_data");
 
   prop = RNA_def_property(srna, "use_inherit_rotation", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_default(prop, true);
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", BONE_HINGE);
   RNA_def_property_ui_text(
       prop, "Inherit Rotation", "Bone inherits rotation or scale from parent bone");
@@ -1458,6 +1469,7 @@ static void rna_def_bone_common(StructRNA *srna, int editbone)
   RNA_def_property_update(prop, 0, "rna_Armature_update_data");
 
   prop = RNA_def_property(srna, "use_local_location", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_default(prop, true);
   RNA_def_property_ui_text(prop, "Local Location", "Bone location is set in local space");
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", BONE_NO_LOCAL_LOCATION);
   RNA_def_property_update(prop, 0, "rna_Armature_update_data");
@@ -1577,6 +1589,7 @@ static void rna_def_bone_common(StructRNA *srna, int editbone)
   }
   RNA_def_property_float_sdna(prop, nullptr, "xwidth");
   RNA_def_property_ui_range(prop, 0.0f, 1000.0f, 1, RNA_TRANSLATION_PREC_DEFAULT);
+  RNA_def_property_float_default(prop, 0.1f);
   RNA_def_property_ui_text(prop, "B-Bone Display X Width", "B-Bone X size");
 
   prop = RNA_def_property(srna, "bbone_z", PROP_FLOAT, PROP_NONE);
@@ -1588,6 +1601,7 @@ static void rna_def_bone_common(StructRNA *srna, int editbone)
   }
   RNA_def_property_float_sdna(prop, nullptr, "zwidth");
   RNA_def_property_ui_range(prop, 0.0f, 1000.0f, 1, RNA_TRANSLATION_PREC_DEFAULT);
+  RNA_def_property_float_default(prop, 0.1f);
   RNA_def_property_ui_text(prop, "B-Bone Display Z Width", "B-Bone Z size");
 
   /* B-Bone Start Handle settings. */
@@ -1996,6 +2010,7 @@ static void rna_def_armature_edit_bones(BlenderRNA *brna, PropertyRNA *cprop)
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   /* return type */
   parm = RNA_def_pointer(func, "bone", "EditBone", "", "Newly created edit bone");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   /* remove target */
@@ -2025,16 +2040,16 @@ static void rna_def_armature_collections(BlenderRNA *brna, PropertyRNA *cprop)
 
   prop = RNA_def_property(srna, "active", PROP_POINTER, PROP_NONE);
   RNA_def_property_struct_type(prop, "BoneCollection");
-  RNA_def_property_pointer_sdna(prop, nullptr, "runtime.active_collection");
+  RNA_def_property_pointer_sdna(prop, nullptr, "runtime->active_collection");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_IGNORE);
   RNA_def_property_flag(prop, PROP_EDITABLE);
   RNA_def_property_pointer_funcs(
-      prop, nullptr, "rna_BoneCollections_active_set", nullptr, nullptr);
+      prop, "rna_BoneCollections_active_get", "rna_BoneCollections_active_set", nullptr, nullptr);
   RNA_def_property_ui_text(prop, "Active Collection", "Armature's active bone collection");
   RNA_def_property_update(prop, NC_OBJECT | ND_BONE_COLLECTION, nullptr);
 
   prop = RNA_def_property(srna, "active_index", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "runtime.active_collection_index");
+  RNA_def_property_int_sdna(prop, nullptr, "runtime->active_collection_index");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_IGNORE);
   RNA_def_property_flag(prop, PROP_LIB_EXCEPTION);
   RNA_def_property_ui_text(
@@ -2094,6 +2109,7 @@ static void rna_def_armature_collections(BlenderRNA *brna, PropertyRNA *cprop)
   /* Return value. */
   parm = RNA_def_pointer(
       func, "bonecollection", "BoneCollection", "", "Newly created bone collection");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   /* Armature.collections.remove(...) */
@@ -2349,6 +2365,7 @@ static void rna_def_bonecollection(BlenderRNA *brna)
   RNA_def_property_ui_text(prop, "Name", "Unique within the Armature");
   RNA_def_struct_name_property(srna, prop);
   RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_BoneCollection_name_set");
+  RNA_def_property_editable_func(prop, "rna_ID_owner_editable_if_in_bmain");
   RNA_def_property_update(prop, NC_OBJECT | ND_BONE_COLLECTION, nullptr);
 
   prop = RNA_def_property(srna, "is_expanded", PROP_BOOLEAN, PROP_NONE);
@@ -2361,6 +2378,7 @@ static void rna_def_bonecollection(BlenderRNA *brna)
   RNA_def_property_update(prop, NC_OBJECT | ND_BONE_COLLECTION, nullptr);
 
   prop = RNA_def_property(srna, "is_visible", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_default(prop, true);
   RNA_def_property_boolean_sdna(prop, nullptr, "flags", BONE_COLLECTION_VISIBLE);
   RNA_def_property_ui_text(
       prop, "Visible", "Bones in this collection will be visible in pose/object mode");

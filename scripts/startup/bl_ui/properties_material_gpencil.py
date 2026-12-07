@@ -110,6 +110,25 @@ class MATERIAL_PT_gpencil_surface(GPMaterialButtonsPanel, Panel):
         layout.use_property_split = True
 
 
+def draw_image_settings(layout, gpcolor, image, image_name, image_user):
+    layout.template_ID(gpcolor, image_name, open="image.open")
+    layout.prop(image, "source")
+
+    if image.source in ["SEQUENCE", "MOVIE"]:
+        col = layout.column(align=True)
+        row = col.row()
+        row.prop(image_user, "frame_duration")
+        row.operator("IMAGE_OT_match_movie_length", icon='FILE_REFRESH', text="")
+        col.prop(image_user, "frame_start")
+        col.prop(image_user, "frame_offset")
+
+        col.prop(image_user, "use_cyclic")
+        col.prop(image_user, "use_auto_refresh")
+
+    layout.template_colorspace_settings(image, "colorspace_settings")
+    layout.prop(image, "alpha_mode")
+
+
 class MATERIAL_PT_gpencil_strokecolor(GPMaterialButtonsPanel, Panel):
     bl_label = "Stroke"
     bl_parent_id = "MATERIAL_PT_gpencil_surface"
@@ -134,13 +153,27 @@ class MATERIAL_PT_gpencil_strokecolor(GPMaterialButtonsPanel, Panel):
 
             col.prop(gpcolor, "stroke_style", text="Style")
 
+            if gpcolor.mode in {'DOTS', 'BOX'}:
+                col.prop(gpcolor, "placement_mode")
+                if gpcolor.placement_mode == 'COUNT':
+                    col.prop(gpcolor, "placement_count")
+                    col.separator()
+                elif gpcolor.placement_mode == 'DENSITY':
+                    col.prop(gpcolor, "placement_density")
+                    col.separator()
+                elif gpcolor.placement_mode == 'RADIUS':
+                    col.prop(gpcolor, "placement_radius_spacing")
+                    col.separator()
+
             col.prop(gpcolor, "color", text="Base Color")
             col.prop(gpcolor, "use_stroke_holdout")
 
             if gpcolor.stroke_style == 'TEXTURE':
                 row = col.row()
                 col = row.column(align=True)
-                col.template_ID(gpcolor, "stroke_image", open="image.open")
+
+                draw_image_settings(col, gpcolor, gpcolor.stroke_image, "stroke_image", gpcolor.stroke_image_user)
+                col.separator()
 
             if gpcolor.stroke_style == 'TEXTURE':
                 row = col.row()
@@ -154,6 +187,55 @@ class MATERIAL_PT_gpencil_strokecolor(GPMaterialButtonsPanel, Panel):
 
             if gpcolor.mode == 'LINE':
                 col.prop(gpcolor, "use_overlap_strokes")
+
+
+class MATERIAL_PT_gpencil_random(GPMaterialButtonsPanel, Panel):
+    bl_label = "Randomize"
+    bl_parent_id = "MATERIAL_PT_gpencil_strokecolor"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        ma = context.material
+        gpcolor = ma.grease_pencil
+        if ma is not None and gpcolor is not None:
+            return gpcolor.mode in {'DOTS', 'BOX'}
+        return False
+
+    def draw_header(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+
+        ma = context.material
+        gpcolor = ma.grease_pencil
+        if ma is not None and gpcolor is not None:
+            layout.use_property_split = False
+            layout.prop(gpcolor, "use_randomization", text=self.bl_label if self.is_popover else "")
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+
+        ma = context.material
+        gpcolor = ma.grease_pencil
+        if ma is not None and gpcolor is not None:
+            col = layout.column()
+            col.enabled = gpcolor.use_randomization
+
+            col.prop(gpcolor, "random_size_factor", slider=True)
+            col.prop(gpcolor, "random_strength_factor", slider=True)
+            col.prop(gpcolor, "random_rotation_factor", slider=True)
+
+            col.separator()
+
+            col.prop(gpcolor, "random_hue_factor", slider=True)
+            col.prop(gpcolor, "random_saturation_factor", slider=True)
+            col.prop(gpcolor, "random_value_factor", slider=True)
+
+            col.separator()
+
+            col.prop(gpcolor, "random_noise_scale", slider=True)
+            col.prop(gpcolor, "random_noise_seed")
 
 
 class MATERIAL_PT_gpencil_fillcolor(GPMaterialButtonsPanel, Panel):
@@ -181,14 +263,15 @@ class MATERIAL_PT_gpencil_fillcolor(GPMaterialButtonsPanel, Panel):
             col.prop(gpcolor, "use_fill_holdout")
 
         elif gpcolor.fill_style == 'GRADIENT':
-            col.prop(gpcolor, "gradient_type")
-
             col.prop(gpcolor, "fill_color", text="Base Color")
-            col.prop(gpcolor, "mix_color", text="Secondary Color")
+
+            col.prop(gpcolor, "gradient_type")
+            col.template_color_ramp(gpcolor, "gradient", expand=True)
+
+            col.separator()
+
             col.prop(gpcolor, "use_fill_holdout")
             col.prop(gpcolor, "mix_factor", text="Blend", slider=True)
-            col.prop(gpcolor, "flip", text="Flip Colors")
-
             col.prop(gpcolor, "texture_offset", text="Location")
 
             row = col.row()
@@ -201,7 +284,8 @@ class MATERIAL_PT_gpencil_fillcolor(GPMaterialButtonsPanel, Panel):
             col.prop(gpcolor, "fill_color", text="Base Color")
             col.prop(gpcolor, "use_fill_holdout")
 
-            col.template_ID(gpcolor, "fill_image", open="image.open")
+            draw_image_settings(col, gpcolor, gpcolor.fill_image, "fill_image", gpcolor.fill_image_user)
+            col.separator()
 
             col.prop(gpcolor, "mix_factor", text="Blend", slider=True)
 
@@ -259,6 +343,7 @@ classes = (
     MATERIAL_PT_gpencil_material_presets,
     MATERIAL_PT_gpencil_surface,
     MATERIAL_PT_gpencil_strokecolor,
+    MATERIAL_PT_gpencil_random,
     MATERIAL_PT_gpencil_fillcolor,
     MATERIAL_PT_gpencil_settings,
     MATERIAL_PT_gpencil_animation,

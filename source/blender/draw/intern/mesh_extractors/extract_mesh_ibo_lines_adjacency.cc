@@ -101,7 +101,7 @@ inline void lines_adjacency_triangle(uint3 vert_tri,
             vert_to_corner[vert_tri[1]] = corner_tri[1];
             vert_to_corner[vert_tri[2]] = corner_tri[2];
           }
-          else if (UNLIKELY(v_data == EDGE_IS_HANDLED)) {
+          else if (v_data == EDGE_IS_HANDLED) [[unlikely]] {
             /* Ignore additional faces once this has been handled
              * as this may exceed the pre-sized index buffer: see #150841 & !151084 for details. */
 
@@ -133,13 +133,13 @@ inline void lines_adjacency_triangle(uint3 vert_tri,
   }
 }
 
-static void calc_adjacency_bm(const MeshRenderData &mr,
-                              MutableSpan<int> vert_to_corner,
-                              Map<OrderedEdge, int> &edge_hash,
-                              GPUIndexBufBuilder &elb,
-                              bool &is_manifold)
+static void calc_adjacency_bmesh(const MeshRenderData &mr,
+                                 MutableSpan<int> vert_to_corner,
+                                 Map<OrderedEdge, int> &edge_hash,
+                                 GPUIndexBufBuilder &elb,
+                                 bool &is_manifold)
 {
-  const Span<std::array<BMLoop *, 3>> looptris = mr.edit_bmesh->looptris;
+  const Span<std::array<BMLoop *, 3>> looptris = mr.edit_mesh->looptris;
   for (const int i : looptris.index_range()) {
     const std::array<BMLoop *, 3> &tri = looptris[i];
     if (BM_elem_flag_test(tri[0]->f, BM_ELEM_HIDDEN)) {
@@ -202,7 +202,7 @@ gpu::IndexBufPtr extract_lines_adjacency(const MeshRenderData &mr, bool &r_is_ma
     calc_adjacency_mesh(mr, vert_to_corner, edge_hash, builder, is_manifold);
   }
   else {
-    calc_adjacency_bm(mr, vert_to_corner, edge_hash, builder, is_manifold);
+    calc_adjacency_bmesh(mr, vert_to_corner, edge_hash, builder, is_manifold);
   }
 
   create_lines_for_remaining_edges(vert_to_corner, edge_hash, builder, is_manifold);

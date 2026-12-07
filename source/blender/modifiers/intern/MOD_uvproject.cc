@@ -8,10 +8,10 @@
 
 /* UV Project modifier: Generates UVs projected from an object */
 
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "BLT_translation.hh"
 
@@ -84,7 +84,7 @@ struct Projector {
   Object *ob;          /* object this projector is derived from */
   float projmat[4][4]; /* projection matrix */
   float normal[3];     /* projector normal in world space */
-  void *uci;           /* optional uv-project info (panorama projection) */
+  ProjCameraInfo *uci; /* optional uv-project info (panorama projection) */
 };
 
 static bke::SpanAttributeWriter<float2> get_uv_attribute(Mesh &mesh, const StringRef md_name)
@@ -92,8 +92,12 @@ static bke::SpanAttributeWriter<float2> get_uv_attribute(Mesh &mesh, const Strin
   bke::MutableAttributeAccessor attributes = mesh.attributes_for_write();
   if (md_name.is_empty()) {
     const StringRef name = mesh.active_uv_map_name();
-    return attributes.lookup_or_add_for_write_span<float2>(name.is_empty() ? "Float2" : name,
-                                                           bke::AttrDomain::Corner);
+    if (bke::SpanAttributeWriter<float2> attribute =
+            attributes.lookup_or_add_for_write_span<float2>(name.is_empty() ? "Float2" : name,
+                                                            bke::AttrDomain::Corner))
+    {
+      return attribute;
+    }
   }
   if (bke::SpanAttributeWriter<float2> attribute = attributes.lookup_or_add_for_write_span<float2>(
           md_name, bke::AttrDomain::Corner))
@@ -102,7 +106,9 @@ static bke::SpanAttributeWriter<float2> get_uv_attribute(Mesh &mesh, const Strin
   }
   AttributeOwner owner = AttributeOwner::from_id(&mesh.id);
   const std::string name = BKE_attribute_calc_unique_name(owner, md_name);
-  return attributes.lookup_or_add_for_write_span<float2>(name, bke::AttrDomain::Corner);
+  /* We use ensure_for_write_span (instead of lookup_or_add...) to signal
+   * it can't return a null writer. */
+  return attributes.ensure_for_write_span<float2>(name, bke::AttrDomain::Corner);
 }
 
 static Mesh *uvprojectModifier_do(UVProjectModifierData *umd,
@@ -146,8 +152,7 @@ static Mesh *uvprojectModifier_do(UVProjectModifierData *umd,
       const Camera *cam = id_cast<const Camera *>(projectors[i].ob->data);
       if (cam->type == CAM_PANO) {
         projectors[i].uci = BKE_uvproject_camera_info(projectors[i].ob, nullptr, aspx, aspy);
-        BKE_uvproject_camera_info_scale(
-            static_cast<ProjCameraInfo *>(projectors[i].uci), scax, scay);
+        BKE_uvproject_camera_info_scale(projectors[i].uci, scax, scay);
         free_uci = true;
       }
       else {
@@ -212,8 +217,7 @@ static Mesh *uvprojectModifier_do(UVProjectModifierData *umd,
       if (projectors[0].uci) {
         for (const int corner : face) {
           const int vert = corner_verts[corner];
-          BKE_uvproject_from_camera(
-              mloop_uv[corner], coords[vert], static_cast<ProjCameraInfo *>(projectors[0].uci));
+          BKE_uvproject_from_camera(mloop_uv[corner], coords[vert], projectors[0].uci);
         }
       }
       else {
@@ -250,8 +254,7 @@ static Mesh *uvprojectModifier_do(UVProjectModifierData *umd,
       if (best_projector->uci) {
         for (const int corner : face) {
           const int vert = corner_verts[corner];
-          BKE_uvproject_from_camera(
-              mloop_uv[corner], coords[vert], static_cast<ProjCameraInfo *>(best_projector->uci));
+          BKE_uvproject_from_camera(mloop_uv[corner], coords[vert], best_projector->uci);
         }
       }
       else {
@@ -267,7 +270,7 @@ static Mesh *uvprojectModifier_do(UVProjectModifierData *umd,
     int j;
     for (j = 0; j < projectors_num; j++) {
       if (projectors[j].uci) {
-        MEM_delete_void(projectors[j].uci);
+        BKE_uvproject_camera_info_free(projectors[j].uci);
       }
     }
   }
@@ -306,7 +309,7 @@ static void panel_draw(const bContext * /*C*/, Panel *panel)
   bool has_camera = false;
   RNA_BEGIN (ptr, projector_ptr, "projectors") {
     PointerRNA ob_projector = RNA_pointer_get(&projector_ptr, "object");
-    if (!RNA_pointer_is_null(&ob_projector) && RNA_enum_get(&ob_projector, "type") == OB_CAMERA) {
+    if (ob_projector && RNA_enum_get(&ob_projector, "type") == OB_CAMERA) {
       has_camera = true;
       break;
     }

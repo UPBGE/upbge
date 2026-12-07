@@ -1,4 +1,4 @@
-/* SPDX-FileCopyrightText: 2025 Blender Authors
+/* SPDX-FileCopyrightText: 2026 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
@@ -10,11 +10,13 @@
 
 #include <Python.h>
 
-#include "BLI_compiler_attrs.h"
-
-#include "GPU_storage_buffer.hh"
+#include "BLI_compiler_attrs.hh"
 
 namespace blender {
+
+namespace gpu {
+class StorageBuf;
+}  // namespace gpu
 
 extern PyTypeObject BPyGPUStorageBuf_Type;
 
@@ -25,7 +27,6 @@ struct BPyGPUStorageBuf {
   gpu::StorageBuf *ssbo;
 };
 
-[[nodiscard]] PyObject *BPyGPUStorageBuf_CreatePyObject(gpu::StorageBuf *ssbo)
-    ATTR_NONNULL(1);
+[[nodiscard]] PyObject *BPyGPUStorageBuf_CreatePyObject(gpu::StorageBuf *ssbo) ATTR_NONNULL(1);
 
 }  // namespace blender

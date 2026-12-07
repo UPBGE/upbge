@@ -13,9 +13,9 @@
 #include <algorithm>
 #include <deque>
 
-#include "BLI_listbase.h"
-#include "BLI_task.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_task_c.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_global.hh"
 #include "BKE_key.hh"
@@ -170,8 +170,9 @@ inline void flush_handle_component_node(IDNode *id_node,
 inline OperationNode *flush_schedule_children(OperationNode *op_node, FlushQueue *queue)
 {
   if (op_node->flag & DEPSOP_FLAG_USER_MODIFIED) {
-    IDNode *id_node = op_node->owner->owner;
-    id_node->is_user_modified = true;
+    ComponentNode *component_node = op_node->owner;
+    component_node->is_user_modified = true;
+    component_node->owner->is_user_modified = true;
   }
 
   OperationNode *result = nullptr;

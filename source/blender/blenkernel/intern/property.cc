@@ -43,8 +43,8 @@
 
 #include "BKE_property.hh"
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 
 #include "DNA_object_types.h"
 #include "DNA_property_types.h"
@@ -58,7 +58,7 @@ void BKE_bproperty_free(bProperty *prop)
   MEM_delete(prop);
 }
 
-void BKE_bproperty_free_list(ListBase *lb)
+void BKE_bproperty_free_list(ListBaseT<bProperty> *lb)
 {
   bProperty *prop;
 
@@ -73,7 +73,8 @@ bProperty *BKE_bproperty_copy(const bProperty *prop)
 
   propn = (bProperty *)MEM_dupalloc(prop);
   if (prop->poin && prop->poin != &prop->data) {
-    propn->poin = MEM_dupalloc_void(prop->poin);
+    propn->poin = MEM_new_array_uninitialized<char>(MAX_PROPSTRING, "property string");
+    memcpy(propn->poin, prop->poin, MAX_PROPSTRING);
   }
   else {
     propn->poin = &propn->data;
@@ -82,11 +83,11 @@ bProperty *BKE_bproperty_copy(const bProperty *prop)
   return propn;
 }
 
-void BKE_bproperty_copy_list(ListBase *lbn, const ListBase *lbo)
+void BKE_bproperty_copy_list(ListBaseT<bProperty> *lbn, const ListBaseT<bProperty> *lbo)
 {
   bProperty *prop, *propn;
   BKE_bproperty_free_list(lbn); /* in case we are copying to an object with props */
-  prop = (bProperty *)lbo->first;
+  prop = lbo->first();
   while (prop) {
     propn = BKE_bproperty_copy(prop);
     BLI_addtail(lbn, propn);

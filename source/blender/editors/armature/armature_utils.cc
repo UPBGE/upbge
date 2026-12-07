@@ -11,10 +11,10 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
 
 #include "BKE_armature.hh"
@@ -85,7 +85,7 @@ int bone_looper(Object *ob, Bone *bone, void *data, int (*bone_func)(Object *, B
     count += bone_func(ob, bone, data);
 
     /* try to execute bone_func for the first child */
-    count += bone_looper(ob, static_cast<Bone *>(bone->childbase.first), data, bone_func);
+    count += bone_looper(ob, bone->childbase.first(), data, bone_func);
 
     /* try to execute bone_func for the next bone at this
      * depth of the recursion.
@@ -125,7 +125,7 @@ void bone_free(bArmature *arm, EditBone *bone)
     }
   }
 
-  BLI_freelistN(&bone->bone_collections);
+  bone->bone_collections.free_no_destruct();
   BLI_freelinkN(arm->edbo, bone);
 }
 
@@ -266,7 +266,7 @@ EditBone *ED_armature_ebone_get_mirrored(const ListBaseT<EditBone> *edbo, EditBo
     return nullptr;
   }
 
-  BLI_string_flip_side_name(name_flip, ebo->name, false, sizeof(name_flip));
+  BLI_string_flip_side_name(name_flip, ebo->name, false);
 
   if (!STREQ(name_flip, ebo->name)) {
     return ED_armature_ebone_find_name(edbo, name_flip);
@@ -277,7 +277,7 @@ EditBone *ED_armature_ebone_get_mirrored(const ListBaseT<EditBone> *edbo, EditBo
 
 /* ------------------------------------- */
 
-void armature_select_mirrored_ex(bArmature *arm, const int flag)
+void armature_select_mirrored_ex(bArmature *arm, const eBone_Flag flag)
 {
   BLI_assert((flag & ~(BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL)) == 0);
   /* Select mirrored bones */
@@ -439,7 +439,7 @@ void ED_armature_edit_transform_mirror_update(Object *obedit)
  */
 static void copy_bonecollection_membership(EditBone *eBone, const Bone *bone)
 {
-  BLI_assert(BLI_listbase_is_empty(&eBone->bone_collections));
+  BLI_assert(eBone->bone_collections.is_empty());
   BLI_duplicatelist(&eBone->bone_collections, &bone->runtime.collections);
 }
 
@@ -535,7 +535,7 @@ static EditBone *make_boneList_recursive(ListBaseT<EditBone> *edbo,
     BLI_addtail(edbo, eBone);
 
     /* Add children if necessary. */
-    if (curBone.childbase.first) {
+    if (curBone.childbase.first_) {
       eBoneTest = make_boneList_recursive(edbo, &curBone.childbase, eBone, actBone);
       if (eBoneTest) {
         eBoneAct = eBoneTest;
@@ -565,7 +565,7 @@ static EditBone *find_ebone_link(ListBaseT<EditBone> *edbo, Bone *link)
 
 EditBone *make_boneList(ListBaseT<EditBone> *edbo, ListBaseT<Bone> *bones, Bone *actBone)
 {
-  BLI_assert(!edbo->first && !edbo->last);
+  BLI_assert(!edbo->first() && !edbo->last());
 
   EditBone *active = make_boneList_recursive(edbo, bones, nullptr, actBone);
 
@@ -666,6 +666,8 @@ void ED_armature_from_edit(Main *bmain, bArmature *arm)
   /* armature bones */
   BKE_armature_bone_hash_free(arm);
   BKE_armature_bonelist_free(&arm->bonebase, true);
+  arm->runtime->bones_tag_rebuild();
+
   arm->act_bone = nullptr;
 
   /* Avoid (almost) zero sized bones, this gives unstable rest-poses. */
@@ -828,9 +830,7 @@ void ED_armature_from_edit(Main *bmain, bArmature *arm)
   BKE_armature_bone_hash_make(arm);
 
   /* so all users of this armature should get rebuilt */
-  for (obt = static_cast<Object *>(bmain->objects.first); obt;
-       obt = static_cast<Object *>(obt->id.next))
-  {
+  for (obt = bmain->objects.first(); obt; obt = static_cast<Object *>(obt->id.next)) {
     if (obt->data == id_cast<const ID *>(arm)) {
       BKE_pose_rebuild(bmain, obt, arm, true);
     }
@@ -843,7 +843,7 @@ void ED_armature_edit_free(bArmature *arm)
 {
   /* Clear the edit-bones list. */
   if (arm->edbo) {
-    if (arm->edbo->first) {
+    if (arm->edbo->first()) {
       for (EditBone &eBone : *arm->edbo) {
         if (eBone.prop) {
           IDP_FreeProperty(eBone.prop);
@@ -851,10 +851,10 @@ void ED_armature_edit_free(bArmature *arm)
         if (eBone.system_properties) {
           IDP_FreeProperty(eBone.system_properties);
         }
-        BLI_freelistN(&eBone.bone_collections);
+        eBone.bone_collections.free_no_destruct();
       }
 
-      BLI_freelistN(arm->edbo);
+      arm->edbo->free_no_destruct();
     }
     MEM_delete(arm->edbo);
     arm->edbo = nullptr;
@@ -879,7 +879,7 @@ void ED_armature_ebone_listbase_free(ListBaseT<EditBone> *lb, const bool do_id_u
 {
   EditBone *ebone, *ebone_next;
 
-  for (ebone = static_cast<EditBone *>(lb->first); ebone; ebone = ebone_next) {
+  for (ebone = lb->first(); ebone; ebone = ebone_next) {
     ebone_next = ebone->next;
 
     if (ebone->prop) {
@@ -889,19 +889,19 @@ void ED_armature_ebone_listbase_free(ListBaseT<EditBone> *lb, const bool do_id_u
       IDP_FreeProperty_ex(ebone->system_properties, do_id_user);
     }
 
-    BLI_freelistN(&ebone->bone_collections);
+    ebone->bone_collections.free_no_destruct();
 
     MEM_delete(ebone);
   }
 
-  BLI_listbase_clear(lb);
+  lb->clear_no_delete();
 }
 
 void ED_armature_ebone_listbase_copy(ListBaseT<EditBone> *lb_dst,
                                      ListBaseT<EditBone> *lb_src,
                                      const bool do_id_user)
 {
-  BLI_assert(BLI_listbase_is_empty(lb_dst));
+  BLI_assert(lb_dst->is_empty());
 
   for (EditBone &ebone_src : *lb_src) {
     EditBone *ebone_dst = MEM_dupalloc(&ebone_src);
@@ -959,7 +959,7 @@ int ED_armature_ebone_selectflag_get(const EditBone *ebone)
   return (ebone->flag & (BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL));
 }
 
-void ED_armature_ebone_selectflag_set(EditBone *ebone, int flag)
+void ED_armature_ebone_selectflag_set(EditBone *ebone, eBone_Flag flag)
 {
   flag = flag & (BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL);
 
@@ -968,7 +968,7 @@ void ED_armature_ebone_selectflag_set(EditBone *ebone, int flag)
     ebone->parent->flag &= ~BONE_TIPSEL;
 
     ebone->flag |= flag;
-    ebone->parent->flag |= (flag & BONE_ROOTSEL) ? BONE_TIPSEL : 0;
+    ebone->parent->flag |= (flag & BONE_ROOTSEL) ? BONE_TIPSEL : eBone_Flag{};
   }
   else {
     ebone->flag &= ~(BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL);
@@ -976,15 +976,15 @@ void ED_armature_ebone_selectflag_set(EditBone *ebone, int flag)
   }
 }
 
-void ED_armature_ebone_selectflag_enable(EditBone *ebone, int flag)
+void ED_armature_ebone_selectflag_enable(EditBone *ebone, eBone_Flag flag)
 {
-  BLI_assert((flag & (BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL)) != 0);
+  BLI_assert((flag & (BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL)) != eBone_Flag{});
   ED_armature_ebone_selectflag_set(ebone, ebone->flag | flag);
 }
 
-void ED_armature_ebone_selectflag_disable(EditBone *ebone, int flag)
+void ED_armature_ebone_selectflag_disable(EditBone *ebone, eBone_Flag flag)
 {
-  BLI_assert((flag & (BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL)) != 0);
+  BLI_assert((flag & (BONE_SELECTED | BONE_ROOTSEL | BONE_TIPSEL)) != eBone_Flag{});
   ED_armature_ebone_selectflag_set(ebone, ebone->flag & ~flag);
 }
 
@@ -992,13 +992,13 @@ void ED_armature_ebone_select_set(EditBone *ebone, bool select)
 {
   /* NOTE: this function could be used in more places. */
 
-  int flag;
+  eBone_Flag flag;
   if (select) {
     BLI_assert((ebone->flag & BONE_UNSELECTABLE) == 0);
     flag = (BONE_SELECTED | BONE_TIPSEL | BONE_ROOTSEL);
   }
   else {
-    flag = 0;
+    flag = eBone_Flag{};
   }
   ED_armature_ebone_selectflag_set(ebone, flag);
 }

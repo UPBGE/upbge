@@ -14,6 +14,7 @@
 #include "BKE_deform.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_library.hh"
 #include "BKE_material.hh"
 #include "BKE_paint.hh"
 #include "BKE_report.hh"
@@ -21,11 +22,12 @@
 
 #include "BLI_array_utils.hh"
 #include "BLI_bounds.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_geom.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_vector_set.hh"
 
+#include "DNA_ID.h"
 #include "DNA_brush_types.h"
 #include "DNA_material_types.h"
 #include "DNA_object_types.h"
@@ -288,7 +290,7 @@ bool DrawingPlacement::use_project_to_stroke() const
 
 void DrawingPlacement::cache_viewport_depths(Depsgraph *depsgraph, ARegion *region, View3D *view3d)
 {
-  const short previous_gp_flag = view3d->gp_flag;
+  const eView3D_GPFlag previous_gp_flag = view3d->gp_flag;
   eV3DDepthOverrideMode mode = V3D_DEPTH_GPENCIL_ONLY;
 
   if (use_project_to_surface()) {
@@ -520,11 +522,15 @@ static int get_active_frame_for_falloff(const bke::greasepencil::Layer &layer,
                                         const std::optional<Bounds<int>> frame_bounds,
                                         const int current_frame)
 {
-  std::optional<int> current_start_frame = layer.start_frame_at(current_frame);
-  if (!current_start_frame && frame_bounds) {
+  const std::optional<int> current_start_frame = layer.start_frame_at(current_frame);
+  if (current_start_frame) {
+    return *current_start_frame;
+  }
+  if (frame_bounds) {
     return math::clamp(current_frame, frame_bounds->min, frame_bounds->max);
   }
-  return *current_start_frame;
+  /* Unused by get_frame_falloff() when there are no frame bounds. */
+  return current_frame;
 }
 
 static std::optional<int> get_frame_id(const bke::greasepencil::Layer &layer,
@@ -1195,9 +1201,14 @@ IndexMask retrieve_visible_bezier_points(Object &object,
   return IndexMask::from_ranges(curves.points_by_curve(), visible_bezier_strokes, memory);
 }
 
+eHandleDisplay view3d_handle_type_or_default(const View3D *v3d)
+{
+  return v3d ? v3d->overlay.handle_display : CURVE_HANDLE_SELECTED;
+}
+
 IndexMask retrieve_visible_bezier_handle_strokes(Object &object,
                                                  const bke::greasepencil::Drawing &drawing,
-                                                 const int handle_display,
+                                                 const eHandleDisplay handle_display,
                                                  IndexMaskMemory &memory)
 {
   if (handle_display == CURVE_HANDLE_NONE) {
@@ -1254,7 +1265,7 @@ IndexMask retrieve_visible_fills(Object &object,
 IndexMask retrieve_visible_bezier_handle_points(Object &object,
                                                 const bke::greasepencil::Drawing &drawing,
                                                 const int layer_index,
-                                                const int handle_display,
+                                                const eHandleDisplay handle_display,
                                                 IndexMaskMemory &memory)
 {
   if (handle_display == CURVE_HANDLE_NONE) {
@@ -1299,12 +1310,12 @@ IndexMask retrieve_visible_bezier_handle_elements(Object &object,
                                                   const bke::greasepencil::Drawing &drawing,
                                                   const int layer_index,
                                                   const bke::AttrDomain selection_domain,
-                                                  const int handle_display,
+                                                  const eHandleDisplay handle_display,
                                                   IndexMaskMemory &memory)
 {
   if (selection_domain == bke::AttrDomain::Curve) {
     return ed::greasepencil::retrieve_visible_bezier_handle_strokes(
-        object, drawing, handle_display, memory);
+        object, drawing, CURVE_HANDLE_NONE, memory);
   }
   if (selection_domain == bke::AttrDomain::Point) {
     return ed::greasepencil::retrieve_visible_bezier_handle_points(
@@ -1373,8 +1384,8 @@ IndexMask retrieve_editable_and_selected_elements(Object &object,
 
 IndexMask retrieve_editable_and_all_selected_points(Object &object,
                                                     const bke::greasepencil::Drawing &drawing,
-                                                    int layer_index,
-                                                    int handle_display,
+                                                    const int layer_index,
+                                                    const eHandleDisplay handle_display,
                                                     IndexMaskMemory &memory)
 {
   const bke::CurvesGeometry &curves = drawing.strokes();
@@ -1519,7 +1530,7 @@ Array<PointTransferData> compute_topology_change(
   const OffsetIndices<int> dst_points_by_curve = dst.points_by_curve();
 
   /* Vertex group names. */
-  BLI_assert(BLI_listbase_count(&dst.vertex_group_names) == 0);
+  BLI_assert(dst.vertex_group_names.count() == 0);
   BKE_defgroup_copy_list(&dst.vertex_group_names, &src.vertex_group_names);
 
   /* Attributes. */
@@ -1542,10 +1553,10 @@ Array<PointTransferData> compute_topology_change(
 
   /* Display intersections with flat caps. */
   if (!keep_caps) {
-    bke::SpanAttributeWriter<int8_t> dst_start_caps =
-        dst_attributes.lookup_or_add_for_write_span<int8_t>("start_cap", bke::AttrDomain::Curve);
-    bke::SpanAttributeWriter<int8_t> dst_end_caps =
-        dst_attributes.lookup_or_add_for_write_span<int8_t>("end_cap", bke::AttrDomain::Curve);
+    bke::SpanAttributeWriter<int8_t> dst_start_caps = dst_attributes.ensure_for_write_span<int8_t>(
+        "start_cap", bke::AttrDomain::Curve);
+    bke::SpanAttributeWriter<int8_t> dst_end_caps = dst_attributes.ensure_for_write_span<int8_t>(
+        "end_cap", bke::AttrDomain::Curve);
 
     threading::parallel_for(dst.curves_range(), 4096, [&](const IndexRange dst_curves) {
       for (const int dst_curve : dst_curves) {
@@ -1622,26 +1633,28 @@ static float pixel_radius_to_world_space_radius(const RegionView3D *rv3d,
 
 static float brush_radius_at_location(const RegionView3D *rv3d,
                                       const ARegion *region,
+                                      const Paint *paint,
                                       const Brush *brush,
                                       const float3 location,
                                       const float4x4 to_world)
 {
   if ((brush->flag & BRUSH_LOCK_SIZE) == 0) {
     return pixel_radius_to_world_space_radius(
-        rv3d, region, location, to_world, float(brush->size) / 2.0f);
+        rv3d, region, location, to_world, BKE_brush_radius_get(paint, brush));
   }
-  return brush->unprojected_size / 2.0f;
+  return BKE_brush_unprojected_radius_get(paint, brush);
 }
 
 float radius_from_input_sample(const RegionView3D *rv3d,
                                const ARegion *region,
+                               const Paint &paint,
                                const Brush *brush,
                                const float pressure,
                                const float3 &location,
                                const float4x4 &to_world,
                                const BrushGpencilSettings *settings)
 {
-  float radius = brush_radius_at_location(rv3d, region, brush, location, to_world);
+  float radius = brush_radius_at_location(rv3d, region, &paint, brush, location, to_world);
   if (BKE_brush_use_size_pressure(brush)) {
     radius *= BKE_curvemapping_evaluateF(settings->curve_sensitivity, 0, pressure);
   }
@@ -1649,10 +1662,11 @@ float radius_from_input_sample(const RegionView3D *rv3d,
 }
 
 float opacity_from_input_sample(const float pressure,
+                                const Paint &paint,
                                 const Brush *brush,
                                 const BrushGpencilSettings *settings)
 {
-  float opacity = brush->alpha;
+  float opacity = BKE_brush_alpha_get(&paint, brush);
   if (BKE_brush_use_alpha_pressure(brush)) {
     opacity *= BKE_curvemapping_evaluateF(settings->curve_strength, 0, pressure);
   }
@@ -1692,33 +1706,40 @@ static StrokeVisibilityStatus get_visibility_status_for_draw_operator(Object *ob
   return StrokeVisibilityStatus::Visible;
 }
 
-wmOperatorStatus grease_pencil_draw_operator_invoke(bContext *C,
-                                                    wmOperator *op,
-                                                    const bool use_duplicate_previous_key)
+bool grease_pencil_draw_operator_begin(bContext *C,
+                                       wmOperator *op,
+                                       const bool use_duplicate_previous_key)
 {
   const Scene *scene = CTX_data_scene(C);
   Object *object = CTX_data_active_object(C);
   if (!object || object->type != OB_GREASE_PENCIL) {
-    return OPERATOR_CANCELLED;
+    return false;
   }
 
   GreasePencil &grease_pencil = *id_cast<GreasePencil *>(object->data);
   if (!grease_pencil.has_active_layer()) {
     BKE_report(op->reports, RPT_ERROR, "No active Grease Pencil layer");
-    return OPERATOR_CANCELLED;
+    return false;
   }
 
   const Paint *paint = BKE_paint_get_active_from_context(C);
   const Brush *brush = BKE_paint_brush_for_read(paint);
   if (brush == nullptr) {
-    return OPERATOR_CANCELLED;
+    return false;
   }
 
   bke::greasepencil::Layer &active_layer = *grease_pencil.get_active_layer();
 
   if (!active_layer.is_editable()) {
     BKE_report(op->reports, RPT_ERROR, "Active layer is locked or hidden");
-    return OPERATOR_CANCELLED;
+    return false;
+  }
+
+  if (ed::greasepencil::check_brush_needs_new_material(object, brush) &&
+      (!ID_IS_EDITABLE(&object->id) || ID_IS_OVERRIDE_LIBRARY(&object->id)))
+  {
+    BKE_report(op->reports, RPT_ERROR, "Cannot create new material on linked object");
+    return false;
   }
 
   /* Ensure a drawing at the current keyframe. */
@@ -1727,7 +1748,7 @@ wmOperatorStatus grease_pencil_draw_operator_invoke(bContext *C,
           *scene, grease_pencil, active_layer, use_duplicate_previous_key, inserted_keyframe))
   {
     BKE_report(op->reports, RPT_ERROR, "No Grease Pencil frame to draw on");
-    return OPERATOR_CANCELLED;
+    return false;
   }
 
   if (inserted_keyframe) {
@@ -1757,7 +1778,7 @@ wmOperatorStatus grease_pencil_draw_operator_invoke(bContext *C,
         break;
     }
   }
-  return OPERATOR_RUNNING_MODAL;
+  return true;
 }
 
 float4x2 calculate_texture_space(const Scene *scene,
@@ -1852,14 +1873,18 @@ void add_single_curve(bke::greasepencil::Drawing &drawing, const bool at_end)
     offsets[i + 1] = offsets[i] + 1;
   }
 
+  if (curves.curves_num() == 1) {
+    return;
+  }
+
   bke::MutableAttributeAccessor attributes = curves.attributes_for_write();
 
   attributes.foreach_attribute([&](const bke::AttributeIter &iter) {
-    if (iter.storage_type == bke::AttrStorageType::Single) {
+    if (iter.storage_type == bke::GList::StorageType::Single) {
       return;
     }
     bke::GSpanAttributeWriter dst = attributes.lookup_for_write_span(iter.name);
-    bke::attribute_math::shift_right(dst.span, 0, dst.span.size() - 1, dst.span.size());
+    array_utils::shift_right(dst.span, 0, dst.span.size() - 1, dst.span.size());
     dst.finish();
   });
 }
@@ -1895,7 +1920,7 @@ void resize_single_curve(bke::CurvesGeometry &curves, const bool at_end, const i
 
     bke::MutableAttributeAccessor attributes = curves.attributes_for_write();
     attributes.foreach_attribute([&](const bke::AttributeIter &iter) {
-      if (iter.storage_type == bke::AttrStorageType::Single) {
+      if (iter.storage_type == bke::GList::StorageType::Single) {
         return;
       }
       if (iter.domain != bke::AttrDomain::Point) {
@@ -1903,7 +1928,7 @@ void resize_single_curve(bke::CurvesGeometry &curves, const bool at_end, const i
       }
 
       bke::GSpanAttributeWriter dst = attributes.lookup_for_write_span(iter.name);
-      bke::attribute_math::shift_right(
+      array_utils::shift_right(
           dst.span, last_active_point, dst.span.size() - added_points_num, dst.span.size());
       dst.finish();
     });
@@ -1913,7 +1938,7 @@ void resize_single_curve(bke::CurvesGeometry &curves, const bool at_end, const i
     const int removed_points_num = current_points_num - new_points_num;
     bke::MutableAttributeAccessor attributes = curves.attributes_for_write();
     attributes.foreach_attribute([&](const bke::AttributeIter &iter) {
-      if (iter.storage_type == bke::AttrStorageType::Single) {
+      if (iter.storage_type == bke::GList::StorageType::Single) {
         return;
       }
       if (iter.domain != bke::AttrDomain::Point) {
@@ -1921,7 +1946,7 @@ void resize_single_curve(bke::CurvesGeometry &curves, const bool at_end, const i
       }
 
       bke::GSpanAttributeWriter dst = attributes.lookup_for_write_span(iter.name);
-      bke::attribute_math::shift_left(
+      array_utils::shift_left(
           dst.span, new_points_num + removed_points_num, dst.span.size(), new_points_num);
       dst.finish();
     });
@@ -2097,7 +2122,7 @@ void apply_eval_grease_pencil_data(const GreasePencil &eval_grease_pencil,
       if (!attributes.contains("material_index")) {
         continue;
       }
-      SpanAttributeWriter<int> material_indices = attributes.lookup_or_add_for_write_span<int>(
+      SpanAttributeWriter<int> material_indices = attributes.ensure_for_write_span<int>(
           "material_index", AttrDomain::Curve);
       for (int &material_index : material_indices.span) {
         if (material_indices_map.index_range().contains(material_index)) {
@@ -2122,12 +2147,25 @@ void apply_eval_grease_pencil_data(const GreasePencil &eval_grease_pencil,
     }
   }
 
-  bke::gather_attributes(merged_layers_grease_pencil.attributes(),
-                         AttrDomain::Layer,
-                         AttrDomain::Layer,
-                         {},
-                         eval_to_orig_layer_indices_map,
-                         orig_grease_pencil.attributes_for_write());
+  IndexMaskMemory memory;
+  const IndexMask mapped_orig_layers = array_utils::indices_non_negative(
+      eval_to_orig_layer_indices_map.index_range(), eval_to_orig_layer_indices_map, memory);
+
+  AttributeAccessor src_attributes = merged_layers_grease_pencil.attributes();
+  MutableAttributeAccessor dst_attributes = orig_grease_pencil.attributes_for_write();
+  src_attributes.foreach_attribute([&](const bke::AttributeIter &iter) {
+    if (iter.domain != AttrDomain::Layer || iter.data_type == bke::AttrType::String) {
+      return;
+    }
+    const GAttributeReader src = iter.get(AttrDomain::Layer);
+    GSpanAttributeWriter dst = dst_attributes.lookup_or_add_for_write_span(
+        iter.name, AttrDomain::Layer, iter.data_type);
+    if (!dst) {
+      return;
+    }
+    array_utils::gather(src.varray, eval_to_orig_layer_indices_map, mapped_orig_layers, dst.span);
+    dst.finish();
+  });
 
   /* Free temporary grease pencil struct. */
   BKE_id_free(nullptr, &merged_layers_grease_pencil);
@@ -2150,6 +2188,163 @@ bool remove_fill_guides(bke::CurvesGeometry &curves)
   curves.attributes_for_write().remove(".is_fill_guide");
 
   return true;
+}
+
+/* Find the closest drawing to a screen position, if the vertex_group_name is set only consider
+ * drawing having that vertex group active. */
+const ClosestGreasePencilDrawing find_closest_greasepencil_drawing_screen_space(
+    const ViewContext &vc,
+    Object *obj,
+    int2 screen_pos,
+    std::optional<StringRefNull> vertex_group_name,
+    bke::AttrDomain domain)
+{
+
+  /* Collect visible drawings. */
+  const Object *ob_eval = DEG_get_evaluated(vc.depsgraph, obj);
+  GreasePencil &grease_pencil = *id_cast<GreasePencil *>(obj->data);
+  const Vector<DrawingInfo> drawings = retrieve_visible_drawings(*vc.scene, grease_pencil, false);
+
+  /* Find stroke points closest to mouse cursor position. */
+  return threading::parallel_reduce(
+      drawings.index_range(),
+      1L,
+      ClosestGreasePencilDrawing(),
+      [&](const IndexRange range, const ClosestGreasePencilDrawing &init) {
+        ClosestGreasePencilDrawing new_closest = init;
+        for (const int i : range) {
+          DrawingInfo info = drawings[i];
+          const bke::greasepencil::Layer &layer = grease_pencil.layer(info.layer_index);
+
+          /* Skip drawing when it doesn't use the active vertex group. */
+          int drawing_defgroup_nr = -1;
+          if (vertex_group_name.has_value()) {
+            drawing_defgroup_nr = BKE_defgroup_name_index(
+                &info.drawing.strokes().vertex_group_names, *vertex_group_name);
+            if (drawing_defgroup_nr == -1) {
+              continue;
+            }
+          }
+
+          /* Get deformation by modifiers. */
+          bke::crazyspace::GeometryDeformation deformation =
+              bke::crazyspace::get_evaluated_grease_pencil_drawing_deformation(
+                  ob_eval, *vc.obact, info.drawing);
+
+          BLI_assert(ELEM(domain, bke::AttrDomain::Point, bke::AttrDomain::Curve));
+          IndexMaskMemory memory;
+          const IndexMask mask = domain == bke::AttrDomain::Point ?
+                                     retrieve_visible_points(*vc.obact, info.drawing, memory) :
+                                     retrieve_visible_strokes(*vc.obact, info.drawing, memory);
+          if (mask.is_empty()) {
+            continue;
+          }
+          const float4x4 layer_to_world = layer.to_world_space(*ob_eval);
+          const float4x4 projection = ED_view3d_ob_project_mat_get_from_obmat(vc.rv3d,
+                                                                              layer_to_world);
+          const bke::CurvesGeometry &curves = info.drawing.strokes();
+          std::optional<ed::curves::FindClosestData> new_closest_elem =
+              ed::curves::closest_elem_find_screen_space(
+                  vc,
+                  curves.points_by_curve(),
+                  deformation.positions,
+                  curves.cyclic(),
+                  projection,
+                  mask,
+                  domain,
+                  screen_pos,
+                  {new_closest.stroke_index, new_closest.distance_sq});
+          if (new_closest_elem) {
+            new_closest.stroke_index = new_closest_elem->index;
+            new_closest.distance_sq = new_closest_elem->distance_sq;
+            new_closest.drawing = const_cast<bke::greasepencil::Drawing *>(&info.drawing);
+            new_closest.active_defgroup_index = drawing_defgroup_nr;
+          }
+        }
+        return new_closest;
+      },
+      [](const ClosestGreasePencilDrawing &a, const ClosestGreasePencilDrawing &b) {
+        return (a.distance_sq < b.distance_sq) ? a : b;
+      });
+}
+
+/* Find the closest drawing to a screen position, if the vertex_group_name is set only consider
+ * drawing having that vertex group active */
+ClosestGreasePencilDrawing find_closest_editable_greasepencil_drawing_screen_space(
+    const ViewContext &vc,
+    Object *obj,
+    int2 screen_pos,
+    const std::optional<StringRefNull> vertex_group_name,
+    bke::AttrDomain domain)
+{
+
+  /* Collect visible drawings. */
+  const Object *ob_eval = DEG_get_evaluated(vc.depsgraph, obj);
+  GreasePencil &grease_pencil = *id_cast<GreasePencil *>(obj->data);
+  Vector<MutableDrawingInfo> drawings = retrieve_editable_drawings(*vc.scene, grease_pencil);
+
+  /* Find stroke points closest to mouse cursor position. */
+  return threading::parallel_reduce(
+      drawings.index_range(),
+      1L,
+      ClosestGreasePencilDrawing(),
+      [&](const IndexRange range, const ClosestGreasePencilDrawing &init) {
+        ClosestGreasePencilDrawing new_closest = init;
+        for (const int i : range) {
+          MutableDrawingInfo info = drawings[i];
+          const bke::greasepencil::Layer &layer = grease_pencil.layer(info.layer_index);
+
+          int drawing_defgroup_nr = -1;
+          /* Skip drawing when it doesn't use the active vertex group. */
+          if (vertex_group_name.has_value()) {
+            drawing_defgroup_nr = BKE_defgroup_name_index(
+                &info.drawing.strokes().vertex_group_names, *vertex_group_name);
+            if (drawing_defgroup_nr == -1) {
+              continue;
+            }
+          }
+
+          /* Get deformation by modifiers. */
+          bke::crazyspace::GeometryDeformation deformation =
+              bke::crazyspace::get_evaluated_grease_pencil_drawing_deformation(
+                  ob_eval, *vc.obact, info.drawing);
+
+          BLI_assert(ELEM(domain, bke::AttrDomain::Point, bke::AttrDomain::Curve));
+          IndexMaskMemory memory;
+          const IndexMask mask =
+              domain == bke::AttrDomain::Point ?
+                  retrieve_editable_points(*vc.obact, info.drawing, info.layer_index, memory) :
+                  retrieve_editable_strokes(*vc.obact, info.drawing, info.layer_index, memory);
+          if (mask.is_empty()) {
+            continue;
+          }
+          const float4x4 layer_to_world = layer.to_world_space(*ob_eval);
+          const float4x4 projection = ED_view3d_ob_project_mat_get_from_obmat(vc.rv3d,
+                                                                              layer_to_world);
+          const bke::CurvesGeometry &curves = info.drawing.strokes();
+          std::optional<ed::curves::FindClosestData> new_closest_elem =
+              ed::curves::closest_elem_find_screen_space(
+                  vc,
+                  curves.points_by_curve(),
+                  deformation.positions,
+                  curves.cyclic(),
+                  projection,
+                  mask,
+                  domain,
+                  screen_pos,
+                  {new_closest.stroke_index, new_closest.distance_sq});
+          if (new_closest_elem) {
+            new_closest.stroke_index = new_closest_elem->index;
+            new_closest.distance_sq = new_closest_elem->distance_sq;
+            new_closest.drawing = &info.drawing;
+            new_closest.active_defgroup_index = drawing_defgroup_nr;
+          }
+        }
+        return new_closest;
+      },
+      [](const ClosestGreasePencilDrawing &a, const ClosestGreasePencilDrawing &b) {
+        return (a.distance_sq < b.distance_sq) ? a : b;
+      });
 }
 
 }  // namespace blender::ed::greasepencil

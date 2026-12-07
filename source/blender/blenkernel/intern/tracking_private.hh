@@ -14,7 +14,7 @@
 #include "DNA_movieclip_types.h"
 
 #include "BLI_map.hh"
-#include "BLI_threads.h"
+#include "BLI_threads.hh"
 struct libmv_CameraIntrinsicsOptions;
 struct libmv_TrackRegionOptions;
 struct libmv_FrameAccessor;
@@ -112,13 +112,13 @@ void tracking_marker_insert_disabled(MovieTrackingTrack *track,
 /**
  * Fill in Libmv C-API camera intrinsics options from tracking structure.
  */
-void tracking_cameraIntrinscisOptionsFromTracking(
+void tracking_cameraIntrinsicsOptionsFromTracking(
     MovieTracking *tracking,
     int calibration_width,
     int calibration_height,
     libmv_CameraIntrinsicsOptions *camera_intrinsics_options);
 
-void tracking_trackingCameraFromIntrinscisOptions(
+void tracking_trackingCameraFromIntrinsicsOptions(
     MovieTracking *tracking, const libmv_CameraIntrinsicsOptions *camera_intrinsics_options);
 
 /**

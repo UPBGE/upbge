@@ -11,17 +11,17 @@
 #include "DNA_node_types.h"
 
 #include "BKE_anim_data.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_map.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_rand.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_action.hh"
-#include "BKE_anim_data.hh"
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
 #include "BKE_context.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_library.hh"
@@ -54,37 +54,33 @@
 
 namespace blender {
 
-const bNodeSocket &NodeAndSocket::find_socket_in_node(const bNode &other_node) const
+const bNodeSocket *NodeAndSocket::find_socket_in_node(const bNode &other_node) const
 {
   /* Don't use "by_identifier" functions of bNode because they depend on valid topology cache. */
   ListBaseT<bNodeSocket> sockets = (this->in_out == SOCK_IN) ? other_node.inputs :
                                                                other_node.outputs;
-  const bNodeSocket *socket = reinterpret_cast<bNodeSocket *>(BLI_findstring(
+  return reinterpret_cast<bNodeSocket *>(BLI_findstring(
       &sockets, this->socket_identifier.c_str(), offsetof(bNodeSocket, identifier)));
-  BLI_assert(socket != nullptr);
-  return *socket;
 }
 
-bNodeSocket &NodeAndSocket::find_socket_in_node(bNode &other_node) const
+bNodeSocket *NodeAndSocket::find_socket_in_node(bNode &other_node) const
 {
-  return const_cast<bNodeSocket &>(
+  return const_cast<bNodeSocket *>(
       this->find_socket_in_node(const_cast<const bNode &>(other_node)));
 }
 
-const bNodeSocket &MutableNodeAndSocket::find_socket_in_node(const bNode &other_node) const
+const bNodeSocket *MutableNodeAndSocket::find_socket_in_node(const bNode &other_node) const
 {
   /* Don't use "by_identifier" functions of bNode because they depend on valid topology cache. */
   ListBaseT<bNodeSocket> sockets = (this->in_out == SOCK_IN) ? other_node.inputs :
                                                                other_node.outputs;
-  const bNodeSocket *socket = reinterpret_cast<bNodeSocket *>(BLI_findstring(
+  return reinterpret_cast<bNodeSocket *>(BLI_findstring(
       &sockets, this->socket_identifier.c_str(), offsetof(bNodeSocket, identifier)));
-  BLI_assert(socket != nullptr);
-  return *socket;
 }
 
-bNodeSocket &MutableNodeAndSocket::find_socket_in_node(bNode &other_node) const
+bNodeSocket *MutableNodeAndSocket::find_socket_in_node(bNode &other_node) const
 {
-  return const_cast<bNodeSocket &>(
+  return const_cast<bNodeSocket *>(
       this->find_socket_in_node(const_cast<const bNode &>(other_node)));
 }
 
@@ -194,6 +190,10 @@ static Vector<MutableNodeAndSocket> get_internal_group_links(
           continue;
         }
         if (!link_filter(*link->tonode)) {
+          continue;
+        }
+        /* Don't map links to inactive group outputs. */
+        if (link->tonode->is_group_output() && (link->tonode->flag & NODE_DO_OUTPUT) == 0) {
           continue;
         }
         std::optional<int> multi_input_sort_id;
@@ -369,7 +369,7 @@ void NodeSetInterfaceBuilder::expose_socket(const bNodeSocket &src_socket,
       data = &io_mapping_.socket_data.lookup_or_add(io_socket, {});
       data_by_socket_.add_new(&key_socket, io_socket);
 
-      data->hidden = key_socket.flag & SOCK_HIDDEN;
+      data->hidden = key_socket.is_user_hidden();
       data->collapsed = key_socket.flag & SOCK_COLLAPSED;
       return data;
     }
@@ -398,9 +398,11 @@ void NodeSetInterfaceBuilder::expose_socket(const bNodeSocket &src_socket,
   if (use_external_socket_key) {
     /* Create a unique interface socket for each external link. */
     for (const MutableNodeAndSocket &external_socket : external_links) {
-      if (InterfaceSocketData *data = try_add_socket_data(external_socket.find_socket())) {
-        data->internal_sockets.add({src_socket.owner_node(), src_socket, false});
-        data->external_sockets.add(external_socket);
+      if (const bNodeSocket *socket = external_socket.find_socket()) {
+        if (InterfaceSocketData *data = try_add_socket_data(*socket)) {
+          data->internal_sockets.add({src_socket.owner_node(), src_socket, false});
+          data->external_sockets.add(external_socket);
+        }
       }
     }
   }
@@ -623,7 +625,7 @@ static void map_socket(NodeTreeInterfaceMapping &io_mapping,
           .as_span()
           .cast<NodeAndSocket>());
   data.external_sockets.add_multiple(get_socket_links(*group_socket, false));
-  data.hidden = group_socket->flag & SOCK_HIDDEN;
+  data.hidden = group_socket->is_user_hidden();
   data.collapsed = group_socket->flag & SOCK_COLLAPSED;
   io_mapping.socket_data.add(&io_socket, std::move(data));
 }
@@ -676,12 +678,12 @@ NodeTreeInterfaceMapping map_group_node_interface(const NodeSetInterfaceParams &
   NodeTreeInterfaceMapping result;
   for (const bNodeTreeInterfaceItem *io_item : group_tree.interface_items()) {
     switch (io_item->item_type) {
-      case NODE_INTERFACE_PANEL: {
+      case NodeTreeInterfaceItemType::Panel: {
         const auto *io_panel = reinterpret_cast<const bNodeTreeInterfacePanel *>(io_item);
         map_panel(result, params, group_node, *io_panel);
         break;
       }
-      case NODE_INTERFACE_SOCKET: {
+      case NodeTreeInterfaceItemType::Socket: {
         const auto *io_socket = reinterpret_cast<const bNodeTreeInterfaceSocket *>(io_item);
         map_socket(result, params, group_node, *io_socket);
       }
@@ -768,7 +770,10 @@ NodeSetCopy NodeSetCopy::from_nodes(Main &bmain,
 
   /* Move nodes in the group to the center */
   if (const std::optional<Bounds<float2>> bounds = node_location_bounds(src_nodes)) {
-    const float2 center = bounds->center();
+    float2 center = bounds->center();
+    /* Round offset to a grid step, so grid-aligned nodes remain grid-aligned. */
+    center[0] = nearest_node_grid_coord(center[0]);
+    center[1] = nearest_node_grid_coord(center[1]);
     for (bNode *node : new_nodes) {
       node->location[0] -= center[0];
       node->location[1] -= center[1];
@@ -814,8 +819,12 @@ GroupInputOutputNodes connect_copied_nodes_to_interface(const bContext &C,
   for (const auto &item : io_mapping.socket_data.items()) {
     for (const NodeAndSocket &origin : item.value.internal_sockets) {
       bNode &new_node = *copied_nodes.node_map().lookup(&origin.node);
-      bNodeSocket &new_socket = origin.find_socket_in_node(new_node);
-      if (new_socket.is_input()) {
+      bNodeSocket *new_socket = origin.find_socket_in_node(new_node);
+      /* Some nodes change after unlinking (e.g. viewers), socket may not exist any more. */
+      if (!new_socket) {
+        continue;
+      }
+      if (new_socket->is_input()) {
         bNodeSocket *group_input_socket = node_group_input_find_socket(io_nodes.input_node,
                                                                        item.key->identifier);
         BLI_assert(group_input_socket);
@@ -824,7 +833,7 @@ GroupInputOutputNodes connect_copied_nodes_to_interface(const bContext &C,
                                   *io_nodes.input_node,
                                   *group_input_socket,
                                   new_node,
-                                  new_socket,
+                                  *new_socket,
                                   origin.link_muted,
                                   origin.multi_input_sort_id);
       }
@@ -835,7 +844,7 @@ GroupInputOutputNodes connect_copied_nodes_to_interface(const bContext &C,
         add_link_and_make_visible(tree,
                                   links_by_socket,
                                   new_node,
-                                  new_socket,
+                                  *new_socket,
                                   *io_nodes.output_node,
                                   *group_output_socket,
                                   origin.link_muted,
@@ -854,13 +863,15 @@ GroupInputOutputNodes connect_copied_nodes_to_interface(const bContext &C,
     nodes_vec.append(node);
   }
   if (const std::optional<Bounds<float2>> bounds = node_bounds(nodes_vec)) {
+    /* 3 grid units apart from the bounds, accounting for the width of the Group Input node. */
     io_nodes.input_node->location[0] = bounds->min[0] - 200.0f;
-    io_nodes.output_node->location[0] = bounds->max[0] + 50.0f;
+    io_nodes.output_node->location[0] = bounds->max[0] + 60.0f;
   }
   /* Ignore node dimensions for vertical placement. */
   if (const std::optional<Bounds<float2>> bounds = node_location_bounds(nodes_vec)) {
-    io_nodes.input_node->location[1] = bounds->center()[1];
-    io_nodes.output_node->location[1] = bounds->center()[1];
+    float center_y_snap = nearest_node_grid_coord(bounds->center()[1]);
+    io_nodes.input_node->location[1] = center_y_snap;
+    io_nodes.output_node->location[1] = center_y_snap;
   }
 
   return io_nodes;
@@ -886,33 +897,38 @@ static bool socket_types_need_conversion(const StringRef from_type, const String
   return from_typeinfo->type != to_typeinfo->type;
 }
 
-static bool any_link_need_conversion(const Span<MutableNodeAndSocket> links,
+static bool any_link_need_conversion(const Span<NodeAndSocket> links,
                                      const bNodeTreeInterfaceSocket &io_socket)
 {
   /* A proxy is needed if any internal or external connection has a different type and therefore
    * cannot directly be connected without loss of conversion. */
-  for (const MutableNodeAndSocket &in_link : links) {
-    const bNodeSocket &in_socket = in_link.find_socket();
-    if (socket_types_need_conversion(in_socket.idname, io_socket.socket_type)) {
-      return true;
+  for (const NodeAndSocket &in_link : links) {
+    if (const bNodeSocket *in_socket = in_link.find_socket()) {
+      if (socket_types_need_conversion(in_socket->idname, io_socket.socket_type)) {
+        return true;
+      }
     }
   }
   return false;
 }
 
 static std::pair<std::optional<MutableNodeAndSocket>, std::optional<MutableNodeAndSocket>>
-find_proxy_node_sockets(bNode &proxy_node)
+find_proxy_node_sockets(bNode *proxy_node)
 {
+  if (!proxy_node) {
+    return {std::nullopt, std::nullopt};
+  }
+
   std::optional<MutableNodeAndSocket> in, out;
-  for (bNodeSocket &socket : proxy_node.inputs) {
+  for (bNodeSocket &socket : proxy_node->inputs) {
     if (socket.is_available() && !socket.is_user_hidden()) {
-      in.emplace(MutableNodeAndSocket{proxy_node, socket, false});
+      in.emplace(MutableNodeAndSocket{*proxy_node, socket, false});
       break;
     }
   }
-  for (bNodeSocket &socket : proxy_node.outputs) {
+  for (bNodeSocket &socket : proxy_node->outputs) {
     if (socket.is_available() && !socket.is_user_hidden()) {
-      out.emplace(MutableNodeAndSocket{proxy_node, socket, false});
+      out.emplace(MutableNodeAndSocket{*proxy_node, socket, false});
       break;
     }
   }
@@ -935,7 +951,7 @@ static bNode *create_proxy_input_node(const bNodeTreeInterfaceSocket &io_socket,
   // const nodes::StructureType structure_type = nodes::StructureType(
   //     src_socket.runtime->inferred_structure_type);
   const nodes::StructureType structure_type = io_socket.structure_type ==
-                                                      NODE_INTERFACE_SOCKET_STRUCTURE_TYPE_AUTO ?
+                                                      NodeSocketInterfaceStructureType::Auto ?
                                                   nodes::StructureType::Dynamic :
                                                   nodes::StructureType(io_socket.structure_type);
 
@@ -984,18 +1000,17 @@ static bNode *create_proxy_converter_node(const bNodeTreeInterfaceSocket &io_soc
   return bke::node_add_static_node(&C, dst_tree, NODE_REROUTE);
 }
 
-/* Replace an interface socket by adding proxy nodes. */
-static void replace_interface_socket(
+/* Create a proxy node for an interface socket if necessary to retain an input/output value. */
+static void create_io_socket_proxy_if_needed(
     bContext &C,
     bNodeTree &dst_tree,
     const bNodeTreeInterfaceSocket &io_socket,
-    const Span<MutableNodeAndSocket> incoming_links,
-    const Span<MutableNodeAndSocket> outgoing_links,
+    const Span<NodeAndSocket> incoming_links,
+    const Span<NodeAndSocket> outgoing_links,
     const bNode *group_node,
-    InterfaceProxyNodes &interface_proxies,
+    InterfaceProxyNodes &io_proxies,
     float2 &input_location,
     float2 &output_location,
-    UniqueLinkSet &unique_links,
     Vector<AnimationBasePathChange> &anim_basepaths_for_dst_tree,
     Vector<AnimationBasePathChange> &anim_basepaths_for_group_tree)
 {
@@ -1013,8 +1028,9 @@ static void replace_interface_socket(
                                                                anim_basepaths_for_group_tree;
   const bNodeTree &src_tree = is_input ? dst_tree : group_tree;
   const bNode *src_node = is_input ? group_node : group_output_node;
-  const bNodeSocket *src_socket = src_node ? bke::node_find_socket(
-                                                 *src_node, SOCK_IN, io_socket.identifier) :
+  const bNodeSocket *src_socket = src_node ? bke::node_find_socket(*src_node,
+                                                                   SOCK_IN,
+                                                                   UString(io_socket.identifier)) :
                                              nullptr;
 
   /* Create a proxy node if necessary. */
@@ -1040,7 +1056,7 @@ static void replace_interface_socket(
 
   if (proxy_node) {
     BLI_assert(proxy_node);
-    BLI_strncpy(proxy_node->label, io_socket.name, sizeof(proxy_node->label));
+    STRNCPY_UTF8(proxy_node->label, io_socket.name().c_str());
 
     const float width = (proxy_node->is_reroute() ? 0.0f : proxy_node->width);
     const float height = (proxy_node->is_reroute() ? 0.0f : proxy_node->height);
@@ -1055,28 +1071,54 @@ static void replace_interface_socket(
       output_location.y -= height + 20.0f;
     }
 
-    interface_proxies.add_new(io_socket.identifier, proxy_node);
+    io_proxies.add_new(io_socket.identifier, proxy_node);
+  }
+}
 
-    /* Connect incoming to outgoing sockets via the proxy node. */
-    const auto [proxy_input, proxy_output] = find_proxy_node_sockets(*proxy_node);
-    BLI_assert(proxy_input || incoming_links.is_empty());
-    BLI_assert(proxy_output || outgoing_links.is_empty());
-    for (const MutableNodeAndSocket &from_socket : incoming_links) {
-      unique_links.add({from_socket, *proxy_input});
+static InterfaceProxyNodes create_interface_proxy_nodes(
+    bContext &C,
+    const bNodeTree &src_tree,
+    const NodeTreeInterfaceMapping &io_mapping,
+    bNodeTree &dst_tree,
+    const bNode *group_node,
+    float2 &input_location,
+    float2 &output_location,
+    Vector<AnimationBasePathChange> &anim_basepaths_for_dst_tree,
+    Vector<AnimationBasePathChange> &anim_basepaths_for_group_tree)
+{
+  InterfaceProxyNodes io_proxies;
+  /* Loop over mapped items based on the interface socket order. */
+  for (const bNodeTreeInterfaceItem *io_item : src_tree.interface_items()) {
+    if (io_item->item_type != NodeTreeInterfaceItemType::Socket) {
+      continue;
     }
-    for (const MutableNodeAndSocket &to_socket : outgoing_links) {
-      unique_links.add({*proxy_output, to_socket});
+    const auto &io_socket = bke::node_interface::get_item_as<bNodeTreeInterfaceSocket>(*io_item);
+    const std::optional<NodeTreeInterfaceMapping::InterfaceSocketData> socket_data =
+        io_mapping.socket_data.lookup_try(&io_socket);
+    if (!socket_data) {
+      continue;
     }
+    const bool is_input = io_socket.flag & NODE_INTERFACE_SOCKET_INPUT;
+
+    const Span<NodeAndSocket> incoming_links =
+        is_input ? socket_data->external_sockets.as_span().cast<NodeAndSocket>() :
+                   socket_data->internal_sockets.as_span();
+    const Span<NodeAndSocket> outgoing_links =
+        is_input ? socket_data->internal_sockets.as_span() :
+                   socket_data->external_sockets.as_span().cast<NodeAndSocket>();
+    create_io_socket_proxy_if_needed(C,
+                                     dst_tree,
+                                     io_socket,
+                                     incoming_links,
+                                     outgoing_links,
+                                     group_node,
+                                     io_proxies,
+                                     input_location,
+                                     output_location,
+                                     anim_basepaths_for_dst_tree,
+                                     anim_basepaths_for_group_tree);
   }
-  else {
-    /* Connect incoming to outgoing sockets directly.
-     * Creates N * M links, in practice N is usually 1. */
-    for (const MutableNodeAndSocket &from_socket : incoming_links) {
-      for (const MutableNodeAndSocket &to_socket : outgoing_links) {
-        unique_links.add({from_socket, to_socket});
-      }
-    }
-  }
+  return io_proxies;
 }
 
 InterfaceProxyNodes connect_copied_nodes_to_external_sockets(
@@ -1102,18 +1144,26 @@ InterfaceProxyNodes connect_copied_nodes_to_external_sockets(
     output_location.x += -loc_bounds.size().x * 0.5f + bounds->size().x;
   }
 
-  /* Deduplicate links in case multiple connections get merged. This can happen because both
-   * input and output sockets are connected, potentially adding redundant links. This can
-   * theoretically create N * M links but in practice either N or M is usually 1. */
-  UniqueLinkSet unique_links;
   /* Animdata paths for group sockets for copying animdata to proxy nodes. */
   Vector<AnimationBasePathChange> anim_basepaths_for_dst_tree;
   Vector<AnimationBasePathChange> anim_basepaths_for_group_tree;
+  InterfaceProxyNodes io_proxies = create_interface_proxy_nodes(C,
+                                                                src_tree,
+                                                                io_mapping,
+                                                                dst_tree,
+                                                                group_node,
+                                                                input_location,
+                                                                output_location,
+                                                                anim_basepaths_for_dst_tree,
+                                                                anim_basepaths_for_group_tree);
 
-  InterfaceProxyNodes interface_proxies;
-  /* Loop over mapped items based on the interface socket order. */
+  /* Connect copied nodes in the new tree to external nodes and proxy nodes.
+   * Deduplicate links in case multiple connections get merged. This can happen because both
+   * input and output sockets are connected, potentially adding redundant links. This can
+   * theoretically create N * M links but in practice either N or M is usually 1. */
+  UniqueLinkSet unique_links;
   for (const bNodeTreeInterfaceItem *io_item : src_tree.interface_items()) {
-    if (io_item->item_type != NODE_INTERFACE_SOCKET) {
+    if (io_item->item_type != NodeTreeInterfaceItemType::Socket) {
       continue;
     }
     const auto &io_socket = bke::node_interface::get_item_as<bNodeTreeInterfaceSocket>(*io_item);
@@ -1124,60 +1174,83 @@ InterfaceProxyNodes connect_copied_nodes_to_external_sockets(
     }
     const bool is_input = io_socket.flag & NODE_INTERFACE_SOCKET_INPUT;
 
-    /* Gather all new links to and from the interface socket that must be added. */
-    Vector<MutableNodeAndSocket> incoming_links, outgoing_links;
-    if (is_input) {
-      incoming_links.extend(socket_data->external_sockets);
-    }
-    else {
-      outgoing_links.extend(socket_data->external_sockets);
-    }
+    /* Gather copies of internally linked nodes in the destination tree. */
+    Vector<MutableNodeAndSocket> new_internal_links;
     for (const NodeAndSocket &origin : socket_data->internal_sockets) {
-      if (origin.node.is_group_output()) {
-        /* Directly connect to external output links. */
-        BLI_assert(is_input);
-        const bNodeTreeInterfaceSocket *io_socket = bke::node_find_interface_output_by_identifier(
-            src_tree, origin.socket_identifier);
-        outgoing_links.extend(
-            io_mapping.socket_data.lookup_default(io_socket, {}).external_sockets);
-        continue;
-      }
-      if (origin.node.is_group_input()) {
-        /* Directly connect to external input links. */
-        BLI_assert(!is_input);
-        const bNodeTreeInterfaceSocket *io_socket = bke::node_find_interface_input_by_identifier(
-            src_tree, origin.socket_identifier);
-        incoming_links.extend(
-            io_mapping.socket_data.lookup_default(io_socket, {}).external_sockets);
+      /* If connected directly to another interface socket then use those interface links. */
+      if (origin.node.is_group_output() || origin.node.is_group_input()) {
+        BLI_assert(is_input == origin.node.is_group_output());
+        const bNodeTreeInterfaceSocket *origin_io_socket =
+            is_input ?
+                bke::node_find_interface_output_by_identifier(src_tree, origin.socket_identifier) :
+                bke::node_find_interface_input_by_identifier(src_tree, origin.socket_identifier);
+        BLI_assert(origin_io_socket);
+        bNode *origin_proxy_node = io_proxies.lookup_default(origin_io_socket->identifier,
+                                                             nullptr);
+        const auto [origin_proxy_input,
+                    origin_proxy_output] = find_proxy_node_sockets(origin_proxy_node);
+        /* The interface output may have generated a proxy, which should be connected here. */
+        if (is_input && origin_proxy_input) {
+          new_internal_links.append(*origin_proxy_input);
+        }
+        else if (!is_input && origin_proxy_output) {
+          new_internal_links.append(*origin_proxy_output);
+        }
+        else {
+          /* Directly connect to external output links. */
+          new_internal_links.extend(
+              io_mapping.socket_data.lookup_default(origin_io_socket, {}).external_sockets);
+        }
         continue;
       }
 
       /* Map the old internal to the new socket in the target tree. */
       bNode &new_node = *copied_nodes.node_map().lookup_default(&origin.node, nullptr);
-      bNodeSocket &new_socket = origin.find_socket_in_node(new_node);
+      bNodeSocket *new_socket = origin.find_socket_in_node(new_node);
+      /* Some nodes change after unlinking (e.g. viewers), socket may not exist any more. */
+      if (!new_socket) {
+        continue;
+      }
       if (is_input) {
-        outgoing_links.append(
-            {new_node, new_socket, origin.link_muted, origin.multi_input_sort_id});
+        new_internal_links.append(
+            {new_node, *new_socket, origin.link_muted, origin.multi_input_sort_id});
       }
       else {
         /* Outputs shouldn't have multi-input sort ids. */
         BLI_assert(!origin.multi_input_sort_id.has_value());
-        incoming_links.append({new_node, new_socket, origin.link_muted});
+        new_internal_links.append({new_node, *new_socket, origin.link_muted});
       }
     }
+    const Span<MutableNodeAndSocket> incoming_links = is_input ?
+                                                          socket_data->external_sockets.as_span() :
+                                                          new_internal_links.as_span();
+    const Span<MutableNodeAndSocket> outgoing_links = is_input ?
+                                                          new_internal_links.as_span() :
+                                                          socket_data->external_sockets.as_span();
 
-    replace_interface_socket(C,
-                             dst_tree,
-                             io_socket,
-                             incoming_links,
-                             outgoing_links,
-                             group_node,
-                             interface_proxies,
-                             input_location,
-                             output_location,
-                             unique_links,
-                             anim_basepaths_for_dst_tree,
-                             anim_basepaths_for_group_tree);
+    bNode *proxy_node = io_proxies.lookup_default(io_socket.identifier, nullptr);
+    if (proxy_node) {
+      const auto [proxy_input, proxy_output] = find_proxy_node_sockets(proxy_node);
+      /* Connect incoming to outgoing sockets via the proxy node. */
+      if (proxy_input) {
+        for (const MutableNodeAndSocket &from_socket : incoming_links) {
+          unique_links.add({from_socket, *proxy_input});
+        }
+      }
+      if (proxy_output) {
+        for (const MutableNodeAndSocket &to_socket : outgoing_links) {
+          unique_links.add({*proxy_output, to_socket});
+        }
+      }
+    }
+    else {
+      /* Connect incoming to outgoing sockets directly. */
+      for (const MutableNodeAndSocket &from_socket : incoming_links) {
+        for (const MutableNodeAndSocket &to_socket : outgoing_links) {
+          unique_links.add({from_socket, to_socket});
+        }
+      }
+    }
   }
 
   /* Actually add deduplicated links to the tree. */
@@ -1186,14 +1259,18 @@ InterfaceProxyNodes connect_copied_nodes_to_external_sockets(
     const bool link_muted = item.first.link_muted || item.second.link_muted;
     /* Outputs shouldn't have multi-input sort ids. */
     BLI_assert(!item.first.multi_input_sort_id.has_value());
-    add_link_and_make_visible(dst_tree,
-                              links_by_socket,
-                              item.first.node,
-                              item.first.find_socket(),
-                              item.second.node,
-                              item.second.find_socket(),
-                              link_muted,
-                              item.second.multi_input_sort_id);
+    bNodeSocket *from_socket = item.first.find_socket();
+    bNodeSocket *to_socket = item.second.find_socket();
+    if (from_socket && to_socket) {
+      add_link_and_make_visible(dst_tree,
+                                links_by_socket,
+                                item.first.node,
+                                *from_socket,
+                                item.second.node,
+                                *to_socket,
+                                link_muted,
+                                item.second.multi_input_sort_id);
+    }
   }
 
   BKE_animdata_copy_by_basepath(
@@ -1201,7 +1278,7 @@ InterfaceProxyNodes connect_copied_nodes_to_external_sockets(
   BKE_animdata_copy_by_basepath(
       *CTX_data_main(&C), *group_node->id, dst_tree.id, anim_basepaths_for_group_tree);
 
-  return interface_proxies;
+  return io_proxies;
 }
 
 void connect_group_node_to_external_sockets(bNode &group_node,
@@ -1230,14 +1307,16 @@ void connect_group_node_to_external_sockets(bNode &group_node,
     }
     for (const MutableNodeAndSocket &link : data->external_sockets) {
       BLI_assert(owner_tree.all_nodes().contains(&link.node));
-      add_link_and_make_visible(owner_tree,
-                                links_by_socket,
-                                link.node,
-                                link.find_socket(),
-                                group_node,
-                                *group_node_input,
-                                link.link_muted,
-                                std::nullopt);
+      if (bNodeSocket *link_socket = link.find_socket()) {
+        add_link_and_make_visible(owner_tree,
+                                  links_by_socket,
+                                  link.node,
+                                  *link_socket,
+                                  group_node,
+                                  *group_node_input,
+                                  link.link_muted,
+                                  std::nullopt);
+      }
     }
     /* Keep old socket visibility. */
     SET_FLAG_FROM_TEST(group_node_input->flag, data->hidden, SOCK_HIDDEN);
@@ -1255,14 +1334,16 @@ void connect_group_node_to_external_sockets(bNode &group_node,
     }
     for (const MutableNodeAndSocket &link : data->external_sockets) {
       BLI_assert(owner_tree.all_nodes().contains(&link.node));
-      add_link_and_make_visible(owner_tree,
-                                links_by_socket,
-                                group_node,
-                                *group_node_output,
-                                link.node,
-                                link.find_socket(),
-                                link.link_muted,
-                                link.multi_input_sort_id);
+      if (bNodeSocket *link_socket = link.find_socket()) {
+        add_link_and_make_visible(owner_tree,
+                                  links_by_socket,
+                                  group_node,
+                                  *group_node_output,
+                                  link.node,
+                                  *link_socket,
+                                  link.link_muted,
+                                  link.multi_input_sort_id);
+      }
     }
     /* Keep old socket visibility. */
     SET_FLAG_FROM_TEST(group_node_output->flag, data->hidden, SOCK_HIDDEN);

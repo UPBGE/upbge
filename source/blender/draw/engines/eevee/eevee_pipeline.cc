@@ -200,62 +200,21 @@ void ShadowPipeline::sync()
 {
   render_ps_.init();
 
-  /* NOTE: TILE_COPY technique perform a three-pass implementation. First performing the clear
-   * directly on tile, followed by a fast depth-only pass, then storing the on-tile results into
-   * the shadow atlas during a final storage pass. This takes advantage of TBDR architecture,
-   * reducing overdraw and additional per-fragment calculations. */
-  bool shadow_update_tbdr = (ShadowModule::shadow_technique == ShadowTechnique::TILE_COPY);
-  if (shadow_update_tbdr) {
-    draw::PassMain::Sub &pass = render_ps_.sub("Shadow.TilePageClear");
-    pass.subpass_transition(GPU_ATTACHMENT_WRITE, {GPU_ATTACHMENT_WRITE});
-    pass.shader_set(inst_.shaders.static_shader_get(SHADOW_PAGE_TILE_CLEAR));
-    /* Only manually clear depth of the updated tiles.
-     * This is because the depth is initialized to near depth using attachments for fast clear and
-     * color is cleared to far depth. This way we can save a bit of bandwidth by only clearing
-     * the updated tiles depth to far depth and not touch the color attachment. */
-    pass.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_ALWAYS);
-    pass.bind_ssbo("src_coord_buf", inst_.shadows.src_coord_buf_);
-    pass.draw_procedural_indirect(GPU_PRIM_TRIS, inst_.shadows.tile_draw_buf_);
-  }
-
   {
-    /* Metal writes depth value in local tile memory, which is considered a color attachment. */
-    DRWState state = DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_LESS | DRW_STATE_WRITE_COLOR;
+    DRWState state = DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_LESS;
 
     draw::PassMain::Sub &pass = render_ps_.sub("Shadow.Surface");
     pass.state_set(state);
     pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
     pass.bind_ssbo(SHADOW_RENDER_VIEW_BUF_SLOT, &inst_.shadows.render_view_buf_);
-    if (!shadow_update_tbdr) {
-      /* We do not need all of the shadow information when using the TBDR-optimized approach. */
-      pass.bind_image(SHADOW_ATLAS_IMG_SLOT, inst_.shadows.atlas_tx_);
-      pass.bind_ssbo(SHADOW_RENDER_MAP_BUF_SLOT, &inst_.shadows.render_map_buf_);
-      pass.bind_ssbo(SHADOW_PAGE_INFO_SLOT, &inst_.shadows.pages_infos_data_);
-    }
+    pass.bind_image(SHADOW_ATLAS_IMG_SLOT, inst_.shadows.atlas_tx_);
+    pass.bind_ssbo(SHADOW_RENDER_MAP_BUF_SLOT, &inst_.shadows.render_map_buf_);
+    pass.bind_ssbo(SHADOW_PAGE_INFO_SLOT, &inst_.shadows.pages_infos_data_);
     pass.bind_resources(inst_.uniform_data);
     pass.bind_resources(inst_.sampling);
     surface_double_sided_ps_ = &pass.sub("Shadow.Surface.Double-Sided");
     surface_single_sided_ps_ = &pass.sub("Shadow.Surface.Single-Sided");
     surface_single_sided_ps_->state_set(state | DRW_STATE_CULL_BACK);
-  }
-
-  if (shadow_update_tbdr) {
-    draw::PassMain::Sub &pass = render_ps_.sub("Shadow.TilePageStore");
-    pass.shader_set(inst_.shaders.static_shader_get(SHADOW_PAGE_TILE_STORE));
-    /* The most optimal way would be to only store pixels that have been rendered to (depth > 0).
-     * But that requires that the destination pages in the atlas would have been already cleared
-     * using compute. Experiments showed that it is faster to just copy the whole tiles back.
-     *
-     * For relative performance, raster-based clear within tile update adds around 0.1ms vs 0.25ms
-     * for compute based clear for a simple test case. */
-    pass.state_set(DRW_STATE_DEPTH_ALWAYS);
-    /* Metal have implicit sync with Raster Order Groups. Other backend need to have manual
-     * sub-pass transition to allow reading the frame-buffer. This is a no-op on Metal. */
-    pass.subpass_transition(GPU_ATTACHMENT_WRITE, {GPU_ATTACHMENT_READ});
-    pass.bind_image(SHADOW_ATLAS_IMG_SLOT, inst_.shadows.atlas_tx_);
-    pass.bind_ssbo("dst_coord_buf", inst_.shadows.dst_coord_buf_);
-    pass.bind_ssbo("src_coord_buf", inst_.shadows.src_coord_buf_);
-    pass.draw_procedural_indirect(GPU_PRIM_TRIS, inst_.shadows.tile_draw_buf_);
   }
 }
 
@@ -281,40 +240,169 @@ void ShadowPipeline::render(View &view)
  * Helper class for handling prepasses in Forward and Deferred pipelines.
  * \{ */
 
-void Prepass::setup_subpasses(DRWState common_state)
+void Prepass::init(DRWState extra_state,
+                   bool supports_motion_vectors,
+                   bool supports_raycast_visibility,
+                   FunctionRef<void(PassMain &pass)> pass_setup_cb)
 {
-  /* We can't know at this point if the normal target is enabled, so we always enable color write.
-   * The write will be optimized out if the attachment is empty. */
-  common_state |= DRW_STATE_WRITE_COLOR;
+  common_state_ = DRW_STATE_WRITE_DEPTH | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
+                  inst_.film.depth.test_state | extra_state;
+  supports_motion_vectors_ = supports_motion_vectors;
+  supports_raycast_visibility_ = supports_raycast_visibility;
 
-  static constexpr const char *subpass_names[2 /*double sided*/][2 /*moving*/][2 /*write id*/] = {
-      {{"SingleSided.Static.NoID", "SingleSided.Static.ID"},
-       {"SingleSided.Moving.NoID", "SingleSided.Moving.ID"}},
-      {{"DoubleSided.Static.NoID", "DoubleSided.Static.ID"},
-       {"DoubleSided.Moving.NoID", "DoubleSided.Moving.ID"}}};
+  auto pass_setup = [&](PassMain &pass) {
+    pass.init();
+    /* Common resources. */
+    pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
+    pass.bind_resources(inst_.uniform_data);
+    pass.bind_resources(inst_.velocity);
+    pass.bind_resources(inst_.sampling);
+    if (pass_setup_cb) {
+      pass_setup_cb(pass);
+    }
+  };
+  pass_setup(pass_);
+  pass_setup(pass_hide_from_raycast_);
 
-  for (bool double_sided : {false, true}) {
-    for (bool moving : {false, true}) {
-      for (bool write_id : {false, true}) {
-        PassMain::Sub *&subpass = prepass_subpasses[double_sided][moving][write_id];
-        subpass = &this->sub(subpass_names[double_sided][moving][write_id]);
-        subpass->state_set(common_state |
-                           (double_sided ? DRW_STATE_NO_DRAW : DRW_STATE_CULL_BACK));
-        subpass->subpass_transition(GPU_ATTACHMENT_WRITE,
-                                    {GPU_ATTACHMENT_WRITE, /* normal */
-                                     write_id ? GPU_ATTACHMENT_WRITE : GPU_ATTACHMENT_IGNORE,
-                                     moving ? GPU_ATTACHMENT_WRITE : GPU_ATTACHMENT_IGNORE});
+  static constexpr const char
+      *subpass_names[2 /*hide from raycast*/][2 /*double sided*/][2 /*moving*/][2 /*write id*/] = {
+          {{{"SingleSided.Static", "SingleSided.Static.ID"},
+            {"SingleSided.Moving", "SingleSided.Moving.ID"}},
+           {{"DoubleSided.Static", "DoubleSided.Static.ID"},
+            {"DoubleSided.Moving", "DoubleSided.Moving.ID"}}},
+          {{{"HideFromRaycast.SingleSided.Static", ""},
+            {"HideFromRaycast.SingleSided.Moving", ""}},
+           {{"HideFromRaycast.DoubleSided.Static", ""},
+            {"HideFromRaycast.DoubleSided.Moving", ""}}}};
+
+  for (bool hide_from_raycast : {false, true}) {
+    for (bool double_sided : {false, true}) {
+      for (bool moving : {false, true}) {
+        for (bool write_id : {false, true}) {
+          PassMain::Sub *&sub = subs_[hide_from_raycast][double_sided][moving][write_id];
+          PassMain::Sub *&setup_sub =
+              setup_subs_[hide_from_raycast][double_sided][moving][write_id];
+          if ((hide_from_raycast && write_id) || (!supports_motion_vectors && moving) ||
+              (!supports_raycast_visibility && !hide_from_raycast))
+          {
+            /* Never needed.
+             * Object IDs are only used for checking raycast self-hits.
+             * If the pipeline doesn't support motion vectors, Prepass::add should always be called
+             * with has_motion == false.
+             * If the pipeline doesn't support raycast visibility, Prepass::add should always be
+             * called with hide_from_raycast == true. */
+            sub = nullptr;
+            setup_sub = nullptr;
+            continue;
+          }
+          PassMain &pass = hide_from_raycast ? pass_hide_from_raycast_ : pass_;
+          sub = &pass.sub(subpass_names[hide_from_raycast][double_sided][moving][write_id]);
+          setup_sub = &sub->sub("Setup");
+        }
+      }
+    }
+  }
+
+  dummy_raycast_depth_tx_.ensure_2d(RenderBuffers::depth_format, int2(1));
+  dummy_raycast_id_tx_.ensure_2d(RenderBuffers::object_id_format, int2(1));
+  dummy_raycast_normal_tx_.ensure_2d(RenderBuffers::prepass_normal_format, int2(1));
+}
+
+PassMain::Sub *Prepass::add(blender::Material *blender_mat,
+                            GPUMaterial *gpumat,
+                            bool has_motion,
+                            bool hide_from_raycast)
+{
+  const bool double_sided = !(blender_mat->blend_flag & MA_BL_CULL_BACKFACE);
+  const bool has_raycast = GPU_material_flag_get(gpumat, GPU_MATFLAG_RAYCAST);
+  const bool write_id = has_raycast && !hide_from_raycast;
+
+  PassMain::Sub &sub = subs_[hide_from_raycast][double_sided][has_motion][write_id]->sub(
+      GPU_material_get_name(gpumat));
+  if (has_raycast) {
+    /* NOTE: Bound per subpass since material textures could override these slots. */
+    sub.bind_texture(RAYCAST_DEPTH_TEX_SLOT,
+                     hide_from_raycast ? &inst_.render_buffers.raycast_depth_tx :
+                                         &dummy_raycast_depth_tx_);
+    sub.bind_texture(OBJECT_ID_TEX_SLOT,
+                     hide_from_raycast ? &inst_.render_buffers.object_id_tx :
+                                         &dummy_raycast_id_tx_);
+    sub.bind_texture(PREPASS_NORMAL_TEX_SLOT,
+                     hide_from_raycast ? &inst_.render_buffers.prepass_normal_tx :
+                                         &dummy_raycast_normal_tx_);
+  }
+  return &sub;
+}
+
+void Prepass::end_sync()
+{
+  const bool has_raycast = inst_.pipelines.has_raycast;
+
+  for (bool hide_from_raycast : {false, true}) {
+    for (bool double_sided : {false, true}) {
+      for (bool moving : {false, true}) {
+        for (bool write_id : {false, true}) {
+          PassMain::Sub *sub = setup_subs_[hide_from_raycast][double_sided][moving][write_id];
+          if (!sub) {
+            continue;
+          }
+          const bool write_raycast = has_raycast && !hide_from_raycast;
+          const bool write_motion = supports_motion_vectors_ && moving;
+          DRWState state = common_state_;
+          SET_FLAG_FROM_TEST(state, !double_sided, DRW_STATE_CULL_BACK);
+          SET_FLAG_FROM_TEST(state, write_raycast || write_motion, DRW_STATE_WRITE_COLOR);
+          sub->state_set(state);
+          /* Hide-from-raycast sub-passes are drawn on a frame-buffer without the prepass
+           * normal/object-ID attachments, so those are ignored in the transition (see #render). */
+          sub->subpass_transition(
+              GPU_ATTACHMENT_WRITE,
+              {write_raycast ? GPU_ATTACHMENT_WRITE : GPU_ATTACHMENT_IGNORE, /* normal */
+               (write_raycast && write_id) ? GPU_ATTACHMENT_WRITE : GPU_ATTACHMENT_IGNORE,
+               write_motion ? GPU_ATTACHMENT_WRITE : GPU_ATTACHMENT_IGNORE});
+        }
       }
     }
   }
 }
 
-PassMain::Sub *Prepass::add(blender::Material *blender_mat, GPUMaterial *gpumat, bool has_motion)
+void Prepass::render(View &view,
+                     Framebuffer &prepass_hide_from_raycast_fb,
+                     gpu::Texture *fb_depth_tx,
+                     bool can_raycast)
 {
-  bool double_sided = !(blender_mat->blend_flag & MA_BL_CULL_BACKFACE);
-  bool write_id = GPU_material_flag_get(gpumat, GPU_MATFLAG_RAYCAST);
-  PassMain::Sub *pass = prepass_subpasses[double_sided][has_motion][write_id];
-  return &pass->sub(GPU_material_get_name(gpumat));
+  /* Raycast-visible objects must not ray-cast against the prepass (that would self-hit the
+   * buffers they write), so disable ray-casting for the main pass. */
+  bool32_t can_raycast_orig = inst_.uniform_data.pipeline.can_raycast;
+  if (assign_if_different(inst_.uniform_data.pipeline.can_raycast, bool32_t(false))) {
+    inst_.uniform_data.pipeline.push_update();
+  }
+  inst_.manager->submit(pass_, view);
+
+  if (inst_.pipelines.has_raycast && fb_depth_tx) {
+    /** WARNING: There are some known issues with copies involving texture views on AMD.
+     * We may need to do a framebuffer copy instead. */
+    GPU_texture_copy(inst_.render_buffers.raycast_depth_tx, fb_depth_tx);
+  }
+
+  if (!pass_hide_from_raycast_.is_empty()) {
+    /* The prepass normal/object-ID attachments must be stored to memory before the hide
+     * sub-passes sample them, so draw them on a frame-buffer without those attachments. */
+    if (assign_if_different(inst_.uniform_data.pipeline.can_raycast, bool32_t(can_raycast))) {
+      inst_.uniform_data.pipeline.push_update();
+    }
+    gpu::FrameBuffer *write_fb = GPU_framebuffer_active_get();
+    GPU_framebuffer_bind(prepass_hide_from_raycast_fb);
+    inst_.manager->submit(pass_hide_from_raycast_, view);
+    if (write_fb != nullptr) {
+      GPU_framebuffer_bind(write_fb);
+    }
+  }
+
+  /* The #pipeline uniform is shared with the subsequent passes, so restore the original value
+   * so they keep ray-casting (the main pass above disabled it to avoid self-hits). */
+  if (assign_if_different(inst_.uniform_data.pipeline.can_raycast, can_raycast_orig)) {
+    inst_.uniform_data.pipeline.push_update();
+  }
 }
 
 /** \} */
@@ -333,29 +421,14 @@ void ForwardPipeline::sync()
   has_colored_transparency_ = false;
   has_holdout_ = false;
 
-  {
-    prepass_ps_.init();
+  prepass_.init({}, true, false);
 
-    {
-      /* Common resources. */
-      prepass_ps_.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
-      prepass_ps_.bind_resources(inst_.uniform_data);
-      prepass_ps_.bind_resources(inst_.velocity);
-      prepass_ps_.bind_resources(inst_.sampling);
-    }
-
-    prepass_ps_.setup_subpasses(DRW_STATE_WRITE_DEPTH | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                                inst_.film.depth.test_state);
-  }
   {
     opaque_ps_.init();
 
     {
       /* Common resources. */
       opaque_ps_.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
-      opaque_ps_.bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &inst_.render_buffers.combined_tx);
-      opaque_ps_.bind_texture(OBJECT_ID_TEX_SLOT, &inst_.render_buffers.object_id_tx);
-      opaque_ps_.bind_texture(PREPASS_NORMAL_TEX_SLOT, &inst_.render_buffers.prepass_normal_tx);
 
       opaque_ps_.bind_resources(inst_.uniform_data);
       opaque_ps_.bind_resources(inst_.lights);
@@ -365,15 +438,28 @@ void ForwardPipeline::sync()
       opaque_ps_.bind_resources(inst_.hiz_buffer.front);
       opaque_ps_.bind_resources(inst_.volume_probes);
       opaque_ps_.bind_resources(inst_.sphere_probes);
+      opaque_ps_.bind_resources(inst_.planar_probes);
     }
 
-    opaque_single_sided_ps_ = &opaque_ps_.sub("SingleSided");
-    opaque_single_sided_ps_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                                       DRW_STATE_DEPTH_EQUAL | DRW_STATE_CULL_BACK);
+    const DRWState state = DRW_STATE_WRITE_COLOR | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
+                           DRW_STATE_DEPTH_EQUAL;
 
-    opaque_double_sided_ps_ = &opaque_ps_.sub("DoubleSided");
-    opaque_double_sided_ps_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                                       DRW_STATE_DEPTH_EQUAL);
+    static constexpr const char *subpass_names[2 /*Raycast*/][2 /*DoubleSided*/] = {
+        {"NoRaycast.SingleSided", "NoRaycast.DoubleSided"},
+        {"Raycast.SingleSided", "Raycast.DoubleSided"}};
+
+    for (bool raycast : {false, true}) {
+      for (bool double_sided : {false, true}) {
+        PassMain::Sub *&pass = opaque_subpasses_[raycast][double_sided];
+        pass = &opaque_ps_.sub(subpass_names[raycast][double_sided]);
+        pass->state_set(double_sided ? state : (state | DRW_STATE_CULL_BACK));
+        if (raycast) {
+          pass->bind_texture(RAYCAST_DEPTH_TEX_SLOT, &inst_.render_buffers.raycast_depth_tx);
+          pass->bind_texture(OBJECT_ID_TEX_SLOT, &inst_.render_buffers.object_id_tx);
+          pass->bind_texture(PREPASS_NORMAL_TEX_SLOT, &inst_.render_buffers.prepass_normal_tx);
+        }
+      }
+    }
   }
   {
     transparent_ps_.init();
@@ -385,9 +471,6 @@ void ForwardPipeline::sync()
 
     /* Textures. */
     sub.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
-    sub.bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &inst_.render_buffers.combined_tx);
-    sub.bind_texture(OBJECT_ID_TEX_SLOT, &inst_.render_buffers.object_id_tx);
-    sub.bind_texture(PREPASS_NORMAL_TEX_SLOT, &inst_.render_buffers.prepass_normal_tx);
 
     sub.bind_resources(inst_.uniform_data);
     sub.bind_resources(inst_.lights);
@@ -397,6 +480,7 @@ void ForwardPipeline::sync()
     sub.bind_resources(inst_.hiz_buffer.front);
     sub.bind_resources(inst_.volume_probes);
     sub.bind_resources(inst_.sphere_probes);
+    sub.bind_resources(inst_.planar_probes);
   }
   {
     gpu::Shader *sh = inst_.shaders.static_shader_get(TRANSPARENCY_RESOLVE);
@@ -418,6 +502,7 @@ void ForwardPipeline::sync()
 void ForwardPipeline::end_sync()
 {
   inst_.pipelines.data.use_monochromatic_transmittance = !use_colored_transparency();
+  prepass_.end_sync();
 }
 
 PassMain::Sub *ForwardPipeline::prepass_opaque_add(blender::Material *blender_mat,
@@ -433,7 +518,7 @@ PassMain::Sub *ForwardPipeline::prepass_opaque_add(blender::Material *blender_ma
    * is no mix shader (could do better constant folding but that's expensive). */
 
   has_opaque_ = true;
-  return prepass_ps_.add(blender_mat, gpumat, has_motion);
+  return prepass_.add(blender_mat, gpumat, has_motion, true);
 }
 
 PassMain::Sub *ForwardPipeline::material_opaque_add(const Object *ob,
@@ -445,68 +530,81 @@ PassMain::Sub *ForwardPipeline::material_opaque_add(const Object *ob,
                  "PipelineModule::material_add()");
   has_holdout_ |= GPU_material_flag_get(gpumat, GPU_MATFLAG_HOLDOUT) ||
                   (ob->base_flag & BASE_HOLDOUT) || (ob->visibility_flag & OB_HOLDOUT);
-  PassMain::Sub *pass = (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) ? opaque_single_sided_ps_ :
-                                                                          opaque_double_sided_ps_;
+  PassMain::Sub *pass = get_opaque_subpass(blender_mat, gpumat);
   has_opaque_ = true;
   return &pass->sub(GPU_material_get_name(gpumat));
 }
 
-PassMain::Sub *ForwardPipeline::prepass_transparent_add(const Object *ob,
-                                                        blender::Material *blender_mat,
-                                                        GPUMaterial *gpumat)
+void ForwardPipeline::transparent_add(const Object *ob,
+                                      const float3 &ob_location,
+                                      blender::Material *blender_mat,
+                                      GPUMaterial *gpumat,
+                                      PassMain::Sub *&r_prepass_subpass,
+                                      PassMain::Sub *&r_material_subpass)
 {
-  if ((blender_mat->blend_flag & MA_BL_HIDE_BACKFACE) == 0) {
-    return nullptr;
-  }
-  DRWState state = DRW_STATE_WRITE_DEPTH | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                   inst_.film.depth.test_state;
+  DRWState prepass_state = DRW_STATE_WRITE_DEPTH | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
+                           inst_.film.depth.test_state;
+
+  DRWState material_state = DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_TRANSPARENCY |
+                            DRW_STATE_CLIP_CONTROL_UNIT_RANGE | inst_.film.depth.test_state;
+
   if (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) {
-    state |= DRW_STATE_CULL_BACK;
+    prepass_state |= DRW_STATE_CULL_BACK;
+    material_state |= DRW_STATE_CULL_BACK;
   }
+
   has_transparent_ = true;
-  float sorting_value = math::dot(float3(ob->object_to_world().location()), camera_forward_);
-  PassMain::Sub *pass = &transparent_ps_.sub(GPU_material_get_name(gpumat), sorting_value);
-  pass->state_set(state);
-  pass->material_set(*inst_.manager, gpumat, true, inst_.anisotropic_filtering);
-
-  if (GPU_material_flag_get(gpumat, GPU_MATFLAG_SHADER_TO_RGBA) &&
-      GPU_material_flag_get(gpumat, GPU_MATFLAG_TRANSPARENT))
-  {
-    pass->bind_texture(HIZ_PREVIOUS_LAYER_TEX_SLOT, &inst_.hiz_buffer.back.ref_tx_);
-    pass->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &inst_.render_buffers.combined_tx);
-  }
-  return pass;
-}
-
-PassMain::Sub *ForwardPipeline::material_transparent_add(const Object *ob,
-                                                         blender::Material *blender_mat,
-                                                         GPUMaterial *gpumat)
-{
-  DRWState state = DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_TRANSPARENCY |
-                   DRW_STATE_CLIP_CONTROL_UNIT_RANGE | inst_.film.depth.test_state;
-  if (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) {
-    state |= DRW_STATE_CULL_BACK;
-  }
   has_colored_transparency_ |= GPU_material_flag_get(gpumat,
-                                                     GPU_MATFLAG_TRANSPARENT_MAYBE_COLORED) != 0;
+                                                     GPU_MATFLAG_TRANSPARENT_MAYBE_COLORED);
   has_holdout_ |= GPU_material_flag_get(gpumat, GPU_MATFLAG_HOLDOUT) ||
                   (ob->base_flag & BASE_HOLDOUT) || (ob->visibility_flag & OB_HOLDOUT);
-  has_transparent_ = true;
   /* Must be checked here too,
    * since this function is not called from PipelineModule::material_add. */
   inst_.pipelines.has_raycast |= GPU_material_flag_get(gpumat, GPU_MATFLAG_RAYCAST);
-  float sorting_value = math::dot(float3(ob->object_to_world().location()), camera_forward_);
-  PassMain::Sub *pass = &transparent_ps_.sub(GPU_material_get_name(gpumat), sorting_value);
-  pass->state_set(state);
-  pass->material_set(*inst_.manager, gpumat, true, inst_.anisotropic_filtering);
 
-  if (GPU_material_flag_get(gpumat, GPU_MATFLAG_SHADER_TO_RGBA) &&
-      GPU_material_flag_get(gpumat, GPU_MATFLAG_TRANSPARENT))
-  {
-    pass->bind_texture(HIZ_PREVIOUS_LAYER_TEX_SLOT, &inst_.hiz_buffer.back.ref_tx_);
-    pass->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &inst_.render_buffers.combined_tx);
+  /* Must match the `use_forward_lighting && use_transparency` condition on previous_layer_hiz /
+   * previous_layer_radiance. */
+  const bool bind_previous_layer = GPU_material_flag_get(gpumat, GPU_MATFLAG_TRANSPARENT);
+
+  /* Transparent needs to use one sub pass per object to support reordering.
+   * NOTE: Pre-pass needs to be created first in order to be sorted first. */
+  float sorting_value = math::dot(ob_location, camera_forward_);
+
+  const bool has_raycast = GPU_material_flag_get(gpumat, GPU_MATFLAG_RAYCAST);
+
+  /* Prepass */
+  if (blender_mat->blend_flag & MA_BL_HIDE_BACKFACE) {
+    PassMain::Sub *pass = &transparent_ps_.sub(GPU_material_get_name(gpumat), sorting_value);
+    pass->state_set(prepass_state);
+    pass->material_set(*inst_.manager, gpumat, true, inst_.anisotropic_filtering);
+    if (bind_previous_layer) {
+      pass->bind_texture(HIZ_PREVIOUS_LAYER_TEX_SLOT, &inst_.hiz_buffer.back.ref_tx_);
+      pass->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &inst_.render_buffers.combined_tx);
+    }
+    if (has_raycast) {
+      pass->bind_texture(RAYCAST_DEPTH_TEX_SLOT, &inst_.render_buffers.raycast_depth_tx);
+      pass->bind_texture(OBJECT_ID_TEX_SLOT, &inst_.render_buffers.object_id_tx);
+      pass->bind_texture(PREPASS_NORMAL_TEX_SLOT, &inst_.render_buffers.prepass_normal_tx);
+    }
+    r_prepass_subpass = pass;
   }
-  return pass;
+
+  /* Material */
+  {
+    PassMain::Sub *pass = &transparent_ps_.sub(GPU_material_get_name(gpumat), sorting_value);
+    pass->state_set(material_state);
+    pass->material_set(*inst_.manager, gpumat, true, inst_.anisotropic_filtering);
+    if (bind_previous_layer) {
+      pass->bind_texture(HIZ_PREVIOUS_LAYER_TEX_SLOT, &inst_.hiz_buffer.back.ref_tx_);
+      pass->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &inst_.render_buffers.combined_tx);
+    }
+    if (has_raycast) {
+      pass->bind_texture(RAYCAST_DEPTH_TEX_SLOT, &inst_.render_buffers.raycast_depth_tx);
+      pass->bind_texture(OBJECT_ID_TEX_SLOT, &inst_.render_buffers.object_id_tx);
+      pass->bind_texture(PREPASS_NORMAL_TEX_SLOT, &inst_.render_buffers.prepass_normal_tx);
+    }
+    r_material_subpass = pass;
+  }
 }
 
 void ForwardPipeline::TransparencyBuffer::acquire(int2 extent, bool use_colored_transparency)
@@ -514,17 +612,17 @@ void ForwardPipeline::TransparencyBuffer::acquire(int2 extent, bool use_colored_
   eGPUTextureUsage usage = GPU_TEXTURE_USAGE_ATTACHMENT | GPU_TEXTURE_USAGE_SHADER_READ;
 
   if (!use_colored_transparency) {
-    r_channel_tx.acquire(extent, gpu::TextureFormat::SFLOAT_16_16_16_16, usage);
+    r_channel_tx.acquire_2d(extent, gpu::TextureFormat::SFLOAT_16_16_16_16, usage);
     /* Dummy texture for validation. Will not be sampled or attached. */
-    g_channel_tx.acquire(int2(1), gpu::TextureFormat::UNORM_8_8_8_8);
-    b_channel_tx.acquire(int2(1), gpu::TextureFormat::UNORM_8_8_8_8);
-    a_channel_tx.acquire(int2(1), gpu::TextureFormat::UNORM_8_8_8_8);
+    g_channel_tx.acquire_2d(int2(1), gpu::TextureFormat::UNORM_8_8_8_8);
+    b_channel_tx.acquire_2d(int2(1), gpu::TextureFormat::UNORM_8_8_8_8);
+    a_channel_tx.acquire_2d(int2(1), gpu::TextureFormat::UNORM_8_8_8_8);
   }
   else {
-    r_channel_tx.acquire(extent, gpu::TextureFormat::SFLOAT_16_16, usage);
-    g_channel_tx.acquire(extent, gpu::TextureFormat::SFLOAT_16_16, usage);
-    b_channel_tx.acquire(extent, gpu::TextureFormat::SFLOAT_16_16, usage);
-    a_channel_tx.acquire(extent, gpu::TextureFormat::UNORM_8_8, usage);
+    r_channel_tx.acquire_2d(extent, gpu::TextureFormat::SFLOAT_16_16, usage);
+    g_channel_tx.acquire_2d(extent, gpu::TextureFormat::SFLOAT_16_16, usage);
+    b_channel_tx.acquire_2d(extent, gpu::TextureFormat::SFLOAT_16_16, usage);
+    a_channel_tx.acquire_2d(extent, gpu::TextureFormat::UNORM_8_8, usage);
   }
 }
 
@@ -545,6 +643,7 @@ bool ForwardPipeline::use_colored_transparency() const
 void ForwardPipeline::render(View &view,
                              gpu::Texture *depth_tx,
                              Framebuffer &prepass_fb,
+                             Framebuffer &prepass_hide_from_raycast_fb,
                              Framebuffer &transparent_fb,
                              Framebuffer &combined_fb,
                              int2 extent)
@@ -560,12 +659,12 @@ void ForwardPipeline::render(View &view,
   GPU_debug_group_begin("Forward.Opaque");
 
   prepass_fb.bind();
-  inst_.manager->submit(prepass_ps_, view);
+  prepass_.render(view, prepass_hide_from_raycast_fb, nullptr, true);
 
   inst_.hiz_buffer.set_dirty();
   inst_.hiz_buffer.update();
 
-  inst_.shadows.set_view(view, extent);
+  inst_.shadows.render(view, extent);
   inst_.volume_probes.set_view(view);
   inst_.sphere_probes.set_view(view);
 
@@ -645,42 +744,45 @@ void DeferredLayerBase::gbuffer_pass_sync(Instance &inst)
   gbuffer_ps_.bind_resources(inst.uniform_data);
   gbuffer_ps_.bind_resources(inst.sampling);
   gbuffer_ps_.bind_resources(inst.hiz_buffer.front);
-  gbuffer_ps_.bind_resources(inst.hiz_buffer.front);
   gbuffer_ps_.bind_resources(inst.cryptomatte);
-
-  gbuffer_ps_.bind_texture(HIZ_PREVIOUS_LAYER_TEX_SLOT, &inst.hiz_buffer.back.ref_tx_);
-  gbuffer_ps_.bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &radiance_behind_tx_);
-  gbuffer_ps_.bind_texture(OBJECT_ID_TEX_SLOT, &inst.render_buffers.object_id_tx);
-  gbuffer_ps_.bind_texture(PREPASS_NORMAL_TEX_SLOT, &inst.render_buffers.prepass_normal_tx);
-
-  /* Bind light resources for the NPR materials that gets rendered first.
-   * Non-NPR shaders will override these resource bindings. */
-  gbuffer_ps_.bind_resources(inst.lights);
-  gbuffer_ps_.bind_resources(inst.shadows);
-  gbuffer_ps_.bind_resources(inst.sphere_probes);
-  gbuffer_ps_.bind_resources(inst.volume_probes);
-  gbuffer_ps_.bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &radiance_behind_tx_);
 
   DRWState state = DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_EQUAL | DRW_STATE_WRITE_STENCIL |
                    DRW_STATE_CLIP_CONTROL_UNIT_RANGE | DRW_STATE_STENCIL_ALWAYS;
 
-  gbuffer_single_sided_hybrid_ps_ = &gbuffer_ps_.sub("DoubleSided");
-  gbuffer_single_sided_hybrid_ps_->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT,
-                                                &radiance_behind_tx_);
-  gbuffer_single_sided_hybrid_ps_->state_set(state | DRW_STATE_CULL_BACK);
+  static constexpr const char *subpass_names[2 /*Hybrid*/][2 /*Raycast*/][2 /*DoubleSided*/] = {
+      {{"Deferred.NoRaycast.SingleSided", "Deferred.NoRaycast.DoubleSided"},
+       {"Deferred.Raycast.SingleSided", "Deferred.Raycast.DoubleSided"}},
+      {{"Hybrid.NoRaycast.SingleSided", "Hybrid.NoRaycast.DoubleSided"},
+       {"Hybrid.Raycast.SingleSided", "Hybrid.Raycast.DoubleSided"}}};
 
-  gbuffer_double_sided_hybrid_ps_ = &gbuffer_ps_.sub("SingleSided");
-  gbuffer_double_sided_hybrid_ps_->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT,
-                                                &radiance_behind_tx_);
-  gbuffer_double_sided_hybrid_ps_->state_set(state);
-
-  gbuffer_double_sided_ps_ = &gbuffer_ps_.sub("DoubleSided");
-  gbuffer_double_sided_ps_->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &radiance_behind_tx_);
-  gbuffer_double_sided_ps_->state_set(state);
-
-  gbuffer_single_sided_ps_ = &gbuffer_ps_.sub("SingleSided");
-  gbuffer_single_sided_ps_->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &radiance_behind_tx_);
-  gbuffer_single_sided_ps_->state_set(state | DRW_STATE_CULL_BACK);
+  for (bool hybrid : {false, true}) {
+    for (bool raycast : {false, true}) {
+      for (bool double_sided : {false, true}) {
+        PassMain::Sub *&pass = gbuffer_subpasses_[hybrid][raycast][double_sided];
+        pass = &gbuffer_ps_.sub(subpass_names[hybrid][raycast][double_sided]);
+        pass->state_set(double_sided ? state : (state | DRW_STATE_CULL_BACK));
+        if (hybrid) {
+          pass->bind_resources(inst.lights);
+          pass->bind_resources(inst.shadows);
+          pass->bind_resources(inst.sphere_probes);
+          pass->bind_resources(inst.volume_probes);
+          if (is_probe_) {
+            pass->bind_resources(inst.planar_probes.dummy_resources);
+          }
+          else {
+            pass->bind_resources(inst.planar_probes);
+          }
+          pass->bind_texture(HIZ_PREVIOUS_LAYER_TEX_SLOT, &inst.hiz_buffer.back.ref_tx_);
+          pass->bind_texture(RADIANCE_PREVIOUS_LAYER_TEX_SLOT, &radiance_behind_tx_);
+        }
+        if (raycast) {
+          pass->bind_texture(RAYCAST_DEPTH_TEX_SLOT, &inst.render_buffers.raycast_depth_tx);
+          pass->bind_texture(OBJECT_ID_TEX_SLOT, &inst.render_buffers.object_id_tx);
+          pass->bind_texture(PREPASS_NORMAL_TEX_SLOT, &inst.render_buffers.prepass_normal_tx);
+        }
+      }
+    }
+  }
 
   closure_bits_ = CLOSURE_NONE;
   closure_count_ = 0;
@@ -689,28 +791,27 @@ void DeferredLayerBase::gbuffer_pass_sync(Instance &inst)
 
 void DeferredLayer::begin_sync()
 {
+  /* Make alpha hash scale sub-pixel so that it converges to a noise free image.
+   * If there is motion, use pixel scale for stability. */
+  bool alpha_hash_subpixel_scale = !inst_.is_viewport() || !inst_.velocity.camera_has_motion();
+  inst_.pipelines.data.alpha_hash_scale = alpha_hash_subpixel_scale ? 0.1f : 1.0f;
+
+  prepass_.init(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_ALWAYS,
+                true,
+                true,
+                [](PassMain &pass) { pass.state_stencil(0xFFu, 0u, 0xFFu); });
+
   {
-    prepass_ps_.init();
-    /* Textures. */
-    prepass_ps_.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
-
-    /* Make alpha hash scale sub-pixel so that it converges to a noise free image.
-     * If there is motion, use pixel scale for stability. */
-    bool alpha_hash_subpixel_scale = !inst_.is_viewport() || !inst_.velocity.camera_has_motion();
-    inst_.pipelines.data.alpha_hash_scale = alpha_hash_subpixel_scale ? 0.1f : 1.0f;
-
-    prepass_ps_.bind_resources(inst_.uniform_data);
-    prepass_ps_.bind_resources(inst_.velocity);
-    prepass_ps_.bind_resources(inst_.sampling);
-
-    /* Clear stencil buffer so that prepass can tag it. Then draw a full-screen triangle that will
-     * clear AOVs for all the pixels touched by this layer. */
-    prepass_ps_.clear_stencil(0xFFu);
-    prepass_ps_.state_stencil(0xFFu, 0u, 0xFFu);
-
-    prepass_ps_.setup_subpasses(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_ALWAYS |
-                                DRW_STATE_WRITE_DEPTH | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                                inst_.film.depth.test_state);
+    gpu::Shader *sh = inst_.shaders.static_shader_get(DEFERRED_AOV_CLEAR);
+    clear_aovs_ps_.init();
+    clear_aovs_ps_.shader_set(sh);
+    clear_aovs_ps_.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_EQUAL);
+    clear_aovs_ps_.bind_image("rp_color_img", &inst_.render_buffers.rp_color_tx);
+    clear_aovs_ps_.bind_image("rp_value_img", &inst_.render_buffers.rp_value_tx);
+    clear_aovs_ps_.bind_image("rp_cryptomatte_img", &inst_.render_buffers.cryptomatte_tx);
+    clear_aovs_ps_.bind_resources(inst_.cryptomatte);
+    clear_aovs_ps_.bind_resources(inst_.uniform_data);
+    clear_aovs_ps_.state_stencil(0xFFu, 0x0u, 0xFFu);
   }
 
   this->gbuffer_pass_sync(inst_);
@@ -721,16 +822,23 @@ bool DeferredLayer::do_merge_direct_indirect_eval(const Instance &inst)
   return !inst.raytracing.use_raytracing();
 }
 
+bool DeferredLayer::do_modify_radiance(const Instance &inst)
+{
+  return inst.sampling.use_clamp_direct() || inst.sampling.use_clamp_indirect() ||
+         inst.sampling.use_direct_scale() || inst.sampling.use_indirect_scale();
+}
+
 bool DeferredLayer::do_split_direct_indirect_radiance(const Instance &inst)
 {
-  return do_merge_direct_indirect_eval(inst) &&
-         (inst.sampling.use_clamp_direct() || inst.sampling.use_clamp_indirect());
+  return do_merge_direct_indirect_eval(inst) && do_modify_radiance(inst);
 }
 
 void DeferredLayer::end_sync(bool is_first_pass,
                              bool is_last_pass,
                              bool next_layer_has_transmission)
 {
+  prepass_.end_sync();
+
   const bool has_any_closure = closure_bits_ != 0;
   /* We need the feedback output in case of refraction in the next pass (see #126455). */
   const bool is_layer_refracted = (next_layer_has_transmission && has_any_closure);
@@ -738,15 +846,11 @@ void DeferredLayer::end_sync(bool is_first_pass,
   const bool has_reflect_closure = (closure_bits_ & (CLOSURE_REFLECTION | CLOSURE_DIFFUSE));
   const bool has_transparent_shader_to_rgba = (closure_bits_ & CLOSURE_TRANSPARENCY) &&
                                               (closure_bits_ & CLOSURE_SHADER_TO_RGBA);
-  const bool use_direct_scale = inst_.sampling.use_direct_scale();
-  const bool use_indirect_scale = inst_.sampling.use_indirect_scale();
   use_raytracing_ = (has_transmit_closure || has_reflect_closure) &&
                     inst_.raytracing.use_raytracing();
-  use_clamp_direct_ = inst_.sampling.use_clamp_direct();
-  use_clamp_indirect_ = inst_.sampling.use_clamp_indirect();
-  /* Is the radiance split for the combined pass. */
-  use_split_radiance_ = use_raytracing_ || use_clamp_direct_ || use_clamp_indirect_ ||
-                        use_indirect_scale || use_direct_scale;
+  /* Is the radiance split for the combined pass. Must match what the light evaluation writes:
+   * either ray-tracing writes the indirect radiance, or the light-probe evaluation does. */
+  use_split_radiance_ = use_raytracing_ || do_split_direct_indirect_radiance(inst_);
 
   /* The first pass will never have any surfaces behind it. Nothing is refracted except the
    * environment. So in this case, disable tracing and fallback to probe. */
@@ -761,17 +865,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
   /* Clear AOVs in case previous layers wrote to them. First pass always get clear buffer because
    * of #BackgroundPipeline::clear(). */
   if (inst_.film.aovs_info.color_len > 0 && !is_first_pass) {
-    gpu::Shader *sh = inst_.shaders.static_shader_get(DEFERRED_AOV_CLEAR);
-    PassMain::Sub &sub = prepass_ps_.sub("AOVsClear");
-    sub.shader_set(sh);
-    sub.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_EQUAL);
-    sub.bind_image("rp_color_img", &inst_.render_buffers.rp_color_tx);
-    sub.bind_image("rp_value_img", &inst_.render_buffers.rp_value_tx);
-    sub.bind_image("rp_cryptomatte_img", &inst_.render_buffers.cryptomatte_tx);
-    sub.bind_resources(inst_.cryptomatte);
-    sub.bind_resources(inst_.uniform_data);
-    sub.state_stencil(0xFFu, 0x0u, 0xFFu);
-    sub.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+    clear_aovs_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
   }
 
   {
@@ -779,7 +873,8 @@ void DeferredLayer::end_sync(bool is_first_pass,
 
     /* Add the stencil classification step at the end of the GBuffer pass. */
     {
-      gpu::Shader *sh = inst_.shaders.static_shader_get(DEFERRED_TILE_CLASSIFY);
+      gpu::Shader *sh = inst_.shaders.static_shader_get(
+          GPU_stencil_export_support() ? DEFERRED_TILE_CLASSIFY : DEFERRED_TILE_CLASSIFY_FALLBACK);
       PassMain::Sub &sub = gbuffer_ps_.sub("StencilClassify");
       sub.subpass_transition(GPU_ATTACHMENT_WRITE, /* Needed for depth test. */
                              {GPU_ATTACHMENT_IGNORE,
@@ -788,7 +883,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
                               GPU_ATTACHMENT_IGNORE,
                               GPU_ATTACHMENT_IGNORE});
       sub.shader_set(sh);
-      if (GPU_stencil_clasify_buffer_workaround()) {
+      if (GPU_stencil_classify_buffer_workaround()) {
         /* Binding any buffer to satisfy the binding. The buffer is not actually used. */
         sub.bind_ssbo("dummy_workaround_buf", &inst_.film.aovs_info);
       }
@@ -832,6 +927,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
         sub.bind_resources(inst_.hiz_buffer.front);
         sub.bind_resources(inst_.uniform_data);
         sub.bind_resources(inst_.sampling);
+        sub.bind_texture("utility_tx", &inst_.pipelines.utility_tx);
         sub.bind_texture("gbuf_header_tx", &inst_.gbuffer.header_tx);
         sub.bind_image("gbuf_normal_img", &inst_.gbuffer.normal_tx);
         sub.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_EQUAL);
@@ -850,7 +946,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
         /* Use depth test to reject background pixels which have not been stencil cleared. */
         /* WORKAROUND: Avoid rasterizer discard by enabling stencil write, but the shaders actually
          * use no fragment output. */
-        sub.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_EQUAL | DRW_STATE_DEPTH_GREATER);
+        sub.state_set(DRW_STATE_WRITE_STENCIL | DRW_STATE_STENCIL_EQUAL | DRW_STATE_DEPTH_LESS);
         sub.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
         sub.bind_image(RBUFS_COLOR_SLOT, &inst_.render_buffers.rp_color_tx);
         sub.bind_image(RBUFS_VALUE_SLOT, &inst_.render_buffers.rp_value_tx);
@@ -872,9 +968,7 @@ void DeferredLayer::end_sync(bool is_first_pass,
               eShaderType(DEFERRED_LIGHT_SINGLE + i));
           set_specialization_constants(sub, sh, false);
           sub.shader_set(sh);
-          sub.bind_image("direct_radiance_1_img", &direct_radiance_txs_[0]);
-          sub.bind_image("direct_radiance_2_img", &direct_radiance_txs_[1]);
-          sub.bind_image("direct_radiance_3_img", &direct_radiance_txs_[2]);
+          sub.bind_image("direct_radiance_imgs", &direct_radiance_txs_);
           sub.bind_image("indirect_radiance_1_img", &indirect_result_.closures[0]);
           sub.bind_image("indirect_radiance_2_img", &indirect_result_.closures[1]);
           sub.bind_image("indirect_radiance_3_img", &indirect_result_.closures[2]);
@@ -891,12 +985,14 @@ void DeferredLayer::end_sync(bool is_first_pass,
                                  uint8_t(StencilBits::TRANSMISSION);
           sub.state_stencil(0x0u, i + 1, compare_mask);
           sub.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+          sub.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS);
           if (use_transmission) {
             /* Separate pass for transmission BSDF as their evaluation is quite costly. */
             set_specialization_constants(sub, sh, true);
             sub.shader_set(sh);
             sub.state_stencil(0x0u, (i + 1) | uint8_t(StencilBits::TRANSMISSION), compare_mask);
             sub.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+            sub.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS);
           }
         }
       }
@@ -918,17 +1014,31 @@ void DeferredLayer::end_sync(bool is_first_pass,
                                    (rbuf_data.specular_color_id != -1));
       pass.specialize_constant(sh, "use_split_radiance", use_split_radiance_);
       pass.specialize_constant(
-          sh, "use_radiance_feedback", use_feedback_output_ && use_clamp_direct_);
+          sh, "use_radiance_feedback", use_feedback_output_ && do_modify_radiance(inst_));
       pass.specialize_constant(sh, "render_pass_normal_enabled", rbuf_data.normal_id != -1);
       pass.specialize_constant(sh, "render_pass_position_enabled", rbuf_data.position_id != -1);
+      pass.specialize_constant(
+          sh, "render_passes_denoising_depth_enabled", rbuf_data.denoising_depth_id != -1);
+      pass.specialize_constant(
+          sh, "render_passes_denoising_normal_enabled", rbuf_data.denoising_normal_id != -1);
+      pass.specialize_constant(
+          sh, "render_passes_denoising_roughness_enabled", rbuf_data.denoising_roughness_id != -1);
+      pass.specialize_constant(sh,
+                               "render_passes_denoising_diffuse_albedo_enabled",
+                               rbuf_data.denoising_diffuse_albedo_id != -1);
+      pass.specialize_constant(sh,
+                               "render_passes_denoising_specular_albedo_enabled",
+                               rbuf_data.denoising_specular_albedo_id != -1);
+      pass.specialize_constant(sh,
+                               "use_albedo_roughness_weighting",
+                               (inst_.view_layer->eevee.denoising_pass_flags &
+                                EEVEE_DENOISING_PASS_USE_ALBEDO_ROUGHNESS_WEIGHTING) != 0);
       pass.shader_set(sh);
       /* Use stencil test to reject pixels not written by this layer. */
       pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD_FULL | DRW_STATE_STENCIL_NEQUAL);
       /* Render where stencil is not 0. */
       pass.state_stencil(0x0u, 0x0u, uint8_t(StencilBits::HEADER_BITS));
-      pass.bind_texture("direct_radiance_1_tx", &direct_radiance_txs_[0]);
-      pass.bind_texture("direct_radiance_2_tx", &direct_radiance_txs_[1]);
-      pass.bind_texture("direct_radiance_3_tx", &direct_radiance_txs_[2]);
+      pass.bind_texture("direct_radiance_txs", &direct_radiance_txs_);
       pass.bind_texture("indirect_radiance_1_tx", &indirect_result_.closures[0]);
       pass.bind_texture("indirect_radiance_2_tx", &indirect_result_.closures[1]);
       pass.bind_texture("indirect_radiance_3_tx", &indirect_result_.closures[2]);
@@ -946,9 +1056,10 @@ void DeferredLayer::end_sync(bool is_first_pass,
 
 PassMain::Sub *DeferredLayer::prepass_add(blender::Material *blender_mat,
                                           GPUMaterial *gpumat,
-                                          bool has_motion)
+                                          bool has_motion,
+                                          bool hide_from_raycast)
 {
-  return prepass_ps_.add(blender_mat, gpumat, has_motion);
+  return prepass_.add(blender_mat, gpumat, has_motion, hide_from_raycast);
 }
 
 PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMaterial *gpumat)
@@ -963,20 +1074,11 @@ PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMa
   closure_bits_ |= closure_bits;
   closure_count_ = max_ii(closure_count_, count_bits_i(closure_bits));
 
-  bool has_shader_to_rgba = (closure_bits & CLOSURE_SHADER_TO_RGBA) != 0;
-  bool backface_culling = (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) != 0;
-  bool use_thickness_from_shadow = (blender_mat->blend_flag & MA_BL_THICKNESS_FROM_SHADOW) != 0;
-
-  PassMain::Sub *pass = (has_shader_to_rgba) ?
-                            ((backface_culling) ? gbuffer_single_sided_hybrid_ps_ :
-                                                  gbuffer_double_sided_hybrid_ps_) :
-                            ((backface_culling) ? gbuffer_single_sided_ps_ :
-                                                  gbuffer_double_sided_ps_);
-
+  PassMain::Sub *pass = get_gbuffer_subpass(blender_mat, gpumat);
   PassMain::Sub *material_pass = &pass->sub(GPU_material_get_name(gpumat));
   /* Set stencil for some deferred specialized shaders. */
   uint8_t material_stencil_bits = 0u;
-  if (use_thickness_from_shadow) {
+  if (blender_mat->blend_flag & MA_BL_THICKNESS_FROM_SHADOW) {
     material_stencil_bits |= uint8_t(StencilBits::THICKNESS_FROM_SHADOW);
   }
   /* We use this opportunity to clear the stencil bits. The undefined areas are discarded using the
@@ -986,9 +1088,9 @@ PassMain::Sub *DeferredLayer::material_add(blender::Material *blender_mat, GPUMa
   return material_pass;
 }
 
-gpu::Texture *DeferredLayer::render(View &main_view,
-                                    View &render_view,
+gpu::Texture *DeferredLayer::render(View &render_view,
                                     Framebuffer &prepass_fb,
+                                    Framebuffer &prepass_hide_from_raycast_fb,
                                     Framebuffer &combined_fb,
                                     Framebuffer &gbuffer_fb,
                                     int2 extent,
@@ -1013,7 +1115,13 @@ gpu::Texture *DeferredLayer::render(View &main_view,
   }
 
   GPU_framebuffer_bind(prepass_fb);
-  inst_.manager->submit(prepass_ps_, render_view);
+  /* Clear stencil buffer so that prepass can tag it. Then draw a full-screen triangle that will
+   * clear AOVs for all the pixels touched by this layer. */
+  GPU_framebuffer_clear_stencil(prepass_fb, 0xFFu);
+  prepass_.render(render_view, prepass_hide_from_raycast_fb, rb.depth_tx, true);
+  if (!clear_aovs_ps_.is_empty()) {
+    inst_.manager->submit(clear_aovs_ps_);
+  }
 
   inst_.hiz_buffer.swap_layer();
   /* Update for lighting pass or AO node. */
@@ -1021,20 +1129,19 @@ gpu::Texture *DeferredLayer::render(View &main_view,
 
   inst_.volume_probes.set_view(render_view);
   inst_.sphere_probes.set_view(render_view);
-  inst_.shadows.set_view(render_view, extent);
+  inst_.shadows.render(render_view, extent);
 
   inst_.gbuffer.bind(gbuffer_fb);
   inst_.manager->submit(gbuffer_ps_, render_view);
 
-  for (int i = 0; i < ARRAY_SIZE(direct_radiance_txs_); i++) {
-    direct_radiance_txs_[i].acquire((closure_count_ > i) ? extent : int2(1),
-                                    gpu::TextureFormat::DEFERRED_RADIANCE_FORMAT,
-                                    usage_rw);
-  }
+  /* Only three layers of closures are ever written,. */
+  direct_radiance_txs_.acquire_2d_array(
+      extent, min_ii(closure_count_, 3), gpu::TextureFormat::DEFERRED_RADIANCE_FORMAT, usage_rw);
+  direct_radiance_txs_.ensure_layer_views();
 
   if (use_raytracing_) {
     indirect_result_ = inst_.raytracing.render(
-        rt_buffer, radiance_behind_tx, closure_bits_, main_view, render_view);
+        rt_buffer, radiance_behind_tx, closure_bits_, render_view);
   }
   else if (use_split_radiance_) {
     indirect_result_ = inst_.raytracing.alloc_only(rt_buffer);
@@ -1047,11 +1154,13 @@ gpu::Texture *DeferredLayer::render(View &main_view,
   inst_.manager->submit(eval_light_ps_, render_view);
 
   inst_.subsurface.render(
-      direct_radiance_txs_[0], indirect_result_.closures[0], closure_bits_, render_view);
+      direct_radiance_txs_, indirect_result_.closures[0], closure_bits_, render_view);
 
   radiance_feedback_tx_ = rt_buffer.feedback_ensure(!use_feedback_output_, extent);
 
-  if (use_feedback_output_ && use_clamp_direct_) {
+  const bool modify_radiance = do_modify_radiance(inst_);
+
+  if (use_feedback_output_ && modify_radiance) {
     /* We need to do a copy before the combine pass (otherwise we have a dependency issue) to save
      * the emission and the previous layer's radiance. */
     GPU_texture_copy(radiance_feedback_tx_, rb.combined_tx);
@@ -1060,16 +1169,13 @@ gpu::Texture *DeferredLayer::render(View &main_view,
   GPU_framebuffer_bind(combined_fb);
   inst_.manager->submit(combine_ps_, render_view);
 
-  if (use_feedback_output_ && !use_clamp_direct_) {
+  if (use_feedback_output_ && !modify_radiance) {
     /* We skip writing the radiance during the combine pass. Do a simple fast copy. */
     GPU_texture_copy(radiance_feedback_tx_, rb.combined_tx);
   }
 
   indirect_result_.release();
-
-  for (int i = 0; i < ARRAY_SIZE(direct_radiance_txs_); i++) {
-    direct_radiance_txs_[i].release();
-  }
+  direct_radiance_txs_.release();
 
   inst_.pipelines.deferred.debug_draw(render_view, combined_fb);
 
@@ -1149,12 +1255,13 @@ void DeferredPipeline::debug_draw(draw::View &view, gpu::FrameBuffer *combined_f
 
 PassMain::Sub *DeferredPipeline::prepass_add(blender::Material *blender_mat,
                                              GPUMaterial *gpumat,
-                                             bool has_motion)
+                                             bool has_motion,
+                                             bool hide_from_raycast)
 {
   if (blender_mat->blend_flag & MA_BL_SS_REFRACTION) {
-    return refraction_layer_.prepass_add(blender_mat, gpumat, has_motion);
+    return refraction_layer_.prepass_add(blender_mat, gpumat, has_motion, hide_from_raycast);
   }
-  return opaque_layer_.prepass_add(blender_mat, gpumat, has_motion);
+  return opaque_layer_.prepass_add(blender_mat, gpumat, has_motion, hide_from_raycast);
 }
 
 PassMain::Sub *DeferredPipeline::material_add(blender::Material *blender_mat, GPUMaterial *gpumat)
@@ -1165,9 +1272,10 @@ PassMain::Sub *DeferredPipeline::material_add(blender::Material *blender_mat, GP
   return opaque_layer_.material_add(blender_mat, gpumat);
 }
 
-void DeferredPipeline::render(View &main_view,
+void DeferredPipeline::render(View & /*main_view*/,
                               View &render_view,
                               Framebuffer &prepass_fb,
+                              Framebuffer &prepass_hide_from_raycast_fb,
                               Framebuffer &combined_fb,
                               Framebuffer &gbuffer_fb,
                               int2 extent,
@@ -1177,9 +1285,9 @@ void DeferredPipeline::render(View &main_view,
   gpu::Texture *feedback_tx = nullptr;
 
   GPU_debug_group_begin("Deferred.Opaque");
-  feedback_tx = opaque_layer_.render(main_view,
-                                     render_view,
+  feedback_tx = opaque_layer_.render(render_view,
                                      prepass_fb,
+                                     prepass_hide_from_raycast_fb,
                                      combined_fb,
                                      gbuffer_fb,
                                      extent,
@@ -1188,9 +1296,9 @@ void DeferredPipeline::render(View &main_view,
   GPU_debug_group_end();
 
   GPU_debug_group_begin("Deferred.Refract");
-  feedback_tx = refraction_layer_.render(main_view,
-                                         render_view,
+  feedback_tx = refraction_layer_.render(render_view,
                                          prepass_fb,
+                                         prepass_hide_from_raycast_fb,
                                          combined_fb,
                                          gbuffer_fb,
                                          extent,
@@ -1341,7 +1449,9 @@ void VolumePipeline::render(View &view, Texture &occupancy_tx)
   }
 }
 
-VolumeObjectBounds::VolumeObjectBounds(const Camera &camera, Object *ob)
+VolumeObjectBounds::VolumeObjectBounds(const Camera &camera,
+                                       const ObjectHandle &ob_handle,
+                                       int instance_index)
 {
   /* TODO(fclem): For panoramic camera, we will have to do this check for each cube-face. */
   const float4x4 &view_matrix = camera.data_get().viewmat;
@@ -1349,7 +1459,8 @@ VolumeObjectBounds::VolumeObjectBounds(const Camera &camera, Object *ob)
    * and this is independent of FOV. */
   const float4x4 &projection_matrix = camera.data_get().winmat;
 
-  const Bounds<float3> bounds = BKE_object_boundbox_get(ob).value_or(Bounds(float3(0.0f)));
+  const Bounds<float3> bounds =
+      BKE_object_boundbox_get(ob_handle.object).value_or(Bounds(float3(0.0f)));
 
   const std::array<float3, 8> corners = bounds::corners(bounds);
 
@@ -1357,7 +1468,7 @@ VolumeObjectBounds::VolumeObjectBounds(const Camera &camera, Object *ob)
   z_range = std::nullopt;
 
   for (const float3 &l_corner : corners) {
-    float3 ws_corner = math::transform_point(ob->object_to_world(), l_corner);
+    float3 ws_corner = math::transform_point(ob_handle.object_to_world(instance_index), l_corner);
     /* Split view and projection for precision. */
     float3 vs_corner = math::transform_point(view_matrix, ws_corner);
     float3 ss_corner = math::project_point(projection_matrix, vs_corner);
@@ -1375,10 +1486,8 @@ VolumeObjectBounds::VolumeObjectBounds(const Camera &camera, Object *ob)
   }
 }
 
-VolumeLayer *VolumePipeline::register_and_get_layer(Object *ob)
+VolumeLayer *VolumePipeline::register_and_get_layer(const VolumeObjectBounds &object_bounds)
 {
-  /* TODO(fclem): This is against design. Sync shouldn't depend on view properties (camera). */
-  VolumeObjectBounds object_bounds(inst_.camera, ob);
   if (math::reduce_max(object_bounds.screen_bounds->size()) < 1e-5) {
     /* WORKAROUND(fclem): Fixes an issue with 0 scaled object (see #132889).
      * Is likely to be an issue somewhere else in the pipeline but it is hard to find. */
@@ -1425,31 +1534,19 @@ bool VolumePipeline::use_hit_list() const
 
 void DeferredProbePipeline::begin_sync()
 {
-  Prepass &pass = opaque_layer_.prepass_ps_;
-  pass.init();
-  {
-    /* Common resources. */
-
-    /* Textures. */
-    pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
-
-    pass.bind_resources(inst_.uniform_data);
-    pass.bind_resources(inst_.velocity);
-    pass.bind_resources(inst_.sampling);
-  }
-  pass.setup_subpasses(DRW_STATE_WRITE_DEPTH | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                       inst_.film.depth.test_state);
+  opaque_layer_.prepass_.init({}, false);
 
   opaque_layer_.gbuffer_pass_sync(inst_);
 }
 
 void DeferredProbePipeline::end_sync()
 {
-  if (!opaque_layer_.prepass_ps_.is_empty()) {
+  opaque_layer_.prepass_.end_sync();
+  if (!opaque_layer_.gbuffer_ps_.is_empty()) {
     PassSimple &pass = eval_light_ps_;
     pass.init();
     /* Use depth test to reject background pixels. */
-    pass.state_set(DRW_STATE_DEPTH_GREATER | DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD_FULL);
+    pass.state_set(DRW_STATE_DEPTH_LESS | DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD_FULL);
     pass.shader_set(inst_.shaders.static_shader_get(DEFERRED_CAPTURE_EVAL));
     pass.bind_image(RBUFS_COLOR_SLOT, &inst_.render_buffers.rp_color_tx);
     pass.bind_image(RBUFS_VALUE_SLOT, &inst_.render_buffers.rp_value_tx);
@@ -1467,9 +1564,10 @@ void DeferredProbePipeline::end_sync()
 }
 
 PassMain::Sub *DeferredProbePipeline::prepass_add(blender::Material *blender_mat,
-                                                  GPUMaterial *gpumat)
+                                                  GPUMaterial *gpumat,
+                                                  bool hide_from_raycast)
 {
-  return opaque_layer_.prepass_ps_.add(blender_mat, gpumat, false);
+  return opaque_layer_.prepass_.add(blender_mat, gpumat, false, hide_from_raycast);
 }
 
 PassMain::Sub *DeferredProbePipeline::material_add(blender::Material *blender_mat,
@@ -1485,20 +1583,13 @@ PassMain::Sub *DeferredProbePipeline::material_add(blender::Material *blender_ma
   opaque_layer_.closure_bits_ |= closure_bits;
   opaque_layer_.closure_count_ = max_ii(opaque_layer_.closure_count_, count_bits_i(closure_bits));
 
-  bool has_shader_to_rgba = (closure_bits & CLOSURE_SHADER_TO_RGBA) != 0;
-  bool backface_culling = (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) != 0;
-
-  PassMain::Sub *pass = (has_shader_to_rgba) ?
-                            ((backface_culling) ? opaque_layer_.gbuffer_single_sided_hybrid_ps_ :
-                                                  opaque_layer_.gbuffer_double_sided_hybrid_ps_) :
-                            ((backface_culling) ? opaque_layer_.gbuffer_single_sided_ps_ :
-                                                  opaque_layer_.gbuffer_double_sided_ps_);
-
+  PassMain::Sub *pass = opaque_layer_.get_gbuffer_subpass(blender_mat, gpumat);
   return &pass->sub(GPU_material_get_name(gpumat));
 }
 
 void DeferredProbePipeline::render(View &view,
                                    Framebuffer &prepass_fb,
+                                   Framebuffer &prepass_hide_from_raycast_fb,
                                    Framebuffer &combined_fb,
                                    Framebuffer &gbuffer_fb,
                                    int2 extent)
@@ -1507,14 +1598,17 @@ void DeferredProbePipeline::render(View &view,
 
   opaque_layer_.radiance_behind_tx_ = dummy_black;
 
-  GPU_framebuffer_bind(prepass_fb);
-  inst_.manager->submit(opaque_layer_.prepass_ps_, view);
+  prepass_fb.bind();
+  prepass_fb.clear_depth(inst_.film.depth.clear_value);
+  prepass_fb.clear_color(float4(0.0f));
+  opaque_layer_.prepass_.render(
+      view, prepass_hide_from_raycast_fb, inst_.render_buffers.depth_tx, true);
 
   inst_.hiz_buffer.set_source(&inst_.render_buffers.depth_tx);
   inst_.hiz_buffer.update();
 
   inst_.lights.set_view(view, extent);
-  inst_.shadows.set_view(view, extent);
+  inst_.shadows.render(view, extent);
   inst_.volume_probes.set_view(view);
   inst_.sphere_probes.set_view(view);
 
@@ -1524,7 +1618,7 @@ void DeferredProbePipeline::render(View &view,
   inst_.gbuffer.bind(gbuffer_fb);
   inst_.manager->submit(opaque_layer_.gbuffer_ps_, view);
 
-  GPU_framebuffer_bind(combined_fb);
+  combined_fb.bind();
   inst_.manager->submit(eval_light_ps_, view);
 
   GPU_debug_group_end();
@@ -1539,15 +1633,9 @@ void DeferredProbePipeline::render(View &view,
 
 void PlanarProbePipeline::begin_sync()
 {
-  {
-    prepass_ps_.init();
-    prepass_ps_.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
-    prepass_ps_.bind_ubo(CLIP_PLANE_BUF, inst_.planar_probes.world_clip_buf_);
-    prepass_ps_.bind_resources(inst_.uniform_data);
-    prepass_ps_.bind_resources(inst_.sampling);
-    prepass_ps_.setup_subpasses(DRW_STATE_WRITE_DEPTH | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                                inst_.film.depth.test_state);
-  }
+  prepass_.init(DRW_STATE_NO_DRAW, false, true, [&](PassMain &pass) {
+    pass.bind_ubo(CLIP_PLANE_BUF, inst_.planar_probes.world_clip_buf_);
+  });
 
   this->gbuffer_pass_sync(inst_);
 
@@ -1557,10 +1645,11 @@ void PlanarProbePipeline::begin_sync()
 
 void PlanarProbePipeline::end_sync()
 {
-  if (!prepass_ps_.is_empty()) {
+  prepass_.end_sync();
+  if (!gbuffer_ps_.is_empty()) {
     PassSimple &pass = eval_light_ps_;
     pass.init();
-    pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD_FULL);
+    pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD_FULL | DRW_STATE_DEPTH_LESS);
     pass.shader_set(inst_.shaders.static_shader_get(DEFERRED_PLANAR_EVAL));
     pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, inst_.pipelines.utility_tx);
     pass.bind_resources(inst_.uniform_data);
@@ -1577,9 +1666,10 @@ void PlanarProbePipeline::end_sync()
 }
 
 PassMain::Sub *PlanarProbePipeline::prepass_add(blender::Material *blender_mat,
-                                                GPUMaterial *gpumat)
+                                                GPUMaterial *gpumat,
+                                                bool hide_from_raycast)
 {
-  return prepass_ps_.add(blender_mat, gpumat, false);
+  return prepass_.add(blender_mat, gpumat, false, hide_from_raycast);
 }
 
 PassMain::Sub *PlanarProbePipeline::material_add(blender::Material *blender_mat,
@@ -1595,21 +1685,14 @@ PassMain::Sub *PlanarProbePipeline::material_add(blender::Material *blender_mat,
   closure_bits_ |= closure_bits;
   closure_count_ = max_ii(closure_count_, count_bits_i(closure_bits));
 
-  bool has_shader_to_rgba = (closure_bits & CLOSURE_SHADER_TO_RGBA) != 0;
-  bool backface_culling = (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) != 0;
-
-  PassMain::Sub *pass = (has_shader_to_rgba) ?
-                            ((backface_culling) ? gbuffer_single_sided_hybrid_ps_ :
-                                                  gbuffer_double_sided_hybrid_ps_) :
-                            ((backface_culling) ? gbuffer_single_sided_ps_ :
-                                                  gbuffer_double_sided_ps_);
-
+  PassMain::Sub *pass = get_gbuffer_subpass(blender_mat, gpumat);
   return &pass->sub(GPU_material_get_name(gpumat));
 }
 
 void PlanarProbePipeline::render(View &view,
                                  gpu::Texture *depth_layer_tx,
                                  Framebuffer &prepass_fb,
+                                 Framebuffer &prepass_hide_from_raycast_fb,
                                  Framebuffer &gbuffer_fb,
                                  Framebuffer &combined_fb,
                                  int2 extent)
@@ -1619,11 +1702,11 @@ void PlanarProbePipeline::render(View &view,
   radiance_behind_tx_ = dummy_black_;
 
   inst_.pipelines.data.ray_type = RAY_TYPE_GLOSSY;
-  inst_.uniform_data.push_update();
+  inst_.uniform_data.pipeline.push_update();
 
   GPU_framebuffer_bind(prepass_fb);
   GPU_framebuffer_clear_depth(prepass_fb, inst_.film.depth.clear_value);
-  inst_.manager->submit(prepass_ps_, view);
+  prepass_.render(view, prepass_hide_from_raycast_fb, depth_layer_tx, true);
 
   /* TODO(fclem): This is the only place where we use the layer source to HiZ.
    * This is because the texture layer view is still a layer texture. */
@@ -1631,18 +1714,18 @@ void PlanarProbePipeline::render(View &view,
   inst_.hiz_buffer.update();
 
   inst_.lights.set_view(view, extent);
-  inst_.shadows.set_view(view, extent);
+  inst_.shadows.render(view, extent);
   inst_.volume_probes.set_view(view);
   inst_.sphere_probes.set_view(view);
 
-  inst_.gbuffer.bind(gbuffer_fb);
+  inst_.gbuffer.bind(gbuffer_fb, true);
   inst_.manager->submit(gbuffer_ps_, view);
 
   GPU_framebuffer_bind(combined_fb);
   inst_.manager->submit(eval_light_ps_, view);
 
   inst_.pipelines.data.ray_type = RAY_TYPE_CAMERA;
-  inst_.uniform_data.push_update();
+  inst_.uniform_data.pipeline.push_update();
 
   GPU_debug_group_end();
 }
@@ -1671,9 +1754,15 @@ void CapturePipeline::sync()
   surface_ps_.bind_resources(inst_.uniform_data);
 }
 
-PassMain::Sub *CapturePipeline::surface_material_add(blender::Material *blender_mat,
+PassMain::Sub *CapturePipeline::surface_material_add(Object *ob,
+                                                     blender::Material *blender_mat,
                                                      GPUMaterial *gpumat)
 {
+  if (pointcloud_is_gsplat(ob)) {
+    /* GSplat objects are not currently supported by volume probe captures, so we do not sync. */
+    return nullptr;
+  }
+
   PassMain::Sub &sub_pass = surface_ps_.sub(GPU_material_get_name(gpumat));
   GPUPass *gpupass = GPU_material_get_pass(gpumat);
   sub_pass.shader_set(GPU_pass_shader_get(gpupass));

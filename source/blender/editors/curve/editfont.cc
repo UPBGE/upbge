@@ -15,15 +15,15 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_fileops.h"
-#include "BLI_listbase.h"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_fileops.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_string_cursor_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_string_cursor_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_curve_types.h"
 #include "DNA_object_types.h"
@@ -42,7 +42,7 @@
 #include "BKE_report.hh"
 #include "BKE_vfont.hh"
 
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 
 #include "BLT_translation.hh"
 
@@ -572,7 +572,7 @@ static char *font_select_to_buffer(Object *obedit)
 
   const size_t len_utf8 = BLI_str_utf32_as_utf8_len_ex(text_buf, text_buf_len + 1);
   char *buf = MEM_new_array_uninitialized<char>(len_utf8 + 1, __func__);
-  BLI_str_utf32_as_utf8(buf, text_buf, len_utf8);
+  BLI_str_utf32_as_utf8(MutableCStr(buf, len_utf8 + 1), text_buf);
   return buf;
 }
 
@@ -585,18 +585,17 @@ static char *font_select_to_buffer(Object *obedit)
 static wmOperatorStatus paste_from_file(bContext *C, ReportList *reports, const char *filepath)
 {
   Object *obedit = CTX_data_edit_object(C);
-  char *strp;
-  size_t filelen;
   wmOperatorStatus retval;
 
-  strp = BLI_file_read_text_as_mem(filepath, 1, &filelen);
-  if (strp == nullptr) {
+  std::optional<Vector<char>> buffer = BLI_file_read_text_as_mem(filepath, 1);
+  if (!buffer) {
     BKE_reportf(reports, RPT_ERROR, "Failed to open file '%s'", filepath);
     return OPERATOR_CANCELLED;
   }
-  strp[filelen] = 0;
+  const size_t filelen = buffer->size();
+  buffer->append('\0');
 
-  if (font_paste_utf8(C, strp, filelen)) {
+  if (font_paste_utf8(C, buffer->data(), filelen)) {
     text_update_edited(C, obedit, FO_EDIT);
     retval = OPERATOR_FINISHED;
   }
@@ -604,8 +603,6 @@ static wmOperatorStatus paste_from_file(bContext *C, ReportList *reports, const 
     BKE_reportf(reports, RPT_ERROR, "File too long %s", filepath);
     retval = OPERATOR_CANCELLED;
   }
-
-  MEM_delete(strp);
 
   return retval;
 }
@@ -685,7 +682,7 @@ static void text_insert_unicode_confirm(bContext *C, void *arg_block, void *arg_
   }
 
   uint val = strtoul(edit_string, nullptr, 16);
-  if (val > 31 && val < 0x10FFFF) {
+  if (val > 31 && BLI_str_utf32_char_is_valid(val)) {
     Object *obedit = CTX_data_edit_object(C);
     if (obedit) {
       const char32_t utf32[2] = {val, 0};
@@ -913,7 +910,7 @@ void ED_text_to_object(bContext *C, const Text *text, const bool split_lines)
   float offset[3];
   int linenum = 0;
 
-  if (!text || !text->lines.first) {
+  if (!text || !text->lines.first_) {
     return;
   }
 
@@ -944,10 +941,7 @@ void ED_text_to_object(bContext *C, const Text *text, const bool split_lines)
     offset[1] = 0.0f;
     offset[2] = 0.0f;
 
-    txt_add_object(C,
-                   static_cast<const TextLine *>(text->lines.first),
-                   BLI_listbase_count(&text->lines),
-                   offset);
+    txt_add_object(C, text->lines.first(), text->lines.count(), offset);
   }
 
   DEG_relations_tag_update(bmain);
@@ -968,7 +962,7 @@ static const EnumPropertyItem style_items[] = {
     {0, nullptr, 0, nullptr, nullptr},
 };
 
-static wmOperatorStatus set_style(bContext *C, const int style, const bool clear)
+static wmOperatorStatus set_style(bContext *C, const eCharInfoFlag style, const bool clear)
 {
   Object *obedit = CTX_data_edit_object(C);
   Curve *cu = id_cast<Curve *>(obedit->data);
@@ -996,7 +990,7 @@ static wmOperatorStatus set_style(bContext *C, const int style, const bool clear
 
 static wmOperatorStatus set_style_exec(bContext *C, wmOperator *op)
 {
-  const int style = RNA_enum_get(op->ptr, "style");
+  const eCharInfoFlag style = RNA_enum_get<eCharInfoFlag>(op->ptr, "style");
   const bool clear = RNA_boolean_get(op->ptr, "clear");
 
   return set_style(C, style, clear);
@@ -1032,12 +1026,12 @@ static wmOperatorStatus toggle_style_exec(bContext *C, wmOperator *op)
 {
   Object *obedit = CTX_data_edit_object(C);
   Curve *cu = id_cast<Curve *>(obedit->data);
-  int style, clear, selstart, selend;
+  int clear, selstart, selend;
 
-  style = RNA_enum_get(op->ptr, "style");
+  const eCharInfoFlag style = RNA_enum_get<eCharInfoFlag>(op->ptr, "style");
   cu->curinfo.flag ^= style;
   if (BKE_vfont_select_get(cu, &selstart, &selend)) {
-    clear = (cu->curinfo.flag & style) == 0;
+    clear = (cu->curinfo.flag & style) == eCharInfoFlag{};
     return set_style(C, style, clear);
   }
   return OPERATOR_CANCELLED;
@@ -1127,7 +1121,7 @@ static void copy_selection(Object *obedit)
     /* system clipboard */
     buf = MEM_new_array_uninitialized<char>(len_utf8 + 1, __func__);
     if (buf) {
-      BLI_str_utf32_as_utf8(buf, text_buf, len_utf8 + 1);
+      BLI_str_utf32_as_utf8(MutableCStr(buf, len_utf8 + 1), text_buf);
       WM_clipboard_text_set(buf, false);
       MEM_delete(buf);
     }
@@ -1249,7 +1243,7 @@ static wmOperatorStatus paste_text_exec(bContext *C, wmOperator *op)
       return OPERATOR_CANCELLED;
     }
 
-    BLI_str_utf32_as_utf8(clipboard_vfont.buf, text_buf, len_utf8 + 1);
+    BLI_str_utf32_as_utf8(MutableCStr(clipboard_vfont.buf, len_utf8 + 1), text_buf);
   }
 
   if (clipboard_vfont.buf && STREQ(clipboard_vfont.buf, clipboard_system.buf)) {
@@ -1641,7 +1635,7 @@ static wmOperatorStatus change_character_exec(bContext *C, wmOperator *op)
   character += delta;
   CLAMP(character, 0, 255);
 
-  if (character == ef->textbuf[ef->pos - 1]) {
+  if (ELEM(character, 0, ef->textbuf[ef->pos - 1])) {
     return OPERATOR_CANCELLED;
   }
 
@@ -1733,6 +1727,12 @@ static const EnumPropertyItem delete_type_items[] = {
 
 static wmOperatorStatus delete_exec(bContext *C, wmOperator *op)
 {
+#ifdef WITH_INPUT_IME
+  if (const std::optional<wmOperatorStatus> status = WM_operator_IME_edit_maybe(C)) {
+    return *status;
+  }
+#endif
+
   Object *obedit = CTX_data_edit_object(C);
   Curve *cu = id_cast<Curve *>(obedit->data);
   EditFont *ef = cu->editfont;
@@ -1888,15 +1888,16 @@ static wmOperatorStatus insert_text_exec(bContext *C, wmOperator *op)
   len = BLI_strlen_utf8(inserted_utf8.c_str());
 
   inserted_text = MEM_new_array_zeroed<char32_t>((len + 1), "FONT_insert_text");
-  len = BLI_str_utf8_as_utf32(inserted_text, inserted_utf8.c_str(), MAXTEXT);
+  len = BLI_str_utf8_as_utf32(inserted_text, inserted_utf8.c_str(), len + 1);
 
+  int inserted_len = 0;
   for (a = 0; a < len; a++) {
-    insert_into_textbuf(obedit, inserted_text[a]);
+    inserted_len += insert_into_textbuf(obedit, inserted_text[a]);
   }
 
   MEM_delete(inserted_text);
 
-  kill_selection(obedit, len);
+  kill_selection(obedit, inserted_len);
   text_update_edited(C, obedit, FO_EDIT);
 
   return OPERATOR_FINISHED;
@@ -1932,6 +1933,14 @@ static wmOperatorStatus insert_text_invoke(bContext *C, wmOperator *op, const wm
     return OPERATOR_PASS_THROUGH;
   }
 
+#ifdef WITH_INPUT_IME
+  if (const std::optional<wmOperatorStatus> status = WM_operator_IME_insert_maybe(
+          C, op, event, "text"))
+  {
+    return *status;
+  }
+#endif
+
   /* Tab typically exit edit-mode, but we allow it to be typed using modifier keys. */
   if (event->type == EVT_TABKEY) {
     if ((alt || ctrl || shift) == 0) {
@@ -1949,6 +1958,7 @@ static wmOperatorStatus insert_text_invoke(bContext *C, wmOperator *op, const wm
     }
     else {
       BLI_assert(event->utf8_buf[0]);
+      int inserted_len = 0;
       if (accentcode) {
         if (ef->pos > 0) {
           inserted_text[0] = findaccent(ef->textbuf[ef->pos - 1],
@@ -1959,14 +1969,14 @@ static wmOperatorStatus insert_text_invoke(bContext *C, wmOperator *op, const wm
       }
       else if (event->utf8_buf[0]) {
         inserted_text[0] = BLI_str_utf8_as_unicode_or_error(event->utf8_buf);
-        insert_into_textbuf(obedit, inserted_text[0]);
+        inserted_len = insert_into_textbuf(obedit, inserted_text[0]);
         accentcode = false;
       }
       else {
         BLI_assert(0);
       }
 
-      kill_selection(obedit, 1);
+      kill_selection(obedit, inserted_len);
       text_update_edited(C, obedit, FO_EDIT);
     }
   }
@@ -1978,7 +1988,7 @@ static wmOperatorStatus insert_text_invoke(bContext *C, wmOperator *op, const wm
     /* Store as UTF8 in RNA string. */
     char inserted_utf8[8] = {0};
 
-    BLI_str_utf32_as_utf8(inserted_utf8, inserted_text, sizeof(inserted_utf8));
+    BLI_str_utf32_as_utf8(inserted_utf8, inserted_text);
     RNA_string_set(op->ptr, "text", inserted_utf8);
   }
 
@@ -2165,7 +2175,8 @@ void FONT_OT_select_word(wmOperatorType *ot)
 
 static wmOperatorStatus textbox_add_exec(bContext *C, wmOperator * /*op*/)
 {
-  Object *obedit = CTX_data_active_object(C);
+  Object *obedit = ed::object::context_active_object(C);
+
   Curve *cu = id_cast<Curve *>(obedit->data);
   int i;
 
@@ -2206,7 +2217,7 @@ void FONT_OT_textbox_add(wmOperatorType *ot)
 
 static wmOperatorStatus textbox_remove_exec(bContext *C, wmOperator *op)
 {
-  Object *obedit = CTX_data_active_object(C);
+  Object *obedit = ed::object::context_active_object(C);
   Curve *cu = id_cast<Curve *>(obedit->data);
   int i;
   int index = RNA_int_get(op->ptr, "index");
@@ -2306,7 +2317,7 @@ void ED_curve_editfont_load(Object *obedit)
   cu->str = MEM_new_array_uninitialized<char>(cu->len + sizeof(char32_t), "str");
 
   /* Copy the wchar to UTF8. */
-  BLI_str_utf32_as_utf8(cu->str, ef->textbuf, cu->len + 1);
+  BLI_str_utf32_as_utf8(MutableCStr(cu->str, cu->len + 1), ef->textbuf);
 
   if (cu->strinfo) {
     MEM_delete(cu->strinfo);
@@ -2425,7 +2436,11 @@ void FONT_OT_case_toggle(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 }
 
-/* **************** Open Font ************** */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Open Font
+ * \{ */
 
 static void font_ui_template_init(bContext *C, wmOperator *op)
 {
@@ -2509,7 +2524,7 @@ static wmOperatorStatus open_invoke(bContext *C, wmOperator *op, const wmEvent *
   }
   else {
     STRNCPY(filepath, U.fontdir);
-    BLI_path_slash_ensure(filepath, sizeof(filepath));
+    BLI_path_slash_ensure(filepath);
     /* The file selector will expand the blend-file relative prefix. */
   }
   RNA_property_string_set(op->ptr, prop_filepath, filepath);
@@ -2547,7 +2562,7 @@ void FONT_OT_open(wmOperatorType *ot)
 /** \} */
 
 /* -------------------------------------------------------------------- */
-/** \name Delete Operator
+/** \name Unlink Font Operator
  * \{ */
 
 static wmOperatorStatus font_unlink_exec(bContext *C, wmOperator *op)
@@ -2582,6 +2597,11 @@ void FONT_OT_unlink(wmOperatorType *ot)
   /* API callbacks. */
   ot->exec = font_unlink_exec;
 }
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Select Pick
+ * \{ */
 
 bool ED_curve_editfont_select_pick(
     bContext *C,

@@ -2,7 +2,9 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-set(THORVG_EXTRA_ARGS
+set(THORVG_EXTRA_OPTIONS
+  -Dloaders=svg
+  -Dextra=  # Set to none, disable building with OpenMP
 )
 
 ExternalProject_Add(external_thorvg
@@ -12,12 +14,19 @@ ExternalProject_Add(external_thorvg
   CMAKE_GENERATOR ${PLATFORM_ALT_GENERATOR}
   PREFIX ${BUILD_DIR}/thorvg
 
+  # Remove ThorVG's replacement of the global `operator new` and `operator delete`, which would
+  # otherwise apply to all C++ code linked into Blender.
+  PATCH_COMMAND ${PATCH_CMD} -p 1 -N -d
+    ${BUILD_DIR}/thorvg/src/external_thorvg <
+    ${PATCH_DIR}/thorvg.diff
+
   CONFIGURE_COMMAND ${CONFIGURE_ENV} &&
     ${MESON} setup
       --prefix ${LIBDIR}/thorvg
-      ${MESON_BUILD_TYPE}
-      --default-library static
       --libdir lib
+      --default-library static
+      ${MESON_BUILD_TYPE}
+      ${THORVG_EXTRA_OPTIONS}
       ${BUILD_DIR}/thorvg/src/external_thorvg-build
       ${BUILD_DIR}/thorvg/src/external_thorvg
 
@@ -42,16 +51,16 @@ if(WIN32)
         ${LIBDIR}/thorvg/include
         ${HARVEST_TARGET}/thorvg/include
       COMMAND ${CMAKE_COMMAND} -E copy
-        ${LIBDIR}/thorvg/lib/libthorvg.a
-        ${HARVEST_TARGET}/thorvg/lib/libthorvg.lib
+        ${LIBDIR}/thorvg/lib/libthorvg-1.a
+        ${HARVEST_TARGET}/thorvg/lib/libthorvg-1.lib
       DEPENDEES install
     )
   endif()
   if(BUILD_MODE STREQUAL Debug)
     ExternalProject_Add_Step(external_thorvg after_install
       COMMAND ${CMAKE_COMMAND} -E copy
-        ${LIBDIR}/thorvg/lib/libthorvg.a
-        ${HARVEST_TARGET}/thorvg/lib/libthorvg_d.lib
+        ${LIBDIR}/thorvg/lib/libthorvg-1.a
+        ${HARVEST_TARGET}/thorvg/lib/libthorvg-1_d.lib
       DEPENDEES install
     )
   endif()

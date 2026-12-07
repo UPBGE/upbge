@@ -35,6 +35,7 @@
 #include <set>
 #include <vector>
 
+#include "BKE_duplilist.hh"
 #include "EXP_PyObjectPlus.h"
 #include "EXP_Value.h"
 #include "KX_CullingGate.h"
@@ -127,12 +128,13 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   KX_Camera *m_overlayCamera;
   std::vector<KX_Camera *> m_imageRenderCameraList;
   BL_SceneConverter *m_sceneConverter;
-  bool m_isPythonMainLoop;
   std::vector<KX_GameObject *> m_kxobWithLod;
   std::map<blender::Object *, short> m_obVisibilityFlag;
+  std::set<blender::Object *> m_upbgeDupliBaseFlagsToRestore;
   bool m_collectionRemap;
   std::vector<BackupObj *> m_backupObList;
   int m_backupOverlayFlag;
+  blender::eRegionView3D_Persp m_rv3d_prevpersp;
 
   /* Objects to update at each render pass */
   /* Note: We could try to get the right render pass where
@@ -143,6 +145,10 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
    */
   std::vector<std::pair<blender::ID *, blender::IDRecalcFlag>> m_idsToUpdateInAllRenderPasses;
   std::vector<std::pair<blender::ID *, blender::IDRecalcFlag>> m_idsToUpdateInOverlayPass;
+
+  std::map<blender::Object *, std::vector<KX_GameObject *>> m_upbgeDupliByBase;
+  std::map<blender::Object *, int> m_upbgeDupliNextId;
+  bool m_taaResetRequested = false;
   /*************************************************/
 
   RAS_BucketManager *m_bucketmanager;
@@ -167,7 +173,6 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   EXP_ListValue<KX_Camera> *m_cameralist;
   /// The set of fonts for this scene
   EXP_ListValue<KX_FontObject> *m_fontlist;
-  std::vector<KX_GameObject *> m_duplilist;
 
   SG_QList m_sghead;  // list of nodes that needs scenegraph update
                       // the Dlist is not object that must be updated
@@ -326,8 +331,6 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   void ConvertBlenderCollection(blender::Collection *co, bool asynchronous);
   void ConvertBlenderAction(blender::bAction *act);
 
-  bool m_isRuntime;  // Too lazy to put that in protected
-
   void RenderAfterCameraSetup(KX_Camera *cam,
                               class RAS_FrameBuffer *background_fb,
                               const RAS_Rect &viewport,
@@ -342,7 +345,9 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
                       blender::Scene *scene,
                       blender::bContext *C);
 
-  void RenderAfterCameraSetupImageRender(KX_Camera *cam, const blender::rcti *window);
+  void RenderAfterCameraSetupImageRender(KX_Camera *cam,
+                                         blender::GPUViewport *targetViewport,
+                                         const blender::rcti *window);
   blender::Object *GetGameDefaultCamera();
   void ReinitBlenderContextVariables();
   void AddOverlayCollection(KX_Camera *overlay_cam, blender::Collection *collection);
@@ -354,11 +359,12 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   void AddImageRenderCamera(KX_Camera *cam);
   void RemoveImageRenderCamera(KX_Camera *cam);
   bool CameraIsInactive(KX_Camera *cam);
-  void SetIsPythonMainLoop(bool isPython);
   void AddObjToLodObjList(KX_GameObject *gameobj);
   void RemoveObjFromLodObjList(KX_GameObject *gameobj);
   void BackupVisibilityFlag(blender::Object *ob, short visibilityFlag);
   void RestoreVisibilityFlag();
+  void BackupUpbgeDupliBaseFlag(blender::Object *ob);
+  void RestoreUpbgeDupliBaseFlags();
   void TagForCollectionRemap();
   KX_GameObject *GetGameObjectFromObject(blender::Object *ob);
   void BackupObjectsMatToWorld(BackupObj *back);
@@ -379,12 +385,17 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   void OverlayPassDisableEffects(blender::Depsgraph *depsgraph,
                                  KX_Camera *kxcam,
                                  bool isOverlayPass);
-  const std::vector<KX_GameObject *> &GetDupliListVector() const
+  void RegisterUpbgeDupliInstance(blender::Object *base_orig, KX_GameObject *instance);
+  void UnregisterUpbgeDupliInstance(blender::Object *base_orig, KX_GameObject *instance);
+  void UpdateUpbgeDupliTransforms(blender::Depsgraph *depsgraph, bool is_last_render_pass);
+  const std::map<blender::Object *, std::vector<KX_GameObject *>> &GetUpbgeDupliByBase() const
   {
-    return m_duplilist;
+    return m_upbgeDupliByBase;
   }
-  void AddDupliObjectToList(KX_GameObject *gameobj);
-  void RemoveDupliObjectFromList(KX_GameObject *gameobj);
+  void RequestTaaReset();
+
+  void ApplyLifespan(KX_GameObject *replica, float lifespan);
+  void ApplyReferenceTransform(KX_GameObject *replica, KX_GameObject *reference);
   /***************End of EEVEE INTEGRATION**********************/
 
   RAS_BucketManager *GetBucketManager() const;
@@ -396,6 +407,10 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
   static bool KX_ScenegraphUpdateFunc(SG_Node *node, void *gameobj, void *scene);
   static bool KX_ScenegraphRescheduleFunc(SG_Node *node, void *gameobj, void *scene);
   void UpdateParents(double curtime);
+
+  /* Warning: This is different from upbge dupli instances
+   * -> it is related to Groups (in old Blender version)
+   *    or Instance Collections (in newer Blender versions) */
   void DupliGroupRecurse(KX_GameObject *groupobj, int level);
   bool IsObjectInGroup(KX_GameObject *gameobj)
   {
@@ -407,6 +422,7 @@ class KX_Scene : public KX_PythonProxy, public SCA_IScene {
                                   KX_GameObject *locationobj,
                                   float lifespan = 0.0f);
   KX_GameObject *AddNodeReplicaObject(SG_Node *node, KX_GameObject *gameobj);
+
   void RemoveNodeDestructObject(SG_Node *node, KX_GameObject *gameobj);
   void RemoveObject(KX_GameObject *gameobj);
   void RemoveDupliGroup(KX_GameObject *gameobj);

@@ -8,12 +8,13 @@
  * \ingroup imbuf
  */
 
-#include "BLI_compiler_compat.h"
+#include "BLI_compiler_compat.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_vector.hh"
 
 #include <optional>
+#include <variant>
 
 #define BCM_CONFIG_FILE "config.ocio"
 
@@ -29,6 +30,7 @@ struct EnumPropertyItem;
 struct ImBuf;
 struct ImageFormatData;
 struct Main;
+struct MainColorspace;
 struct bContext;
 
 namespace ocio {
@@ -36,6 +38,7 @@ class CPUProcessor;
 class ColorSpace;
 class Config;
 class Display;
+struct ScopeInfo;
 }  // namespace ocio
 
 using ColorManagedConfig = ocio::Config;
@@ -56,9 +59,19 @@ enum ColorManagedDisplaySpace {
   DISPLAY_SPACE_VIDEO_OUTPUT,
   /** Convert to display space for inspecting color values as text in the UI. */
   DISPLAY_SPACE_COLOR_INSPECTION,
+  /** Convert to space suitable for plotting scopes. */
+  DISPLAY_SPACE_SCOPE,
 };
 
 enum class ColorManagedFileOutput { Image, Video };
+
+enum class ColorManagedConfigSource {
+  EnvBlenderOCIO = 0, /**< BLENDER_OCIO environment variable. */
+  EnvOCIO = 1,        /**< OCIO environment variable. */
+  Project = 2,        /**< Project OCIO config setting. */
+  Blender = 3,        /**< Blender default OCIO config. */
+  Fallback = 4,       /**< Embedded fallback OCIO config. */
+};
 
 /* -------------------------------------------------------------------- */
 /** \name Generic Functions
@@ -66,14 +79,56 @@ enum class ColorManagedFileOutput { Image, Video };
 
 ColorManagedConfig &IMB_colormanagement_get_config();
 
+StringRefNull IMB_colormanagement_config_path_get();
+ColorManagedConfigSource IMB_colormanagement_config_source_get();
+
+/**
+ * Reload the OpenColorIO config after the project of a blend file was loaded.
+ * This must be done before reading the blend file, which involves converting
+ * linked libraries to the same working space.
+ */
+void IMB_colormanagement_project_read_post(Main *bmain);
+
+/**
+ * Set up color management after reading a blend file, before it replaces #old_bmain:
+ * - Set the working space from the file
+ * - Convert editable asset data in #old_bmain to it, before it is moved to #bmain.
+ */
+void IMB_colormanagement_file_read_post(Main *bmain,
+                                        Main *old_bmain,
+                                        bool is_startup,
+                                        bool have_editable_assets);
+
+/**
+ * Update config warnings after saving the active blend file, possible in another
+ * location that moves it into another project.
+ */
+void IMB_colormanagement_file_save_post(Main *bmain);
+
+/**
+ * Set up color management after undo:
+ * - Set the working space from the file
+ * - Convert linked data (which undo left unchanged) to it.
+ * - Restore config warnings from #old_colorspace.
+ */
+void IMB_colormanagement_undo_read_post(Main *bmain, const MainColorspace &old_colorspace);
+
 void IMB_colormanagement_check_file_config(Main *bmain);
+
+/**
+ * Switch the active OpenColorIO config to #filepath.
+ *
+ * This keeps existing #ColorSpace pointers valid, so that it is safe to switch
+ * while thumbnails, assets, and other data may still have image buffers pointing
+ * to color spaces that no longer exist in the new config.
+ */
+bool IMB_colormanagement_switch_config(const char *filepath);
 
 void IMB_colormanagement_validate_settings(const ColorManagedDisplaySettings *display_settings,
                                            ColorManagedViewSettings *view_settings);
 
 const char *IMB_colormanagement_role_colorspace_name_get(int role);
 const char *IMB_colormanagement_srgb_colorspace_name_get();
-void IMB_colormanagement_check_is_data(ImBuf *ibuf, const char *name);
 void IMB_colormanagement_copy_settings(ImBuf *ibuf_src, ImBuf *ibuf_dst);
 void IMB_colormanagement_assign_float_colorspace(ImBuf *ibuf, const char *name);
 void IMB_colormanagement_assign_byte_colorspace(ImBuf *ibuf, const char *name);
@@ -83,9 +138,16 @@ const char *IMB_colormanagement_get_byte_colorspace(const ImBuf *ibuf);
 const char *IMB_colormanagement_space_from_filepath_rules(const char *filepath);
 
 const ColorSpace *IMB_colormanagement_space_get_named(const char *name);
+const ColorSpace *IMB_colormanagement_space_get_named(StringRefNull name);
 bool IMB_colormanagement_space_is_data(const ColorSpace *colorspace);
+
+/** Is colorspace the same as the scene linear working space? */
 bool IMB_colormanagement_space_is_scene_linear(const ColorSpace *colorspace);
+/** Is the colorspace sRGB? */
 bool IMB_colormanagement_space_is_srgb(const ColorSpace *colorspace);
+/* Is the colorspace scene linear + the sRGB transfer function? */
+bool IMB_colormanagement_space_is_scene_linear_srgb(const ColorSpace *colorspace);
+
 bool IMB_colormanagement_space_name_is_data(const char *name);
 bool IMB_colormanagement_space_name_is_scene_linear(const char *name);
 bool IMB_colormanagement_space_name_is_srgb(const char *name);
@@ -112,6 +174,8 @@ const ColorSpace *IMB_colormanagement_space_from_cicp(const int cicp[4],
  */
 StringRefNull IMB_colormanagement_space_get_interop_id(const ColorSpace *colorspace);
 const ColorSpace *IMB_colormanagement_space_from_interop_id(StringRefNull interop_id);
+int IMB_colormanagement_colorspace_get_interop_id_index(const char *name, const char *interop_id);
+void IMB_colormanagement_colorspace_interop_id_set(char *name, char *interop_id, int index);
 
 BLI_INLINE void IMB_colormanagement_get_luminance_coefficients(float r_rgb[3]);
 
@@ -194,7 +258,7 @@ void IMB_colormanagement_transform_byte(unsigned char *buffer,
  * Convert a byte image buffer into a float buffer, changing the color spaces too.
  */
 void IMB_colormanagement_transform_byte_to_float(float *float_buffer,
-                                                 unsigned char *byte_buffer,
+                                                 const unsigned char *byte_buffer,
                                                  int width,
                                                  int height,
                                                  int channels,
@@ -306,12 +370,6 @@ void IMB_colormanagement_pixel_to_display_space_v4(
     const ColorManagedDisplaySettings *display_settings,
     ColorManagedDisplaySpace display_space = DISPLAY_SPACE_DRAW);
 
-void IMB_colormanagement_imbuf_make_display_space(
-    ImBuf *ibuf,
-    const ColorManagedViewSettings *view_settings,
-    const ColorManagedDisplaySettings *display_settings,
-    ColorManagedDisplaySpace display_space = DISPLAY_SPACE_DRAW);
-
 /**
  * Prepare image buffer to be saved on disk, applying color management if needed
  * color management would be applied if image is saving as render result and if
@@ -329,39 +387,18 @@ ImBuf *IMB_colormanagement_imbuf_for_write(ImBuf *ibuf,
                                            bool allocate_result,
                                            const ImageFormatData *image_format);
 
-/** \} */
-
-/* -------------------------------------------------------------------- */
-/** \name Public Display Buffers Interfaces
- * \{ */
-
 void IMB_colormanagement_display_settings_from_ctx(
     const bContext *C,
     ColorManagedViewSettings **r_view_settings,
     ColorManagedDisplaySettings **r_display_settings);
 
-/**
- * Acquire display buffer for given image buffer using specified view and display settings.
- */
-unsigned char *IMB_display_buffer_acquire(ImBuf *ibuf,
-                                          const ColorManagedViewSettings *view_settings,
-                                          const ColorManagedDisplaySettings *display_settings,
-                                          void **cache_handle);
-/**
- * Same as #IMB_display_buffer_acquire but gets view and display settings from context.
- */
-unsigned char *IMB_display_buffer_acquire_ctx(const bContext *C, ImBuf *ibuf, void **cache_handle);
-
-void IMB_display_buffer_transform_apply(unsigned char *display_buffer,
-                                        float *linear_buffer,
-                                        int width,
-                                        int height,
-                                        int channels,
-                                        const ColorManagedViewSettings *view_settings,
-                                        const ColorManagedDisplaySettings *display_settings,
-                                        bool predivide);
-
-void IMB_display_buffer_release(void *cache_handle);
+void IMB_colormanagement_scene_linear_to_display_buffer(
+    uint8_t *display_buffer,
+    const float *linear_buffer,
+    int width,
+    int height,
+    const ColorManagedViewSettings *view_settings,
+    const ColorManagedDisplaySettings *display_settings);
 
 /** \} */
 
@@ -389,6 +426,14 @@ bool IMB_colormanagement_display_is_wide_gamut(const ColorManagedDisplaySettings
                                                const char *view_name);
 bool IMB_colormanagement_display_support_emulation(
     const ColorManagedDisplaySettings *display_settings, const char *view_name);
+
+/** Max luminance of the view transform, or 0 if no maximum found. */
+int IMB_colormanagement_view_max_nits(const char *display_name, const char *view_name);
+
+/** Get scope display info for waveform/parade/vector-scope. */
+ocio::ScopeInfo IMB_colormanagement_get_scope_info(
+    const ColorManagedDisplaySettings *display_settings,
+    const ColorManagedViewSettings *view_settings);
 
 /** \} */
 
@@ -420,6 +465,13 @@ const char *IMB_colormanagement_look_validate_for_view(const char *view_name,
 int IMB_colormanagement_colorspace_get_named_index(const char *name);
 const char *IMB_colormanagement_colorspace_get_indexed_name(int index);
 const char *IMB_colormanagement_colorspace_get_name(const ColorSpace *colorspace);
+
+/** Set the color space name. Always use this when setting color space name to write
+ * both the name and interop ID, for compatibility with multiple configs. */
+void IMB_colormanagement_colorspace_name_set(char *name, char *interop_id, const char *new_name);
+void IMB_colormanagement_colorspace_settings_set(ColorManagedColorspaceSettings *settings,
+                                                 const char *name);
+
 const char *IMB_colormanagement_colorspace_get_family(const ColorSpace *colorspace);
 const char *IMB_colormanagement_colorspace_get_description(const ColorSpace *colorspace);
 const char *IMB_colormanagement_view_get_default_name(const char *display_name);
@@ -438,12 +490,8 @@ const char *IMB_colormanagement_working_space_get_default();
 const char *IMB_colormanagement_working_space_get();
 
 bool IMB_colormanagement_working_space_set_from_name(const char *name);
-void IMB_colormanagement_working_space_check(Main *bmain,
-                                             bool for_undo,
-                                             bool have_editable_assets);
 
 void IMB_colormanagement_working_space_init_default(Main *bmain);
-void IMB_colormanagement_working_space_init_startup(Main *bmain);
 void IMB_colormanagement_working_space_convert(Main *bmain,
                                                const float3x3 &current_scene_linear_to_xyz,
                                                const float3x3 &new_xyz_to_scene_linear,
@@ -469,70 +517,41 @@ void IMB_colormanagement_view_items_add(EnumPropertyItem **items,
 void IMB_colormanagement_look_items_add(EnumPropertyItem **items,
                                         int *totitem,
                                         const char *view_name);
+
+void IMB_colormanagement_interop_id_items_add(EnumPropertyItem **items, int *totitem);
 void IMB_colormanagement_colorspace_items_add(EnumPropertyItem **items, int *totitem);
-
-/** \} */
-
-/* -------------------------------------------------------------------- */
-/** \name Tile-based Buffer Management
- * \{ */
-
-void IMB_partial_display_buffer_update(ImBuf *ibuf,
-                                       const float *linear_buffer,
-                                       const unsigned char *byte_buffer,
-                                       int stride,
-                                       int offset_x,
-                                       int offset_y,
-                                       const ColorManagedViewSettings *view_settings,
-                                       const ColorManagedDisplaySettings *display_settings,
-                                       int xmin,
-                                       int ymin,
-                                       int xmax,
-                                       int ymax);
-
-void IMB_partial_display_buffer_update_threaded(
-    ImBuf *ibuf,
-    const float *linear_buffer,
-    const unsigned char *byte_buffer,
-    int stride,
-    int offset_x,
-    int offset_y,
-    const ColorManagedViewSettings *view_settings,
-    const ColorManagedDisplaySettings *display_settings,
-    int xmin,
-    int ymin,
-    int xmax,
-    int ymax);
-
-void IMB_partial_display_buffer_update_delayed(
-    ImBuf *ibuf, int xmin, int ymin, int xmax, int ymax);
 
 /** \} */
 
 /* -------------------------------------------------------------------- */
 /** \name Pixel Processor Functions
  * \{ */
-
 class ColormanageProcessor : NonCopyable {
- public:
-  ColormanageProcessor(ColormanageProcessor &&other) noexcept;
-  ColormanageProcessor &operator=(ColormanageProcessor &&other) noexcept;
-  ~ColormanageProcessor();
+  using ProcessorType =
+      std::variant<std::shared_ptr<const ocio::CPUProcessor>, const ocio::CPUProcessor *>;
 
- private:
-  ColormanageProcessor() = default;
-  std::shared_ptr<const ocio::CPUProcessor> cpu_processor_ = nullptr;
+  ProcessorType cpu_processor_ = nullptr;
   CurveMapping *curve_mapping_ = nullptr;
   bool is_data_result_ = false;
 
  public:
+  ColormanageProcessor() = default;
+  ColormanageProcessor(ColormanageProcessor &&other) noexcept;
+  ~ColormanageProcessor();
+  ColormanageProcessor &operator=(ColormanageProcessor &&other) noexcept;
+
   static ColormanageProcessor colorspace_processor_new(StringRefNull from_colorspace,
                                                        StringRefNull to_colorspace);
+  static ColormanageProcessor colorspace_processor_from_scene_linear_new(
+      const ColorSpace &to_colorspace);
+  static ColormanageProcessor colorspace_processor_to_scene_linear_new(
+      const ColorSpace &from_colorspace);
   static ColormanageProcessor display_processor_new(
       const ColorManagedViewSettings *view_settings,
       const ColorManagedDisplaySettings *display_settings,
       ColorManagedDisplaySpace display_space = DISPLAY_SPACE_DRAW,
-      bool inverse = false);
+      bool inverse = false,
+      const char *from_colorspace = nullptr);
   static std::optional<ColormanageProcessor> display_processor_for_imbuf(
       const ImBuf *ibuf,
       const ColorManagedViewSettings *view_settings,
@@ -547,12 +566,16 @@ class ColormanageProcessor : NonCopyable {
   void apply_pixel(float *pixel, int channels) const;
   void apply(float *buffer, int width, int height, int channels, bool predivide) const;
   void apply_byte(unsigned char *buffer, int width, int height, int channels) const;
-};
 
-bool IMB_colormanagement_display_processor_needed(
-    const ImBuf *ibuf,
-    const ColorManagedViewSettings *view_settings,
-    const ColorManagedDisplaySettings *display_settings);
+ private:
+  const ocio::CPUProcessor *get_cpu_processor() const
+  {
+    if (std::holds_alternative<std::shared_ptr<const ocio::CPUProcessor>>(cpu_processor_)) {
+      return std::get<std::shared_ptr<const ocio::CPUProcessor>>(cpu_processor_).get();
+    }
+    return std::get<const ocio::CPUProcessor *>(cpu_processor_);
+  }
+};
 
 /** \} */
 
@@ -589,7 +612,9 @@ bool IMB_colormanagement_setup_glsl_draw_from_space(
     const ColorSpace *from_colorspace,
     float dither,
     bool predivide,
-    bool do_overlay_merge);
+    bool do_overlay_merge,
+    ColorManagedDisplaySpace display_space = DISPLAY_SPACE_DRAW,
+    float opacity = 1.0f);
 /**
  * Same as setup_glsl_draw, but color management settings are guessing from a given context.
  */

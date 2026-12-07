@@ -448,7 +448,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeTonemap", CMP_NODE_TONEMAP);
+  cmp_node_type_base(&ntype, "CompositorNodeTonemap"_ustr, CMP_NODE_TONEMAP);
   ntype.ui_name = "Tonemap";
   ntype.ui_description =
       "Map one set of colors to another in order to approximate the appearance of high dynamic "
@@ -457,8 +457,10 @@ static void node_register()
   ntype.nclass = NODE_CLASS_OP_COLOR;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeTonemap", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTonemap",
+                         node_free_standard_storage<NodeTonemap>,
+                         node_copy_standard_storage<NodeTonemap>);
   ntype.get_compositor_operation = get_compositor_operation;
 
   bke::node_register_type(ntype);

@@ -51,8 +51,8 @@ void key_curve_normal_weights(float t, float data[4], KeyInterpolationType type)
 /**
  * Returns key coordinates (+ tilt) when key applied, NULL otherwise.
  *
- * \param obdata: if given, also update that geometry with the result of the shape keys evaluation.
  * \param keys_to_process: If provided, only evaluate the keys at indices set to true.
+ * \param obdata: if given, also update that geometry with the result of the shape keys evaluation.
  */
 float *BKE_key_evaluate_object_ex(Object *ob,
                                   int *r_totelem,
@@ -90,6 +90,9 @@ KeyBlock *BKE_keyblock_add(Key *key, const char *name);
 
 /** Add a copy of the source key-block with a copy of its data array. */
 KeyBlock *BKE_keyblock_duplicate(Key *key, KeyBlock *kb_src);
+
+/** Allocate a copy of the key-block's data array, or return null if it has no data. */
+float3 *BKE_keyblock_data_copy(const KeyBlock &kb);
 
 /**
  * \note sorting is a problematic side effect in some cases,
@@ -211,6 +214,7 @@ void BKE_keyblock_curve_data_set_with_mat4(Key *key,
  */
 void BKE_keyblock_data_set(Key *key, int shape_index, const void *data);
 
+void BKE_keyblock_rename(Main &bmain, Key *key, KeyBlock *kb, const char *newname);
 /** \} */
 
 }  // namespace blender

@@ -12,10 +12,10 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_anim_types.h"
 
@@ -103,7 +103,7 @@ FCurve *alloc_driver_fcurve(const char rna_path[],
 
   /* store path - make copy, and store that */
   if (rna_path) {
-    fcu->rna_path = BLI_strdup(rna_path);
+    fcu->rna_path_set(rna_path);
   }
   fcu->array_index = array_index;
 
@@ -140,7 +140,7 @@ static int add_driver_with_target(ReportList * /*reports*/,
                                   PropertyRNA *dst_prop,
                                   PointerRNA *src_ptr,
                                   PropertyRNA *src_prop,
-                                  int driver_type)
+                                  eDriver_Types driver_type)
 {
   FCurve *fcu;
   const char *prop_name = RNA_property_identifier(src_prop);
@@ -279,7 +279,7 @@ int ANIM_add_driver_with_target(ReportList *reports,
                                 const char src_path[],
                                 int src_index,
                                 short flag,
-                                int driver_type,
+                                eDriver_Types driver_type,
                                 short mapping_type)
 {
   PointerRNA ptr;
@@ -382,8 +382,12 @@ int ANIM_add_driver_with_target(ReportList *reports,
 
 /* --------------------------------- */
 
-int ANIM_add_driver(
-    ReportList *reports, ID *id, const char rna_path[], int array_index, short flag, int type)
+int ANIM_add_driver(ReportList *reports,
+                    ID *id,
+                    const char rna_path[],
+                    int array_index,
+                    short flag,
+                    eDriver_Types type)
 {
   PointerRNA ptr;
   PropertyRNA *prop;
@@ -442,8 +446,7 @@ int ANIM_add_driver(
         PropertyType proptype = RNA_property_type(prop);
         int array = RNA_property_array_length(&ptr, prop);
         const char *dvar_prefix = (flag & CREATEDRIVER_WITH_DEFAULT_DVAR) ? "var + " : "";
-        char *expression = driver->expression;
-        const size_t expression_maxncpy = sizeof(driver->expression);
+        const MutableCStr expression = driver->expression;
         int val;
         float fval;
 
@@ -455,8 +458,7 @@ int ANIM_add_driver(
             val = RNA_property_boolean_get_index(&ptr, prop, array_index);
           }
 
-          BLI_snprintf_utf8(
-              expression, expression_maxncpy, "%s%s", dvar_prefix, (val) ? "True" : "False");
+          SNPRINTF_UTF8(expression, "%s%s", dvar_prefix, (val) ? "True" : "False");
         }
         else if (proptype == PROP_INT) {
           if (!array) {
@@ -466,7 +468,7 @@ int ANIM_add_driver(
             val = RNA_property_int_get_index(&ptr, prop, array_index);
           }
 
-          BLI_snprintf_utf8(expression, expression_maxncpy, "%s%d", dvar_prefix, val);
+          SNPRINTF_UTF8(expression, "%s%d", dvar_prefix, val);
         }
         else if (proptype == PROP_FLOAT) {
           if (!array) {
@@ -476,11 +478,11 @@ int ANIM_add_driver(
             fval = RNA_property_float_get_index(&ptr, prop, array_index);
           }
 
-          BLI_snprintf_utf8(expression, expression_maxncpy, "%s%.3f", dvar_prefix, fval);
-          BLI_str_rstrip_float_zero(expression, '\0');
+          SNPRINTF_UTF8(expression, "%s%.3f", dvar_prefix, fval);
+          BLI_str_rstrip_float_zero(expression.data(), '\0');
         }
         else if (flag & CREATEDRIVER_WITH_DEFAULT_DVAR) {
-          BLI_strncpy_utf8(expression, "var", expression_maxncpy);
+          STRNCPY_UTF8(expression, "var");
         }
       }
 
@@ -525,7 +527,7 @@ bool ANIM_remove_driver(ID *id, const char rna_path[], int array_index)
 
   /* Step through all drivers, removing all of those with the same RNA path. */
   bool any_driver_removed = false;
-  FCurve *fcu_iter = static_cast<FCurve *>(adt->drivers.first);
+  FCurve *fcu_iter = adt->drivers.first();
   FCurve *fcu;
   while ((fcu = BKE_fcurve_iter_step(fcu_iter, rna_path)) != nullptr) {
     /* Store the next fcurve for looping. */
@@ -588,20 +590,8 @@ bool ANIM_copy_driver(
 
   /* copy this to the copy/paste buf if it exists */
   if (fcu && fcu->driver) {
-    /* Make copies of some info such as the rna_path, then clear this info from the
-     * F-Curve temporarily so that we don't end up wasting memory storing the path
-     * which won't get used ever.
-     */
-    char *tmp_path = fcu->rna_path;
-    fcu->rna_path = nullptr;
-
-    /* make a copy of the F-Curve with */
     channeldriver_copypaste_buf = BKE_fcurve_copy(fcu);
-
-    /* restore the path */
-    fcu->rna_path = tmp_path;
-
-    /* copied... */
+    channeldriver_copypaste_buf->rna_path_set("");
     return true;
   }
 
@@ -669,22 +659,22 @@ static ListBaseT<DriverVar> driver_vars_copybuf = {nullptr, nullptr};
 void ANIM_driver_vars_copybuf_free()
 {
   /* Free the driver variables kept in the buffer */
-  if (driver_vars_copybuf.first) {
+  if (driver_vars_copybuf.first_) {
     DriverVar *dvar, *dvarn;
 
     /* Free variables (and any data they use) */
-    for (dvar = static_cast<DriverVar *>(driver_vars_copybuf.first); dvar; dvar = dvarn) {
+    for (dvar = driver_vars_copybuf.first(); dvar; dvar = dvarn) {
       dvarn = dvar->next;
       driver_free_variable(&driver_vars_copybuf, dvar);
     }
   }
 
-  BLI_listbase_clear(&driver_vars_copybuf);
+  driver_vars_copybuf.clear_no_delete();
 }
 
 bool ANIM_driver_vars_can_paste()
 {
-  return (BLI_listbase_is_empty(&driver_vars_copybuf) == false);
+  return (driver_vars_copybuf.is_empty() == false);
 }
 
 /* -------------------------------------------------- */
@@ -697,7 +687,7 @@ bool ANIM_driver_vars_copy(ReportList *reports, FCurve *fcu)
     return false;
   }
 
-  if (BLI_listbase_is_empty(&fcu->driver->variables)) {
+  if (fcu->driver->variables.is_empty()) {
     BKE_report(reports, RPT_ERROR, "Driver has no variables to copy");
     return false;
   }
@@ -708,7 +698,7 @@ bool ANIM_driver_vars_copy(ReportList *reports, FCurve *fcu)
   /* copy over the variables */
   driver_variables_copy(&driver_vars_copybuf, &fcu->driver->variables);
 
-  return (BLI_listbase_is_empty(&driver_vars_copybuf) == false);
+  return (driver_vars_copybuf.is_empty() == false);
 }
 
 bool ANIM_driver_vars_paste(ReportList *reports, FCurve *fcu, bool replace)
@@ -717,7 +707,7 @@ bool ANIM_driver_vars_paste(ReportList *reports, FCurve *fcu, bool replace)
   ListBaseT<DriverVar> tmp_list = {nullptr, nullptr};
 
   /* sanity checks */
-  if (BLI_listbase_is_empty(&driver_vars_copybuf)) {
+  if (driver_vars_copybuf.is_empty()) {
     BKE_report(reports, RPT_ERROR, "No driver variables in the internal clipboard to paste");
     return false;
   }
@@ -735,27 +725,27 @@ bool ANIM_driver_vars_paste(ReportList *reports, FCurve *fcu, bool replace)
     DriverVar *dvar, *dvarn;
 
     /* Free all existing vars first - We aren't retaining anything */
-    for (dvar = static_cast<DriverVar *>(driver->variables.first); dvar; dvar = dvarn) {
+    for (dvar = driver->variables.first(); dvar; dvar = dvarn) {
       dvarn = dvar->next;
       driver_free_variable_ex(driver, dvar);
     }
 
-    BLI_listbase_clear(&driver->variables);
+    driver->variables.clear_no_delete();
   }
 
   /* 3) Add new vars */
-  if (driver->variables.last) {
-    DriverVar *last = static_cast<DriverVar *>(driver->variables.last);
-    DriverVar *first = static_cast<DriverVar *>(tmp_list.first);
+  if (driver->variables.last()) {
+    DriverVar *last = driver->variables.last();
+    DriverVar *first = tmp_list.first();
 
     last->next = first;
     first->prev = last;
 
-    driver->variables.last = tmp_list.last;
+    driver->variables.last_ = tmp_list.last();
   }
   else {
-    driver->variables.first = tmp_list.first;
-    driver->variables.last = tmp_list.last;
+    driver->variables.first_ = tmp_list.first_;
+    driver->variables.last_ = tmp_list.last();
   }
 
   /* since driver variables are cached, the expression needs re-compiling too */
@@ -862,7 +852,7 @@ static const EnumPropertyItem *driver_mapping_type_itemf(bContext *C,
 
   ui::context_active_but_prop_get(C, &ptr, &prop, &index);
 
-  if (ptr.owner_id && ptr.data && prop && RNA_property_driver_editable(&ptr, prop)) {
+  if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     const bool is_array = RNA_property_array_check(prop);
 
     while (input->identifier) {
@@ -895,7 +885,7 @@ static bool add_driver_button_poll(bContext *C)
   /* this operator can only run if there's a property button active, and it can be animated */
   ui::context_active_but_prop_get(C, &ptr, &prop, &index);
 
-  if (!(ptr.owner_id && ptr.data && prop)) {
+  if (!(ptr && ptr.has_owner_id() && prop)) {
     return false;
   }
   if (!RNA_property_driver_editable(&ptr, prop)) {
@@ -923,7 +913,7 @@ static wmOperatorStatus add_driver_button_none(bContext *C, wmOperator *op, shor
     index = -1;
   }
 
-  if (ptr.owner_id && ptr.data && prop && RNA_property_driver_editable(&ptr, prop)) {
+  if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     short flags = CREATEDRIVER_WITH_DEFAULT_DVAR;
 
     if (const std::optional<std::string> path = RNA_path_from_ID_to_property(&ptr, prop)) {
@@ -1018,7 +1008,7 @@ static wmOperatorStatus add_driver_button_invoke(bContext *C,
 
   ui::context_active_but_prop_get(C, &ptr, &prop, &index);
 
-  if (ptr.owner_id && ptr.data && prop && RNA_property_driver_editable(&ptr, prop)) {
+  if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     /* 1) Create a new "empty" driver for this property */
     short flags = CREATEDRIVER_WITH_DEFAULT_DVAR;
     bool changed = false;
@@ -1039,7 +1029,7 @@ static wmOperatorStatus add_driver_button_invoke(bContext *C,
 
     /* 2) Show editing panel for setting up this driver */
     /* TODO: Use a different one from the editing popover, so we can have the single/all toggle? */
-    ui::popover_panel_invoke(C, "GRAPH_PT_drivers_popover", true, op->reports);
+    ui::popover_panel_invoke(C, "GRAPH_PT_drivers_popover", true, false, op->reports);
   }
 
   return OPERATOR_INTERFACE;
@@ -1077,7 +1067,7 @@ static wmOperatorStatus remove_driver_button_exec(bContext *C, wmOperator *op)
     index = -1;
   }
 
-  if (ptr.owner_id && ptr.data && prop) {
+  if (ptr && ptr.has_owner_id() && prop) {
     if (const std::optional<std::string> path = RNA_path_from_ID_to_property(&ptr, prop)) {
       changed = ANIM_remove_driver(ptr.owner_id, path->c_str(), index);
     }
@@ -1123,8 +1113,8 @@ static wmOperatorStatus edit_driver_button_exec(bContext *C, wmOperator *op)
 
   ui::context_active_but_prop_get(C, &ptr, &prop, &index);
 
-  if (ptr.owner_id && ptr.data && prop) {
-    ui::popover_panel_invoke(C, "GRAPH_PT_drivers_popover", true, op->reports);
+  if (ptr && ptr.has_owner_id() && prop) {
+    ui::popover_panel_invoke(C, "GRAPH_PT_drivers_popover", true, false, op->reports);
   }
 
   return OPERATOR_INTERFACE;
@@ -1157,7 +1147,7 @@ static wmOperatorStatus copy_driver_button_exec(bContext *C, wmOperator *op)
 
   ui::context_active_but_prop_get(C, &ptr, &prop, &index);
 
-  if (ptr.owner_id && ptr.data && prop && RNA_property_driver_editable(&ptr, prop)) {
+  if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     if (const std::optional<std::string> path = RNA_path_from_ID_to_property(&ptr, prop)) {
       /* only copy the driver for the button that this was involved for */
       changed = ANIM_copy_driver(op->reports, ptr.owner_id, path->c_str(), index, 0);
@@ -1196,7 +1186,7 @@ static wmOperatorStatus paste_driver_button_exec(bContext *C, wmOperator *op)
 
   ui::context_active_but_prop_get(C, &ptr, &prop, &index);
 
-  if (ptr.owner_id && ptr.data && prop && RNA_property_driver_editable(&ptr, prop)) {
+  if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     if (const std::optional<std::string> path = RNA_path_from_ID_to_property(&ptr, prop)) {
       /* only copy the driver for the button that this was involved for */
       changed = ANIM_paste_driver(op->reports, ptr.owner_id, path->c_str(), index, 0);

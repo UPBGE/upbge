@@ -9,6 +9,8 @@
 
 #include "abc_reader_object.h"
 
+#include "BLI_string_ref.hh"
+
 #include <Alembic/Abc/Foundation.h>
 #include <Alembic/Abc/ICompoundProperty.h>
 #include <Alembic/Abc/IObject.h>
@@ -33,7 +35,24 @@ struct Object;
 namespace io::alembic {
 
 class AbcObjectReader;
-struct ImportSettings;
+struct AbcReaderConstructorArgs;
+
+static inline const std::string ABC_CURVE_RESOLUTION_U_PROPNAME = "blender:resolution";
+static inline const std::string ABC_NURBS_CYCLIC_U_PROPNAME = "cyclic_u";
+static inline const std::string ABC_NURBS_CYCLIC_V_PROPNAME = "cyclic_v";
+static inline const std::string ABC_NURBS_ENDPOINT_U_PROPNAME = "endpoint_u";
+static inline const std::string ABC_NURBS_ENDPOINT_V_PROPNAME = "endpoint_v";
+static inline const std::string ABC_ACTIVE_COLOR_ATTRIBUTE_PROPNAME =
+    "blender:active_color_attribute";
+static inline const std::string ABC_DEFAULT_COLOR_ATTRIBUTE_PROPNAME =
+    "blender:default_color_attribute";
+
+/* ORCO, Generated Coordinates, and Reference Points ("Pref") are all terms for the same thing.
+ * Other applications (Maya, Houdini) write these to a property called "Pref". */
+static inline const std::string propNameOriginalCoordinates = "Pref";
+
+/* This should only return true if the attribute (or property) is exported in .arbGeomParams. */
+bool is_reserved_attribute_name(const StringRefNull name);
 
 std::string get_valid_abc_name(const char *name);
 
@@ -47,39 +66,6 @@ void split(const std::string &s, char delim, std::vector<std::string> &tokens);
 template<class TContainer> bool begins_with(const TContainer &input, const TContainer &match)
 {
   return input.size() >= match.size() && std::equal(match.begin(), match.end(), input.begin());
-}
-
-template<typename Schema>
-void get_min_max_time_ex(const Schema &schema, chrono_t &min, chrono_t &max)
-{
-  const Alembic::Abc::TimeSamplingPtr &time_samp = schema.getTimeSampling();
-
-  if (!schema.isConstant()) {
-    const size_t num_samps = schema.getNumSamples();
-
-    if (num_samps > 0) {
-      const chrono_t min_time = time_samp->getSampleTime(0);
-      min = std::min(min, min_time);
-
-      const chrono_t max_time = time_samp->getSampleTime(num_samps - 1);
-      max = std::max(max, max_time);
-    }
-  }
-}
-
-template<typename Schema>
-void get_min_max_time(const Alembic::AbcGeom::IObject &object,
-                      const Schema &schema,
-                      chrono_t &min,
-                      chrono_t &max)
-{
-  get_min_max_time_ex(schema, min, max);
-
-  const Alembic::AbcGeom::IObject &parent = object.getParent();
-  if (parent.valid() && Alembic::AbcGeom::IXform::matches(parent.getMetaData())) {
-    Alembic::AbcGeom::IXform xform(parent, Alembic::AbcGeom::kWrapExisting);
-    get_min_max_time_ex(xform.getSchema(), min, max);
-  }
 }
 
 bool has_property(const Alembic::Abc::ICompoundProperty &prop, const std::string &name);
@@ -111,7 +97,33 @@ std::optional<SampleInterpolationSettings> get_sample_interpolation_settings(
     const Alembic::AbcCoreAbstract::TimeSamplingPtr &time_sampling,
     size_t samples_number);
 
-AbcObjectReader *create_reader(const Alembic::AbcGeom::IObject &object, ImportSettings &settings);
+AbcObjectReader *create_reader(const AbcReaderConstructorArgs &args);
+
+/* Alembic does not have specific enumerations for FaceVaryingInterpolateBoundary and
+ * InterpolateBoundary, rather it uses the values from OpenSubDiv 2.x and RenderMan
+ * directly respectively.
+ *
+ * The identifiers used in the following enumerations are based on their USD equivalent
+ * as used in USD's Alembic writer.
+ */
+
+/* See https://opensubdiv.org/docs/compatibility.html for how to convert values from
+ * OpenSubDiv 2.x to 3.x. */
+enum class AbcFaceVaryingInterpolateBoundary : int {
+  ALL = 0,
+  EDGE_AND_CORNERS = 1,
+  NONE = 2,
+  BOUNDARIES = 3,
+};
+
+/* See the RenderMan documentation for those values:
+ * https://rmanwiki-27.pixar.com/space/REN27/542213016/Subdivision+Surfaces#Boundary-Interpolation
+ */
+enum class AbcInterpolateBoundary : int {
+  NONE = 0,
+  EDGE_AND_CORNERS = 1,
+  EDGE_ONLY = 2,
+};
 
 }  // namespace io::alembic
 }  // namespace blender

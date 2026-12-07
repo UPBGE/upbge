@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BKE_gtest_base.hh"
 #include "BKE_idtype.hh"
 #include "BKE_key.hh"
 #include "BKE_main.hh"
@@ -16,16 +17,11 @@
 #include "MEM_guardedalloc.h"
 namespace blender {
 
-class ShapekeyTest : public testing::Test {
+class ShapekeyTest : public bke::BlenderGTestBase {
  public:
   Main *bmain = nullptr;
   Object *ob = nullptr;
   Mesh *mesh = nullptr;
-
-  static void SetUpTestSuite()
-  {
-    BKE_idtype_init();
-  }
 
   void SetUp() override
   {
@@ -79,7 +75,7 @@ TEST_F(ShapekeyTest, mesh_key_creation)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], data, 4);
+  EXPECT_EQ_ARRAY(expected.data(), data, 4);
 }
 
 TEST_F(ShapekeyTest, mesh_key_evaluation_relative)
@@ -106,7 +102,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_relative)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 
   KeyBlock *key2 = BKE_keyblock_add(key, "two");
@@ -123,7 +119,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_relative)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 
   /* Blend in halfway. */
@@ -135,7 +131,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_relative)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 
   /* Blend in double. */
@@ -147,7 +143,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_relative)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 }
 
@@ -182,7 +178,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 
   /* At 1 this should be at key1. */
@@ -194,7 +190,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 
   /* At 2 this should be at key2. */
@@ -206,7 +202,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute)
       {5, 5, 5},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 
   /* This should be a linear blend between key1 and key2; */
@@ -218,7 +214,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute)
       {3, 3, 2.5},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   EXPECT_NEAR(3.0, 0.5 * key1_data[2][0] + 0.5 * key2_data[2][0], 0.001);
   MEM_delete(ob_eval);
 }
@@ -227,7 +223,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute)
  * element count of the source data (unequal vertex count in the case of meshes). This is not
  * supported in relative evaluation, so that should ignore the shape key, regardless of its weight.
  */
-TEST_F(ShapekeyTest, mesh_key_evaluation_relative_uneqal_element_count)
+TEST_F(ShapekeyTest, mesh_key_evaluation_relative_unequal_element_count)
 {
   Key *key = BKE_key_add(bmain, &mesh->id);
   mesh->key = key;
@@ -257,13 +253,13 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_relative_uneqal_element_count)
       {1, 1, 0},
       {0, 1, 0},
   };
-  EXPECT_EQ_ARRAY(&expected[0], ob_eval, 4);
+  EXPECT_EQ_ARRAY(expected.data(), ob_eval, 4);
   MEM_delete(ob_eval);
 }
 
-/* Same as mesh_key_evaluation_relative_uneqal_element_count but with absolute shapekeys. This is
+/* Same as mesh_key_evaluation_relative_unequal_element_count but with absolute shapekeys. This is
  * somewhat supported but there is no known way to get Blender into such a state. */
-TEST_F(ShapekeyTest, mesh_key_evaluation_absolute_uneqal_element_count)
+TEST_F(ShapekeyTest, mesh_key_evaluation_absolute_unequal_element_count)
 {
   Key *key = BKE_key_add(bmain, &mesh->id);
   mesh->key = key;
@@ -296,7 +292,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute_uneqal_element_count)
       {2, 0, 0},
       {2, 0, 0},
   };
-  EXPECT_NEAR_ARRAY_ND(&expected[0], ob_eval, 4, 3, 0.001);
+  EXPECT_NEAR_ARRAY_ND(expected.data(), ob_eval, 4, 3, 0.001);
   MEM_delete(ob_eval);
 
   /* Causing blending with the base key. */
@@ -311,7 +307,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute_uneqal_element_count)
       {1.95, 0.05, 0},
       {1.9, 0.05, 0},
   };
-  EXPECT_NEAR_ARRAY_ND(&expected[0], ob_eval, 4, 3, 0.001);
+  EXPECT_NEAR_ARRAY_ND(expected.data(), ob_eval, 4, 3, 0.001);
   MEM_delete(ob_eval);
 
   MEM_delete(key1_data);
@@ -341,7 +337,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute_uneqal_element_count)
       {5, 0, 0},
       {7, 0, 0},
   };
-  EXPECT_NEAR_ARRAY_ND(&expected[0], ob_eval, 4, 3, 0.001);
+  EXPECT_NEAR_ARRAY_ND(expected.data(), ob_eval, 4, 3, 0.001);
   MEM_delete(ob_eval);
 
   /* Causing blending with the base key. */
@@ -356,7 +352,7 @@ TEST_F(ShapekeyTest, mesh_key_evaluation_absolute_uneqal_element_count)
       {4.8, 0.05, 0},
       {6.65, 0.05, 0},
   };
-  EXPECT_NEAR_ARRAY_ND(&expected[0], ob_eval, 4, 3, 0.001);
+  EXPECT_NEAR_ARRAY_ND(expected.data(), ob_eval, 4, 3, 0.001);
   /* The values should be a linear interpolation between base and key1 at 95%. */
   EXPECT_NEAR(6.65, 0.95 * key1_data[6][0] + 0.05 * base_data[3][0], 0.001);
   MEM_delete(ob_eval);

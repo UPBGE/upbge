@@ -3,18 +3,27 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include <algorithm>
+#include <type_traits>
 
+#include "BLI_index_range.hh"
 #include "BLI_map.hh"
 #include "BLI_set.hh"
 #include "BLI_stack.hh"
-#include "BLI_string_ref.hh"
 #include "BLI_vector.hh"
 #include "BLI_vector_set.hh"
 
 #include "DNA_node_types.h"
 
+#include "BKE_compositor.hh"
+#include "BKE_compute_context_cache.hh"
+#include "BKE_compute_contexts.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
+#include "BKE_node_tree_zones.hh"
+#include "BKE_type_conversions.hh"
+
+#include "NOD_geo_index_switch.hh"
+#include "NOD_geo_menu_switch.hh"
 
 #include "COM_context.hh"
 #include "COM_scheduler.hh"
@@ -22,11 +31,65 @@
 
 namespace blender::compositor {
 
+/* Checks if the given node group with the given compute context has an active Viewer node in it or
+ * in one of its descendants with the given viewer compute context. */
+static bool has_viewer_node(const bNodeTree &node_group,
+                            const ComputeContext &compute_context,
+                            const ComputeContext &viewer_compute_context,
+                            bke::ComputeContextCache &compute_context_cache)
+{
+  node_group.ensure_topology_cache();
+
+  /* Check if any of the nodes match the viewer compute context. */
+  for (const bNode *node : node_group.nodes_by_type("CompositorNodeViewer"_ustr)) {
+    if (!(node->flag & NODE_DO_OUTPUT) || node->is_muted()) {
+      continue;
+    }
+
+    const ComputeContext *zone_viewer_compute_context =
+        bke::compositor::get_zone_viewer_compute_context(
+            *node, nullptr, compute_context, compute_context_cache);
+    if (!zone_viewer_compute_context) {
+      break;
+    }
+
+    if (&viewer_compute_context == zone_viewer_compute_context) {
+      return true;
+    }
+  }
+
+  /* Otherwise, we have to check node groups recursively. */
+  for (const bNode *group_node : node_group.group_nodes()) {
+    if (group_node->is_muted() || !group_node->id) {
+      continue;
+    }
+
+    const ComputeContext *zone_viewer_compute_context =
+        bke::compositor::get_zone_viewer_compute_context(
+            *group_node, nullptr, compute_context, compute_context_cache);
+    if (!zone_viewer_compute_context) {
+      continue;
+    }
+
+    const bNodeTree &child_node_group = *reinterpret_cast<const bNodeTree *>(group_node->id);
+    const bke::GroupNodeComputeContext &node_compute_context =
+        compute_context_cache.for_group_node(
+            zone_viewer_compute_context, group_node->identifier, &group_node->owner_tree());
+    if (has_viewer_node(
+            child_node_group, node_compute_context, viewer_compute_context, compute_context_cache))
+    {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /* Checks if the node group has a File Output node in it or in one of its descendants. */
 static bool has_file_output_recursive(const bNodeTree &node_group)
 {
   node_group.ensure_topology_cache();
-  for (const bNode *node : node_group.nodes_by_type("CompositorNodeOutputFile")) {
+  for (const bNode *node : node_group.nodes_by_type("CompositorNodeOutputFile"_ustr)) {
     if (!node->is_muted()) {
       return true;
     }
@@ -43,128 +106,418 @@ static bool has_file_output_recursive(const bNodeTree &node_group)
   return false;
 }
 
-/* Checks if the node group with the given instance key has a Viewer node in it or in one of its
- * descendants. Only nodes of node groups whose instance key match that of the given active node
- * group instance key are considered active. */
-static bool has_viewer_recursive(const bNodeTree &node_group,
-                                 const bNodeInstanceKey instance_key,
-                                 const bNodeInstanceKey active_node_group_instance_key)
+/* Returns the value of the given input if it can be determined statically, otherwise nullopt is
+ * returned. The value is only known statically if the socket_result_fn returns an allocated result
+ * for it or the input is connected to a context-based nodes like the Is Viewport node. */
+template<typename T, typename SocketT>
+static std::optional<T> get_input_socket_value(const Context &context,
+                                               const bNodeSocket &input,
+                                               SocketResultFn socket_result_fn)
 {
-  node_group.ensure_topology_cache();
+  if (!input.is_logically_linked()) {
+    return T(input.default_value_typed<SocketT>()->value);
+  }
 
-  /* If this is the active node group, check if a viewer node exists.  */
-  if (active_node_group_instance_key == instance_key) {
-    for (const bNode *node : node_group.nodes_by_type("CompositorNodeViewer")) {
-      if (node->flag & NODE_DO_OUTPUT && !node->is_muted()) {
-        return true;
+  const bNodeSocket *linked_output = input.logically_linked_sockets()[0];
+  if (linked_output->owner_node().is_type("GeometryNodeIsViewport"_ustr)) {
+    /* Is Viewport node's value can be determined statically.
+     * Convert according to the same implicit conversion table used at runtime. */
+    const bool is_viewport = context.is_viewport();
+    if constexpr (std::is_same_v<T, bool>) {
+      return is_viewport;
+    }
+    else {
+      const CPPType &from_type = CPPType::get<bool>();
+      const CPPType &to_type = CPPType::get<T>();
+      const bke::DataTypeConversions &conversions = bke::get_implicit_type_conversions();
+      if (!conversions.is_convertible(from_type, to_type)) {
+        return std::nullopt;
       }
+      T converted_value;
+      conversions.convert_to_uninitialized(from_type, to_type, &is_viewport, &converted_value);
+      return converted_value;
     }
   }
 
-  /* Otherwise, we have to check node groups recursively. */
-  for (const bNode *group_node : node_group.group_nodes()) {
-    if (group_node->is_muted() || !group_node->id) {
-      continue;
-    }
-
-    const bNodeTree &child_node_group = *reinterpret_cast<const bNodeTree *>(group_node->id);
-    const bNodeInstanceKey child_instance_key = bke::node_instance_key(
-        instance_key, &node_group, group_node);
-    if (has_viewer_recursive(child_node_group, child_instance_key, active_node_group_instance_key))
-    {
-      return true;
-    }
+  if (linked_output->type != input.type) {
+    return std::nullopt;
   }
 
-  return false;
+  const Result *result = socket_result_fn(*linked_output);
+  if (!result || !result->is_allocated()) {
+    return std::nullopt;
+  }
+
+  return result->get_single_value_default<T>();
 }
 
-/* Add the output nodes whose result should be computed to the given stack. This includes File
- * Output, Group Output, and Viewer nodes. This might also include group nodes that contain File
- * Output or Viewer nodes. */
-static void add_output_nodes(const Context &context,
-                             const bNodeTree &node_group,
-                             NodeGroupOutputTypes needed_outputs_types,
-                             const Set<StringRef> &needed_outputs,
-                             const bNodeInstanceKey instance_key,
-                             const bNodeInstanceKey active_node_group_instance_key,
-                             Stack<const bNode *> &node_stack)
+/* Returns true if the given input of the given Switch node in the given operation is needed by the
+ * node. */
+static bool is_switch_node_input_needed(const Context &context,
+                                        const bNode &node,
+                                        const bNodeSocket &input,
+                                        SocketResultFn socket_result_fn)
+{
+  const UString condition_identifier = "Switch"_ustr;
+  if (input.identifier_ustr() == condition_identifier) {
+    return true;
+  }
+
+  const std::optional<bool> condition = get_input_socket_value<bool, bNodeSocketValueBoolean>(
+      context, *node.input_by_identifier(condition_identifier), socket_result_fn);
+  if (!condition.has_value()) {
+    return true;
+  }
+
+  return (input.identifier_ustr() == "True"_ustr) == condition.value();
+}
+
+/* Returns true if the given input of the given menu switch node in the given operation is needed
+ * by the node. */
+static bool is_menu_switch_node_input_needed(const Context &context,
+                                             const bNode &node,
+                                             const bNodeSocket &input,
+                                             SocketResultFn socket_result_fn)
+{
+  const UString menu_identifier = "Menu"_ustr;
+  if (input.identifier_ustr() == menu_identifier) {
+    return true;
+  }
+
+  const std::optional<nodes::MenuValue> menu =
+      get_input_socket_value<nodes::MenuValue, bNodeSocketValueMenu>(
+          context, *node.input_by_identifier(menu_identifier), socket_result_fn);
+  if (!menu.has_value()) {
+    return true;
+  }
+
+  const NodeEnumItem menu_item = NodeEnumItem{nullptr, nullptr, menu.value().value};
+  const std::string identifier = nodes::MenuSwitchItemsAccessor::socket_identifier_for_item(
+      menu_item);
+  return input.identifier == identifier;
+}
+
+/* Returns true if the given input of the given Index Switch node in the given operation is needed
+ * by the node. */
+static bool is_index_switch_node_input_needed(const Context &context,
+                                              const bNode &node,
+                                              const bNodeSocket &input,
+                                              SocketResultFn socket_result_fn)
+{
+  const UString index_identifier = "Index"_ustr;
+  if (input.identifier_ustr() == index_identifier) {
+    return true;
+  }
+
+  const std::optional<int> index = get_input_socket_value<int, bNodeSocketValueInt>(
+      context, *node.input_by_identifier(index_identifier), socket_result_fn);
+  if (!index.has_value()) {
+    return true;
+  }
+
+  const NodeIndexSwitch &storage = *static_cast<const NodeIndexSwitch *>(node.storage);
+  if (!IndexRange(storage.items_num).contains(index.value())) {
+    return false;
+  }
+
+  const std::string identifier = nodes::IndexSwitchItemsAccessor::socket_identifier_for_item(
+      storage.items[index.value()]);
+  return input.identifier == identifier;
+}
+
+/* Returns true if the given input of the given node in the given operation is needed by the
+ * compositor. */
+static bool is_input_needed(const Context &context,
+                            const bNode &node,
+                            const bNodeSocket &input,
+                            SocketResultFn socket_result_fn)
+{
+  /* Lazy evaluation of inputs that reference outputs outside of their own zone are currently not
+   * supported. */
+  const bke::bNodeTreeZones &zones = *node.owner_tree().zones();
+  const bNodeSocket *output = get_output_linked_to_input(input);
+  if (output && zones.get_zone_by_socket(input) != zones.get_zone_by_socket(*output)) {
+    return true;
+  }
+
+  if (node.is_group_output()) {
+    const Result *result = socket_result_fn(input);
+    if (!result) {
+      return true;
+    }
+    return result->should_compute();
+  }
+
+  if (node.is_type("GeometryNodeSwitch"_ustr)) {
+    return is_switch_node_input_needed(context, node, input, socket_result_fn);
+  }
+
+  if (node.is_type("GeometryNodeMenuSwitch"_ustr)) {
+    return is_menu_switch_node_input_needed(context, node, input, socket_result_fn);
+  }
+
+  if (node.is_type("GeometryNodeIndexSwitch"_ustr)) {
+    return is_index_switch_node_input_needed(context, node, input, socket_result_fn);
+  }
+
+  return true;
+}
+
+/* Get a stack of the output nodes whose result should be computed. This typically includes the
+ * main output node like the Group Output node, as well as side-effect nodes if requested by the
+ * context like the File Output, Viewer nodes, group nodes whose group that have those side effect
+ * nodes, or zones that have those side effect nodes. If zone is not nullptr, only output nodes in
+ * that zone will be included. */
+static Stack<const bNode *> get_output_nodes(const Context &context,
+                                             const bNodeTree &node_group,
+                                             const ComputeContext &compute_context,
+                                             const bke::bNodeTreeZone *zone,
+                                             SocketResultFn socket_result_fn)
 {
   node_group.ensure_topology_cache();
+  const bke::bNodeTreeZones &zones = *node_group.zones();
+  const SideEffectOutputTypes needed_side_effect_output_types =
+      context.needed_side_effect_output_types();
 
-  bool viewer_exists = false;
+  Stack<const bNode *> node_stack;
+
+  /* If the node is in the same zone, we push the node to the stack, otherwise, we push the output
+   * node of the immediate child zone that contain the node. */
+  auto push_node_to_stack = [&](const bNode &node) {
+    const bke::bNodeTreeZone *node_zone = zones.get_zone_by_node(node.identifier);
+    if (node_zone == zone) {
+      node_stack.push(&node);
+    }
+    else {
+      node_stack.push(zones.get_zones_to_enter(zone, node_zone)[0]->output_node());
+    }
+  };
+
   /* Add group nodes that contain File Output and Viewer nodes. */
   for (const bNode *group_node : node_group.group_nodes()) {
     if (group_node->is_muted() || !group_node->id) {
       continue;
     }
 
-    const bNodeTree &child_tree = *reinterpret_cast<const bNodeTree *>(group_node->id);
-    const bNodeInstanceKey child_instance_key = bke::node_instance_key(
-        instance_key, &node_group, group_node);
-    if (flag_is_set(needed_outputs_types, NodeGroupOutputTypes::ViewerNode) &&
-        has_viewer_recursive(child_tree, child_instance_key, active_node_group_instance_key))
-    {
-      node_stack.push(group_node);
-      viewer_exists = true;
+    /* Only consider nodes inside the same zone being scheduled. */
+    if (zone && !zone->contains_node_recursively(*group_node)) {
       continue;
     }
 
-    if (flag_is_set(needed_outputs_types, NodeGroupOutputTypes::FileOutputNode) &&
+    const bNodeTree &child_tree = *reinterpret_cast<const bNodeTree *>(group_node->id);
+    if (flag_is_set(needed_side_effect_output_types, SideEffectOutputTypes::FileOutputNode) &&
         has_file_output_recursive(child_tree))
     {
-      node_stack.push(group_node);
+      push_node_to_stack(*group_node);
+      continue;
     }
+
+    const ComputeContext *zone_viewer_compute_context =
+        bke::compositor::get_zone_viewer_compute_context(
+            *group_node, zone, compute_context, context.compute_context_cache());
+    if (!zone_viewer_compute_context) {
+      continue;
+    }
+
+    const bke::GroupNodeComputeContext &node_compute_context =
+        context.compute_context_cache().for_group_node(
+            zone_viewer_compute_context, group_node->identifier, &group_node->owner_tree());
+    const ComputeContext *viewer_compute_context = context.viewer_compute_context();
+    if (flag_is_set(needed_side_effect_output_types, SideEffectOutputTypes::ViewerNode) &&
+        viewer_compute_context &&
+        has_viewer_node(child_tree,
+                        node_compute_context,
+                        *viewer_compute_context,
+                        context.compute_context_cache()))
+    {
+      push_node_to_stack(*group_node);
+      continue;
+    }
+  }
+
+  /* Add Warning nodes. */
+  for (const bNode *node : node_group.nodes_by_type("GeometryNodeWarning"_ustr)) {
+    if (node->is_muted()) {
+      continue;
+    }
+
+    /* Only consider nodes inside the same zone being scheduled. */
+    if (zone && !zone->contains_node_recursively(*node)) {
+      continue;
+    }
+
+    push_node_to_stack(*node);
   }
 
   /* Add File Output nodes. */
-  if (flag_is_set(needed_outputs_types, NodeGroupOutputTypes::FileOutputNode)) {
-    for (const bNode *node : node_group.nodes_by_type("CompositorNodeOutputFile")) {
-      if (!node->is_muted()) {
-        node_stack.push(node);
+  if (flag_is_set(needed_side_effect_output_types, SideEffectOutputTypes::FileOutputNode)) {
+    for (const bNode *node : node_group.nodes_by_type("CompositorNodeOutputFile"_ustr)) {
+      if (node->is_muted()) {
+        continue;
       }
+
+      /* Only consider nodes inside the same zone being scheduled. */
+      if (zone && !zone->contains_node_recursively(*node)) {
+        continue;
+      }
+
+      push_node_to_stack(*node);
     }
   }
 
-  /* Add Viewer node. Only add the node if the node group is active or is a root node group and no
-   * viewer node exists in descendants node groups. */
-  const bool is_active_node_group = active_node_group_instance_key == instance_key;
-  const bool is_root_node_group = instance_key == bke::NODE_INSTANCE_KEY_BASE;
-  const bool should_add_viewer = is_active_node_group || (is_root_node_group && !viewer_exists);
-  if (flag_is_set(needed_outputs_types, NodeGroupOutputTypes::ViewerNode) && should_add_viewer) {
-    for (const bNode *node : node_group.nodes_by_type("CompositorNodeViewer")) {
-      if (node->flag & NODE_DO_OUTPUT && !node->is_muted()) {
-        node_stack.push(node);
-        viewer_exists = true;
+  /* Add Viewer node. */
+  const ComputeContext *viewer_compute_context = context.viewer_compute_context();
+  if (flag_is_set(needed_side_effect_output_types, SideEffectOutputTypes::ViewerNode) &&
+      viewer_compute_context)
+  {
+    for (const bNode *node : node_group.nodes_by_type("CompositorNodeViewer"_ustr)) {
+      if (!(node->flag & NODE_DO_OUTPUT) || node->is_muted()) {
+        continue;
+      }
+
+      /* Only consider nodes inside the same zone being scheduled. */
+      if (zone && !zone->contains_node_recursively(*node)) {
+        break;
+      }
+
+      /* Only consider nodes in the viewer compute context. */
+      const ComputeContext *zone_viewer_compute_context =
+          bke::compositor::get_zone_viewer_compute_context(
+              *node, zone, compute_context, context.compute_context_cache());
+      if (!zone_viewer_compute_context) {
+        break;
+      }
+
+      if (viewer_compute_context != zone_viewer_compute_context) {
+        break;
+      }
+
+      push_node_to_stack(*node);
+      break;
+    }
+  }
+
+  /* Add Group Output node if any of its inputs are needed and we are not scheduling a zone. */
+  const bNode *output_node = node_group.group_output_node();
+  if (!zone && output_node && !output_node->is_muted()) {
+    for (const bNodeSocket *input : output_node->input_sockets()) {
+      if (!is_socket_available(input)) {
+        continue;
+      }
+
+      if (is_input_needed(context, *output_node, *input, socket_result_fn)) {
+        node_stack.push(output_node);
         break;
       }
     }
   }
 
-  /* None of the node groups outputs are needed, so no need to add the Group Output node. */
-  if (needed_outputs.is_empty()) {
-    return;
+  /* Add the Zone Output node if we are scheduling a zone. */
+  if (zone) {
+    node_stack.push(zone->output_node());
   }
 
-  /* Add Group Output node. None root node groups should always had a group output node. If the
-   * context is treating viewer nodes as group outputs, then the group output should be ignored
-   * even if needed. */
-  const bool context_ignores_output = context.treat_viewer_as_group_output() && viewer_exists;
-  if (!is_root_node_group ||
-      (flag_is_set(needed_outputs_types, NodeGroupOutputTypes::GroupOutputNode) &&
-       !context_ignores_output))
-  {
-    const bNode *output_node = node_group.group_output_node();
-    if (output_node && !output_node->is_muted()) {
-      node_stack.push(output_node);
-    }
-  }
+  return node_stack;
 }
 
-/* A type representing a mapping that associates each node with a heuristic estimation of the
- * number of intermediate buffers needed to compute it and all of its dependencies. See the
- * compute_number_of_needed_buffers function for more information. */
-using NeededBuffers = Map<const bNode *, int>;
+/* Find the nodes that the given node depends on. Nodes already scheduled are not included. Only
+ * nodes in the given zone are included, except for zone output nodes of child zones, which acts as
+ * representatives for the zone in the schedule. Unneeded inputs are marked in the schedule. */
+static Vector<const bNode *> find_node_dependency_nodes(const Context &context,
+                                                        Schedule &schedule,
+                                                        const bNode &node,
+                                                        const bke::bNodeTreeZone *zone,
+                                                        SocketResultFn socket_result_fn)
+{
+  const bke::bNodeTreeZones &zones = *node.owner_tree().zones();
+
+  VectorSet<const bNode *> dependency_nodes;
+  for (const bNodeSocket *input : node.input_sockets()) {
+    if (!is_socket_available(input)) {
+      continue;
+    }
+
+    if (!is_input_needed(context, node, *input, socket_result_fn)) {
+      schedule.unneeded_inputs.add(input);
+      continue;
+    }
+
+    const bNodeSocket *output = get_output_linked_to_input(*input);
+    if (!output) {
+      continue;
+    }
+
+    /* The dependency node was already scheduled, so skip it. */
+    if (schedule.nodes.contains(&output->owner_node())) {
+      continue;
+    }
+
+    /* Dependency node is not in the same zone, so skip it. */
+    const bke::bNodeTreeZone *dependency_node_zone = zones.get_zone_by_socket(*output);
+    if (dependency_node_zone != zone) {
+      continue;
+    }
+
+    dependency_nodes.add(&output->owner_node());
+  }
+
+  return dependency_nodes.extract_vector();
+}
+
+/* Find the nodes that the given zone depends on, this includes both source nodes of zone border
+ * links as well as the dependencies of the inputs of the zone input node. Nodes already scheduled
+ * are not included. Only dependencies in the parent zone are included. */
+static Vector<const bNode *> find_zone_dependency_nodes(const Context &context,
+                                                        Schedule &schedule,
+                                                        const bke::bNodeTreeZone &zone,
+                                                        SocketResultFn socket_result_fn)
+{
+  VectorSet<const bNode *> dependency_nodes;
+  for (const bNodeLink *link : zone.border_links) {
+    const bNodeSocket *output = get_output_linked_to_input(*link->tosock);
+    if (!output) {
+      continue;
+    }
+
+    /* The dependency node was already scheduled, so skip it. */
+    if (schedule.nodes.contains(&output->owner_node())) {
+      continue;
+    }
+
+    /* Only consider nodes in the same zone being scheduled. */
+    if (zone.owner->get_zone_by_socket(*output) != zone.parent_zone) {
+      continue;
+    }
+
+    dependency_nodes.add(&output->owner_node());
+  }
+
+  Vector<const bNode *> zone_input_dependency_nodes = find_node_dependency_nodes(
+      context, schedule, *zone.input_node(), zone.parent_zone, socket_result_fn);
+  dependency_nodes.add_multiple(zone_input_dependency_nodes);
+  return dependency_nodes.extract_vector();
+}
+
+/* Find the nodes that the given node depends on. Nodes already scheduled are not included. Only
+ * nodes in the given zone are included, except for zone output nodes of child zones, which acts as
+ * representatives for the zone in the schedule. Unneeded inputs are marked in the schedule. */
+static Vector<const bNode *> find_dependency_nodes(const Context &context,
+                                                   Schedule &schedule,
+                                                   const bNode &node,
+                                                   const bke::bNodeTreeZone *zone,
+                                                   SocketResultFn socket_result_fn)
+{
+
+  /* If the node is a zone output of a child zone, we find the dependencies of the zone not its
+   * inner nodes. */
+  const bke::bNodeTreeZones &zones = *node.owner_tree().zones();
+  const bke::bNodeTreeZone *node_zone = zones.get_zone_by_node(node.identifier);
+  if (node_zone && node_zone->output_node() == &node && node_zone->parent_zone == zone) {
+    return find_zone_dependency_nodes(context, schedule, *node_zone, socket_result_fn);
+  }
+
+  return find_node_dependency_nodes(context, schedule, node, zone, socket_result_fn);
+}
 
 /* Compute a heuristic estimation of the number of intermediate buffers needed to compute each node
  * and all of its dependencies for all nodes that the given node depends on. The output is a map
@@ -187,10 +540,10 @@ using NeededBuffers = Map<const bNode *, int>;
  * nodes, only inputs and outputs linked to nodes that are not pixel nodes should be considered.
  * Note that this might not actually be true, because the compiler may decide to split a pixel
  * operation into multiples ones that will pass buffers, but this is not something that can be
- * known at scheduling-time. See the discussion in COM_compile_state.hh, COM_evaluator.hh, and
- * COM_shader_operation.hh for more information. In the node tree shown below, node 4 will have
- * exactly the same number of needed buffers by node 3, because its inputs and outputs are all
- * internally linked in the pixel operation.
+ * known at scheduling-time. See the description of NodeTreeEvaluator and COM_shader_operation.hh
+ * for more information. In the node tree shown below, node 4 will have exactly the same number of
+ * needed buffers by node 3, because its inputs and outputs are all internally linked in the pixel
+ * operation.
  *
  *                                      Pixel Operation
  *                   +------------------------------------------------------+
@@ -215,10 +568,18 @@ using NeededBuffers = Map<const bNode *, int>;
  *   implementation because it rarely affects the output and is done by very few nodes.
  * - The compiler may decide to compiler the schedule differently depending on runtime information
  *   which we can merely speculate at scheduling-time as described above. */
-static NeededBuffers compute_number_of_needed_buffers(Stack<const bNode *> &output_nodes,
-                                                      const Set<StringRef> &needed_outputs)
+static Map<const bNode *, int> compute_number_of_needed_buffers(const Context &context,
+                                                                const bNodeTree &node_group,
+                                                                Stack<const bNode *> &output_nodes,
+                                                                SocketResultFn socket_result_fn,
+                                                                const bke::bNodeTreeZone *zone)
 {
-  NeededBuffers needed_buffers;
+  Map<const bNode *, int> needed_buffers;
+
+  /* We are not actually computing the schedule in this function, but it is still used to track
+   * what was already computed. */
+  Schedule schedule = Schedule{node_group, zone};
+  Schedule empty_schedule = Schedule{node_group, zone};
 
   /* A stack of nodes used to traverse the node group starting from the output nodes. */
   Stack<const bNode *> node_stack = output_nodes;
@@ -234,77 +595,38 @@ static NeededBuffers compute_number_of_needed_buffers(Stack<const bNode *> &outp
      * when needed. */
     const bNode &node = *node_stack.peek();
 
-    /* Go over the node dependencies connected to the inputs of the node and push them to the node
-     * stack if they were not computed already. */
-    Set<const bNode *> pushed_nodes;
-    for (const bNodeSocket *input : node.input_sockets()) {
-      if (!is_socket_available(input)) {
-        continue;
-      }
-
-      if (node.is_group_output() && !needed_outputs.contains(input->identifier)) {
-        continue;
-      }
-
-      /* Get the output linked to the input. If it is null, that means the input is unlinked and
-       * has no dependency node. */
-      const bNodeSocket *output = get_output_linked_to_input(*input);
-      if (!output) {
-        continue;
-      }
-
-      /* The node dependency was already computed or pushed before, so skip it. */
-      if (needed_buffers.contains(&output->owner_node()) ||
-          pushed_nodes.contains(&output->owner_node()))
-      {
-        continue;
-      }
-
-      /* The output node needs to be computed, push the node dependency to the node stack and
-       * indicate that it was pushed. */
-      node_stack.push(&output->owner_node());
-      pushed_nodes.add_new(&output->owner_node());
-    }
+    Vector<const bNode *> dependency_nodes = find_dependency_nodes(
+        context, schedule, node, zone, socket_result_fn);
+    node_stack.push_multiple(dependency_nodes);
 
     /* If any of the node dependencies were pushed, that means that not all of them were computed
      * and consequently we can't compute the number of needed buffers for this node just yet. */
-    if (!pushed_nodes.is_empty()) {
+    if (!dependency_nodes.is_empty()) {
       continue;
     }
 
-    /* We don't need to store the result of the pop because we already peeked at it before. */
-    node_stack.pop();
+    schedule.nodes.add(node_stack.pop());
+
+    /* This is different from dependency_nodes in that it considers all nodes even ones that were
+     * already scheduled, this is done by passing an empty schedule. */
+    Vector<const bNode *> nodes_linked_to_inputs = find_dependency_nodes(
+        context, empty_schedule, node, zone, socket_result_fn);
 
     /* Compute the number of buffers that the node takes as an input as well as the number of
      * buffers needed to compute the most demanding of the node dependencies. */
     int number_of_input_buffers = 0;
     int buffers_needed_by_dependencies = 0;
-    for (const bNodeSocket *input : node.input_sockets()) {
-      if (!is_socket_available(input)) {
-        continue;
-      }
-
-      if (node.is_group_output() && !needed_outputs.contains(input->identifier)) {
-        continue;
-      }
-
-      /* Get the output linked to the input. If it is null, that means the input is unlinked.
-       * Unlinked inputs do not take a buffer, so skip those inputs. */
-      const bNodeSocket *output = get_output_linked_to_input(*input);
-      if (!output) {
-        continue;
-      }
-
+    for (const bNode *linked_node : nodes_linked_to_inputs) {
       /* Since this input is linked, if the link is not between two pixel nodes, it means that the
        * node takes a buffer through this input and so we increment the number of input buffers. */
-      if (!is_pixel_node(node) || !is_pixel_node(output->owner_node())) {
+      if (!is_pixel_node(node) || !is_pixel_node(*linked_node)) {
         number_of_input_buffers++;
       }
 
       /* If the number of buffers needed by the node dependency is more than the total number of
        * buffers needed by the dependencies, then update the latter to be the former. This is
        * computing the "d" in the aforementioned equation "max(n + m, d)". */
-      const int buffers_needed_by_dependency = needed_buffers.lookup(&output->owner_node());
+      const int buffers_needed_by_dependency = needed_buffers.lookup(linked_node);
       buffers_needed_by_dependencies = std::max(buffers_needed_by_dependency,
                                                 buffers_needed_by_dependencies);
     }
@@ -321,9 +643,17 @@ static NeededBuffers compute_number_of_needed_buffers(Stack<const bNode *> &outp
         continue;
       }
 
+      bool is_output_linked_to_buffered_node = false;
+      for (const bNodeSocket *input : output->logically_linked_sockets()) {
+        if (!is_pixel_node(input->owner_node())) {
+          is_output_linked_to_buffered_node = true;
+          break;
+        }
+      }
+
       /* If any of the links is not between two pixel nodes, it means that the node outputs
        * a buffer through this output and so we increment the number of output buffers. */
-      if (!is_output_linked_to_node_conditioned(*output, is_pixel_node) || !is_pixel_node(node)) {
+      if (!is_pixel_node(node) || is_output_linked_to_buffered_node) {
         number_of_output_buffers++;
       }
     }
@@ -354,33 +684,24 @@ static NeededBuffers compute_number_of_needed_buffers(Stack<const bNode *> &outp
  * doesn't always guarantee an optimal evaluation order, as the optimal evaluation order is very
  * difficult to compute, however, this method works well in most cases. Moreover it assumes that
  * all buffers will have roughly the same size, which may not always be the case. */
-VectorSet<const bNode *> compute_schedule(const Context &context,
-                                          const bNodeTree &node_group,
-                                          NodeGroupOutputTypes needed_outputs_types,
-                                          const Set<StringRef> &needed_outputs,
-                                          const bNodeInstanceKey instance_key,
-                                          const bNodeInstanceKey active_node_group_instance_key)
+Schedule compute_schedule(const Context &context,
+                          const bNodeTree &node_group,
+                          const ComputeContext &compute_context,
+                          const SocketResultFn socket_result_fn,
+                          const bke::bNodeTreeZone *zone)
 {
-  VectorSet<const bNode *> schedule;
+  Schedule schedule = Schedule{node_group, zone};
 
   /* Validate node group. */
   node_group.ensure_topology_cache();
-  if (node_group.has_available_link_cycle()) {
-    context.set_info_message("Compositor node group has cyclic links.");
+  const bke::bNodeTreeZones *zones = schedule.node_group.zones();
+  if (node_group.has_available_link_cycle() || !zones) {
     return schedule;
   }
 
-  /* A stack of nodes used to traverse the node group starting from the output nodes. */
-  Stack<const bNode *> node_stack;
-
-  /* Add the output nodes whose result should be computed to the stack. */
-  add_output_nodes(context,
-                   node_group,
-                   needed_outputs_types,
-                   needed_outputs,
-                   instance_key,
-                   active_node_group_instance_key,
-                   node_stack);
+  /* Get a stack of the initial output nodes used to traverse the node group. */
+  Stack<const bNode *> node_stack = get_output_nodes(
+      context, node_group, compute_context, zone, socket_result_fn);
 
   /* No output nodes, the node group has no effect, return an empty schedule. */
   if (node_stack.is_empty()) {
@@ -388,8 +709,8 @@ VectorSet<const bNode *> compute_schedule(const Context &context,
   }
 
   /* Compute the number of buffers needed by each node connected to the outputs. */
-  const NeededBuffers needed_buffers = compute_number_of_needed_buffers(node_stack,
-                                                                        needed_outputs);
+  const Map<const bNode *, int> needed_buffers = compute_number_of_needed_buffers(
+      context, node_group, node_stack, socket_result_fn, zone);
 
   /* Traverse the node group in a post order depth first manner, scheduling the nodes in an order
    * informed by the number of buffers needed by each node. Post order traversal guarantee that all
@@ -401,69 +722,93 @@ VectorSet<const bNode *> compute_schedule(const Context &context,
      * because its dependencies weren't scheduled, it will be popped later when needed. */
     const bNode &node = *node_stack.peek();
 
-    /* Compute the nodes directly connected to the node inputs sorted by their needed buffers such
-     * that the node with the lowest number of needed buffers comes first. Note that we actually
-     * want the node with the highest number of needed buffers to be schedule first, but since
-     * those are pushed to the traversal stack, we need to push them in reverse order. */
-    Vector<const bNode *> sorted_dependency_nodes;
-    for (const bNodeSocket *input : node.input_sockets()) {
-      if (!is_socket_available(input)) {
-        continue;
-      }
+    Vector<const bNode *> dependency_nodes = find_dependency_nodes(
+        context, schedule, node, zone, socket_result_fn);
 
-      if (node.is_group_output() && !needed_outputs.contains(input->identifier)) {
-        continue;
-      }
-
-      /* Get the output linked to the input. If it is null, that means the input is unlinked and
-       * has no dependency node, so skip it. */
-      const bNodeSocket *output = get_output_linked_to_input(*input);
-      if (!output) {
-        continue;
-      }
-
-      /* The dependency node was added before, so skip it. The number of dependency nodes is very
-       * small, typically less than 3, so a linear search is okay. */
-      if (sorted_dependency_nodes.contains(&output->owner_node())) {
-        continue;
-      }
-
-      /* The dependency node was already schedule, so skip it. */
-      if (schedule.contains(&output->owner_node())) {
-        continue;
-      }
-
-      /* Sort in ascending order on insertion, the number of dependency nodes is very small,
-       * typically less than 3, so insertion sort is okay. */
-      int insertion_position = 0;
-      for (int i = 0; i < sorted_dependency_nodes.size(); i++) {
-        if (needed_buffers.lookup(&output->owner_node()) >
-            needed_buffers.lookup(sorted_dependency_nodes[i]))
-        {
-          insertion_position++;
-        }
-        else {
-          break;
-        }
-      }
-      sorted_dependency_nodes.insert(insertion_position, &output->owner_node());
-    }
-
-    /* Push the sorted dependency nodes to the node stack in order. */
-    for (const bNode *dependency_node : sorted_dependency_nodes) {
-      node_stack.push(dependency_node);
-    }
+    /* Push the dependency nodes to the node stack such that the node with the highest number of
+     * needed buffers is scheduled first, so we push the nodes in ascending order. */
+    std::ranges::stable_sort(dependency_nodes, [&](const bNode *a, const bNode *b) {
+      return needed_buffers.lookup(a) < needed_buffers.lookup(b);
+    });
+    node_stack.push_multiple(dependency_nodes);
 
     /* If there are no sorted dependency nodes, that means they were all already scheduled or that
      * none exists in the first place, so we can pop and schedule the node now. */
-    if (sorted_dependency_nodes.is_empty()) {
+    if (dependency_nodes.is_empty()) {
       /* The node might have already been scheduled, so we don't use add_new here and simply don't
        * add it if it was already scheduled. */
-      schedule.add(node_stack.pop());
+      schedule.nodes.add(node_stack.pop());
     }
   }
 
   return schedule;
+}
+
+int compute_output_reference_count(const bNodeSocket &output,
+                                   const Schedule &schedule,
+                                   const VectorSet<const bNode *> *ignored_nodes)
+{
+  int count = 0;
+  Set<const bke::bNodeTreeZone *> child_zones_counted;
+  const bke::bNodeTreeZones &zones = *schedule.node_group.zones();
+  for (const bNodeSocket *input : output.logically_linked_sockets()) {
+    /* Input is explicitly ignored by the schedule and is thus not referenced. */
+    if (schedule.unneeded_inputs.contains(input)) {
+      continue;
+    }
+
+    /* The node of the input is explicitly ignored and is thus not referenced. */
+    if (ignored_nodes && ignored_nodes->contains(&input->owner_node())) {
+      continue;
+    }
+
+    /* If the input is in the same zone being scheduled and is part of the schedule, it is
+     * referenced. */
+    const bke::bNodeTreeZone *target_zone = zones.get_zone_by_socket(*input);
+    if (target_zone == schedule.zone && schedule.nodes.contains(&input->owner_node())) {
+      count++;
+      continue;
+    }
+
+    /* An exception to the above condition for inputs of zone input nodes. If the zone retrieved
+     * from the input socket is not the same as that of the owner node, that means the input is on
+     * a zone input node. In that case, we check the schedule for the zone output node, since the
+     * zone input does not exist in the schedule. */
+    const bke::bNodeTreeZone *target_node_zone = zones.get_zone_by_node(
+        input->owner_node().identifier);
+    if (target_zone == schedule.zone && target_zone != target_node_zone &&
+        schedule.nodes.contains(target_node_zone->output_node()))
+    {
+      count++;
+      continue;
+    }
+
+    /* If the input is not in a zone that is a descendant of the zone being scheduled, then it is
+     * not referenced. */
+    if (!target_zone || (schedule.zone && !schedule.zone->contains_zone_recursively(*target_zone)))
+    {
+      continue;
+    }
+
+    /* Get the immediate child of the zone being scheduled in the nested zone chain toward the
+     * target. */
+    const bke::bNodeTreeZone *child_zone = zones.get_zones_to_enter(schedule.zone, target_zone)[0];
+
+    /* The child zone is not scheduled, so the input is not referenced. */
+    if (!schedule.nodes.contains(child_zone->output_node())) {
+      continue;
+    }
+
+    /* Zones consider all incoming links from the same output as a single input, so we skip
+     * counting the child zone if it was already counted. */
+    if (child_zones_counted.contains(child_zone)) {
+      continue;
+    }
+
+    count++;
+    child_zones_counted.add_new(child_zone);
+  }
+  return count;
 }
 
 }  // namespace blender::compositor

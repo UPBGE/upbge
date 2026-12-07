@@ -95,15 +95,15 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_assert.h"
-#include "BLI_listbase.h"
+#include "BLI_assert.hh"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_mempool.h"
-#include "BLI_utildefines.h"
+#include "BLI_mempool.hh"
+#include "BLI_utildefines.hh"
 
-#include "BLI_array_store.h" /* Own include. */
+#include "BLI_array_store.hh" /* Own include. */
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -338,7 +338,7 @@ struct BArrayState {
 struct BChunkList {
   /** List of #BChunkRef's. */
   ListBaseT<BChunkRef> chunk_refs;
-  /** Result of `BLI_listbase_count(chunks)`, store for reuse. */
+  /** Result of `chunks->count()`, store for reuse. */
   uint chunk_refs_len;
   /** Size of all chunks (expanded). */
   size_t total_expanded_size;
@@ -450,7 +450,7 @@ static BChunkList *bchunk_list_new(BArrayMemory *bs_mem, size_t total_expanded_s
 {
   BChunkList *chunk_list = static_cast<BChunkList *>(BLI_mempool_alloc(bs_mem->chunk_list));
 
-  BLI_listbase_clear(&chunk_list->chunk_refs);
+  chunk_list->chunk_refs.clear_no_delete();
   chunk_list->chunk_refs_len = 0;
   chunk_list->total_expanded_size = total_expanded_size;
   chunk_list->users = 0;
@@ -461,10 +461,7 @@ static void bchunk_list_decref(BArrayMemory *bs_mem, BChunkList *chunk_list)
 {
   BLI_assert(chunk_list->users > 0);
   if (chunk_list->users == 1) {
-    for (BChunkRef *cref = static_cast<BChunkRef *>(chunk_list->chunk_refs.first), *cref_next;
-         cref;
-         cref = cref_next)
-    {
+    for (BChunkRef *cref = chunk_list->chunk_refs.first(), *cref_next; cref; cref = cref_next) {
       cref_next = cref->next;
       bchunk_decref(bs_mem, cref->link);
       BLI_mempool_free(bs_mem->chunk_ref, cref);
@@ -509,7 +506,7 @@ static void bchunk_list_ensure_min_size_last(const BArrayInfo *info,
                                              BArrayMemory *bs_mem,
                                              BChunkList *chunk_list)
 {
-  BChunkRef *cref = static_cast<BChunkRef *>(chunk_list->chunk_refs.last);
+  BChunkRef *cref = chunk_list->chunk_refs.last();
   if (cref && cref->prev) {
     /* Both are decrefed after use (end of this block). */
     BChunk *chunk_curr = cref->link;
@@ -522,9 +519,9 @@ static void bchunk_list_ensure_min_size_last(const BArrayInfo *info,
         /* We have enough space to merge. */
 
         /* Remove last from the linked-list. */
-        BLI_assert(chunk_list->chunk_refs.last != chunk_list->chunk_refs.first);
+        BLI_assert(chunk_list->chunk_refs.last() != chunk_list->chunk_refs.first());
         cref->prev->next = nullptr;
-        chunk_list->chunk_refs.last = cref->prev;
+        chunk_list->chunk_refs.last_ = cref->prev;
         chunk_list->chunk_refs_len -= 1;
 
         uchar *data_merge = MEM_new_array_uninitialized<uchar>(data_merge_len, __func__);
@@ -664,17 +661,18 @@ static void bchunk_list_append_data(const BArrayInfo *info,
 #ifdef USE_MERGE_CHUNKS
   BLI_assert(data_len <= info->chunk_byte_size_max);
 
-  if (!BLI_listbase_is_empty(&chunk_list->chunk_refs)) {
-    BChunkRef *cref = static_cast<BChunkRef *>(chunk_list->chunk_refs.last);
+  if (!chunk_list->chunk_refs.is_empty()) {
+    BChunkRef *cref = chunk_list->chunk_refs.last();
     BChunk *chunk_prev = cref->link;
 
     if (std::min(chunk_prev->data_len, data_len) < info->chunk_byte_size_min) {
       const size_t data_merge_len = chunk_prev->data_len + data_len;
       /* Re-allocate for single user. */
       if (cref->link->users == 1) {
-        uchar *data_merge = static_cast<uchar *>(
-            MEM_realloc_uninitialized((void *)cref->link->data, data_merge_len));
+        uchar *data_merge = MEM_new_array_uninitialized<uchar>(data_merge_len, __func__);
+        memcpy(data_merge, chunk_prev->data, chunk_prev->data_len);
         memcpy(&data_merge[chunk_prev->data_len], data, data_len);
+        MEM_delete(cref->link->data);
         cref->link->data = data_merge;
         cref->link->data_len = data_merge_len;
       }
@@ -752,8 +750,7 @@ static void bchunk_list_append_data_n(const BArrayInfo *info,
 
 #ifdef USE_MERGE_CHUNKS
   if (data_len > info->chunk_byte_size) {
-    BLI_assert(((BChunkRef *)chunk_list->chunk_refs.last)->link->data_len >=
-               info->chunk_byte_size_min);
+    BLI_assert((chunk_list->chunk_refs.last())->link->data_len >= info->chunk_byte_size_min);
   }
 #endif
 }
@@ -778,7 +775,7 @@ static void bchunk_list_fill_from_array(const BArrayInfo *info,
                                         const uchar *data,
                                         const size_t data_len)
 {
-  BLI_assert(BLI_listbase_is_empty(&chunk_list->chunk_refs));
+  BLI_assert(chunk_list->chunk_refs.is_empty());
 
   size_t data_trim_len, data_last_chunk_len;
   bchunk_list_calc_trim_len(info, data_len, &data_trim_len, &data_last_chunk_len);
@@ -799,8 +796,7 @@ static void bchunk_list_fill_from_array(const BArrayInfo *info,
 
 #ifdef USE_MERGE_CHUNKS
   if (data_len > info->chunk_byte_size) {
-    BLI_assert(((BChunkRef *)chunk_list->chunk_refs.last)->link->data_len >=
-               info->chunk_byte_size_min);
+    BLI_assert((chunk_list->chunk_refs.last())->link->data_len >= info->chunk_byte_size_min);
   }
 #endif
 
@@ -1037,7 +1033,7 @@ BLI_INLINE void hash_accum_impl(hash_key *hash_array, const size_t i_dst, const 
 static void hash_accum(hash_key *hash_array, const size_t hash_array_len, size_t iter_steps)
 {
   /* _very_ unlikely, can happen if you select a chunk-size of 1 for example. */
-  if (UNLIKELY(iter_steps > hash_array_len)) {
+  if (iter_steps > hash_array_len) [[unlikely]] {
     iter_steps = hash_array_len;
   }
 
@@ -1058,7 +1054,7 @@ static void hash_accum(hash_key *hash_array, const size_t hash_array_len, size_t
 static void hash_accum_single(hash_key *hash_array, const size_t hash_array_len, size_t iter_steps)
 {
   BLI_assert(iter_steps <= hash_array_len);
-  if (UNLIKELY(!(iter_steps <= hash_array_len))) {
+  if (!(iter_steps <= hash_array_len)) [[unlikely]] {
     /* While this shouldn't happen, avoid crashing. */
     iter_steps = hash_array_len;
   }
@@ -1102,7 +1098,7 @@ static hash_key key_from_chunk_ref(const BArrayInfo *info,
       key = hash_store[0];
 
       /* Cache the key. */
-      if (UNLIKELY(key == HASH_TABLE_KEY_UNSET)) {
+      if (key == HASH_TABLE_KEY_UNSET) [[unlikely]] {
         key = HASH_TABLE_KEY_FALLBACK;
       }
       chunk->key = key;
@@ -1121,7 +1117,7 @@ static hash_key key_from_chunk_ref(const BArrayInfo *info,
   hash_key key = hash_store[0];
 
 #  ifdef USE_HASH_TABLE_KEY_CACHE
-  if (UNLIKELY(key == HASH_TABLE_KEY_UNSET)) {
+  if (key == HASH_TABLE_KEY_UNSET) [[unlikely]] {
     key = HASH_TABLE_KEY_FALLBACK;
   }
 #  endif
@@ -1295,7 +1291,7 @@ static BChunkList *bchunk_list_from_data_merge(const BArrayInfo *info,
   {
     bool full_match = true;
 
-    const BChunkRef *cref = static_cast<const BChunkRef *>(chunk_list_reference->chunk_refs.first);
+    const BChunkRef *cref = chunk_list_reference->chunk_refs.first();
     while (i_prev < data_len_original) {
       if (cref != nullptr && bchunk_data_compare(cref->link, data, data_len_original, i_prev)) {
         cref_match_first = cref;
@@ -1326,7 +1322,7 @@ static BChunkList *bchunk_list_from_data_merge(const BArrayInfo *info,
   BChunkList *chunk_list = bchunk_list_new(bs_mem, data_len_original);
   if (cref_match_first != nullptr) {
     size_t chunk_size_step = 0;
-    const BChunkRef *cref = static_cast<const BChunkRef *>(chunk_list_reference->chunk_refs.first);
+    const BChunkRef *cref = chunk_list_reference->chunk_refs.first();
     while (true) {
       BChunk *chunk = cref->link;
       chunk_size_step += chunk->data_len;
@@ -1368,8 +1364,8 @@ static BChunkList *bchunk_list_from_data_merge(const BArrayInfo *info,
   const BChunkRef *chunk_list_reference_last = nullptr;
 
 #ifdef USE_FASTPATH_CHUNKS_LAST
-  if (!BLI_listbase_is_empty(&chunk_list_reference->chunk_refs)) {
-    const BChunkRef *cref = static_cast<const BChunkRef *>(chunk_list_reference->chunk_refs.last);
+  if (!chunk_list_reference->chunk_refs.is_empty()) {
+    const BChunkRef *cref = chunk_list_reference->chunk_refs.last();
     while ((cref->prev != nullptr) && (cref != cref_match_first) &&
            (cref->link->data_len <= data_len - i_prev))
     {
@@ -1420,7 +1416,7 @@ static BChunkList *bchunk_list_from_data_merge(const BArrayInfo *info,
     /* Copy matching chunks, creates using the same 'layout' as the reference. */
     const BChunkRef *cref = cref_match_first ? cref_match_first->next :
                                                static_cast<const BChunkRef *>(
-                                                   chunk_list_reference->chunk_refs.first);
+                                                   chunk_list_reference->chunk_refs.first_);
     while (i_prev != data_len) {
       const size_t i = i_prev + cref->link->data_len;
       BLI_assert(i != i_prev);
@@ -1445,7 +1441,7 @@ static BChunkList *bchunk_list_from_data_merge(const BArrayInfo *info,
   }
   else if ((data_len - i_prev >= info->chunk_byte_size) &&
            (chunk_list_reference->chunk_refs_len >= chunk_list_reference_skip_len) &&
-           (chunk_list_reference->chunk_refs.first != nullptr))
+           (chunk_list_reference->chunk_refs.first() != nullptr))
   {
 
     /* --------------------------------------------------------------------
@@ -1497,7 +1493,7 @@ static BChunkList *bchunk_list_from_data_merge(const BArrayInfo *info,
         chunk_list_reference_bytes_remaining += cref->link->data_len;
       }
       else {
-        cref = static_cast<const BChunkRef *>(chunk_list_reference->chunk_refs.first);
+        cref = chunk_list_reference->chunk_refs.first();
       }
 
 #ifdef USE_PARANOID_CHECKS
@@ -1778,9 +1774,7 @@ static void array_store_free_data(BArrayStore *bs)
   }
 
   /* Free states. */
-  for (BArrayState *state = static_cast<BArrayState *>(bs->states.first), *state_next; state;
-       state = state_next)
-  {
+  for (BArrayState *state = bs->states.first(), *state_next; state; state = state_next) {
     state_next = state->next;
     MEM_delete(state);
   }
@@ -1801,7 +1795,7 @@ void BLI_array_store_clear(BArrayStore *bs)
 {
   array_store_free_data(bs);
 
-  BLI_listbase_clear(&bs->states);
+  bs->states.clear_no_delete();
 
   BLI_mempool_clear(bs->memory.chunk_list);
   BLI_mempool_clear(bs->memory.chunk_ref);
@@ -1963,7 +1957,7 @@ bool BLI_array_store_is_valid(BArrayStore *bs)
       return false;
     }
 
-    if (BLI_listbase_count(&chunk_list->chunk_refs) != int(chunk_list->chunk_refs_len)) {
+    if (chunk_list->chunk_refs.count() != int(chunk_list->chunk_refs_len)) {
       return false;
     }
 
@@ -1977,17 +1971,6 @@ bool BLI_array_store_is_valid(BArrayStore *bs)
       }
     }
 #endif
-  }
-
-  {
-    BLI_mempool_iter iter;
-    BChunk *chunk;
-    BLI_mempool_iternew(bs->memory.chunk, &iter);
-    while ((chunk = static_cast<BChunk *>(BLI_mempool_iterstep(&iter)))) {
-      if (!(MEM_allocN_len(chunk->data) >= chunk->data_len)) {
-        return false;
-      }
-    }
   }
 
   /* Check User Count & Lost References

@@ -25,18 +25,23 @@ MTLVertexFormat gpu_type_to_metal_vertex_format(shader::Type type);
 class MTLVertBuf : public VertBuf {
   friend class gpu::MTLTexture; /* For buffer texture. */
   friend class MTLBatch;
-  friend class MTLStorageBuf; /* For bind as SSBO resource access and copy sub. */
+  friend class MTLStorageBuf;    /* For bind as SSBO resource access and copy sub. */
+  friend class MTLBottomLevelAS; /* For acceleration structure geometry. */
 
  private:
   /** Metal buffer allocation. */
   gpu::MTLBuffer *vbo_ = nullptr;
   /** Texture used if the buffer is bound as buffer texture. Init on first use. */
   gpu::Texture *buffer_texture_ = nullptr;
-  /** Defines whether the buffer handle is wrapped by this MTLVertBuf, i.e. we do not own it and
-   * should not free it. */
+  /**
+   * Defines whether the buffer handle is wrapped by this MTLVertBuf, i.e. we do not own it and
+   * should not free it.
+   */
   bool is_wrapper_ = false;
-  /** Requested allocation size for Metal buffer.
-   * Differs from raw buffer size as alignment is not included. */
+  /**
+   * Requested allocation size for Metal buffer.
+   * Differs from raw buffer size as alignment is not included.
+   */
   uint64_t alloc_size_ = 0;
   /** Whether existing allocation has been submitted for use by the GPU. */
   bool contents_in_flight_ = false;
@@ -60,6 +65,7 @@ class MTLVertBuf : public VertBuf {
   void flag_used();
 
   void update_sub(uint start, uint len, const void *data) override;
+  void copy_sub(VertBuf &source_buf, Span<VertBufCopyRange> ranges) override;
 
   void read(void *data) const override;
 
@@ -67,7 +73,6 @@ class MTLVertBuf : public VertBuf {
 
  protected:
   void acquire_data() override;
-  void resize_data() override;
   void release_data() override;
   void upload_data() override;
   void bind_as_ssbo(uint binding) override;

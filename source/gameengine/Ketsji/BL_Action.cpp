@@ -30,8 +30,8 @@
 #include "BKE_context.hh"
 #include "BKE_modifier.hh"
 #include "BKE_node.hh"
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_key_types.h"
 #include "DNA_mesh_types.h"
@@ -203,7 +203,7 @@ bool BL_Action::Play(const std::string &name,
           int expected = std::max(0, tot - has_ref);
           m_blendinshape.resize(expected);
           int i = 0;
-          for (KeyBlock *kb = static_cast<KeyBlock *>(me->key->block.first); kb; kb = kb->next) {
+          for (KeyBlock *kb = me->key->block.first(); kb; kb = kb->next) {
             if (kb == me->key->refkey) {
               continue;
             }
@@ -332,7 +332,7 @@ void BL_Action::BlendShape(blender::Key *key, float srcweight, std::vector<float
 
   const float dstweight = 1.0f - srcweight;
   size_t i = 0;
-  KeyBlock *kb = static_cast<KeyBlock *>(key->block.first);
+  KeyBlock *kb = key->block.first();
 
   /* Advance through blocks, but only consume `blendshape` entries for non-refkey
    * entries so indexes stay aligned with the snapshot created in Play(). */
@@ -364,31 +364,31 @@ static bool ActionMatchesName(blender::bAction *action, char *name, eActionType 
       }
       for (Channelbag *bag : strip->data<StripKeyframeData>(new_action).channelbags()) {
         for (FCurve *fcu : bag->fcurves()) {
-          if (fcu->rna_path) {
+          if (fcu->rna_path_ptr) {
             char pattern[256];
             char md_name_esc[sizeof(name) * 2];
             switch (type) {
               case ACT_TYPE_MODIFIER:
-                BLI_str_escape(md_name_esc, name, sizeof(md_name_esc));
+                BLI_str_escape(md_name_esc, name);
                 BLI_snprintf(pattern, sizeof(pattern), "modifiers[\"%s\"]", md_name_esc);
                 break;
               case ACT_TYPE_CONSTRAINT:
-                BLI_str_escape(md_name_esc, name, sizeof(md_name_esc));
+                BLI_str_escape(md_name_esc, name);
                 BLI_snprintf(pattern, sizeof(pattern), "constraints[\"%s\"]", md_name_esc);
                 break;
               case ACT_TYPE_IDPROP:
-                BLI_str_escape(md_name_esc, name, sizeof(md_name_esc));
+                BLI_str_escape(md_name_esc, name);
                 BLI_snprintf(pattern, sizeof(pattern), "[\"%s\"]", md_name_esc);
                 break;
               default:
-                BLI_str_escape(pattern, "", sizeof(pattern));
+                BLI_str_escape(pattern, "");
                 break;
             }
             // std::cout << "fcu name: " << fcu->rna_path << std::endl;
             // std::cout << "data name: " << pattern << std::endl;
             /* Find a correspondance between ob->modifier/ob->constraint... and actuator action
              * (m_action) */
-            if (strstr(fcu->rna_path, pattern)) {
+            if (strstr(fcu->rna_path_ptr, pattern)) {
               // std::cout << "fcu and name match" << std::endl;
               return true;
             }
@@ -482,6 +482,28 @@ void BL_Action::HandleFrameWrapping(float curtime)
   BLI_assert(m_localframe >= minFrame && m_localframe <= maxFrame);
 }
 
+static bool armature_gpu_skinning(BL_ArmatureObject* bl_arm)
+{
+  bool is_running_gpu_skinning = false;
+  for (KX_GameObject *child : bl_arm->GetChildren()) {
+    blender::Object *child_ob = child->GetBlenderObject();
+    if (!child_ob) {
+      continue;
+    }
+    if (child_ob->type != OB_MESH) {
+      continue;
+    }
+    blender::Mesh *me = id_cast<blender::Mesh *>(child_ob->data);
+    if (me->is_running_gpu_animation_playback) {
+      bContext *C = KX_GetActiveEngine()->GetContext();
+      Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
+      DEG_bump_update_count(depsgraph);
+      is_running_gpu_skinning = true;
+    }
+  }
+  return is_running_gpu_skinning;
+}
+
 void BL_Action::UpdateControllersAndAnimation(float curtime)
 {
   // Update spatial controllers
@@ -519,20 +541,21 @@ void BL_Action::UpdateArmatureAnimation(float curtime,
   BL_ArmatureObject *obj = (BL_ArmatureObject *)m_obj;
   KX_Scene *scene = m_obj->GetScene();
 
+  bool gpu_skinning = armature_gpu_skinning(obj);
+
   obj->RemapParentChildren();
 
   if (m_layer_weight >= 0) {
     obj->GetPose(&m_blendpose);
   }
 
-  obj->ApplyAction(m_action, animEvalContext);
+  obj->ApplyAction(m_action, animEvalContext, gpu_skinning);
 
   ProcessArmatureBlending(obj, curtime);
 
   obj->ApplyPose();
 
-  /* GPU skinning handled on blender side now */
-  ProcessPipeline(obj, ob, scene, animEvalContext);
+  ProcessPipeline(obj, ob, scene, animEvalContext, gpu_skinning);
 
   obj->UpdateTimestep(curtime);
 }
@@ -540,27 +563,15 @@ void BL_Action::UpdateArmatureAnimation(float curtime,
 void BL_Action::ProcessPipeline(BL_ArmatureObject *obj,
                                    blender::Object *ob,
                                    KX_Scene *scene,
-                                   const blender::AnimationEvalContext &animEvalContext)
+                                   const blender::AnimationEvalContext &animEvalContext, bool gpu_skinning)
 {
   // === CPU/GPU PIPELINES ===
-  bool is_running_gpu_skinning = false;
-  for (KX_GameObject *child : m_obj->GetChildren()) {
-    blender::Object *child_ob = child->GetBlenderObject();
-    if (!child_ob) {
-      continue;
-    }
-    if (child_ob->type != OB_MESH) {
-      continue;
-    }
-    blender::Mesh *me = id_cast<blender::Mesh *>(child_ob->data);
-    if (me->is_running_gpu_animation_playback) {
-      bContext *C = KX_GetActiveEngine()->GetContext();
-      Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
-      DEG_bump_update_count(depsgraph);
-      is_running_gpu_skinning = true;
-    }
-  }
-  if (!is_running_gpu_skinning) {
+  /* We intentionally choose to avoid depsgraph tagging in case of gpu skinning because
+   * gpu skinning CAN be totally standalone and we want to avoid superfluous dependancies recalculation.
+   * But in case of complex rigs, tagging depsgraph may be needed to have a proper cpu/gpu matching.
+   * In this case, the user will have to tag the armature with something like:
+   * kxarmature_obj.blenderObject.update_tag(). */
+  if (!gpu_skinning) {
     scene->AppendToIdsToUpdate(&ob->id, ID_RECALC_TRANSFORM, ob->gameflag & OB_OVERLAY_COLLECTION);
   }
   m_obj->ForceIgnoreParentTx();
@@ -591,15 +602,15 @@ void BL_Action::UpdateObjectAnimation(blender::Object *ob, const blender::Animat
   /* To skip some code if not needed */
   bool actionIsUpdated = false;
 
-  /* WARNING: The check to be sure the right action is played (to know if the action
-   * which is in the actuator will be the one which will be played)
-   * might be wrong (if (ob->adt && ob->adt->action == m_action) playaction;)
-   * because WE MIGHT NEED TO CHANGE OB->ADT->ACTION DURING RUNTIME
-   * then another check should be found to ensure to play the right action.
-   */
-  // TEST KEYFRAMED MODIFIERS (WRONG CODE BUT JUST FOR TESTING PURPOSE)
+  bool gpu_deformed_mesh = false;
+  if (ob->type == OB_MESH) {
+    Mesh *me = id_cast<Mesh *>(ob->data);
+    gpu_deformed_mesh = (me && me->is_running_gpu_animation_playback);
+  }
+
+  // TEST KEYFRAMED MODIFIERS
   if (!actionIsUpdated) {
-    actionIsUpdated = TryUpdateModifierActions(ob, scene, animEvalContext);
+    actionIsUpdated = TryUpdateModifierActions(ob, scene, animEvalContext, gpu_deformed_mesh);
   }
 
   if (!actionIsUpdated) {
@@ -619,38 +630,92 @@ void BL_Action::UpdateObjectAnimation(blender::Object *ob, const blender::Animat
 
   if (!actionIsUpdated) {
     // TEST Shapekeys action
-    TryUpdateShapeKeyActions(ob, scene, animEvalContext);
+    TryUpdateShapeKeyActions(ob, scene, animEvalContext, gpu_deformed_mesh);
   }
+}
+
+static bool TryModifierTextureActions(ModifierData *md,
+                                      bAction *actuator_action,
+                                      KX_Scene *scene,
+                                      Object *ob,
+                                      const blender::AnimationEvalContext &animEvalContext, const bool gpu_deformed_mesh)
+{
+  bool check_modifier_texture = ELEM(
+      md->type, eModifierType_Displace, eModifierType_Warp, eModifierType_Wave);
+  if (!check_modifier_texture) {
+    return false;
+  }
+  Tex *texture = nullptr;
+  switch (md->type) {
+    case eModifierType_Displace: {
+      DisplaceModifierData *dmd = (DisplaceModifierData *)md;
+      if (dmd && dmd->texture) {
+        texture = dmd->texture;
+      }
+      break;
+    }
+    case eModifierType_Wave: {
+      WaveModifierData *wmd = (WaveModifierData *)md;
+      if (wmd && wmd->texture) {
+        texture = wmd->texture;
+      }
+      break;
+    }
+    case eModifierType_Warp: {
+      WarpModifierData *wmd = (WarpModifierData *)md;
+      if (wmd && wmd->texture) {
+        texture = wmd->texture;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  if (texture && texture->adt && texture->adt->action == actuator_action) {
+    scene->AppendToIdsToUpdate(
+        &texture->id, ID_RECALC_TRANSFORM, ob->gameflag & OB_OVERLAY_COLLECTION);
+    blender::PointerRNA ptrrna = RNA_id_pointer_create(&texture->id);
+    const blender::animrig::slot_handle_t slot_handle = blender::animrig::first_slot_handle(
+        *actuator_action);
+    blender::animsys_evaluate_action(
+        &ptrrna, actuator_action, slot_handle, &animEvalContext, false);
+    if (!gpu_deformed_mesh) {
+      scene->AppendToIdsToUpdate(&ob->id, ID_RECALC_GEOMETRY, ob->gameflag & OB_OVERLAY_COLLECTION);
+    }
+    /* Action found, return true */
+    return true;
+  }
+  return false;
 }
 
 bool BL_Action::TryUpdateModifierActions(blender::Object *ob,
                                          KX_Scene *scene,
-                                         const blender::AnimationEvalContext &animEvalContext)
+                                         const blender::AnimationEvalContext &animEvalContext,
+                                         const bool gpu_deformed_mesh)
 {
-  for (ModifierData *md = (ModifierData *)ob->modifiers.first; md; md = md->next) {
+  for (ModifierData *md = ob->modifiers.first(); md; md = md->next) {
+    /* Action actuator can have actions from modifiers textures; try it first */
+    if (TryModifierTextureActions(md, m_action, scene, ob, animEvalContext, gpu_deformed_mesh)) {
+      /* Action played, return true; else loop continues */
+      return true;
+    }
+    /* Action actuator can have actions from object modifiers (other than armature modifier, handled separately) */
     bool isRightAction = ActionMatchesName(m_action, md->name, ACT_TYPE_MODIFIER);
-    // TODO: We need to find the good notifier per action
     if (isRightAction) {
       IDRecalcFlag flag = BKE_modifier_is_non_geometrical(md) ? ID_RECALC_TRANSFORM :
                                                                 ID_RECALC_GEOMETRY;
-      bool skip_depsgraph = false;
-      if (ob->type == OB_MESH) {
-        blender::Mesh *me = id_cast<blender::Mesh *>(ob->data);
-        skip_depsgraph = (me && me->is_running_gpu_animation_playback);
-      }
-      if (!skip_depsgraph) {
+      if (!gpu_deformed_mesh) {
         scene->AppendToIdsToUpdate(&ob->id, flag, ob->gameflag & OB_OVERLAY_COLLECTION);
       }
       else {
-        bContext *C = KX_GetActiveEngine()->GetContext();
-        Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
-        DEG_bump_update_count(depsgraph);
+        scene->AppendToIdsToUpdate(
+            &ob->id, ID_RECALC_TRANSFORM, ob->gameflag & OB_OVERLAY_COLLECTION);
       }
 
       blender::PointerRNA ptrrna = RNA_id_pointer_create(&ob->id);
       const blender::animrig::slot_handle_t slot_handle = blender::animrig::first_slot_handle(
           *m_action);
-      animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
+      blender::animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
       return true;
     }
   }
@@ -661,7 +726,7 @@ bool BL_Action::TryUpdateConstraintActions(blender::Object *ob,
                                            KX_Scene *scene,
                                            const blender::AnimationEvalContext &animEvalContext)
 {
-  for (blender::bConstraint *con = (blender::bConstraint *)ob->constraints.first; con; con = con->next) {
+  for (blender::bConstraint *con = ob->constraints.first(); con; con = con->next) {
     if (ActionMatchesName(m_action, con->name, ACT_TYPE_CONSTRAINT)) {
       if (!scene->OrigObCanBeTransformedInRealtime(ob)) {
         return false;
@@ -672,7 +737,7 @@ bool BL_Action::TryUpdateConstraintActions(blender::Object *ob,
       blender::PointerRNA ptrrna = RNA_id_pointer_create(&ob->id);
       const blender::animrig::slot_handle_t slot_handle = blender::animrig::first_slot_handle(
           *m_action);
-      animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
+      blender::animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
 
       m_obj->ForceIgnoreParentTx();
       return true;
@@ -691,7 +756,7 @@ bool BL_Action::TryUpdateIDPropertyActions(blender::Object *ob,
     return false;
   }
 
-  for (blender::IDProperty *prop = (blender::IDProperty *)ob->id.properties->data.group.first; prop; prop = prop->next) {
+  for (blender::IDProperty *prop = ob->id.properties->data.group.first(); prop; prop = prop->next) {
     if (prop->type == IDP_GROUP) {
       continue;
     }
@@ -702,7 +767,7 @@ bool BL_Action::TryUpdateIDPropertyActions(blender::Object *ob,
       blender::PointerRNA ptrrna = RNA_id_pointer_create(&ob->id);
       const blender::animrig::slot_handle_t slot_handle = blender::animrig::first_slot_handle(
           *m_action);
-      animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
+      blender::animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
       return true;
     }
   }
@@ -720,7 +785,7 @@ bool BL_Action::TryUpdateNodeTreeActions(KX_Scene *scene,
       blender::PointerRNA ptrrna = RNA_id_pointer_create(&nodetree->id);
       const blender::animrig::slot_handle_t slot_handle = blender::animrig::first_slot_handle(
           *m_action);
-      animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
+      blender::animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
       return true;
     }
   }
@@ -733,7 +798,7 @@ bool BL_Action::IsNodeTreeActionMatch(blender::bNodeTree *nodetree)
 {
   bool isRightAction = false;
   isRightAction = (nodetree->adt && nodetree->adt->action == m_action);
-  if (!isRightAction && nodetree->adt && nodetree->adt->nla_tracks.first) {
+  if (!isRightAction && nodetree->adt && nodetree->adt->nla_tracks.first()) {
     for (NlaTrack &track : nodetree->adt->nla_tracks) {
       for (NlaStrip &strip : track.strips) {
         if (strip.act == m_action) {
@@ -748,7 +813,8 @@ bool BL_Action::IsNodeTreeActionMatch(blender::bNodeTree *nodetree)
 
 bool BL_Action::TryUpdateShapeKeyActions(blender::Object *ob,
                                          KX_Scene *scene,
-                                         const blender::AnimationEvalContext &animEvalContext)
+                                         const blender::AnimationEvalContext &animEvalContext,
+                                         const bool gpu_deformed_mesh)
 {
   blender::Mesh *me = (blender::Mesh *)ob->data;
   if (ob->type == OB_MESH && me) {
@@ -768,16 +834,20 @@ bool BL_Action::TryUpdateShapeKeyActions(blender::Object *ob,
     }
 
     if (play_normal_key_action || play_nla_key_action) {
-      bool gpu_deformation = me->is_running_gpu_animation_playback;
-      if (!gpu_deformation) {
-        scene->AppendToIdsToUpdate(&me->id, ID_RECALC_GEOMETRY, false);
+      if (!gpu_deformed_mesh) {
+        scene->AppendToIdsToUpdate(
+            &ob->id, ID_RECALC_GEOMETRY, ob->gameflag & OB_OVERLAY_COLLECTION);
+      }
+      else {
+        scene->AppendToIdsToUpdate(
+            &ob->id, ID_RECALC_TRANSFORM, ob->gameflag & OB_OVERLAY_COLLECTION);
       }
       blender::Key *key = me->key;
 
       blender::PointerRNA ptrrna = RNA_id_pointer_create(&key->id);
       const blender::animrig::slot_handle_t slot_handle = blender::animrig::first_slot_handle(
           *m_action);
-      animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
+      blender::animsys_evaluate_action(&ptrrna, m_action, slot_handle, &animEvalContext, false);
 
       ProcessShapeKeyBlending(key);
       return true;
@@ -812,7 +882,7 @@ void BL_Action::ProcessShapeKeyBlending(blender::Key *key)
     IncrementBlending(KX_GetActiveEngine()->GetFrameTime());
     float weight = 1.0f - (m_blendframe / m_blendin);
 
-    for (KeyBlock *kb = static_cast<KeyBlock *>(key->block.first); kb; kb = kb->next) {
+    for (KeyBlock *kb = key->block.first(); kb; kb = kb->next) {
       if (kb == key->refkey) {
         continue;
       }

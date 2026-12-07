@@ -15,12 +15,12 @@
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -94,7 +94,7 @@ void ED_clip_buttons_register(ARegionType *art)
 void uiTemplateMovieClip(
     ui::Layout *layout, bContext *C, PointerRNA *ptr, const StringRefNull propname, bool compact)
 {
-  if (!ptr->data) {
+  if (!*ptr) {
     return;
   }
 
@@ -147,7 +147,7 @@ void uiTemplateMovieClip(
 
 void uiTemplateTrack(ui::Layout *layout, PointerRNA *ptr, const StringRefNull propname)
 {
-  if (!ptr->data) {
+  if (!*ptr) {
     return;
   }
 
@@ -194,7 +194,7 @@ void uiTemplateTrack(ui::Layout *layout, PointerRNA *ptr, const StringRefNull pr
            "");
 
   /* Resize grip. */
-  uiDefIconButI(block,
+  uiDefIconButV(block,
                 ui::ButtonType::Grip,
                 ICON_GRIP,
                 0,
@@ -237,7 +237,7 @@ struct MarkerUpdateCb {
   /** position and dimensions of marker search in pixel coords */
   float marker_search_pos[2], marker_search[2];
   /** marker's flags */
-  int marker_flag;
+  TrackingMarkerFlag marker_flag;
 };
 
 static void to_pixel_space(float r[2], const float a[2], int width, int height)
@@ -262,9 +262,8 @@ static void marker_update_cb(bContext *C, void *arg_cb, void * /*arg*/)
   WM_event_add_notifier(C, NC_MOVIECLIP | NA_EDITED, nullptr);
 }
 
-static void marker_block_handler(bContext *C, void *arg_cb, int event)
+static void marker_block_handler(bContext *C, MarkerUpdateCb *cb, int event)
 {
-  MarkerUpdateCb *cb = static_cast<MarkerUpdateCb *>(arg_cb);
   int width, height;
   bool ok = false;
 
@@ -379,7 +378,7 @@ void uiTemplateMarker(ui::Layout *layout,
                       PointerRNA *trackptr,
                       bool compact)
 {
-  if (!ptr->data) {
+  if (!*ptr) {
     return;
   }
 
@@ -428,18 +427,18 @@ void uiTemplateMarker(ui::Layout *layout,
       tip = TIP_("Marker is enabled at current frame");
     }
 
-    ui::Button *bt = uiDefIconButBitI(block,
-                                      ui::ButtonType::ToggleN,
-                                      MARKER_DISABLED,
-                                      ICON_HIDE_OFF,
-                                      0,
-                                      0,
-                                      UI_UNIT_X,
-                                      UI_UNIT_Y,
-                                      &cb->marker_flag,
-                                      0,
-                                      0,
-                                      tip);
+    ui::Button *bt = uiDefIconButBit(block,
+                                     ui::ButtonType::ToggleN,
+                                     MARKER_DISABLED,
+                                     ICON_HIDE_OFF,
+                                     0,
+                                     0,
+                                     UI_UNIT_X,
+                                     UI_UNIT_Y,
+                                     &cb->marker_flag,
+                                     0,
+                                     0,
+                                     tip);
     button_funcN_set(bt, marker_update_cb, cb, nullptr);
     button_drawflag_enable(bt, ui::BUT_ICON_REVERSE);
   }
@@ -486,7 +485,6 @@ void uiTemplateMarker(ui::Layout *layout,
     cb->marker_flag = marker->flag;
 
     ui::Block *block = layout->absolute().block();
-    block_func_handle_set(block, marker_block_handler, cb);
     block_funcN_set(block, marker_update_cb, cb, nullptr);
 
     StringRef tip;
@@ -500,19 +498,20 @@ void uiTemplateMarker(ui::Layout *layout,
       tip = TIP_("Marker is enabled at current frame");
     }
 
-    ui::Button *but = uiDefButBitI(block,
-                                   ui::ButtonType::CheckboxN,
-                                   MARKER_DISABLED,
-                                   IFACE_("Enabled"),
-                                   0.5 * UI_UNIT_X,
-                                   9.5 * UI_UNIT_Y,
-                                   7.25 * UI_UNIT_X,
-                                   UI_UNIT_Y,
-                                   &cb->marker_flag,
-                                   0,
-                                   0,
-                                   tip);
-    button_retval_set(but, B_MARKER_FLAG);
+    ui::Button *but = uiDefButBit(block,
+                                  ui::ButtonType::CheckboxN,
+                                  MARKER_DISABLED,
+                                  IFACE_("Enabled"),
+                                  0.5 * UI_UNIT_X,
+                                  9.5 * UI_UNIT_Y,
+                                  7.25 * UI_UNIT_X,
+                                  UI_UNIT_Y,
+                                  &cb->marker_flag,
+                                  0,
+                                  0,
+                                  tip);
+    ui::button_func_set(
+        but, [cb = *cb](bContext &C) mutable { marker_block_handler(&C, &cb, B_MARKER_FLAG); });
 
     ui::Layout &col = layout->column(true);
     col.active_set((cb->marker_flag & MARKER_DISABLED) == 0);
@@ -531,7 +530,7 @@ void uiTemplateMarker(ui::Layout *layout,
              0,
              0,
              "");
-    ui::Button *bt = uiDefButF(block,
+    ui::Button *bt = uiDefButV(block,
                                ui::ButtonType::Num,
                                IFACE_("X:"),
                                0.5 * UI_UNIT_X,
@@ -542,10 +541,11 @@ void uiTemplateMarker(ui::Layout *layout,
                                -10 * width,
                                10.0 * width,
                                TIP_("X-position of marker at frame in screen coordinates"));
-    button_retval_set(bt, B_MARKER_POS);
+    ui::button_func_set(
+        but, [cb = *cb](bContext &C) mutable { marker_block_handler(&C, &cb, B_MARKER_POS); });
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("Y:"),
                    8.25 * UI_UNIT_X,
@@ -556,7 +556,8 @@ void uiTemplateMarker(ui::Layout *layout,
                    -10 * height,
                    10.0 * height,
                    TIP_("Y-position of marker at frame in screen coordinates"));
-    button_retval_set(bt, B_MARKER_POS);
+    ui::button_func_set(
+        but, [cb = *cb](bContext &C) mutable { marker_block_handler(&C, &cb, B_MARKER_POS); });
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
 
@@ -571,7 +572,7 @@ void uiTemplateMarker(ui::Layout *layout,
              0,
              0,
              "");
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("X:"),
                    0.5 * UI_UNIT_X,
@@ -582,10 +583,11 @@ void uiTemplateMarker(ui::Layout *layout,
                    -10 * width,
                    10.0 * width,
                    TIP_("X-offset to parenting point"));
-    button_retval_set(bt, B_MARKER_OFFSET);
+    ui::button_func_set(
+        but, [cb = *cb](bContext &C) mutable { marker_block_handler(&C, &cb, B_MARKER_OFFSET); });
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("Y:"),
                    8.25 * UI_UNIT_X,
@@ -596,7 +598,8 @@ void uiTemplateMarker(ui::Layout *layout,
                    -10 * height,
                    10.0 * height,
                    TIP_("Y-offset to parenting point"));
-    button_retval_set(bt, B_MARKER_OFFSET);
+    ui::button_func_set(
+        but, [cb = *cb](bContext &C) mutable { marker_block_handler(&C, &cb, B_MARKER_OFFSET); });
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
 
@@ -611,7 +614,7 @@ void uiTemplateMarker(ui::Layout *layout,
              0,
              0,
              "");
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("Width:"),
                    0.5 * UI_UNIT_X,
@@ -622,10 +625,12 @@ void uiTemplateMarker(ui::Layout *layout,
                    3.0f,
                    10.0 * width,
                    TIP_("Width of marker's pattern in screen coordinates"));
-    button_retval_set(bt, B_MARKER_PAT_DIM);
+    ui::button_func_set(
+        but, [cb = *cb](bContext &C) mutable { marker_block_handler(&C, &cb, B_MARKER_PAT_DIM); });
+
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("Height:"),
                    0.5 * UI_UNIT_X,
@@ -636,7 +641,9 @@ void uiTemplateMarker(ui::Layout *layout,
                    3.0f,
                    10.0 * height,
                    TIP_("Height of marker's pattern in screen coordinates"));
-    button_retval_set(bt, B_MARKER_PAT_DIM);
+    ui::button_func_set(
+        but, [cb = *cb](bContext &C) mutable { marker_block_handler(&C, &cb, B_MARKER_PAT_DIM); });
+
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
 
@@ -651,7 +658,7 @@ void uiTemplateMarker(ui::Layout *layout,
              0,
              0,
              "");
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("X:"),
                    0.5 * UI_UNIT_X,
@@ -662,10 +669,13 @@ void uiTemplateMarker(ui::Layout *layout,
                    -width,
                    width,
                    TIP_("X-position of search at frame relative to marker's position"));
-    button_retval_set(bt, B_MARKER_SEARCH_POS);
+    ui::button_func_set(but, [cb = *cb](bContext &C) mutable {
+      marker_block_handler(&C, &cb, B_MARKER_SEARCH_POS);
+    });
+
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("Y:"),
                    8.25 * UI_UNIT_X,
@@ -676,10 +686,13 @@ void uiTemplateMarker(ui::Layout *layout,
                    -height,
                    height,
                    TIP_("Y-position of search at frame relative to marker's position"));
-    button_retval_set(bt, B_MARKER_SEARCH_POS);
+    ui::button_func_set(but, [cb = *cb](bContext &C) mutable {
+      marker_block_handler(&C, &cb, B_MARKER_SEARCH_POS);
+    });
+
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("Width:"),
                    0.5 * UI_UNIT_X,
@@ -690,10 +703,12 @@ void uiTemplateMarker(ui::Layout *layout,
                    3.0f,
                    10.0 * width,
                    TIP_("Width of marker's search in screen coordinates"));
-    button_retval_set(bt, B_MARKER_SEARCH_DIM);
+    ui::button_func_set(but, [cb = *cb](bContext &C) mutable {
+      marker_block_handler(&C, &cb, B_MARKER_SEARCH_DIM);
+    });
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
-    bt = uiDefButF(block,
+    bt = uiDefButV(block,
                    ui::ButtonType::Num,
                    IFACE_("Height:"),
                    0.5 * UI_UNIT_X,
@@ -704,7 +719,9 @@ void uiTemplateMarker(ui::Layout *layout,
                    3.0f,
                    10.0 * height,
                    TIP_("Height of marker's search in screen coordinates"));
-    button_retval_set(bt, B_MARKER_SEARCH_DIM);
+    ui::button_func_set(but, [cb = *cb](bContext &C) mutable {
+      marker_block_handler(&C, &cb, B_MARKER_SEARCH_DIM);
+    });
     button_number_step_size_set(bt, step);
     button_number_precision_set(bt, digits);
 
@@ -719,7 +736,7 @@ void uiTemplateMovieclipInformation(ui::Layout *layout,
                                     const StringRefNull propname,
                                     PointerRNA *userptr)
 {
-  if (!ptr->data) {
+  if (!*ptr) {
     return;
   }
 
@@ -760,39 +777,39 @@ void uiTemplateMovieclipInformation(ui::Layout *layout,
 
   char str[1024];
   size_t ofs = 0;
-  ofs += BLI_snprintf_utf8_rlen(str + ofs, sizeof(str) - ofs, RPT_("%d x %d"), width, height);
+  ofs += SNPRINTF_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_("%d x %d"), width, height);
 
   if (ibuf) {
-    if (ibuf->float_buffer.data) {
+    if (ibuf->float_data()) {
       if (ibuf->channels != 4) {
-        ofs += BLI_snprintf_utf8_rlen(
-            str + ofs, sizeof(str) - ofs, RPT_(", %d float channel(s)"), ibuf->channels);
+        ofs += SNPRINTF_UTF8_RLEN(
+            MutableCStr(str).drop_front(ofs), RPT_(", %d float channel(s)"), ibuf->channels);
       }
-      else if (ibuf->planes == R_IMF_PLANES_RGBA) {
-        ofs += BLI_strncpy_utf8_rlen(str + ofs, RPT_(", RGBA float"), sizeof(str) - ofs);
+      else if (ibuf->color_mode == ImColorMode::RGBA) {
+        ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_(", RGBA float"));
       }
       else {
-        ofs += BLI_strncpy_utf8_rlen(str + ofs, RPT_(", RGB float"), sizeof(str) - ofs);
+        ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_(", RGB float"));
       }
     }
     else {
-      if (ibuf->planes == R_IMF_PLANES_RGBA) {
-        ofs += BLI_strncpy_utf8_rlen(str + ofs, RPT_(", RGBA byte"), sizeof(str) - ofs);
+      if (ibuf->color_mode == ImColorMode::RGBA) {
+        ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_(", RGBA byte"));
       }
       else {
-        ofs += BLI_strncpy_utf8_rlen(str + ofs, RPT_(", RGB byte"), sizeof(str) - ofs);
+        ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_(", RGB byte"));
       }
     }
 
     if (clip->anim != nullptr) {
       float fps = MOV_get_fps(clip->anim);
       if (fps > 0.0f) {
-        ofs += BLI_snprintf_utf8_rlen(str + ofs, sizeof(str) - ofs, RPT_(", %.2f fps"), fps);
+        ofs += SNPRINTF_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_(", %.2f fps"), fps);
       }
     }
   }
   else {
-    ofs += BLI_strncpy_utf8_rlen(str + ofs, RPT_(", failed to load"), sizeof(str) - ofs);
+    ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_(", failed to load"));
   }
   UNUSED_VARS(ofs);
 
@@ -821,7 +838,7 @@ void uiTemplateMovieclipInformation(ui::Layout *layout,
       file = "-";
     }
 
-    SNPRINTF(str, RPT_("File: %s"), file);
+    SNPRINTF_UTF8(str, RPT_("File: %s"), file);
 
     col.label(str, ICON_NONE);
   }

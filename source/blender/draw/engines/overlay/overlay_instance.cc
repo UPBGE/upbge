@@ -7,12 +7,15 @@
  */
 
 #include "BKE_colorband.hh"
+#include "BKE_deform.hh"
 #include "DEG_depsgraph_query.hh"
 
 #include "ED_view3d.hh"
 
 #include "BKE_paint.hh"
+#include "BKE_view3d_runtime.hh"
 
+#include "draw_common_c.hh"
 #include "draw_debug.hh"
 #include "overlay_instance.hh"
 
@@ -36,6 +39,7 @@ void Instance::init()
   state.v3d = ctx->v3d;
   state.region = ctx->region;
   state.rv3d = ctx->rv3d;
+  state.active_tool = ctx->active_tool;
   state.object_active = BKE_view_layer_active_object_get(ctx->view_layer);
   state.object_mode = ctx->object_mode;
   state.cfra = DEG_get_ctime(state.depsgraph);
@@ -71,15 +75,18 @@ void Instance::init()
 
     const bool viewport_uses_workbench = state.v3d->shading.type <= OB_SOLID ||
                                          BKE_scene_uses_blender_workbench(state.scene);
-    const bool viewport_uses_eevee = STREQ(
-        ED_view3d_engine_type(state.scene, state.v3d->shading.type)->idname,
-        RE_engine_id_BLENDER_EEVEE);
+    const RenderEngineType *engine_type = ED_view3d_engine_type(state.scene,
+                                                                state.v3d->shading.type);
+    const bool viewport_uses_eevee = STREQ(engine_type->idname, RE_engine_id_BLENDER_EEVEE);
+    const bool viewport_engine_provides_depth = engine_type->flag & RE_WRITE_VIEWPORT_DEPTH;
     const bool use_resolution_scaling = BKE_render_preview_pixel_size(&state.scene->r) != 1;
     /* Only workbench ensures the depth buffer is matching overlays.
-     * Force depth prepass for other render engines.
+     * Force depth prepass for other render engines,
+     * unless they declared their depth information should be used.
      * EEVEE is an exception (if not using mixed resolution) to avoid a significant overhead. */
     state.is_render_depth_available = viewport_uses_workbench ||
-                                      (viewport_uses_eevee && !use_resolution_scaling);
+                                      (viewport_uses_eevee && !use_resolution_scaling) ||
+                                      viewport_engine_provides_depth;
 
     /* For depth only drawing, no other render engine is expected. Except for Grease Pencil which
      * outputs valid depth. Otherwise depth is cleared and is valid. */
@@ -115,6 +122,7 @@ void Instance::init()
     state.use_in_front = false;
     state.is_wireframe_mode = false;
     state.hide_overlays = (space_image->overlay.flag & SI_OVERLAY_SHOW_OVERLAYS) == 0;
+    state.show_text = !state.hide_overlays;
     state.xray_enabled = false;
     /* Avoid triggering the depth prepass. */
     state.is_render_depth_available = true;
@@ -182,23 +190,26 @@ void Instance::ensure_weight_ramp_texture()
     return;
   }
 
+  auto evaluate_default_ramp_to_color = [](const float weight, float result[4]) {
+    /* Use gamma correction to even out the color bands:
+     * increasing widens yellow/cyan vs red/green/blue.
+     * Gamma 1.0 produces the original 2.79 color ramp. */
+    const float gamma = 1.5f;
+    const float hsv[3] = {(2.0f / 3.0f) * (1.0f - weight), 1.0f, pow(0.5f + 0.5f * weight, gamma)};
+
+    hsv_to_rgb_v(hsv, result);
+
+    for (int i = 0; i < 3; i++) {
+      result[i] = pow(result[i], 1.0f / gamma);
+    }
+  };
+
   auto evaluate_weight_to_color = [&](const float weight, float result[4]) {
     if (user_weight_ramp) {
       BKE_colorband_evaluate(&U.coba_weight, weight, result);
     }
     else {
-      /* Use gamma correction to even out the color bands:
-       * increasing widens yellow/cyan vs red/green/blue.
-       * Gamma 1.0 produces the original 2.79 color ramp. */
-      const float gamma = 1.5f;
-      const float hsv[3] = {
-          (2.0f / 3.0f) * (1.0f - weight), 1.0f, pow(0.5f + 0.5f * weight, gamma)};
-
-      hsv_to_rgb_v(hsv, result);
-
-      for (int i = 0; i < 3; i++) {
-        result[i] = pow(result[i], 1.0f / gamma);
-      }
+      evaluate_default_ramp_to_color(weight, result);
     }
   };
 
@@ -218,6 +229,22 @@ void Instance::ensure_weight_ramp_texture()
   resources.weight_ramp_tx.ensure_1d(
       gpu::TextureFormat::SRGBA_8_8_8_8, res, GPU_TEXTURE_USAGE_SHADER_READ);
   GPU_texture_update(resources.weight_ramp_tx, GPU_DATA_UBYTE, pixels_ubyte);
+
+  {
+    /* Default ramp for UV stretch and other part that are not yet controlled by user settings. */
+    float pixels[res][4] = {{0}};
+    for (int i = 0; i < res; i++) {
+      BKE_defvert_weight_to_rgb(pixels[i], i / 255.0f);
+      pixels[i][3] = 1.0f;
+    }
+    uchar4 pixels_ubyte[res];
+    for (int i = 0; i < res; i++) {
+      unit_float_to_uchar_clamp_v4(pixels_ubyte[i], pixels[i]);
+    }
+    resources.default_ramp_tx.ensure_1d(
+        gpu::TextureFormat::UNORM_8_8_8_8, res, GPU_TEXTURE_USAGE_SHADER_READ);
+    GPU_texture_update(resources.default_ramp_tx, GPU_DATA_UBYTE, pixels_ubyte);
+  }
 }
 
 void Resources::update_clip_planes(const State &state)
@@ -232,7 +259,7 @@ void Resources::update_clip_planes(const State &state)
     clip_planes_buf[i] = float4(0);
   }
 
-  int plane_len = (RV3D_LOCK_FLAGS(state.rv3d) & RV3D_BOXCLIP) ? 4 : 6;
+  int plane_len = (bke::region_view3d_lock_flags_get(state.rv3d) & RV3D_BOXCLIP) ? 4 : 6;
   for (int i : IndexRange(plane_len)) {
     clip_planes_buf[i] = float4(state.rv3d->clip[i]);
   }
@@ -367,10 +394,16 @@ void Resources::update_theme_settings(const DRWContext *ctx, const State &state)
   ui::theme::get_color_shade_4fv(
       state.rv3d ? TH_GRID_MAJOR : TH_GRID, is_bg_darker ? 20 : -10, gb.colors.grid_emphasis);
 
-  /* Grid Axis */
-  ui::theme::get_color_blend_shade_4fv(TH_GRID, TH_AXIS_X, 0.85f, -20, gb.colors.grid_axis_x);
-  ui::theme::get_color_blend_shade_4fv(TH_GRID, TH_AXIS_Y, 0.85f, -20, gb.colors.grid_axis_y);
-  ui::theme::get_color_blend_shade_4fv(TH_GRID, TH_AXIS_Z, 0.85f, -20, gb.colors.grid_axis_z);
+  /* Grid axes */
+  const bTheme *btheme = ui::theme::theme_get();
+  const float grid_axis_brightness = btheme->space_view3d.grid_axis_brightness;
+  const int grid_axis_offset_i = int((grid_axis_brightness * 2.0f - 1.0f) * 255.0f);
+  ui::theme::get_color_blend_shade_4fv(
+      TH_GRID, TH_AXIS_X, 0.85, grid_axis_offset_i, gb.colors.grid_axis_x);
+  ui::theme::get_color_blend_shade_4fv(
+      TH_GRID, TH_AXIS_Y, 0.85, grid_axis_offset_i, gb.colors.grid_axis_y);
+  ui::theme::get_color_blend_shade_4fv(
+      TH_GRID, TH_AXIS_Z, 0.85, grid_axis_offset_i, gb.colors.grid_axis_z);
 
   ui::theme::get_color_shade_alpha_4fv(TH_TRANSFORM, 0, -80, gb.colors.deselect);
   ui::theme::get_color_shade_alpha_4fv(TH_WIRE, 0, -30, gb.colors.outline);
@@ -478,6 +511,7 @@ void Instance::begin_sync()
     layer.force_fields.begin_sync(resources, state);
     layer.fluids.begin_sync(resources, state);
     layer.grease_pencil.begin_sync(resources, state);
+    layer.gsplats.begin_sync(resources, state);
     layer.lattices.begin_sync(resources, state);
     layer.lights.begin_sync(resources, state);
     layer.light_probes.begin_sync(resources, state);
@@ -592,14 +626,22 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
       case OB_MBALL:
         layer.metaballs.edit_object_sync(manager, ob_ref, resources, state);
         break;
-      case OB_POINTCLOUD:
-        layer.pointclouds.edit_object_sync(manager, ob_ref, resources, state);
-        break;
+      case OB_POINTCLOUD: {
+        PointCloud &pointcloud = DRW_object_get_data_for_drawing<PointCloud>(*ob_ref.object);
+        if (pointcloud.type == PointCloudType::GSplat) {
+          layer.gsplats.edit_object_sync(manager, ob_ref, resources, state);
+        }
+        else {
+          layer.pointclouds.edit_object_sync(manager, ob_ref, resources, state);
+        }
+      } break;
       case OB_FONT:
         layer.text.edit_object_sync(manager, ob_ref, resources, state);
         break;
       case OB_GREASE_PENCIL:
         layer.grease_pencil.edit_object_sync(manager, ob_ref, resources, state);
+        break;
+      default:
         break;
     }
   }
@@ -643,6 +685,8 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
         break;
       case OB_SPEAKER:
         layer.speakers.object_sync(manager, ob_ref, resources, state);
+        break;
+      default:
         break;
     }
     layer.attribute_viewer.object_sync(manager, ob_ref, resources, state);
@@ -743,6 +787,10 @@ void Instance::draw(Manager &manager)
   outline.flat_objects_pass_sync(manager, view, resources, state);
   GreasePencil::compute_depth_planes(manager, view, resources, state);
 
+  /* Hand off gsplat compute workload before draws. */
+  /* TODO(not_mark): Disabled compute pass for now, due to incompatibility with instancing. */
+  /* DRW_gsplat_ensure_ellipses(manager, view); */
+
   /* Pre-Draw: Run the compute steps of all passes up-front
    * to avoid constant GPU compute/raster context switching. */
   {
@@ -755,6 +803,7 @@ void Instance::draw(Manager &manager)
       layer.facing.pre_draw(manager, view);
       layer.fade.pre_draw(manager, view);
       layer.lattices.pre_draw(manager, view);
+      layer.gsplats.pre_draw(manager, view);
       layer.light_probes.pre_draw(manager, view);
       layer.particles.pre_draw(manager, view);
       layer.pointclouds.pre_draw(manager, view);
@@ -823,6 +872,8 @@ void Instance::draw_v2d(Manager &manager, View &view)
   grid.draw_line(resources.overlay_output_fb, manager, view);
   regular.mesh_uvs.draw(resources.overlay_output_fb, manager, view);
 
+  draw_text(resources.overlay_output_color_only_fb);
+
   cursor.draw_output(resources.overlay_output_color_only_fb, manager, view);
 }
 
@@ -847,6 +898,7 @@ void Instance::draw_v3d(Manager &manager, View &view)
     layer.empties.draw_line(framebuffer, manager, view);
     layer.axes.draw_line(framebuffer, manager, view);
     layer.force_fields.draw_line(framebuffer, manager, view);
+    layer.gsplats.draw_line(framebuffer, manager, view);
     layer.lights.draw_line(framebuffer, manager, view);
     layer.light_probes.draw_line(framebuffer, manager, view);
     layer.speakers.draw_line(framebuffer, manager, view);
@@ -865,9 +917,12 @@ void Instance::draw_v3d(Manager &manager, View &view)
     layer.curves.draw_line(framebuffer, manager, view);
   };
 
+  auto draw_line_only = [&](OverlayLayer &layer, Framebuffer &framebuffer) {
+    layer.meshes.draw_line_only(framebuffer, manager, view);
+  };
+
   auto draw_color_only = [&](OverlayLayer &layer, Framebuffer &framebuffer) {
     layer.light_probes.draw_color_only(framebuffer, manager, view);
-    layer.meshes.draw_color_only(framebuffer, manager, view);
     layer.curves.draw_color_only(framebuffer, manager, view);
     layer.grease_pencil.draw_color_only(framebuffer, manager, view);
   };
@@ -959,6 +1014,8 @@ void Instance::draw_v3d(Manager &manager, View &view)
 
     draw_color_only(regular, resources.overlay_color_only_fb);
     draw_color_only(infront, resources.overlay_color_only_fb);
+    draw_line_only(regular, resources.overlay_line_only_fb);
+    draw_line_only(infront, resources.overlay_line_only_fb);
 
     /* TODO(fclem): Split overlay and rename draw functions. */
     regular.empties.draw_in_front_images(resources.overlay_color_only_fb, manager, view);
@@ -1010,7 +1067,7 @@ bool Instance::object_is_selected(const ObjectRef &ob_ref)
 bool Instance::object_is_paint_mode(const Object *object)
 {
   return (object == state.object_active) &&
-         (state.object_mode & (OB_MODE_ALL_PAINT | OB_MODE_ALL_PAINT_GPENCIL));
+         (state.object_mode & (OB_MODE_ALL_PAINT_MESH | OB_MODE_ALL_PAINT_GPENCIL));
 }
 
 bool Instance::object_is_sculpt_mode(const ObjectRef &ob_ref)
@@ -1087,6 +1144,8 @@ bool Instance::object_is_edit_mode(const Object *object)
       case OB_VOLUME:
         /* No edit mode yet. */
         return false;
+      default:
+        break;
     }
   }
   return false;

@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "BLI_span.hh"
+#include "BLI_string.hh"
 
 #include "GHOST_Context.hh"
 #include "GHOST_IXrGraphicsBinding.hh"
@@ -124,8 +125,7 @@ void GHOST_XrSession::initSystem()
  * \{ */
 
 static void create_main_reference_space(OpenXRSessionData &oxr,
-                                        const blender::Span<XrReferenceSpaceType> supported_spaces,
-                                        const bool isDebugMode)
+                                        const blender::Span<XrReferenceSpaceType> supported_spaces)
 {
   XrReferenceSpaceCreateInfo create_info = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
   create_info.poseInReferenceSpace.orientation.w = 1.0f;
@@ -158,21 +158,16 @@ static void create_main_reference_space(OpenXRSessionData &oxr,
       CHECK_XR(xrDestroySpace(oxr.reference_space), "Failed to destroy stage reference space.");
     }
 
-    if (isDebugMode) {
-      printf(
-          "Warning: Invalid stage reference space bounds, falling back to local floor reference "
-          "space. To use the stage reference space, please define a tracking space via the XR "
-          "runtime.\n");
-    }
+    CLOG_WARN(LOG_GHOST_XR,
+              "Invalid stage reference space bounds, falling back to local floor reference "
+              "space. To use the stage reference space, please define a tracking space via the "
+              "XR runtime.");
   }
 
   /* Local Floor Reference Space. */
   if (supported_spaces.contains(XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT)) {
-    if (isDebugMode) {
-      printf(
-          "Warning: Stage reference space unavailable, falling back to local floor reference "
-          "space.\n");
-    }
+    CLOG_WARN(LOG_GHOST_XR,
+              "Stage reference space unavailable, falling back to local floor reference space.");
     create_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT;
     CHECK_XR(xrCreateReferenceSpace(oxr.session, &create_info, &oxr.reference_space),
              "Failed to create local floor reference space.");
@@ -180,17 +175,15 @@ static void create_main_reference_space(OpenXRSessionData &oxr,
   }
 
   /* Local Reference Space. */
-  if (isDebugMode) {
-    printf(
-        "Warning: Stage and local floor reference space unavailable, falling back to local "
-        "reference space.\n");
-  }
+  CLOG_WARN(LOG_GHOST_XR,
+            "Stage and local floor reference space unavailable, falling back to local "
+            "reference space.");
   create_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
   CHECK_XR(xrCreateReferenceSpace(oxr.session, &create_info, &oxr.reference_space),
            "Failed to create local reference space.");
 }
 
-static void create_reference_spaces(OpenXRSessionData &oxr, bool isDebugMode)
+static void create_reference_spaces(OpenXRSessionData &oxr)
 {
   XrReferenceSpaceCreateInfo create_info = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
   create_info.poseInReferenceSpace.orientation.w = 1.0f;
@@ -207,7 +200,7 @@ static void create_reference_spaces(OpenXRSessionData &oxr, bool isDebugMode)
 
   const blender::Span supported_spaces(supported_spaces_vec);
 
-  create_main_reference_space(oxr, supported_spaces, isDebugMode);
+  create_main_reference_space(oxr, supported_spaces);
 
   /* View reference space. */
   create_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
@@ -273,7 +266,7 @@ void GHOST_XrSession::start()
            "detailed error information to the command line.");
 
   prepareDrawing();
-  create_reference_spaces(*oxr_, context_->isDebugMode());
+  create_reference_spaces(*oxr_);
 
   /* Create and bind actions here. */
   context_->getCustomFuncs().session_create_fn();
@@ -446,10 +439,11 @@ static void print_debug_timings(GHOST_XrDrawInfo &draw_info)
     avg_ms_tot += ms_iter;
   }
 
-  printf("VR frame render time: %.0fms - %.2f FPS (%.2f FPS 8 frames average)\n",
-         duration_ms,
-         1000.0 / duration_ms,
-         1000.0 / (avg_ms_tot / draw_info.last_frame_times.size()));
+  CLOG_INFO(LOG_GHOST_XR,
+            "VR frame render time: %.0fms - %.2f FPS (%.2f FPS 8 frames average)",
+            duration_ms,
+            1000.0 / duration_ms,
+            1000.0 / (avg_ms_tot / draw_info.last_frame_times.size()));
 }
 
 void GHOST_XrSession::endFrameDrawing(std::vector<XrCompositionLayerBaseHeader *> &layers)
@@ -634,6 +628,12 @@ bool GHOST_XrSession::isRunning() const
     default:
       return false;
   }
+}
+
+void GHOST_XrSession::getRuntimeName(char *r_runtime_name)
+{
+  XrInstanceProperties instance_properties = context_->getInstanceProperties();
+  blender::BLI_strncpy(r_runtime_name, instance_properties.runtimeName, XR_MAX_RUNTIME_NAME_SIZE);
 }
 
 /** \} */ /* State Queries */
@@ -1040,6 +1040,7 @@ bool GHOST_XrSession::getControllerModelData(const char *subaction_path,
 
 static PFN_xrCreatePassthroughFB g_xrCreatePassthroughFB = nullptr;
 static PFN_xrCreatePassthroughLayerFB g_xrCreatePassthroughLayerFB = nullptr;
+static PFN_xrDestroyPassthroughFB g_xrDestroyPassthroughFB = nullptr;
 static PFN_xrPassthroughStartFB g_xrPassthroughStartFB = nullptr;
 static PFN_xrPassthroughLayerResumeFB g_xrPassthroughLayerResumeFB = nullptr;
 
@@ -1051,6 +1052,9 @@ static void init_passthrough_extension_functions(XrInstance instance)
   if (g_xrCreatePassthroughLayerFB == nullptr) {
     INIT_EXTENSION_FUNCTION(xrCreatePassthroughLayerFB);
   }
+  if (g_xrDestroyPassthroughFB == nullptr) {
+    INIT_EXTENSION_FUNCTION(xrDestroyPassthroughFB);
+  }
   if (g_xrPassthroughStartFB == nullptr) {
     INIT_EXTENSION_FUNCTION(xrPassthroughStartFB);
   }
@@ -1061,18 +1065,18 @@ static void init_passthrough_extension_functions(XrInstance instance)
 
 void GHOST_XrSession::enablePassthrough()
 {
+  oxr_->passthrough_supported = false;
+
   if (!context_->isExtensionEnabled(XR_FB_PASSTHROUGH_EXTENSION_NAME)) {
-    oxr_->passthrough_supported = false;
     return;
   }
 
   if (oxr_->passthrough_layer.layerHandle != XR_NULL_HANDLE) {
-    return; /* Already initialized */
+    oxr_->passthrough_supported = true;
+    return; /* Already initialized. */
   }
 
   init_passthrough_extension_functions(context_->getInstance());
-
-  XrResult result;
 
   XrPassthroughCreateInfoFB passthrough_create_info = {};
   passthrough_create_info.type = XR_TYPE_PASSTHROUGH_CREATE_INFO_FB;
@@ -1080,9 +1084,13 @@ void GHOST_XrSession::enablePassthrough()
   passthrough_create_info.flags |= XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
 
   XrPassthroughFB passthrough_handle;
-  result = g_xrCreatePassthroughFB(oxr_->session, &passthrough_create_info, &passthrough_handle);
+  if (XR_FAILED(
+          g_xrCreatePassthroughFB(oxr_->session, &passthrough_create_info, &passthrough_handle)))
+  {
+    return;
+  }
 
-  XrPassthroughLayerCreateInfoFB passthrough_layer_create_info;
+  XrPassthroughLayerCreateInfoFB passthrough_layer_create_info = {};
   passthrough_layer_create_info.type = XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB;
   passthrough_layer_create_info.next = nullptr;
   passthrough_layer_create_info.passthrough = passthrough_handle;
@@ -1090,8 +1098,13 @@ void GHOST_XrSession::enablePassthrough()
   passthrough_layer_create_info.purpose = XR_PASSTHROUGH_LAYER_PURPOSE_RECONSTRUCTION_FB;
 
   XrPassthroughLayerFB passthrough_layer_handle;
-  result = g_xrCreatePassthroughLayerFB(
-      oxr_->session, &passthrough_layer_create_info, &passthrough_layer_handle);
+  if (XR_FAILED(g_xrCreatePassthroughLayerFB(
+          oxr_->session, &passthrough_layer_create_info, &passthrough_layer_handle)))
+  {
+    /* A session can only have one passthrough feature, so a later retry needs this one gone. */
+    CHECK_XR_ASSERT(g_xrDestroyPassthroughFB(passthrough_handle));
+    return;
+  }
 
   g_xrPassthroughStartFB(passthrough_handle);
   g_xrPassthroughLayerResumeFB(passthrough_layer_handle);
@@ -1099,10 +1112,10 @@ void GHOST_XrSession::enablePassthrough()
   oxr_->passthrough_layer.type = XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB;
   oxr_->passthrough_layer.next = nullptr;
   oxr_->passthrough_layer.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-  oxr_->passthrough_layer.space = nullptr;
+  oxr_->passthrough_layer.space = XR_NULL_HANDLE;
   oxr_->passthrough_layer.layerHandle = passthrough_layer_handle;
 
-  oxr_->passthrough_supported = (result == XR_SUCCESS);
+  oxr_->passthrough_supported = true;
 }
 
 /** \} */ /* Meta Quest Passthrough */

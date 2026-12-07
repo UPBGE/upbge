@@ -21,7 +21,7 @@ namespace blender {
  * Types of F-Curve modifier
  * WARNING: order here is important!
  */
-enum eFModifier_Types {
+enum eFModifier_Types : short {
   FMODIFIER_TYPE_NULL = 0,
   FMODIFIER_TYPE_GENERATOR = 1,
   FMODIFIER_TYPE_FN_GENERATOR = 2,
@@ -39,7 +39,7 @@ enum eFModifier_Types {
 };
 
 /** F-Curve Modifier Settings. */
-enum eFModifier_Flags {
+enum eFModifier_Flags : short {
   /** Modifier is not able to be evaluated for some reason, and should be skipped (internal). */
   FMODIFIER_FLAG_DISABLED = (1 << 0),
 #ifdef DNA_DEPRECATED_ALLOW
@@ -55,11 +55,12 @@ enum eFModifier_Flags {
   /** Use influence control. */
   FMODIFIER_FLAG_USEINFLUENCE = (1 << 5),
 };
+ENUM_OPERATORS(eFModifier_Flags);
 
 /* --- */
 
 /* generator modes */
-enum eFMod_Generator_Modes {
+enum eFMod_Generator_Modes : int {
   FCM_GENERATOR_POLYNOMIAL = 0,
   FCM_GENERATOR_POLYNOMIAL_FACTORISED = 1,
 };
@@ -67,13 +68,13 @@ enum eFMod_Generator_Modes {
 /* generator flags
  * - shared by Generator and Function Generator
  */
-enum eFMod_Generator_Flags {
+enum eFMod_Generator_Flags : int {
   /* generator works in conjunction with other modifiers (i.e. doesn't replace those before it) */
   FCM_GENERATOR_ADDITIVE = (1 << 0),
 };
 
 /* 'function' generator types */
-enum eFMod_Generator_Functions {
+enum eFMod_Generator_Functions : int {
   FCM_GENERATOR_FN_SIN = 0,
   FCM_GENERATOR_FN_COS = 1,
   FCM_GENERATOR_FN_TAN = 2,
@@ -83,7 +84,7 @@ enum eFMod_Generator_Functions {
 };
 
 /* cycling modes */
-enum eFMod_Cycling_Modes {
+enum eFMod_Cycling_Modes : short {
   /** don't do anything */
   FCM_EXTRAPOLATE_NONE = 0,
   /** repeat keyframe range as-is */
@@ -95,7 +96,7 @@ enum eFMod_Cycling_Modes {
 };
 
 /* limiting flags */
-enum eFMod_Limit_Flags {
+enum eFMod_Limit_Flags : int {
   FCM_LIMIT_XMIN = (1 << 0),
   FCM_LIMIT_XMAX = (1 << 1),
   FCM_LIMIT_YMIN = (1 << 2),
@@ -103,7 +104,7 @@ enum eFMod_Limit_Flags {
 };
 
 /* modification modes */
-enum eFMod_Noise_Modifications {
+enum eFMod_Noise_Modifications : short {
   /** Modify existing curve, matching its shape. */
   FCM_NOISE_MODIF_REPLACE = 0,
   /** Add noise to the curve. */
@@ -115,7 +116,7 @@ enum eFMod_Noise_Modifications {
 };
 
 /* stepped modifier range flags */
-enum eFMod_Stepped_Flags {
+enum eFMod_Stepped_Flags : int {
   /** Don't affect frames before the start frame. */
   FCM_STEPPED_NO_BEFORE = (1 << 0),
   /** Don't affect frames after the end frame. */
@@ -125,13 +126,13 @@ enum eFMod_Stepped_Flags {
 /* Drivers -------------------------------------- */
 
 /** Driver Target options. */
-enum eDriverTarget_Options {
+enum eDriverTarget_Options : short {
   /** Use the fallback value when the target is invalid (rna_path cannot be resolved). */
   DTAR_OPTION_USE_FALLBACK = (1 << 0),
 };
 
 /** Driver Target flags. */
-enum eDriverTarget_Flag {
+enum eDriverTarget_Flag : short {
   /** used for targets that use the pchan_name instead of RNA path
    * (i.e. rotation difference) */
   DTAR_FLAG_STRUCT_REF = (1 << 0),
@@ -150,9 +151,10 @@ enum eDriverTarget_Flag {
   /** the fallback value was actually used */
   DTAR_FLAG_FALLBACK_USED = (1 << 5),
 };
+ENUM_OPERATORS(eDriverTarget_Flag);
 
 /* Transform Channels for Driver Targets */
-enum eDriverTarget_TransformChannels {
+enum eDriverTarget_TransformChannels : short {
   DTAR_TRANSCHAN_LOCX = 0,
   DTAR_TRANSCHAN_LOCY,
   DTAR_TRANSCHAN_LOCZ,
@@ -169,11 +171,11 @@ enum eDriverTarget_TransformChannels {
 };
 
 /* Rotation channel mode for Driver Targets */
-enum eDriverTarget_RotationMode {
+enum eDriverTarget_RotationMode : char {
   /** Automatic euler mode. */
   DTAR_ROTMODE_AUTO = 0,
 
-  /** Explicit euler rotation modes - must sync with BLI_math_rotation.h defines. */
+  /** Explicit euler rotation modes - must sync with BLI_math_rotation_c.hh defines. */
   DTAR_ROTMODE_EULER_XYZ = 1,
   DTAR_ROTMODE_EULER_XZY,
   DTAR_ROTMODE_EULER_YXZ,
@@ -195,7 +197,7 @@ enum eDriverTarget_RotationMode {
   DTAR_ROTMODE_EULER_MAX = DTAR_ROTMODE_EULER_ZYX,
 };
 
-enum eDriverTarget_ContextProperty {
+enum eDriverTarget_ContextProperty : int {
   DTAR_CONTEXT_PROPERTY_ACTIVE_SCENE = 0,
   DTAR_CONTEXT_PROPERTY_ACTIVE_VIEW_LAYER = 1,
 };
@@ -206,7 +208,7 @@ enum eDriverTarget_ContextProperty {
 #define MAX_DRIVER_TARGETS 8
 
 /** Driver Variable Types.* */
-enum eDriverVar_Types {
+enum eDriverVar_Types : char {
   /** single RNA property */
   DVAR_TYPE_SINGLE_PROP = 0,
   /** rotation difference (between 2 bones) */
@@ -228,7 +230,7 @@ enum eDriverVar_Types {
 };
 
 /* Driver Variable Flags */
-enum eDriverVar_Flags {
+enum eDriverVar_Flags : short {
   /* variable is not set up correctly */
   DVAR_FLAG_ERROR = (1 << 0),
 
@@ -249,6 +251,7 @@ enum eDriverVar_Flags {
   /* name is zero-length */
   DVAR_FLAG_INVALID_EMPTY = (1 << 8),
 };
+ENUM_OPERATORS(eDriverVar_Flags);
 
 /** All invalid `dvar` name flags. */
 #define DVAR_ALL_INVALID_FLAGS \
@@ -259,7 +262,7 @@ enum eDriverVar_Flags {
 /* --- */
 
 /** Driver type. */
-enum eDriver_Types {
+enum eDriver_Types : int {
   /** target values are averaged together. */
   DRIVER_TYPE_AVERAGE = 0,
   /** python expression/function relates targets. */
@@ -273,7 +276,7 @@ enum eDriver_Types {
 };
 
 /** Driver flags. */
-enum eDriver_Flags {
+enum eDriver_Flags : int {
   /** Driver has invalid settings (internal flag). */
   DRIVER_FLAG_INVALID = (1 << 0),
   DRIVER_FLAG_DEPRECATED = (1 << 1),
@@ -289,6 +292,7 @@ enum eDriver_Flags {
   /** Include 'self' in the drivers namespace. */
   DRIVER_FLAG_USE_SELF = (1 << 6),
 };
+ENUM_OPERATORS(eDriver_Flags);
 
 /* F-Curves -------------------------------------- */
 
@@ -296,12 +300,17 @@ enum eDriver_Flags {
 #define FCURVE_ACTIVE_KEYFRAME_NONE -1
 
 /* user-editable flags/settings */
-enum eFCurve_Flags {
+enum eFCurve_Flags : short {
   /** Curve/keyframes are visible in editor */
   FCURVE_VISIBLE = (1 << 0),
   /** Curve is selected for editing. */
   FCURVE_SELECTED = (1 << 1),
-  /** Curve is active one. */
+  /**
+   * Curve is active one. DEPRECATED.
+   *
+   * This is a legacy flag. New code should be using the active channel from the
+   * ed::animfilter::ChannelArena.
+   */
   FCURVE_ACTIVE = (1 << 2),
   /** Keyframes (beztriples) cannot be edited. */
   FCURVE_PROTECTED = (1 << 3),
@@ -313,9 +322,9 @@ enum eFCurve_Flags {
   FCURVE_AUTO_HANDLES = (1 << 5), /* Dirty. */
 #endif
   FCURVE_MOD_OFF = (1 << 6),
-  /** skip evaluation, as RNA-path cannot be resolved
-   * (similar to muting, but cannot be set by user) */
+#ifdef DNA_DEPRECATED_ALLOW
   FCURVE_DISABLED = (1 << 10),
+#endif
   /** curve can only have whole-number values (integer types) */
   FCURVE_INT_VALUES = (1 << 11),
   /** curve can only have certain discrete-number values
@@ -323,12 +332,12 @@ enum eFCurve_Flags {
   FCURVE_DISCRETE_VALUES = (1 << 12),
 
   /** temporary tag for editing */
-  FCURVE_TAGGED = (1 << 15),
+  FCURVE_TAGGED = static_cast<short>(1 << 15),
 };
 ENUM_OPERATORS(eFCurve_Flags);
 
 /* extrapolation modes (only simple value 'extending') */
-enum eFCurve_Extend {
+enum eFCurve_Extend : short {
   /** Just extend min/max keyframe value. */
   FCURVE_EXTRAPOLATE_CONSTANT = 0,
   /** Just extend gradient of segment between first segment keyframes. */
@@ -336,7 +345,7 @@ enum eFCurve_Extend {
 };
 
 /* curve coloring modes */
-enum eFCurve_Coloring {
+enum eFCurve_Coloring : int {
   /** Automatically determine color using rainbow (calculated at draw-time). */
   FCURVE_COLOR_AUTO_RAINBOW = 0,
   /** Automatically determine color using XYZ (array index) <-> RGB. */
@@ -348,7 +357,7 @@ enum eFCurve_Coloring {
 };
 
 /* curve smoothing modes */
-enum eFCurve_Smoothing {
+enum eFCurve_Smoothing : char {
   /** legacy mode: auto handles only consider adjacent points */
   FCURVE_SMOOTH_NONE = 0,
   /** maintain continuity of the acceleration */
@@ -367,7 +376,7 @@ enum eFCurve_Smoothing {
 /* NLA Strips ------------------------------------- */
 
 /* NLA Strip Blending Mode */
-enum eNlaStrip_Blend_Mode {
+enum eNlaStrip_Blend_Mode : short {
   NLASTRIP_MODE_REPLACE = 0,
   NLASTRIP_MODE_ADD,
   NLASTRIP_MODE_SUBTRACT,
@@ -376,7 +385,7 @@ enum eNlaStrip_Blend_Mode {
 };
 
 /** NLA Strip Extrapolation Mode. */
-enum eNlaStrip_Extrapolate_Mode {
+enum eNlaStrip_Extrapolate_Mode : short {
   /* extend before first frame if no previous strips in track,
    * and always hold+extend last frame */
   NLASTRIP_EXTEND_HOLD = 0,
@@ -387,7 +396,7 @@ enum eNlaStrip_Extrapolate_Mode {
 };
 
 /** NLA Strip Settings. */
-enum eNlaStrip_Flag {
+enum eNlaStrip_Flag : uint32_t {
   /* UI selection flags */
   /** NLA strip is the active one in the track (also indicates if strip is being tweaked) */
   NLASTRIP_FLAG_ACTIVE = (1 << 0),
@@ -435,9 +444,10 @@ enum eNlaStrip_Flag {
   NLASTRIP_FLAG_TEMP_META = (1 << 30),
   NLASTRIP_FLAG_EDIT_TOUCHED = (1u << 31),
 };
+ENUM_OPERATORS(eNlaStrip_Flag)
 
 /* NLA Strip Type */
-enum eNlaStrip_Type {
+enum eNlaStrip_Type : short {
   /* 'clip' - references an Action */
   NLASTRIP_TYPE_CLIP = 0,
   /* 'transition' - blends between the adjacent strips */
@@ -452,7 +462,7 @@ enum eNlaStrip_Type {
 /* NLA Tracks ------------------------------------- */
 
 /* settings for track */
-enum eNlaTrack_Flag {
+enum eNlaTrack_Flag : int {
   /** track is the one that settings can be modified on,
    * also indicates if track is being 'tweaked' */
   NLATRACK_ACTIVE = (1 << 0),
@@ -477,12 +487,13 @@ enum eNlaTrack_Flag {
    * Irrelevant in case the owner ID is not an override. */
   NLATRACK_OVERRIDELIBRARY_LOCAL = 1 << 16,
 };
+ENUM_OPERATORS(eNlaTrack_Flag);
 
 /* ************************************ */
 /* KeyingSet Data-types */
 
 /* KeyingSet settings */
-enum eKS_Settings {
+enum eKS_Settings : short {
   /** Keyingset cannot be removed (and doesn't need to be freed). */
   /* KEYINGSET_BUILTIN = (1 << 0), */ /* UNUSED */
   /** Keyingset does not depend on context info (i.e. paths are absolute). */
@@ -491,7 +502,7 @@ enum eKS_Settings {
 ENUM_OPERATORS(eKS_Settings)
 
 /* Flags for use by keyframe creation/deletion calls */
-enum eInsertKeyFlags {
+enum eInsertKeyFlags : short {
   INSERTKEY_NOFLAGS = 0,
   /** Only insert keyframes where they're needed. */
   INSERTKEY_NEEDED = (1 << 0),
@@ -519,13 +530,14 @@ enum eInsertKeyFlags {
 ENUM_OPERATORS(eInsertKeyFlags);
 
 /* KS_Path->flag */
-enum eKSP_Settings {
+enum eKSP_Settings : short {
   /* entire array (not just the specified index) gets keyframed */
   KSP_FLAG_WHOLE_ARRAY = (1 << 0),
 };
+ENUM_OPERATORS(eKSP_Settings)
 
 /* KS_Path->groupmode */
-enum eKSP_Grouping {
+enum eKSP_Grouping : short {
   /** Path should be grouped using group name stored in path. */
   KSP_GROUP_NAMED = 0,
   /** Path should not be grouped at all. */
@@ -543,7 +555,7 @@ enum eKSP_Grouping {
 /* AnimData ------------------------------------- */
 
 /* Animation Data settings (mostly for NLA) */
-enum eAnimData_Flag {
+enum eAnimData_Flag : int {
   /** Only evaluate a single track in the NLA. */
   ADT_NLA_SOLO_TRACK = (1 << 0),
   /** Don't use NLA */
@@ -577,8 +589,9 @@ enum eAnimData_Flag {
    * so that each user of the Animation can have its own expansion/contraction state. */
   ADT_UI_EXPANDED = (1 << 18),
 };
+ENUM_OPERATORS(eAnimData_Flag);
 
-/* From: `DNA_object_types.h`, see its doc-string there. */
+/* From: `DNA_object_types.h`, see its docstring there. */
 #define SELECT 1
 
 }  // namespace blender

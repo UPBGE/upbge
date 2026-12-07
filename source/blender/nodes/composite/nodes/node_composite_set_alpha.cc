@@ -92,15 +92,17 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeSetAlpha", CMP_NODE_SETALPHA);
+  cmp_node_type_base(&ntype, "CompositorNodeSetAlpha"_ustr, CMP_NODE_SETALPHA);
   ntype.ui_name = "Set Alpha";
   ntype.ui_description = "Add an alpha channel to an image";
   ntype.enum_name_legacy = "SETALPHA";
   ntype.nclass = NODE_CLASS_CONVERTER;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeSetAlpha", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeSetAlpha",
+                         node_free_standard_storage<NodeSetAlpha>,
+                         node_copy_standard_storage<NodeSetAlpha>);
   ntype.gpu_fn = node_gpu_material;
   ntype.build_multi_function = node_build_multi_function;
 

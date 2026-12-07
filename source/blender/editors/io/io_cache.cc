@@ -11,9 +11,9 @@
 #include "DNA_cachefile_types.h"
 #include "DNA_space_types.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "BKE_cachefile.hh"
 #include "BKE_context.hh"
@@ -58,7 +58,7 @@ static wmOperatorStatus cachefile_open_invoke(bContext *C,
     Main *bmain = CTX_data_main(C);
 
     /* Default to the same directory as the blend file. */
-    BLI_path_split_dir_part(BKE_main_blendfile_path(bmain), filepath, sizeof(filepath));
+    BLI_path_split_dir_part(BKE_main_blendfile_path(bmain), filepath);
     RNA_string_set(op->ptr, "filepath", filepath);
   }
 
@@ -174,7 +174,7 @@ static wmOperatorStatus cachefile_layer_open_invoke(bContext *C,
     Main *bmain = CTX_data_main(C);
 
     /* Default to the same directory as the blend file. */
-    BLI_path_split_dir_part(BKE_main_blendfile_path(bmain), filepath, sizeof(filepath));
+    BLI_path_split_dir_part(BKE_main_blendfile_path(bmain), filepath);
     RNA_string_set(op->ptr, "filepath", filepath);
   }
 

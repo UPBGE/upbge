@@ -8,10 +8,11 @@
 
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
-#include "BLI_sys_types.h"
+#include "BLI_sys_types.hh"
 
 #ifdef WITH_INTERNATIONAL
 #  include "BLI_string_ref.hh"
@@ -76,6 +77,8 @@ void BPY_text_free_code(Text *text);
 void BPY_modules_update();
 void BPY_modules_load_user(bContext *C);
 
+/** Return an identity hash for the current frame-change handler lists, or an empty value. */
+[[nodiscard]] std::optional<uint64_t> BPY_app_handlers_frame_change_identity();
 void BPY_app_handlers_reset(bool do_all);
 
 /**
@@ -150,7 +153,7 @@ void BPY_free_srna_pytype(StructRNA *srna);
  * Get current Python stack location.
  * Returns a string like `filename.py:123` if available, #std::nullopt otherwise.
  */
-[[nodiscard]] std::optional<std::string> BPY_python_current_file_and_line(void);
+[[nodiscard]] std::optional<std::string> BPY_python_current_file_and_line();
 
 /* `bpy_rna_callback.cc` */
 

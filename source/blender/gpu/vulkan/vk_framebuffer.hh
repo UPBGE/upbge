@@ -21,6 +21,7 @@
 
 namespace blender::gpu {
 class VKContext;
+class VKTexture;
 
 class VKFrameBuffer : public FrameBuffer {
  private:
@@ -31,10 +32,13 @@ class VKFrameBuffer : public FrameBuffer {
 
   VkFormat depth_attachment_format_ = VK_FORMAT_UNDEFINED;
   VkFormat stencil_attachment_format_ = VK_FORMAT_UNDEFINED;
-  Vector<VkFormat> color_attachment_formats_;
+  Vector<VkFormat, GPU_FB_MAX_COLOR_ATTACHMENT> color_attachment_formats_;
 
   Array<GPULoadStore, GPU_FB_MAX_ATTACHMENT> load_stores;
   Array<GPUAttachmentState, GPU_FB_MAX_ATTACHMENT> attachment_states_;
+
+  /** Color attachments that are part of the open rendering scope. */
+  uint32_t rendering_attachments_ = 0;
 
  public:
   /**
@@ -73,8 +77,8 @@ class VKFrameBuffer : public FrameBuffer {
                int dst_offset_x,
                int dst_offset_y) override;
   uint32_t viewport_size() const;
-  void vk_viewports_append(Vector<VkViewport> &r_viewports) const;
-  void vk_render_areas_append(Vector<VkRect2D> &r_render_areas) const;
+  void vk_viewports_append(Vector<VkViewport, GPU_MAX_VIEWPORTS> &r_viewports) const;
+  void vk_render_areas_append(Vector<VkRect2D, GPU_MAX_VIEWPORTS> &r_render_areas) const;
   void render_area_update(VkRect2D &render_area) const;
   VkFormat depth_attachment_format_get() const;
   VkFormat stencil_attachment_format_get() const;
@@ -141,7 +145,6 @@ class VKFrameBuffer : public FrameBuffer {
       render_graph::VKClearAttachmentsNode::CreateInfo &clear_attachments) const;
   void build_clear_attachments_color(
       Span<double4> clear_colors,
-      const bool multi_clear_colors,
       render_graph::VKClearAttachmentsNode::CreateInfo &clear_attachments) const;
   void clear(render_graph::VKClearAttachmentsNode::CreateInfo &clear_attachments);
 };

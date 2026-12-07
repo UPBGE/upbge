@@ -12,13 +12,13 @@
 
 #include "BLF_api.hh"
 
-#include "BLI_fileops.h"
+#include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
 
 #include "BKE_appdir.hh"
 
 #ifdef WIN32
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #endif
 
 namespace blender {
@@ -36,7 +36,7 @@ static int blf_load_font_default(const char *filename, const bool unique)
   }
 
   char filepath[FILE_MAX];
-  BLI_path_join(filepath, sizeof(filepath), dir->c_str(), filename);
+  BLI_path_join(filepath, dir->c_str(), filename);
 
   return (unique) ? BLF_load_unique(filepath) : BLF_load(filepath);
 }

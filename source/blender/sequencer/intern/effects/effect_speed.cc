@@ -13,6 +13,8 @@
 
 #include "IMB_imbuf.hh"
 
+#include "PRF_profile.hh"
+
 #include "RNA_prototypes.hh"
 
 #include "SEQ_render.hh"
@@ -25,12 +27,7 @@ namespace blender::seq {
 
 static void init_speed_effect(Strip *strip)
 {
-  SpeedControlVars *data = MEM_new<SpeedControlVars>("speedcontrolvars");
-  strip->effectdata = data;
-  data->speed_control_type = SEQ_SPEED_STRETCH;
-  data->speed_fader = 1.0f;
-  data->speed_fader_length = 0.0f;
-  data->speed_fader_frame_number = 0.0f;
+  strip->effectdata = MEM_new<SpeedControlVars>("speedcontrolvars");
 }
 
 static void free_speed_effect(Strip *strip, const bool /*do_id_user*/)
@@ -86,7 +83,7 @@ void strip_effect_speed_rebuild_map(Scene *scene, Strip *strip)
   float target_frame = 0;
   for (int frame_index = 1; frame_index < effect_strip_length; frame_index++) {
     target_frame += evaluate_fcurve(fcu, strip->left_handle() + frame_index);
-    const int target_frame_max = strip->input1->length(scene);
+    const int target_frame_max = strip->input1->content_duration(scene);
     CLAMP(target_frame, 0, target_frame_max);
     v->frameMap[frame_index] = target_frame;
   }
@@ -120,7 +117,7 @@ float strip_speed_effect_target_frame_get(Scene *scene,
   switch (s->speed_control_type) {
     case SEQ_SPEED_STRETCH: {
       /* Only right handle controls effect speed! */
-      const float target_content_length = source->length(scene) - source->startofs;
+      const float target_content_length = source->content_duration(scene) - source->startofs;
       const float speed_effetct_length = strip_speed->right_handle(scene) -
                                          strip_speed->left_handle();
       const float ratio = frame_index / speed_effetct_length;
@@ -137,20 +134,20 @@ float strip_speed_effect_target_frame_get(Scene *scene,
         target_frame = frame_index * s->speed_fader;
         if (s->speed_fader < 0) {
           /* Treat `target_frame` as a negative offset from the last frame of the strip. */
-          target_frame += source->length(scene);
+          target_frame += source->content_duration(scene);
         }
       }
       break;
     }
     case SEQ_SPEED_LENGTH:
-      target_frame = source->length(scene) * (s->speed_fader_length / 100.0f);
+      target_frame = source->content_duration(scene) * (s->speed_fader_length / 100.0f);
       break;
     case SEQ_SPEED_FRAME_NUMBER:
       target_frame = s->speed_fader_frame_number;
       break;
   }
 
-  CLAMP(target_frame, 0, source->length(scene));
+  CLAMP(target_frame, 0, source->content_duration(scene));
   target_frame += strip_speed->start;
 
   /* No interpolation. */
@@ -172,26 +169,31 @@ static float speed_effect_interpolation_ratio_get(Scene *scene,
   return target_frame - floor(target_frame);
 }
 
-static ImBuf *do_speed_effect(const RenderData *context,
-                              SeqRenderState *state,
-                              Strip *strip,
-                              float timeline_frame,
-                              float fac,
-                              ImBuf *ibuf1,
-                              ImBuf *ibuf2)
+static SeqResult do_speed_effect(const RenderData *context,
+                                 SeqRenderState *state,
+                                 Strip *strip,
+                                 float timeline_frame,
+                                 float fac,
+                                 const SeqResult &ibuf1,
+                                 const SeqResult &ibuf2)
 {
+  PRF_scope_with_name("SeqFxSpeed", ProfileCategory::Draw);
+  SeqResult out;
+
   const SpeedControlVars *s = static_cast<SpeedControlVars *>(strip->effectdata);
   EffectHandle cross_effect = effect_handle_get(STRIP_TYPE_CROSS);
 
   if (s->flags & SEQ_SPEED_USE_INTERPOLATION) {
     fac = speed_effect_interpolation_ratio_get(context->scene, strip, timeline_frame);
     /* Current frame is ibuf1, next frame is ibuf2. */
-    ImBuf *out = cross_effect.execute(context, state, nullptr, timeline_frame, fac, ibuf1, ibuf2);
+    out = cross_effect.execute(context, state, nullptr, timeline_frame, fac, ibuf1, ibuf2);
     return out;
   }
 
   /* No interpolation. */
-  return IMB_dupImBuf(ibuf1);
+  out.image = IMB_dupImBuf(ibuf1.image);
+  out.is_opaque_before_transform = !ibuf1.image->can_contain_alpha();
+  return out;
 }
 
 void speed_effect_get_handle(EffectHandle &rval)

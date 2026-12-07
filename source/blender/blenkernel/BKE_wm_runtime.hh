@@ -8,10 +8,13 @@
 
 #pragma once
 
+#include <optional>
+
 #include "BKE_report.hh"
 
 #include "DNA_windowmanager_types.h"
 
+#include "BLI_map.hh"
 #include "BLI_set.hh"
 
 namespace blender {
@@ -21,12 +24,15 @@ struct wmMsgBus;
 struct wmKeyConfig;
 struct wmEvent;
 struct wmWindow;
+struct TaskPool;
 struct wmIMEData;
 struct wmGesture;
 struct wmJob;
 struct wmDrag;
-struct wmPaintCursor;
+struct wmCursorOverlay;
 struct WindowDrawCB;
+
+enum eWM_JobType : uint8_t;
 
 namespace bke {
 
@@ -91,7 +97,7 @@ struct WindowManagerRuntime {
   ListBaseT<wmOperator> operators = {nullptr, nullptr};
 
   /** Extra overlay cursors to draw, like circles. */
-  ListBaseT<wmPaintCursor> paintcursors = {nullptr, nullptr};
+  ListBaseT<wmCursorOverlay> cursor_overlays = {nullptr, nullptr};
 
   /**
    * Known key configurations.
@@ -105,6 +111,11 @@ struct WindowManagerRuntime {
   /** Threaded jobs manager. */
   ListBaseT<wmJob> jobs = {nullptr, nullptr};
 
+  /** Task pools for each job type. */
+  Map<eWM_JobType, TaskPool *> job_task_pools;
+  /** The time in seconds when each job task pool was last used. */
+  Map<eWM_JobType, int64_t> job_task_pools_last_used_times;
+
   /** Active dragged items. */
   ListBaseT<wmDrag> drags = {nullptr, nullptr};
 
@@ -117,13 +128,33 @@ struct WindowManagerRuntime {
   /** User configuration. */
   wmKeyConfig *userconf = nullptr;
 
-  /** All undo history. */
+  /**
+   * All undo history.
+   *
+   * \note This will be null in background mode unless explicitly created.
+   */
   UndoStack *undo_stack = nullptr;
 
   wmMsgBus *message_bus = nullptr;
 
   WindowManagerRuntime();
   ~WindowManagerRuntime();
+};
+
+/**
+ * The kind of UI element that began the window's IME session, see #WindowRuntime::ime_owner.
+ *
+ * Popups store the type of session with the element that began them.
+ * Avoids buttons/regions acting on an IME popup it doesn't own.
+ */
+enum class wmIMEOwnerType : int8_t {
+  /**
+   * A region's `cursor_ime` callback (via #WM_window_IME_region_refresh),
+   * always the screen's active region.
+   */
+  Region,
+  /** A text button being edited (which may be in a popup floating over an unrelated region). */
+  Button,
 };
 
 struct WindowRuntime {
@@ -135,7 +166,36 @@ struct WindowRuntime {
    * Only used when `WITH_INPUT_IME` is defined.
    */
   wmIMEData *ime_data = nullptr;
+  /**
+   * The UI element this session was begun with.
+   * Set by #WM_window_IME_begin, cleared by #WM_window_IME_end.
+   */
+  std::optional<wmIMEOwnerType> ime_owner;
+  /**
+   * True while the user is composing text via an IME
+   * (set by #WM_IME_COMPOSITE_START, cleared by #WM_IME_COMPOSITE_END or #WM_window_IME_end).
+   *
+   * Operators
+   * =========
+   *
+   * When true, text input operators that support IME are skipped (returning canceled).
+   * This is needed because keys that edit the composition (backspace, enter, arrow-keys... etc)
+   * are consumed by the IME but *also* pass-through as regular key events,
+   * which the key-map handles as usual: a backspace that removes a pre-edit
+   * character would also delete committed text.
+   * Theoretically these events could be filtered out before being handled,
+   * however only the IME knows which keys it consumes and this isn't exposed by any API,
+   * so operators must skip them while composing.
+   * Canceling instead of passing the event through prevents other key-map items from matching it.
+   *
+   * See:
+   * - #WM_operator_IME_edit_maybe
+   * - #WM_operator_IME_insert_maybe
+   */
   bool ime_data_is_composing = false;
+
+  /* Optionally store the size and position using this key in the user's recents file. */
+  std::string recents_storage_key = {};
 
   /** Don't want to include ghost.h stuff. */
   void *ghostwin = nullptr;

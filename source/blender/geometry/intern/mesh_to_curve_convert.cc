@@ -2,13 +2,16 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup geo
+ */
+
 #include "BKE_deform.hh"
 #include "BLI_array.hh"
 #include "BLI_array_utils.hh"
 #include "BLI_set.hh"
 
 #include "BKE_attribute.hh"
-#include "BKE_attribute_math.hh"
 #include "BKE_curves.hh"
 #include "BKE_mesh.hh"
 
@@ -38,6 +41,7 @@ BLI_NOINLINE bke::CurvesGeometry create_curve_from_vert_indices(
     const IndexRange cyclic_curves,
     const bke::AttributeFilter &attribute_filter)
 {
+  PRF_scope(ProfileCategory::Default);
   bke::CurvesGeometry curves(vert_indices.size(), curve_offsets.size());
   curves.offsets_for_write().drop_back(1).copy_from(curve_offsets);
   curves.offsets_for_write().last() = vert_indices.size();
@@ -92,7 +96,7 @@ BLI_NOINLINE bke::CurvesGeometry create_curve_from_vert_indices(
     if (!dst) {
       return;
     }
-    bke::attribute_math::gather(*src, vert_indices, dst.span);
+    array_utils::gather(*src, vert_indices, dst.span);
     dst.finish();
   });
 
@@ -113,6 +117,7 @@ struct CurveFromEdgesOutput {
 BLI_NOINLINE static CurveFromEdgesOutput edges_to_curve_point_indices(const int verts_num,
                                                                       const Span<int2> edges)
 {
+  PRF_scope(ProfileCategory::Default);
   /* Compute the number of edges connecting to each vertex. */
   Array<int> neighbor_offsets_data(verts_num + 1, 0);
   const OffsetIndices<int> neighbor_offsets = offset_indices::build_reverse_offsets(
@@ -234,6 +239,7 @@ bke::CurvesGeometry mesh_edges_to_curves_convert(const Mesh &mesh,
                                                  const IndexMask &selection,
                                                  const bke::AttributeFilter &attribute_filter)
 {
+  PRF_scope(ProfileCategory::Default);
   const Span<int2> edges = mesh.edges();
   if (selection.size() == edges.size()) {
     return edges_to_curves_convert(mesh, edges, attribute_filter);
@@ -288,6 +294,7 @@ bke::CurvesGeometry mesh_faces_to_curves_convert(const Mesh &mesh,
                                                  const IndexMask &selection,
                                                  const bke::AttributeFilter &attribute_filter)
 {
+  PRF_scope(ProfileCategory::Default);
   const OffsetIndices faces = mesh.faces();
   const bke::AttributeAccessor src_attributes = mesh.attributes();
 
@@ -326,7 +333,7 @@ bke::CurvesGeometry mesh_faces_to_curves_convert(const Mesh &mesh,
     if (!dst) {
       return;
     }
-    bke::attribute_math::gather(src, point_to_vert_map, dst.span);
+    array_utils::gather(src, point_to_vert_map, dst.span);
     dst.finish();
   });
 

@@ -54,7 +54,6 @@ set(SRC
   transform_input.cc
   transform_mode.cc
   transform_mode_align.cc
-  transform_mode_baketime.cc
   transform_mode_bbone_resize.cc
   transform_mode_bend.cc
   transform_mode_boneenvelope.cc
@@ -70,6 +69,8 @@ set(SRC
   transform_mode_push_pull.cc
   transform_mode_resize.cc
   transform_mode_rotate.cc
+  transform_mode_rotate_quadrants.cc
+  transform_mode_rotate_quadrants.hh
   transform_mode_shear.cc
   transform_mode_shrink_fatten.cc
   transform_mode_skin_resize.cc
@@ -91,6 +92,7 @@ set(SRC
   transform_snap_object_camera.cc
   transform_snap_object_curve.cc
   transform_snap_object_editmesh.cc
+  transform_snap_object_lattice.cc
   transform_snap_object_mesh.cc
   transform_snap_sequencer.cc
 
@@ -115,7 +117,9 @@ set(LIB
   PRIVATE bf::depsgraph
   PRIVATE bf::dna
   bf_editor_mask
+  PRIVATE bf::geometry
   PRIVATE bf::gpu
+  PRIVATE bf::imbuf
   PRIVATE bf::intern::guardedalloc
   PRIVATE bf::nodes
   PRIVATE bf::render

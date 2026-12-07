@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #include <fmt/format.h>
 #include <sstream>
 
@@ -15,8 +19,8 @@
 #include "BKE_node_runtime.hh"
 #include "BKE_screen.hh"
 
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BLT_translation.hh"
 
@@ -29,9 +33,10 @@
 #include "ED_undo.hh"
 
 #include "MOD_nodes.hh"
+#include "NOD_caller_ui.hh"
+#include "NOD_eval_log.hh"
 #include "NOD_geometry.hh"
 #include "NOD_geometry_nodes_caller_ui.hh"
-#include "NOD_geometry_nodes_log.hh"
 #include "NOD_geometry_nodes_srna.hh"
 #include "NOD_socket_usage_inference.hh"
 
@@ -46,11 +51,9 @@
 
 namespace blender::nodes {
 
-namespace geo_log = geo_eval_log;
-
 namespace {
 struct SearchInfo {
-  geo_log::GeoTreeLog *tree_log = nullptr;
+  eval_log::NodeTreeLog *tree_log = nullptr;
   bNodeTree *tree = nullptr;
   std::optional<PointerRNA> socket_props_ptr;
 };
@@ -62,7 +65,7 @@ struct ModifierSearchData {
 
 struct OperatorSearchData {
   /** Can store this data directly, because it's more persistent than for the modifier. */
-  geo_log::GeoTreeLog *tree_log = nullptr;
+  eval_log::NodeTreeLog *tree_log = nullptr;
   bNodeTree *tree = nullptr;
   wmOperator *op = nullptr;
 };
@@ -74,14 +77,11 @@ struct SocketSearchData {
 
   SearchInfo info(const bContext &C) const;
 };
-/* This class must not have a destructor, since it is used by buttons and freed with
- * #MEM_delete_void. */
-BLI_STATIC_ASSERT(std::is_trivially_destructible_v<SocketSearchData>, "");
 
 struct DrawGroupInputsContext {
   const bContext &C;
   bNodeTree *tree;
-  geo_log::GeoTreeLog *tree_log;
+  eval_log::NodeTreeLog *tree_log;
   PointerRNA *properties_ptr;
   PointerRNA *bmain_ptr;
   Array<nodes::socket_usage_inference::SocketUsage> input_usages;
@@ -103,13 +103,13 @@ struct DrawGroupInputsContext {
 };
 }  // namespace
 
-static geo_log::GeoTreeLog *get_root_tree_log(const Object &object, const NodesModifierData &nmd)
+static eval_log::NodeTreeLog *get_root_tree_log(const Object &object, const NodesModifierData &nmd)
 {
   if (!nmd.runtime->eval_log) {
     return nullptr;
   }
   bke::DataBlockComputeContext data_block_context{nullptr, object.id};
-  bke::ModifierComputeContext modifier_context{&data_block_context, nmd};
+  bke::GeometryNodesModifierComputeContext modifier_context{&data_block_context, nmd};
   return &nmd.runtime->eval_log->get_tree_log(modifier_context.hash());
 }
 
@@ -148,7 +148,7 @@ SearchInfo SocketSearchData::info(const bContext &C) const
     if (nmd->node_group == nullptr || ID_MISSING(nmd->node_group)) {
       return {};
     }
-    geo_log::GeoTreeLog *tree_log = get_root_tree_log(*object_and_modifier->object, *nmd);
+    eval_log::NodeTreeLog *tree_log = get_root_tree_log(*object_and_modifier->object, *nmd);
     PointerRNA nmd_ptr = RNA_pointer_create_discrete(
         &const_cast<Object *>(object_and_modifier->object)->id,
         RNA_NodesModifier,
@@ -195,13 +195,13 @@ static void layer_name_search_update_fn(
   Set<StringRef> names;
   Vector<const std::string *> layer_names;
   for (const bNodeSocket *socket : sockets_to_check) {
-    const geo_log::ValueLog *value_log = info.tree_log->find_socket_value_log(*socket);
+    const eval_log::ValueLog *value_log = info.tree_log->find_socket_value_log(*socket);
     if (value_log == nullptr) {
       continue;
     }
-    if (const auto *geo_log = dynamic_cast<const geo_log::GeometryInfoLog *>(value_log)) {
-      if (const std::optional<geo_log::GeometryInfoLog::GreasePencilInfo> &grease_pencil_info =
-              geo_log->grease_pencil_info)
+    if (const auto *eval_log = dynamic_cast<const eval_log::GeometryInfoLog *>(value_log)) {
+      if (const std::optional<eval_log::GeometryInfoLog::GreasePencilInfo> &grease_pencil_info =
+              eval_log->grease_pencil_info)
       {
         for (const std::string &name : grease_pencil_info->layer_names) {
           if (names.add(name)) {
@@ -243,11 +243,11 @@ static void add_layer_name_search_button(DrawGroupInputsContext &ctx,
 
   layout.use_property_decorate_set(false);
 
-  ui::Layout &split = layout.split(0.4f, false);
+  ui::Layout &split = layout.split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
   ui::Layout &name_row = split.row(false);
   name_row.alignment_set(ui::LayoutAlign::Right);
 
-  name_row.label(socket.name ? IFACE_(socket.name) : "", ICON_NONE);
+  name_row.label(IFACE_(socket.name()), ICON_NONE);
   ui::Layout &prop_row = split.row(true);
 
   ui::Block *block = prop_row.block();
@@ -262,7 +262,7 @@ static void add_layer_name_search_button(DrawGroupInputsContext &ctx,
                                       socket_props_ptr,
                                       "layer_name",
                                       0,
-                                      StringRef(socket.description));
+                                      socket.description());
   button_placeholder_set(but, IFACE_("Layer"));
   layout.label("", ICON_BLANK1);
 
@@ -272,21 +272,11 @@ static void add_layer_name_search_button(DrawGroupInputsContext &ctx,
     return;
   }
 
-  /* Using a custom free function make the search not work currently. So make sure this data can be
-   * freed with MEM_delete. */
-  SocketSearchData *data = static_cast<SocketSearchData *>(
-      MEM_new_uninitialized(sizeof(SocketSearchData), __func__));
-  *data = ctx.socket_search_data_fn(socket);
+  SocketSearchData *data = MEM_new<SocketSearchData>(__func__, ctx.socket_search_data_fn(socket));
   button_func_search_set_results_are_suggestions(but, true);
   button_func_search_set_sep_string(but, UI_MENU_ARROW_SEP);
-  button_func_search_set(but,
-                         nullptr,
-                         layer_name_search_update_fn,
-                         data,
-                         true,
-                         nullptr,
-                         layer_name_search_exec_fn,
-                         nullptr);
+  button_func_search_set(
+      but, nullptr, layer_name_search_update_fn, data, layer_name_search_exec_fn, nullptr);
 }
 
 static void attribute_search_update_fn(
@@ -302,7 +292,7 @@ static void attribute_search_update_fn(
 
   Vector<const bNodeSocket *> sockets_to_check;
   if (data.is_output) {
-    for (const bNode *node : info.tree->nodes_by_type("NodeGroupOutput")) {
+    for (const bNode *node : info.tree->nodes_by_type("NodeGroupOutput"_ustr)) {
       for (const bNodeSocket *socket : node->input_sockets()) {
         if (socket->type == SOCK_GEOMETRY) {
           sockets_to_check.append(socket);
@@ -320,14 +310,14 @@ static void attribute_search_update_fn(
     }
   }
   Set<StringRef> names;
-  Vector<const geo_log::GeometryAttributeInfo *> attributes;
+  Vector<const eval_log::GeometryAttributeInfo *> attributes;
   for (const bNodeSocket *socket : sockets_to_check) {
-    const geo_log::ValueLog *value_log = info.tree_log->find_socket_value_log(*socket);
+    const eval_log::ValueLog *value_log = info.tree_log->find_socket_value_log(*socket);
     if (value_log == nullptr) {
       continue;
     }
-    if (const auto *geo_log = dynamic_cast<const geo_log::GeometryInfoLog *>(value_log)) {
-      for (const geo_log::GeometryAttributeInfo &attribute : geo_log->attributes) {
+    if (const auto *eval_log = dynamic_cast<const eval_log::GeometryInfoLog *>(value_log)) {
+      for (const eval_log::GeometryAttributeInfo &attribute : eval_log->attributes) {
         if (names.add(attribute.name)) {
           attributes.append(&attribute);
         }
@@ -343,7 +333,7 @@ static void attribute_search_exec_fn(bContext *C, void *data_v, void *item_v)
     return;
   }
   SocketSearchData &data = *static_cast<SocketSearchData *>(data_v);
-  const auto &item = *static_cast<const geo_log::GeometryAttributeInfo *>(item_v);
+  const auto &item = *static_cast<const eval_log::GeometryAttributeInfo *>(item_v);
   SearchInfo info = data.info(*C);
   if (!info.socket_props_ptr) {
     return;
@@ -375,7 +365,7 @@ static void add_attribute_search_button(DrawGroupInputsContext &ctx,
                                       socket_props_ptr,
                                       "attribute_name",
                                       0,
-                                      StringRef(socket.description));
+                                      socket.description());
 
   const Object *object = ed::object::context_object(&ctx.C);
   BLI_assert(object != nullptr);
@@ -383,21 +373,11 @@ static void add_attribute_search_button(DrawGroupInputsContext &ctx,
     return;
   }
 
-  /* Using a custom free function make the search not work currently. So make sure this data can be
-   * freed with MEM_delete. */
-  SocketSearchData *data = static_cast<SocketSearchData *>(
-      MEM_new_uninitialized(sizeof(SocketSearchData), __func__));
-  *data = ctx.socket_search_data_fn(socket);
+  SocketSearchData *data = MEM_new<SocketSearchData>(__func__, ctx.socket_search_data_fn(socket));
   button_func_search_set_results_are_suggestions(but, true);
   button_func_search_set_sep_string(but, UI_MENU_ARROW_SEP);
-  button_func_search_set(but,
-                         nullptr,
-                         attribute_search_update_fn,
-                         data,
-                         true,
-                         nullptr,
-                         attribute_search_exec_fn,
-                         nullptr);
+  button_func_search_set(
+      but, nullptr, attribute_search_update_fn, data, attribute_search_exec_fn, nullptr);
 
   std::string attribute_name = RNA_string_get(socket_props_ptr, "attribute_name");
   const bool access_allowed = bke::allow_procedural_attribute_access(attribute_name);
@@ -413,8 +393,7 @@ static void add_attribute_search_or_value_buttons(
     PointerRNA *socket_props_ptr,
     const std::optional<StringRefNull> use_name = std::nullopt)
 {
-  const bke::bNodeSocketType *typeinfo = socket.socket_typeinfo();
-  const eNodeSocketDatatype type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+  const eNodeSocketDatatype type = socket.socket_typeinfo().type;
 
   const bool show_attribute_input = RNA_enum_get(socket_props_ptr, "type") ==
                                     int(nodes::GeometryNodesInputType::Attribute);
@@ -422,14 +401,13 @@ static void add_attribute_search_or_value_buttons(
   /* We're handling this manually in this case. */
   layout.use_property_decorate_set(false);
 
-  ui::Layout &split = layout.split(0.4f, false);
+  ui::Layout &split = layout.split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
   ui::Layout &name_row = split.row(false);
   name_row.alignment_set(ui::LayoutAlign::Right);
 
   ui::Layout *prop_row = nullptr;
-  const StringRefNull socket_name = use_name.has_value() ?
-                                        (*use_name) :
-                                        (socket.name ? IFACE_(socket.name) : "");
+  const StringRefNull socket_name = use_name.has_value() ? (*use_name) :
+                                                           IFACE_(socket.name().c_str());
 
   if (type == SOCK_BOOLEAN && !show_attribute_input) {
     name_row.label("", ICON_NONE);
@@ -451,7 +429,7 @@ static void add_attribute_search_or_value_buttons(
     layout.label("", ICON_BLANK1);
   }
   else {
-    const char *name = IFACE_(socket_name.c_str());
+    const StringRef name = IFACE_(socket_name);
     prop_row->prop(socket_props_ptr, "value", UI_ITEM_NONE, name, ICON_NONE);
     layout.decorator(socket_props_ptr, "value", -1);
   }
@@ -482,14 +460,13 @@ static void draw_property_for_socket(DrawGroupInputsContext &ctx,
   /* Use #ui::Layout::prop_search to draw pointer properties because #ui::Layout::prop would not
    * have enough information about what type of ID to select for editing the values. This is
    * because pointer IDProperties contain no information about their type. */
-  const bke::bNodeSocketType *typeinfo = socket.socket_typeinfo();
-  const eNodeSocketDatatype type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+  const eNodeSocketDatatype type = socket.socket_typeinfo().type;
 
   if (ELEM(type, SOCK_GEOMETRY, SOCK_MATRIX, SOCK_BUNDLE, SOCK_CLOSURE)) {
     return;
   }
 
-  std::string name = socket.name ? IFACE_(socket.name) : "";
+  std::string name = IFACE_(socket.name());
 
   /* If the property has a prefix that's the same string as the name of the panel it's in, remove
    * the prefix so it appears less verbose. */
@@ -516,16 +493,12 @@ static void draw_property_for_socket(DrawGroupInputsContext &ctx,
       row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "materials", name, ICON_MATERIAL);
       break;
     }
-    case SOCK_TEXTURE: {
-      row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "textures", name, ICON_TEXTURE);
-      break;
-    }
     case SOCK_FONT: {
-      PropertyRNA *prop = RNA_struct_find_property(ctx.properties_ptr, "value");
+      PropertyRNA *prop = RNA_struct_find_property(socket_props_ptr, "value");
       if (prop && RNA_property_type(prop) == PROP_POINTER) {
         template_id(&row,
                     &ctx.C,
-                    ctx.properties_ptr,
+                    socket_props_ptr,
                     "value",
                     nullptr,
                     "FONT_OT_open",
@@ -537,43 +510,60 @@ static void draw_property_for_socket(DrawGroupInputsContext &ctx,
       else {
         /* #template_id only supports pointer properties currently. Node tools store
          * data-block pointers in strings currently. */
-        row.prop_search(ctx.properties_ptr, "value", ctx.bmain_ptr, "fonts", name, ICON_FONT_DATA);
+        row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "fonts", name, ICON_FONT_DATA);
       }
       break;
     }
     case SOCK_SCENE: {
-      row.prop_search(ctx.properties_ptr, "value", ctx.bmain_ptr, "scenes", name, ICON_SCENE);
+      row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "scenes", name, ICON_SCENE);
       break;
     }
     case SOCK_TEXT_ID: {
-      row.prop_search(ctx.properties_ptr, "value", ctx.bmain_ptr, "texts", name, ICON_TEXT);
+      row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "texts", name, ICON_TEXT);
       break;
     }
     case SOCK_MASK: {
-      row.prop_search(ctx.properties_ptr, "value", ctx.bmain_ptr, "masks", name, ICON_NONE);
+      row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "masks", name, ICON_NONE);
       break;
     }
     case SOCK_SOUND: {
-      row.prop_search(ctx.properties_ptr, "value", ctx.bmain_ptr, "sounds", name, ICON_SOUND);
+      PropertyRNA *prop = RNA_struct_find_property(socket_props_ptr, "value");
+      if (prop && RNA_property_type(prop) == PROP_POINTER) {
+        template_id(&row, &ctx.C, socket_props_ptr, "value", nullptr, "SOUND_OT_open", nullptr);
+      }
+      else {
+        /* #template_id only supports pointer properties currently. Node tools store
+         * data-block pointers in strings currently. */
+        row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "sounds", name, ICON_SOUND);
+      }
+
       break;
     }
     case SOCK_IMAGE: {
-      template_id(&row,
-                  &ctx.C,
-                  socket_props_ptr,
-                  "value",
-                  "image.new",
-                  "image.open",
-                  nullptr,
-                  ui::TEMPLATE_ID_FILTER_ALL,
-                  false,
-                  name);
+      PropertyRNA *prop = RNA_struct_find_property(socket_props_ptr, "value");
+      if (prop && RNA_property_type(prop) == PROP_POINTER) {
+        template_id(&row,
+                    &ctx.C,
+                    socket_props_ptr,
+                    "value",
+                    "image.new",
+                    "image.open",
+                    nullptr,
+                    ui::TEMPLATE_ID_FILTER_ALL,
+                    false,
+                    name);
+      }
+      else {
+        /* #template_id only supports pointer properties currently. Node tools store
+         * data-block pointers in strings currently. */
+        row.prop_search(socket_props_ptr, "value", ctx.bmain_ptr, "images", name, ICON_IMAGE_DATA);
+      }
       break;
     }
     case SOCK_MENU: {
       if (socket.flag & NODE_INTERFACE_SOCKET_MENU_EXPANDED) {
         /* Use a single space when the name is empty to work around a bug with expanded enums. Also
-         * see #ui_item_enum_expand_exec. */
+         * see #item_enum_expand_exec. */
         row.prop(socket_props_ptr,
                  "value",
                  ui::ITEM_R_EXPAND,
@@ -606,139 +596,6 @@ static void draw_property_for_socket(DrawGroupInputsContext &ctx,
   }
   if (!nodes::input_has_attribute_toggle(*ctx.tree, input_index)) {
     row.label("", ICON_BLANK1);
-  }
-}
-
-static bool interface_panel_has_socket(DrawGroupInputsContext &ctx,
-                                       const bNodeTreeInterfacePanel &interface_panel)
-{
-  for (const bNodeTreeInterfaceItem *item : interface_panel.items()) {
-    if (item->item_type == NODE_INTERFACE_SOCKET) {
-      const bNodeTreeInterfaceSocket &socket = *reinterpret_cast<const bNodeTreeInterfaceSocket *>(
-          item);
-      if (socket.flag & NODE_INTERFACE_SOCKET_HIDE_IN_MODIFIER) {
-        continue;
-      }
-      if (socket.flag & NODE_INTERFACE_SOCKET_INPUT) {
-        if (ctx.input_is_visible(socket)) {
-          return true;
-        }
-      }
-    }
-    else if (item->item_type == NODE_INTERFACE_PANEL) {
-      if (interface_panel_has_socket(ctx,
-                                     *reinterpret_cast<const bNodeTreeInterfacePanel *>(item)))
-      {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-static bool interface_panel_affects_output(DrawGroupInputsContext &ctx,
-                                           const bNodeTreeInterfacePanel &panel)
-{
-  for (const bNodeTreeInterfaceItem *item : panel.items()) {
-    if (item->item_type == NODE_INTERFACE_SOCKET) {
-      const auto &socket = *reinterpret_cast<const bNodeTreeInterfaceSocket *>(item);
-      if (socket.flag & NODE_INTERFACE_SOCKET_HIDE_IN_MODIFIER) {
-        continue;
-      }
-      if (!(socket.flag & NODE_INTERFACE_SOCKET_INPUT)) {
-        continue;
-      }
-      if (ctx.input_is_active(socket)) {
-        return true;
-      }
-    }
-    else if (item->item_type == NODE_INTERFACE_PANEL) {
-      const auto &sub_interface_panel = *reinterpret_cast<const bNodeTreeInterfacePanel *>(item);
-      if (interface_panel_affects_output(ctx, sub_interface_panel)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-static void draw_interface_panel_content(
-    DrawGroupInputsContext &ctx,
-    ui::Layout &layout,
-    const bNodeTreeInterfacePanel &interface_panel,
-    const bool skip_first = false,
-    const std::optional<StringRef> parent_name = std::nullopt);
-
-static void draw_interface_panel_as_panel(DrawGroupInputsContext &ctx,
-                                          ui::Layout &layout,
-                                          const bNodeTreeInterfacePanel &interface_panel)
-{
-  if (!interface_panel_has_socket(ctx, interface_panel)) {
-    return;
-  }
-  PointerRNA panels_ptr = RNA_pointer_get(ctx.properties_ptr, "panels");
-  const std::string panel_open_name = fmt::format("open_{}", interface_panel.identifier);
-  ui::PanelLayout panel_layout;
-  bool skip_first = false;
-  /* Check if the panel should have a toggle in the header. */
-  const bNodeTreeInterfaceSocket *toggle_socket = interface_panel.header_toggle_socket();
-  const StringRef panel_name = interface_panel.name;
-  if (toggle_socket && !(toggle_socket->flag & NODE_INTERFACE_SOCKET_HIDE_IN_MODIFIER)) {
-    PointerRNA inputs_ptr = RNA_pointer_get(ctx.properties_ptr, "inputs");
-    PointerRNA toggle_ptr = RNA_pointer_get(&inputs_ptr, toggle_socket->identifier);
-    panel_layout = layout.panel_prop_with_bool_header(
-        &ctx.C, &panels_ptr, panel_open_name, &toggle_ptr, "value", IFACE_(panel_name));
-    skip_first = true;
-  }
-  else {
-    panel_layout = layout.panel_prop(&ctx.C, &panels_ptr, panel_open_name);
-    panel_layout.header->label(IFACE_(panel_name), ICON_NONE);
-  }
-  if (!interface_panel_affects_output(ctx, interface_panel)) {
-    panel_layout.header->active_set(false);
-  }
-  uiLayoutSetTooltipFunc(
-      panel_layout.header,
-      [](bContext * /*C*/, void *panel_arg, const StringRef /*tip*/) -> std::string {
-        const auto *panel = static_cast<bNodeTreeInterfacePanel *>(panel_arg);
-        return StringRef(panel->description);
-      },
-      const_cast<bNodeTreeInterfacePanel *>(&interface_panel),
-      nullptr,
-      nullptr);
-  if (panel_layout.body) {
-    draw_interface_panel_content(ctx, *panel_layout.body, interface_panel, skip_first, panel_name);
-  }
-}
-
-static void draw_interface_panel_content(DrawGroupInputsContext &ctx,
-                                         ui::Layout &layout,
-                                         const bNodeTreeInterfacePanel &interface_panel,
-                                         const bool skip_first,
-                                         const std::optional<StringRef> parent_name)
-{
-  for (const bNodeTreeInterfaceItem *item : interface_panel.items().drop_front(skip_first ? 1 : 0))
-  {
-    switch (eNodeTreeInterfaceItemType(item->item_type)) {
-      case NODE_INTERFACE_PANEL: {
-        const auto &sub_interface_panel = *reinterpret_cast<const bNodeTreeInterfacePanel *>(item);
-        draw_interface_panel_as_panel(ctx, layout, sub_interface_panel);
-        break;
-      }
-      case NODE_INTERFACE_SOCKET: {
-        const auto &interface_socket = *reinterpret_cast<const bNodeTreeInterfaceSocket *>(item);
-        if (interface_socket.flag & NODE_INTERFACE_SOCKET_INPUT) {
-          if (!(interface_socket.flag & NODE_INTERFACE_SOCKET_HIDE_IN_MODIFIER)) {
-            PointerRNA inputs_ptr = RNA_pointer_get(ctx.properties_ptr, "inputs");
-            PointerRNA socket_props_ptr = RNA_pointer_get(&inputs_ptr,
-                                                          interface_socket.identifier);
-            draw_property_for_socket(
-                ctx, layout, interface_socket, &socket_props_ptr, parent_name);
-          }
-        }
-        break;
-      }
-    }
   }
 }
 
@@ -775,9 +632,9 @@ static void draw_warnings(const bContext *C,
     /* Avoid accessing this data while baking in a separate thread. */
     return;
   }
-  using namespace geo_log;
+  using namespace eval_log;
   Object &object = *id_cast<Object *>(md_ptr->owner_id);
-  GeoTreeLog *tree_log = get_root_tree_log(object, nmd);
+  NodeTreeLog *tree_log = get_root_tree_log(object, nmd);
   if (!tree_log) {
     return;
   }
@@ -795,7 +652,7 @@ static void draw_warnings(const bContext *C,
   const int num_infos = count_by_type.lookup_default(NodeWarningType::Info, 0);
   const std::string panel_name = get_node_warning_panel_name(num_errors, num_warnings, num_infos);
   ui::PanelLayout panel = layout.panel_prop(C, md_ptr, "open_warnings_panel");
-  panel.header->label(panel_name.c_str(), ICON_NONE);
+  panel.header->label(panel_name, ICON_NONE);
   if (!panel.body) {
     return;
   }
@@ -829,19 +686,22 @@ static void draw_warnings(const bContext *C,
         [](bContext * /*C*/, void *argN, StringRef /*tip*/) -> std::string {
           return *static_cast<std::string *>(argN);
         },
-        MEM_new<std::string>(__func__, message),
-        [](void *arg) { MEM_delete(static_cast<std::string *>(arg)); });
+        MEM_new<std::string>(__func__, message));
   }
 }
 
-static bool has_output_attribute(const bNodeTree *tree)
+static bool has_output_attribute(const DrawGroupInputsContext &ctx, const bNodeTree *tree)
 {
   if (!tree || ID_MISSING(tree)) {
     return false;
   }
-  for (const bNodeTreeInterfaceSocket *interface_socket : tree->interface_outputs()) {
-    const bke::bNodeSocketType *typeinfo = interface_socket->socket_typeinfo();
-    const eNodeSocketDatatype type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+  const Span<const bNodeTreeInterfaceSocket *> interface_outputs = ctx.tree->interface_outputs();
+  for (const int i : interface_outputs.index_range()) {
+    const bNodeTreeInterfaceSocket &socket = *interface_outputs[i];
+    if (!ctx.output_usages[i].is_visible) {
+      continue;
+    }
+    const eNodeSocketDatatype type = socket.socket_typeinfo().type;
     if (nodes::socket_type_has_attribute_toggle(type)) {
       return true;
     }
@@ -853,10 +713,10 @@ static void draw_property_for_output_socket(DrawGroupInputsContext &ctx,
                                             ui::Layout &layout,
                                             const bNodeTreeInterfaceSocket &socket)
 {
-  ui::Layout &split = layout.split(0.4f, false);
+  ui::Layout &split = layout.split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
   ui::Layout &name_row = split.row(false);
   name_row.alignment_set(ui::LayoutAlign::Right);
-  name_row.label(socket.name ? socket.name : "", ICON_NONE);
+  name_row.label(socket.name(), ICON_NONE);
 
   PropertyRNA *prop = RNA_struct_find_property(ctx.properties_ptr, "outputs");
   if (!prop) {
@@ -871,14 +731,10 @@ static void draw_property_for_output_socket(DrawGroupInputsContext &ctx,
 
 static void draw_output_attributes_panel(DrawGroupInputsContext &ctx, ui::Layout &layout)
 {
-  if (!ctx.tree) {
-    return;
-  }
   const Span<const bNodeTreeInterfaceSocket *> interface_outputs = ctx.tree->interface_outputs();
   for (const int i : interface_outputs.index_range()) {
     const bNodeTreeInterfaceSocket &socket = *interface_outputs[i];
-    const bke::bNodeSocketType *typeinfo = socket.socket_typeinfo();
-    const eNodeSocketDatatype type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+    const eNodeSocketDatatype type = socket.socket_typeinfo().type;
     if (!ctx.output_usages[i].is_visible) {
       continue;
     }
@@ -903,23 +759,23 @@ static void draw_named_attributes_panel(ui::Layout &layout, Object &object, Node
     /* Avoid accessing this data while baking in a separate thread. */
     return;
   }
-  geo_log::GeoTreeLog *tree_log = get_root_tree_log(object, nmd);
+  eval_log::NodeTreeLog *tree_log = get_root_tree_log(object, nmd);
   if (tree_log == nullptr) {
     return;
   }
 
   tree_log->ensure_used_named_attributes();
-  const Map<StringRefNull, geo_log::NamedAttributeUsage> &usage_by_attribute =
+  const Map<StringRefNull, eval_log::NamedAttributeUsage> &usage_by_attribute =
       tree_log->used_named_attributes;
 
   if (usage_by_attribute.is_empty()) {
-    layout.label(RPT_("No named attributes used"), ICON_INFO);
+    layout.label(RPT_("No named attributes used"), ICON_STATUS_INFO);
     return;
   }
 
   struct NameWithUsage {
     StringRefNull name;
-    geo_log::NamedAttributeUsage usage;
+    eval_log::NamedAttributeUsage usage;
   };
 
   Vector<NameWithUsage> sorted_used_attribute;
@@ -932,20 +788,20 @@ static void draw_named_attributes_panel(ui::Layout &layout, Object &object, Node
 
   for (const NameWithUsage &attribute : sorted_used_attribute) {
     const StringRef attribute_name = attribute.name;
-    const geo_log::NamedAttributeUsage usage = attribute.usage;
+    const eval_log::NamedAttributeUsage usage = attribute.usage;
 
     /* #uiLayoutRowWithHeading doesn't seem to work in this case. */
-    ui::Layout &split = layout.split(0.4f, false);
+    ui::Layout &split = layout.split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
 
     std::stringstream ss;
     Vector<std::string> usages;
-    if (flag_is_set(usage, geo_log::NamedAttributeUsage::Read)) {
+    if (flag_is_set(usage, eval_log::NamedAttributeUsage::Read)) {
       usages.append(IFACE_("Read"));
     }
-    if (flag_is_set(usage, geo_log::NamedAttributeUsage::Write)) {
+    if (flag_is_set(usage, eval_log::NamedAttributeUsage::Write)) {
       usages.append(IFACE_("Write"));
     }
-    if (flag_is_set(usage, geo_log::NamedAttributeUsage::Remove)) {
+    if (flag_is_set(usage, eval_log::NamedAttributeUsage::Remove)) {
       usages.append(CTX_IFACE_(BLT_I18NCONTEXT_OPERATOR_DEFAULT, "Remove"));
     }
     for (const int i : usages.index_range()) {
@@ -1030,14 +886,26 @@ void draw_geometry_nodes_modifier_ui(const bContext &C,
     nmd.runtime->usage_cache.ensure(object, nmd);
     ctx.input_usages = nmd.runtime->usage_cache.inputs;
     ctx.output_usages = nmd.runtime->usage_cache.outputs;
-    draw_interface_panel_content(ctx, layout, nmd.node_group->tree_interface.root_panel);
+    draw_interface_panel_content(
+        C,
+        layout,
+        &properties_ptr,
+        nmd.node_group->tree_interface.root_panel,
+        [&](const bNodeTreeInterfaceSocket &socket) { return ctx.input_is_visible(socket); },
+        [&](const bNodeTreeInterfaceSocket &socket) { return ctx.input_is_active(socket); },
+        [&](ui::Layout &layout,
+            const bNodeTreeInterfaceSocket &socket,
+            PointerRNA *socket_props_ptr,
+            const std::optional<StringRef> parent_name) {
+          draw_property_for_socket(ctx, layout, socket, socket_props_ptr, parent_name);
+        });
   }
 
   modifier_error_message_draw(layout, modifier_ptr);
 
   draw_warnings(&C, nmd, layout, modifier_ptr);
 
-  if (has_output_attribute(nmd.node_group)) {
+  if (has_output_attribute(ctx, nmd.node_group)) {
     if (ui::Layout *panel_layout = layout.panel_prop(
             &C, modifier_ptr, "open_output_attributes_panel", IFACE_("Output Attributes")))
     {
@@ -1057,7 +925,7 @@ void draw_geometry_nodes_modifier_ui(const bContext &C,
 void draw_geometry_nodes_operator_redo_ui(const bContext &C,
                                           wmOperator &op,
                                           bNodeTree &tree,
-                                          geo_eval_log::GeoTreeLog *tree_log)
+                                          eval_log::NodeTreeLog *tree_log)
 {
   ui::Layout &layout = *op.layout;
   Main &bmain = *CTX_data_main(&C);
@@ -1091,8 +959,24 @@ void draw_geometry_nodes_operator_redo_ui(const bContext &C,
   ctx.input_usages.reinitialize(tree.interface_inputs().size());
   ctx.output_usages.reinitialize(tree.interface_outputs().size());
   nodes::socket_usage_inference::infer_group_interface_inputs_usage(
-      tree, *ctx.properties_ptr, ctx.input_usages, ctx.output_usages);
-  draw_interface_panel_content(ctx, layout, tree.tree_interface.root_panel);
+      ValueInferenceContext::GeometryNodesOperator,
+      tree,
+      *ctx.properties_ptr,
+      ctx.input_usages,
+      ctx.output_usages);
+  draw_interface_panel_content(
+      C,
+      layout,
+      op.ptr,
+      tree.tree_interface.root_panel,
+      [&](const bNodeTreeInterfaceSocket &socket) { return ctx.input_is_visible(socket); },
+      [&](const bNodeTreeInterfaceSocket &socket) { return ctx.input_is_active(socket); },
+      [&](ui::Layout &layout,
+          const bNodeTreeInterfaceSocket &socket,
+          PointerRNA *socket_props_ptr,
+          const std::optional<StringRef> parent_name) {
+        draw_property_for_socket(ctx, layout, socket, socket_props_ptr, parent_name);
+      });
 }
 
 }  // namespace blender::nodes

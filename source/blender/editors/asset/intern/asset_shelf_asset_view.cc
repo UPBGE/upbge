@@ -13,9 +13,13 @@
 
 #include "BKE_screen.hh"
 
-#include "BLI_fnmatch.h"
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_fnmatch.hh"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
+
+#include "BLT_translation.hh"
+
+#include "BLT_translation.hh"
 
 #include "DNA_asset_types.h"
 #include "DNA_screen_types.h"
@@ -136,7 +140,9 @@ void AssetView::build_items()
      * add a #bl_click_operator for repeated execution on every click. So far it seems like every
      * asset shelf use case works with activating on every click though. */
     item.always_reactivate_on_click();
-    if (shelf_.type->flag & ASSET_SHELF_TYPE_FLAG_ACTIVATE_FOR_CONTEXT_MENU) {
+    if (shelf_.type->flag & ASSET_SHELF_TYPE_FLAG_ACTIVATE_FOR_CONTEXT_MENU &&
+        !asset.is_online_only())
+    {
       item.activate_for_context_menu_set();
     }
 
@@ -269,13 +275,81 @@ void AssetViewItem::build_grid_tile(const bContext &C, ui::Layout &layout) const
     return asset_preview_or_icon(asset_);
   }();
 
-  ui::PreviewGridItem::build_grid_tile_button(layout, preview_id);
+  ui::GridViewStyle grid_style = asset_view.get_style();
+  /* Add overlap layout so indicator icons can be displayed on top of the preview. */
+  ui::Layout &overlap = layout.overlap();
+  overlap.ui_units_x_set(grid_style.tile_width / UI_UNIT_X);
+  overlap.ui_units_y_set(grid_style.tile_height / UI_UNIT_Y);
+
+  ui::PreviewGridItem::build_grid_tile_button(overlap.column(true), preview_id);
+
+  ui::Layout &overlay_row = overlap.row(true);
+  overlay_row.alignment_set(ui::LayoutAlign::Right);
+
+  if (asset_.is_online_only()) {
+    ui::Button *online_icon = uiItemL_ex(&overlay_row, "", ICON_INTERNET, false, false);
+    button_label_alpha_factor_set(online_icon, 0.6f);
+    button_label_draw_icon_border_set(online_icon, true);
+  }
+  else if (asset_.needs_download()) {
+    ui::Button *needs_download_icon = uiItemL_ex(
+        &overlay_row, "", ICON_STATUS_WARNING_FILLED, false, false);
+    button_label_alpha_factor_set(needs_download_icon, 0.6f);
+    button_label_draw_icon_border_set(needs_download_icon, true);
+  }
+
+  /* Download overlay button for online assets. */
+  if (is_hovered() && asset_.needs_download()) {
+    ui::Block *block = overlap.block();
+
+    ui::Layout &center_row = overlap.row(true);
+    center_row.alignment_set(ui::LayoutAlign::Center);
+    center_row.ui_units_x_set(overlap.ui_units_x());
+
+    center_row.column(true);
+
+    const int overlay_width = ICON_DEFAULT_WIDTH_SCALE * 2.0f;
+    const int overlay_height = ICON_DEFAULT_HEIGHT_SCALE * 2.0f;
+    const int preview_height = tile_height(asset_view.shelf_.settings) -
+                               ((asset_view.shelf_.settings.display_flag & ASSETSHELF_SHOW_NAMES) ?
+                                    UI_UNIT_Y :
+                                    0.0f);
+
+    /* Insert padding above the overlay to center it vertically. */
+    ui::uiDefBut(block,
+                 ui::ButtonType::Label,
+                 "",
+                 0,
+                 0,
+                 1,
+                 std::max(0.0f, (preview_height - overlay_height + U.pixelsize) * 0.5f),
+                 nullptr,
+                 0,
+                 0,
+                 std::nullopt);
+
+    ui::Button *but = uiDefIconButO(block,
+                                    ui::ButtonType::But,
+                                    "ASSET_OT_asset_download",
+                                    wm::OpCallContext::ExecDefault,
+                                    ICON_DOWNLOAD,
+                                    0,
+                                    0,
+                                    overlay_width,
+                                    overlay_height,
+                                    std::nullopt);
+    PointerRNA *opptr = ui::button_operator_ptr_ensure(but);
+    ed::asset::operator_asset_reference_props_set(asset_, *opptr);
+    ui::button_icon_scale_set(but, 1.5f);
+    ui::button_pushbutton_draw_as_overlay_set(but, true);
+  }
 }
 
 void AssetViewItem::build_context_menu(bContext &C, ui::Layout &column) const
 {
   const AssetView &asset_view = dynamic_cast<const AssetView &>(this->get_view());
   const AssetShelfType &shelf_type = *asset_view.shelf_.type;
+
   if (shelf_type.draw_context_menu) {
     shelf_type.draw_context_menu(&C, &shelf_type, &asset_, column);
   }
@@ -301,6 +375,11 @@ void AssetViewItem::on_activate(bContext &C)
 {
   const AssetView &asset_view = dynamic_cast<const AssetView &>(this->get_view());
   const AssetShelfType &shelf_type = *asset_view.shelf_.type;
+
+  /* Don't allow activating the asset when it requires downloading. */
+  if (asset_.is_online_only()) {
+    return;
+  }
 
   if (std::optional<wmOperatorCallParams> activate_op = create_asset_operator_params(
           shelf_type.activate_operator, asset_))
@@ -336,7 +415,7 @@ static std::string filter_string_get(const AssetShelf &shelf)
   /* Copy of the filter string from #AssetShelfSettings, with extra '*' added to the beginning and
    * end of the string, for `fnmatch()` to work. */
   char search_string[sizeof(AssetShelfSettings::search_string) + 2];
-  BLI_strncpy_ensure_pad(search_string, shelf.settings.search_string, '*', sizeof(search_string));
+  BLI_strncpy_ensure_pad(search_string, shelf.settings.search_string, '*');
   return search_string;
 }
 
@@ -368,6 +447,45 @@ void build_asset_view(ui::Layout &layout,
 
   ui::GridViewBuilder builder(*block);
   builder.build_grid_view(C, *grid_view, layout, filter_string_get(shelf));
+
+  /* Show an informative label when there are no assets visible. */
+  {
+    std::optional<StringRef> empty_list_hint;
+
+    const bool has_active_catalog = shelf.settings.active_catalog_path &&
+                                    shelf.settings.active_catalog_path[0];
+    if (grid_view->get_item_count() == 0) {
+      empty_list_hint = has_active_catalog ? RPT_("No assets in this catalog.") :
+                                             RPT_("No assets found.");
+    }
+    else if (grid_view->get_item_count_filtered() == 0) {
+      empty_list_hint = has_active_catalog ? RPT_("No search results in this catalog.") :
+                                             RPT_("No results found.");
+    }
+
+    if (empty_list_hint) {
+      ui::Layout &row = layout.row(false);
+      /* Align with first button in asset shelf header. */
+      row.separator();
+
+      ui::Layout &column = row.column(false);
+
+      column.separator();
+      column.label(*empty_list_hint, ICON_STATUS_INFO);
+
+      std::optional<StringRef> access_filter_hint;
+      if (U.asset_access == AssetAccess::OnlyOnline) {
+        access_filter_hint = RPT_("\"Online Only\" filter is enabled.");
+      }
+      else if (U.asset_access == AssetAccess::OnlyOffline) {
+        access_filter_hint = RPT_("\"Offline Only\" filter is enabled.");
+      }
+
+      if (access_filter_hint) {
+        column.label(*access_filter_hint, ICON_BLANK1);
+      }
+    }
+  }
 }
 
 /* ---------------------------------------------------------------------- */

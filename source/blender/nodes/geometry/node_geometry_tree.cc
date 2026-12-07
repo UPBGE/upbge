@@ -117,11 +117,15 @@ static bool geometry_node_tree_validate_link(eNodeSocketDatatype type_a,
     /* Rotations implicitly convert to vectors. */
     return true;
   }
+  if (ELEM(SOCK_DYNAMIC, type_a, type_b)) {
+    /* Dynamic sockets can be connected to any type. */
+    return true;
+  }
   return type_a == type_b;
 }
 
 static bool geometry_node_tree_socket_type_valid(bke::bNodeTreeType * /*treetype*/,
-                                                 bke::bNodeSocketType *socket_type)
+                                                 const bke::bNodeSocketType *socket_type)
 {
   return bke::node_is_static_socket_type(*socket_type) &&
          (ELEM(socket_type->type,
@@ -139,18 +143,19 @@ static bool geometry_node_tree_socket_type_valid(bke::bNodeTreeType * /*treetype
                SOCK_IMAGE,
                SOCK_MATERIAL,
                SOCK_MENU) ||
-          ELEM(socket_type->type, SOCK_BUNDLE, SOCK_CLOSURE, SOCK_FONT));
+          ELEM(socket_type->type, SOCK_BUNDLE, SOCK_CLOSURE, SOCK_FONT, SOCK_SOUND));
 }
 
 void register_node_tree_type_geo()
 {
   bke::bNodeTreeType *tt = ntreeType_Geometry = MEM_new<bke::bNodeTreeType>(__func__);
   tt->type = NTREE_GEOMETRY;
-  tt->idname = "GeometryNodeTree";
-  tt->group_idname = "GeometryNodeGroup";
+  tt->idname = "GeometryNodeTree"_ustr;
+  tt->group_idname = "GeometryNodeGroup"_ustr;
   tt->ui_name = N_("Geometry Node Editor");
   tt->ui_icon = ICON_GEOMETRY_NODES;
   tt->ui_description = N_("Advanced geometry editing and tools creation using nodes");
+  tt->asset_catalog_path_prefix = "Geometry Nodes";
   tt->rna_ext.srna = RNA_GeometryNodeTree;
   tt->update = geometry_node_tree_update;
   tt->get_from_context = geometry_node_tree_get_from_context;
@@ -163,10 +168,7 @@ void register_node_tree_type_geo()
 
 bool is_layer_selection_field(const bNodeTreeInterfaceSocket &socket)
 {
-  const bke::bNodeSocketType *typeinfo = socket.socket_typeinfo();
-  BLI_assert(typeinfo != nullptr);
-
-  if (typeinfo->type != SOCK_BOOLEAN) {
+  if (socket.socket_typeinfo().type != SOCK_BOOLEAN) {
     return false;
   }
   return (socket.flag & NODE_INTERFACE_SOCKET_LAYER_SELECTION) != 0;

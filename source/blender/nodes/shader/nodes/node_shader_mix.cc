@@ -11,8 +11,8 @@
 #include "BKE_material.hh"
 
 #include "BLI_math_quaternion.hh"
-#include "BLI_math_vector.h"
-#include "BLI_string_utf8.h"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string_utf8.hh"
 
 #include "DNA_material_types.h"
 
@@ -131,10 +131,7 @@ static void sh_node_mix_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA 
   layout.prop(ptr, "clamp_factor", UI_ITEM_NONE, std::nullopt, ICON_NONE);
 }
 
-static void sh_node_mix_label(const bNodeTree * /*ntree*/,
-                              const bNode *node,
-                              char *label,
-                              int label_maxncpy)
+static void sh_node_mix_label(const bNodeTree * /*ntree*/, const bNode *node, MutableCStr label)
 {
   const NodeShaderMix &storage = node_storage(*node);
   if (storage.data_type == SOCK_RGBA) {
@@ -143,16 +140,16 @@ static void sh_node_mix_label(const bNodeTree * /*ntree*/,
     if (!enum_label) {
       name = CTX_N_(BLT_I18NCONTEXT_COLOR, "Unknown");
     }
-    BLI_strncpy_utf8(label, CTX_IFACE_(BLT_I18NCONTEXT_COLOR, name), label_maxncpy);
+    STRNCPY_UTF8(label, CTX_IFACE_(BLT_I18NCONTEXT_COLOR, name));
     return;
   }
-  BLI_strncpy_utf8(label, IFACE_("Mix"), label_maxncpy);
+  STRNCPY_UTF8(label, IFACE_("Mix"));
 }
 
 static int sh_node_mix_ui_class(const bNode *node)
 {
   const NodeShaderMix &storage = node_storage(*node);
-  const eNodeSocketDatatype data_type = eNodeSocketDatatype(storage.data_type);
+  const eNodeSocketDatatype data_type = storage.data_type;
 
   switch (data_type) {
     case SOCK_VECTOR:
@@ -167,9 +164,9 @@ static int sh_node_mix_ui_class(const bNode *node)
 static void sh_node_mix_update(bNodeTree *ntree, bNode *node)
 {
   const NodeShaderMix &storage = node_storage(*node);
-  const eNodeSocketDatatype data_type = eNodeSocketDatatype(storage.data_type);
+  const eNodeSocketDatatype data_type = storage.data_type;
 
-  bNodeSocket *sock_factor = static_cast<bNodeSocket *>(node->inputs.first);
+  bNodeSocket *sock_factor = node->inputs.first();
   bNodeSocket *sock_factor_vec = static_cast<bNodeSocket *>(sock_factor->next);
 
   bool use_vector_factor = data_type == SOCK_VECTOR &&
@@ -194,7 +191,7 @@ class SocketSearchOp {
   int type = MA_RAMP_BLEND;
   void operator()(LinkSearchOpParams &params)
   {
-    bNode &node = params.add_node("ShaderNodeMix");
+    bNode &node = params.add_node("ShaderNodeMix"_ustr);
     node_storage(node).data_type = SOCK_RGBA;
     node_storage(node).blend_type = type;
     params.update_and_connect_available_socket(node, socket_name);
@@ -204,7 +201,7 @@ class SocketSearchOp {
 static void node_mix_gather_link_searches(GatherLinkSearchOpParams &params)
 {
   eNodeSocketDatatype type;
-  switch (eNodeSocketDatatype(params.other_socket().type)) {
+  switch (params.other_socket().type) {
     case SOCK_BOOLEAN:
     case SOCK_INT:
     case SOCK_FLOAT:
@@ -227,7 +224,7 @@ static void node_mix_gather_link_searches(GatherLinkSearchOpParams &params)
   int weight = type == SOCK_RGBA ? 4 : 0;
   if (params.in_out() == SOCK_OUT) {
     params.add_item(IFACE_("Result"), [type](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("ShaderNodeMix");
+      bNode &node = params.add_node("ShaderNodeMix"_ustr);
       node_storage(node).data_type = type;
       params.update_and_connect_available_socket(node, "Result"_ustr);
     });
@@ -236,7 +233,7 @@ static void node_mix_gather_link_searches(GatherLinkSearchOpParams &params)
     params.add_item(
         CTX_IFACE_(BLT_I18NCONTEXT_ID_NODETREE, "A"),
         [type](LinkSearchOpParams &params) {
-          bNode &node = params.add_node("ShaderNodeMix");
+          bNode &node = params.add_node("ShaderNodeMix"_ustr);
           node_storage(node).data_type = type;
           params.update_and_connect_available_socket(node, "A"_ustr);
         },
@@ -245,7 +242,7 @@ static void node_mix_gather_link_searches(GatherLinkSearchOpParams &params)
     params.add_item(
         CTX_IFACE_(BLT_I18NCONTEXT_ID_NODETREE, "B"),
         [type](LinkSearchOpParams &params) {
-          bNode &node = params.add_node("ShaderNodeMix");
+          bNode &node = params.add_node("ShaderNodeMix"_ustr);
           node_storage(node).data_type = type;
           params.update_and_connect_available_socket(node, "B"_ustr);
         },
@@ -255,7 +252,7 @@ static void node_mix_gather_link_searches(GatherLinkSearchOpParams &params)
       params.add_item(
           IFACE_("Factor (Non-Uniform)"),
           [](LinkSearchOpParams &params) {
-            bNode &node = params.add_node("ShaderNodeMix");
+            bNode &node = params.add_node("ShaderNodeMix"_ustr);
             node_storage(node).data_type = SOCK_VECTOR;
             node_storage(node).factor_mode = NODE_MIX_MODE_NON_UNIFORM;
             params.update_and_connect_available_socket(node, "Factor"_ustr);
@@ -267,7 +264,7 @@ static void node_mix_gather_link_searches(GatherLinkSearchOpParams &params)
       params.add_item(
           IFACE_("Factor"),
           [type](LinkSearchOpParams &params) {
-            bNode &node = params.add_node("ShaderNodeMix");
+            bNode &node = params.add_node("ShaderNodeMix"_ustr);
             node_storage(node).data_type = type;
             params.update_and_connect_available_socket(node, "Factor"_ustr);
           },
@@ -358,7 +355,7 @@ static const char *gpu_shader_get_name(eNodeSocketDatatype data_type,
           return nullptr;
       }
     case SOCK_ROTATION:
-      return nullptr;
+      return "node_mix_rotation";
     default:
       BLI_assert_unreachable();
       return nullptr;
@@ -376,8 +373,7 @@ static int gpu_shader_mix(GPUMaterial *mat,
   const bool is_color_mode = storage.data_type == SOCK_RGBA;
   const bool is_vector_mode = storage.data_type == SOCK_VECTOR;
   const int blend_type = storage.blend_type;
-  const char *name = gpu_shader_get_name(
-      eNodeSocketDatatype(storage.data_type), is_non_uniform, blend_type);
+  const char *name = gpu_shader_get_name(storage.data_type, is_non_uniform, blend_type);
 
   if (name == nullptr) {
     return 0;
@@ -387,7 +383,7 @@ static int gpu_shader_mix(GPUMaterial *mat,
     if (is_non_uniform && is_vector_mode) {
       const float min[3] = {0.0f, 0.0f, 0.0f};
       const float max[3] = {1.0f, 1.0f, 1.0f};
-      const GPUNodeLink *factor_link = in[1].link ? in[1].link : GPU_uniform(in[1].vec);
+      const GPUNodeLink *factor_link = in[1].link ? in[1].link : GPU_uniform(in[1]);
       GPU_link(mat,
                "node_mix_clamp_vector",
                factor_link,
@@ -398,7 +394,7 @@ static int gpu_shader_mix(GPUMaterial *mat,
     else {
       const float min = 0.0f;
       const float max = 1.0f;
-      const GPUNodeLink *factor_link = in[0].link ? in[0].link : GPU_uniform(in[0].vec);
+      const GPUNodeLink *factor_link = in[0].link ? in[0].link : GPU_uniform(in[0]);
       GPU_link(mat,
                "node_mix_clamp_value",
                factor_link,
@@ -408,17 +404,66 @@ static int gpu_shader_mix(GPUMaterial *mat,
     }
   }
 
-  int ret = GPU_stack_link(mat, node, name, in, out);
+  /* Avoid GPU_stack_link here because it creates uniforms for unavailable sockets. */
+  int ret = 0;
+  switch (storage.data_type) {
+    case SOCK_FLOAT:
+      ret = GPU_link(mat,
+                     name,
+                     GPU_node_get_input_link(*node, in, "Factor_Float"),
+                     GPU_node_get_input_link(*node, in, "A_Float"),
+                     GPU_node_get_input_link(*node, in, "B_Float"),
+                     &GPU_node_get_output(*node, out, "Result_Float").link);
+      break;
+    case SOCK_VECTOR:
+      if (is_non_uniform) {
+        ret = GPU_link(mat,
+                       name,
+                       GPU_node_get_input_link(*node, in, "Factor_Vector"),
+                       GPU_node_get_input_link(*node, in, "A_Vector"),
+                       GPU_node_get_input_link(*node, in, "B_Vector"),
+                       &GPU_node_get_output(*node, out, "Result_Vector").link);
+      }
+      else {
+        ret = GPU_link(mat,
+                       name,
+                       GPU_node_get_input_link(*node, in, "Factor_Float"),
+                       GPU_node_get_input_link(*node, in, "A_Vector"),
+                       GPU_node_get_input_link(*node, in, "B_Vector"),
+                       &GPU_node_get_output(*node, out, "Result_Vector").link);
+      }
+      break;
+    case SOCK_RGBA:
+      ret = GPU_link(mat,
+                     name,
+                     GPU_node_get_input_link(*node, in, "Factor_Float"),
+                     GPU_node_get_input_link(*node, in, "A_Color"),
+                     GPU_node_get_input_link(*node, in, "B_Color"),
+                     &GPU_node_get_output(*node, out, "Result_Color").link);
+      break;
+    case SOCK_ROTATION:
+      ret = GPU_link(mat,
+                     name,
+                     GPU_node_get_input_link(*node, in, "Factor_Float"),
+                     GPU_node_get_input_link(*node, in, "A_Rotation"),
+                     GPU_node_get_input_link(*node, in, "B_Rotation"),
+                     &GPU_node_get_output(*node, out, "Result_Rotation").link);
+      break;
+    default:
+      BLI_assert_unreachable();
+      return 0;
+  }
 
   if (ret && is_color_mode && storage.clamp_result) {
     const float min[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const float max[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    GPUNodeStack &result = GPU_node_get_output(*node, out, "Result_Color");
     GPU_link(mat,
              "node_mix_clamp_color",
-             out[2].link,
+             result.link,
              GPU_constant(min),
              GPU_constant(max),
-             &out[2].link);
+             &result.link);
   }
   return ret;
 }
@@ -470,6 +515,15 @@ class MixColorFunction : public mf::MultiFunction {
       mask.foreach_index_optimized<int64_t>(
           [&](const int64_t i) { clamp_v4(results[i], 0.0f, 1.0f); });
     }
+  }
+
+  void hash_unique(UniqueHashBytes &hash) const override
+  {
+    static constexpr int8_t id = 0;
+    hash.add(&id);
+    hash.add(clamp_factor_);
+    hash.add(clamp_result_);
+    hash.add(blend_type_);
   }
 };
 
@@ -539,9 +593,11 @@ static const mf::MultiFunction *get_multi_function(const bNode &node)
               });
       return &fn;
     }
+    default: {
+      BLI_assert_unreachable();
+      return nullptr;
+    }
   }
-  BLI_assert_unreachable();
-  return nullptr;
 }
 
 static void sh_node_mix_build_multi_function(NodeMultiFunctionBuilder &builder)
@@ -617,7 +673,7 @@ void register_node_type_sh_mix()
   namespace file_ns = nodes::node_sh_mix_cc;
 
   static bke::bNodeType ntype;
-  common_node_type_base(&ntype, "ShaderNodeMix", SH_NODE_MIX);
+  common_node_type_base(&ntype, "ShaderNodeMix"_ustr, SH_NODE_MIX);
   ntype.ui_name = "Mix";
   ntype.ui_description = "Mix values by a factor";
   ntype.enum_name_legacy = "MIX";
@@ -627,8 +683,10 @@ void register_node_type_sh_mix()
   ntype.gpu_fn = file_ns::gpu_shader_mix;
   ntype.updatefunc = file_ns::sh_node_mix_update;
   ntype.initfunc = file_ns::node_mix_init;
-  bke::node_type_storage(
-      ntype, "NodeShaderMix", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeShaderMix",
+                         node_free_standard_storage<NodeShaderMix>,
+                         node_copy_standard_storage<NodeShaderMix>);
   ntype.build_multi_function = file_ns::sh_node_mix_build_multi_function;
   ntype.draw_buttons = file_ns::sh_node_mix_layout;
   ntype.labelfunc = file_ns::sh_node_mix_label;

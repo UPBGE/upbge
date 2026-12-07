@@ -13,24 +13,30 @@
 #include "DNA_curve_types.h"
 #include "DNA_curveprofile_types.h"
 #include "DNA_movieclip_types.h"
+#include "DNA_scene_types.h"
 #include "DNA_screen_types.h"
 
-#include "BLI_math_rotation.h"
-#include "BLI_polyfill_2d.h"
-#include "BLI_rect.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_math_matrix.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_polyfill_2d.hh"
+#include "BLI_rect.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "MEM_guardedalloc.h"
 
 #include "BKE_colorband.hh"
 #include "BKE_colortools.hh"
+#include "BKE_context.hh"
 #include "BKE_curveprofile.h"
 #include "BKE_tracking.hh"
 
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf.hh"
 #include "IMB_imbuf_types.hh"
+
+#include "OCIO_scope.hh"
+#include "OCIO_view.hh"
 
 #include "BIF_glutil.hh"
 
@@ -327,9 +333,9 @@ void draw_but_IMAGE(ARegion * /*region*/,
   (void)rect;
   (void)but;
 #else
-  ImBuf *ibuf = reinterpret_cast<ImBuf *>(but->poin);
+  const ImBuf *ibuf = reinterpret_cast<const ImBuf *>(but->poin);
 
-  if (!ibuf) {
+  if (!ibuf || ibuf->x <= 0 || ibuf->y <= 0) {
     return;
   }
 
@@ -347,10 +353,9 @@ void draw_but_IMAGE(ARegion * /*region*/,
   /* Combine with premultiplied alpha. */
   GPU_blend(GPU_BLEND_ALPHA_PREMULT);
 
-  if (w != ibuf->x || h != ibuf->y) {
-    /* We scale the bitmap, rather than have OGL do a worse job. */
-    IMB_scale(ibuf, w, h, IMBScaleFilter::Box, false);
-  }
+  /* Scale while drawing, using filtering and mipmaps. Without scaling,
+   * draw unfiltered for exact pixels. */
+  const bool use_filter = (w != ibuf->x || h != ibuf->y);
 
   float col[4] = {1.0f, 1.0f, 1.0f, 1.0f};
   if (but->col[3] != 0) {
@@ -358,18 +363,17 @@ void draw_but_IMAGE(ARegion * /*region*/,
     rgba_uchar_to_float(col, but->col);
   }
 
-  IMMDrawPixelsTexState state = immDrawPixelsTexSetup(GPU_SHADER_3D_IMAGE_COLOR);
-  immDrawPixelsTexTiled(&state,
-                        float(rect->xmin),
-                        float(rect->ymin),
-                        ibuf->x,
-                        ibuf->y,
-                        gpu::TextureFormat::UNORM_8_8_8_8,
-                        false,
-                        ibuf->byte_buffer.data,
-                        1.0f,
-                        1.0f,
-                        col);
+  PixelBitmapDrawer drawer(GPU_SHADER_3D_IMAGE_COLOR);
+  drawer.draw(float(rect->xmin),
+              float(rect->ymin),
+              ibuf->x,
+              ibuf->y,
+              gpu::TextureFormat::UNORM_8_8_8_8,
+              use_filter,
+              ibuf->byte_data(),
+              float(w) / ibuf->x,
+              float(h) / ibuf->y,
+              col);
 
   GPU_blend(GPU_BLEND_NONE);
 
@@ -509,8 +513,7 @@ void draw_but_HISTOGRAM(ARegion *region,
 
   GPU_blend(GPU_BLEND_ALPHA);
 
-  float color[4];
-  theme::get_color_4fv(TH_PREVIEW_BACK, color);
+  const float color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   draw_roundbox_corner_set(CNR_ALL);
   rctf back_rect{};
   back_rect.xmin = rect.xmin - 1;
@@ -536,6 +539,7 @@ void draw_but_HISTOGRAM(ARegion *region,
               BLI_rcti_size_y(&scissor_new));
 
   GPUVertFormat *format = immVertexFormat();
+  GPU_scissor_test(true);
   const uint pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
 
   immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
@@ -587,6 +591,7 @@ void draw_but_HISTOGRAM(ARegion *region,
   immUnbindProgram();
 
   /* Restore scissor test. */
+  GPU_scissor_test(false);
   GPU_scissor(UNPACK4(scissor));
 
   /* outline */
@@ -676,7 +681,8 @@ static void circle_draw_rgb(float *points, int tot_points, const float *col, GPU
   GPU_batch_discard(batch);
 }
 
-void draw_but_WAVEFORM(ARegion *region,
+void draw_but_WAVEFORM(const bContext *C,
+                       ARegion *region,
                        Button *but,
                        const uiWidgetColors * /*wcol*/,
                        const rcti *recti)
@@ -724,8 +730,7 @@ void draw_but_WAVEFORM(ARegion *region,
 
   GPU_blend(GPU_BLEND_ALPHA);
 
-  float color[4];
-  theme::get_color_4fv(TH_PREVIEW_BACK, color);
+  const float color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   draw_roundbox_corner_set(CNR_ALL);
   rctf back_rect{};
   back_rect.xmin = rect.xmin - 1.0f;
@@ -748,46 +753,63 @@ void draw_but_WAVEFORM(ARegion *region,
               BLI_rcti_size_x(&scissor_new),
               BLI_rcti_size_y(&scissor_new));
 
-  /* draw scale numbers first before binding any shader */
-  for (int i = 0; i < 6; i++) {
-    char str[4];
-    SNPRINTF_UTF8(str, "%-3d", i * 20);
-    str[3] = '\0';
-    BLF_color4f(BLF_default(), 1.0f, 1.0f, 1.0f, 0.08f);
-    BLF_draw_default(rect.xmin + 1, yofs - 5 + (i * 0.2f) * h, 0, str, sizeof(str) - 1);
+  /* Get scope info for the current display/view. */
+  const Scene *scene = CTX_data_scene(C);
+  const ocio::ScopeInfo &scope_info = IMB_colormanagement_get_scope_info(&scene->display_settings,
+                                                                         &scene->view_settings);
+
+  /* Draw labels centered on each grid line, with the line starting after the text.
+   * Font size is chosen so all labels fit without overlap. */
+  const int font_id = BLF_default();
+  float font_size = 8.0f * UI_SCALE_FAC;
+  float min_gap = FLT_MAX;
+  for (int i = 1; i < scope_info.graticules.size(); i++) {
+    min_gap = std::min(min_gap,
+                       scope_info.graticules[i].value - scope_info.graticules[i - 1].value);
+  }
+  font_size = std::min(font_size, min_gap * h * 0.8f);
+  BLF_size(font_id, font_size);
+  BLF_color4f(font_id, 1.0f, 1.0f, 1.0f, 0.2f);
+
+  struct GraticuleLine {
+    float x_start, y;
+  };
+  Vector<GraticuleLine> grid_lines;
+
+  for (const ocio::ScopeGraticule &graticule : scope_info.graticules) {
+    const float y = yofs + graticule.value * h;
+    const size_t label_len = strlen(graticule.label);
+
+    float text_width, text_height;
+    BLF_width_and_height(font_id, graticule.label, label_len, &text_width, &text_height);
+    const float gap = text_width + text_height;
+
+    BLF_position(font_id, rect.xmin + (gap - text_width) * 0.5f, y - text_height * 0.5f, 0);
+    BLF_draw(font_id, graticule.label, label_len);
+
+    grid_lines.append({rect.xmin + gap, y});
   }
 
-  /* Flush text cache before drawing things on top. */
+  /* Flush text cache before drawing lines on top. */
   BLF_batch_draw_flush();
 
+  GPU_blend(GPU_BLEND_ALPHA);
+
   GPUVertFormat *format = immVertexFormat();
+  GPU_scissor_test(true);
   const uint pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
 
   immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
 
-  immUniformColor4f(1.0f, 1.0f, 1.0f, 0.08f);
+  immUniformColor4f(1.0f, 1.0f, 1.0f, 0.2f);
 
-  /* draw grid lines here */
-  immBegin(GPU_PRIM_LINES, 12);
-
-  for (int i = 0; i < 6; i++) {
-    immVertex2f(pos, rect.xmin + 22, yofs + (i * 0.2f) * h);
-    immVertex2f(pos, rect.xmax + 1, yofs + (i * 0.2f) * h);
+  /* Draw grid lines. */
+  immBegin(GPU_PRIM_LINES, int(grid_lines.size()) * 2);
+  for (const GraticuleLine &line : grid_lines) {
+    immVertex2f(pos, line.x_start, line.y);
+    immVertex2f(pos, rect.xmax, line.y);
   }
-
   immEnd();
-
-  /* 3 vertical separation */
-  if (scopes->wavefrm_mode != SCOPES_WAVEFRM_LUMA) {
-    immBegin(GPU_PRIM_LINES, 4);
-
-    for (int i = 1; i < 3; i++) {
-      immVertex2f(pos, rect.xmin + i * w3, rect.ymin);
-      immVertex2f(pos, rect.xmin + i * w3, rect.ymax);
-    }
-
-    immEnd();
-  }
 
   /* separate min max zone on the right */
   immBegin(GPU_PRIM_LINES, 2);
@@ -918,6 +940,7 @@ void draw_but_WAVEFORM(ARegion *region,
   immUnbindProgram();
 
   /* Restore scissor test. */
+  GPU_scissor_test(false);
   GPU_scissor(UNPACK4(scissor));
 
   /* outline */
@@ -936,17 +959,21 @@ static float polar_to_y(float center, float diam, float ampli, float angle)
   return center + diam * ampli * sinf(angle);
 }
 
-static void vectorscope_draw_target(
-    uint pos, float centerx, float centery, float diam, const float colf[3], char label)
+static void vectorscope_draw_target(uint pos,
+                                    float centerx,
+                                    float centery,
+                                    float diam,
+                                    const float colf[3],
+                                    char label,
+                                    const float3x3 &yuv_matrix)
 {
-  float y, u, v;
   float tangle = 0.0f, tampli;
   float dangle, dampli;
   const char labelstr[2] = {label, '\0'};
 
-  rgb_to_yuv(colf[0], colf[1], colf[2], &y, &u, &v, BLI_YUV_ITU_BT709);
-  u *= SCOPES_VEC_U_SCALE;
-  v *= SCOPES_VEC_V_SCALE;
+  const float3 yuv = yuv_matrix * float3(colf[0], colf[1], colf[2]);
+  const float u = yuv.y;
+  const float v = yuv.z;
 
   if (u > 0 && v >= 0) {
     tangle = atanf(v / u);
@@ -994,13 +1021,20 @@ static void vectorscope_draw_target(
   immEnd();
 }
 
-void draw_but_VECTORSCOPE(ARegion *region,
+void draw_but_VECTORSCOPE(const bContext *C,
+                          ARegion *region,
                           Button *but,
                           const uiWidgetColors * /*wcol*/,
                           const rcti *recti)
 {
   const float skin_rad = DEG2RADF(123.0f); /* angle in radians of the skin tone line */
   const Scopes *scopes = reinterpret_cast<const Scopes *>(but->poin);
+
+  const Scene *scene = CTX_data_scene(C);
+  const ocio::ScopeInfo scope_info = IMB_colormanagement_get_scope_info(&scene->display_settings,
+                                                                        &scene->view_settings);
+  const float3x3 &yuv_matrix = scope_info.yuv_matrix;
+  const float3x3 inv_yuv_to_rec709 = scope_info.scope_gamut_to_rec709 * math::invert(yuv_matrix);
 
   const float colors[6][3] = {
       {0.75, 0.0, 0.0},  /* Red */
@@ -1030,8 +1064,7 @@ void draw_but_VECTORSCOPE(ARegion *region,
   GPU_line_smooth(true);
   GPU_blend(GPU_BLEND_ALPHA);
 
-  float color[4];
-  theme::get_color_4fv(TH_PREVIEW_BACK, color);
+  const float color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   draw_roundbox_corner_set(CNR_ALL);
   rctf back_rect{};
   back_rect.xmin = rect.xmin - 1;
@@ -1056,6 +1089,7 @@ void draw_but_VECTORSCOPE(ARegion *region,
               BLI_rcti_size_y(&scissor_new));
 
   GPUVertFormat *format = immVertexFormat();
+  GPU_scissor_test(true);
   const uint pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
 
   immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
@@ -1084,18 +1118,16 @@ void draw_but_VECTORSCOPE(ARegion *region,
       const float x = polar_to_x(centerx, diam, r, a);
       const float y = polar_to_y(centery, diam, r, a);
 
-      const float u = (x - centerx) / diam / SCOPES_VEC_U_SCALE;
-      const float v = (y - centery) / diam / SCOPES_VEC_V_SCALE;
-
       circle_fill_points[(i + 1) * 2] = x;
       circle_fill_points[(i + 1) * 2 + 1] = y;
 
-      float r, g, b;
-      yuv_to_rgb(0.5f, u, v, &r, &g, &b, BLI_YUV_ITU_BT709);
+      const float cb = (x - centerx) / diam;
+      const float cr = (y - centery) / diam;
+      const float3 rgb = inv_yuv_to_rec709 * float3(0.5f, cb, cr);
 
-      circle_fill_vertex_colors[(i + 1) * 4] = r * 0.2f;
-      circle_fill_vertex_colors[(i + 1) * 4 + 1] = g * 0.2f;
-      circle_fill_vertex_colors[(i + 1) * 4 + 2] = b * 0.2f;
+      circle_fill_vertex_colors[(i + 1) * 4] = rgb.x * 0.2f;
+      circle_fill_vertex_colors[(i + 1) * 4 + 1] = rgb.y * 0.2f;
+      circle_fill_vertex_colors[(i + 1) * 4 + 2] = rgb.z * 0.2f;
       circle_fill_vertex_colors[(i + 1) * 4 + 3] = 0.8f;
     }
 
@@ -1130,14 +1162,13 @@ void draw_but_VECTORSCOPE(ARegion *region,
     circle_points[i * 2] = x;
     circle_points[i * 2 + 1] = y;
 
-    const float u = (x - centerx) / diam / SCOPES_VEC_U_SCALE;
-    const float v = (y - centery) / diam / SCOPES_VEC_V_SCALE;
-    float r, g, b;
-    yuv_to_rgb(0.5f, u, v, &r, &g, &b, BLI_YUV_ITU_BT709);
+    const float cb = (x - centerx) / diam;
+    const float cr = (y - centery) / diam;
+    const float3 ring_rgb = inv_yuv_to_rec709 * float3(0.5f, cb, cr);
 
-    circle_vertex_colors[i * 4] = r;
-    circle_vertex_colors[i * 4 + 1] = g;
-    circle_vertex_colors[i * 4 + 2] = b;
+    circle_vertex_colors[i * 4] = ring_rgb.x;
+    circle_vertex_colors[i * 4 + 1] = ring_rgb.y;
+    circle_vertex_colors[i * 4 + 2] = ring_rgb.z;
     circle_vertex_colors[i * 4 + 3] = 0.8f;
   }
 
@@ -1194,7 +1225,7 @@ void draw_but_VECTORSCOPE(ARegion *region,
 
   /* saturation points */
   for (int i = 0; i < 6; i++) {
-    vectorscope_draw_target(pos, centerx, centery, diam, colors[i], color_names[i]);
+    vectorscope_draw_target(pos, centerx, centery, diam, colors[i], color_names[i], yuv_matrix);
   }
 
   if (scopes->ok && scopes->vecscope != nullptr) {
@@ -1223,6 +1254,7 @@ void draw_but_VECTORSCOPE(ARegion *region,
   immUnbindProgram();
 
   /* Restore scissor test. */
+  GPU_scissor_test(false);
   GPU_scissor(UNPACK4(scissor));
   /* outline */
   draw_scope_end(&rect);
@@ -1610,6 +1642,17 @@ void draw_but_CURVE(ARegion *region, Button *but, const uiWidgetColors *wcol, co
     return;
   }
 
+  /* Outline. */
+  GPUVertFormat *format = immVertexFormat();
+  uint pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
+  immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
+
+  GPU_line_width(1.8f);
+  immUniformColor3ubv(wcol->outline);
+  imm_draw_box_wire_2d(pos, rect->xmin, rect->ymin, rect->xmax, rect->ymax);
+  GPU_line_width(1.0f);
+  immUnbindProgram();
+
   CurveMap *cuma = &cumap->cm[cumap->cur];
 
   /* need scissor test, curve can draw outside of boundary */
@@ -1626,6 +1669,7 @@ void draw_but_CURVE(ARegion *region, Button *but, const uiWidgetColors *wcol, co
               scissor_new.ymin,
               BLI_rcti_size_x(&scissor_new),
               BLI_rcti_size_y(&scissor_new));
+  GPU_scissor_test(true);
 
   /* Do this first to not mess imm context */
   if (but_cumap->gradient_type == GRAD_H) {
@@ -1644,8 +1688,8 @@ void draw_but_CURVE(ARegion *region, Button *but, const uiWidgetColors *wcol, co
 
   GPU_line_width(1.0f);
 
-  GPUVertFormat *format = immVertexFormat();
-  uint pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
+  format = immVertexFormat();
+  pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
   immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
 
   /* backdrop */
@@ -1849,6 +1893,23 @@ void draw_but_CURVE(ARegion *region, Button *but, const uiWidgetColors *wcol, co
     }
   }
 
+  /* Draw curve points over outline. Don't change scissor if view is zoomed and not near edges.
+   * Draw clipped points in that case. */
+  rcti scissor_for_points;
+  scissor_for_points.xmin = std::max(
+      0, scissor_new.xmin - int(point_size * ((cumap->clipr.xmin == cumap->curr.xmin) ? 1 : 0)));
+  scissor_for_points.ymin = std::max(
+      0, scissor_new.ymin - int(point_size * ((cumap->clipr.ymin == cumap->curr.ymin) ? 1 : 0)));
+  scissor_for_points.xmax = std::max(
+      0, scissor_new.xmax + int(point_size * ((cumap->clipr.xmax == cumap->curr.xmax) ? 1 : 0)));
+  scissor_for_points.ymax = std::max(
+      0, scissor_new.ymax + int(point_size * ((cumap->clipr.ymax == cumap->curr.ymax) ? 1 : 0)));
+
+  GPU_scissor(scissor_for_points.xmin,
+              scissor_for_points.ymin,
+              BLI_rcti_size_x(&scissor_for_points),
+              BLI_rcti_size_y(&scissor_for_points));
+
   /* Curve widgets using a gradient background (such as Hue Correct), draw
    * an additional point in the back, forming an outline so they stand out. */
   if (but_cumap->gradient_type == GRAD_H) {
@@ -1926,21 +1987,17 @@ void draw_but_CURVE(ARegion *region, Button *but, const uiWidgetColors *wcol, co
     immEnd();
   }
 
+  GPU_scissor(scissor_new.xmin,
+              scissor_new.ymin,
+              BLI_rcti_size_x(&scissor_new),
+              BLI_rcti_size_y(&scissor_new));
+
   immUnbindProgram();
   GPU_blend(GPU_BLEND_NONE);
 
   /* Restore scissor-test. */
+  GPU_scissor_test(false);
   GPU_scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
-
-  /* outline */
-  format = immVertexFormat();
-  pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
-  immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
-
-  immUniformColor3ubv(wcol->outline);
-  imm_draw_box_wire_2d(pos, rect->xmin, rect->ymin, rect->xmax, rect->ymax);
-
-  immUnbindProgram();
 }
 
 /**
@@ -1976,6 +2033,15 @@ void draw_but_CURVEPROFILE(ARegion *region,
     return;
   }
 
+  /* Outline */
+  GPUVertFormat *format = immVertexFormat();
+  uint pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
+  immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
+
+  immUniformColor3ubv(static_cast<const uchar *>(wcol->outline));
+  imm_draw_box_wire_2d(pos, rect->xmin, rect->ymin, rect->xmax, rect->ymax);
+  immUnbindProgram();
+
   /* Test needed because path can draw outside of boundary. */
   int scissor[4];
   GPU_scissor_get(scissor);
@@ -1993,9 +2059,10 @@ void draw_but_CURVEPROFILE(ARegion *region,
               BLI_rcti_size_y(&scissor_new));
 
   GPU_line_width(1.0f);
+  GPU_scissor_test(true);
 
-  GPUVertFormat *format = immVertexFormat();
-  uint pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
+  format = immVertexFormat();
+  pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
   immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
 
   /* Draw the backdrop. */
@@ -2177,11 +2244,36 @@ void draw_but_CURVEPROFILE(ARegion *region,
     }
   }
 
-  /* Draw the control points. */
-  GPU_line_smooth(false);
-  GPU_blend(GPU_BLEND_ALPHA);
   const float point_size = max_ff(U.pixelsize * 2.0f,
                                   min_ff(UI_SCALE_FAC / but->block->aspect * 6.0f, 20.0f));
+
+  /* Draw curve points over outline. Don't change scissor if view is zoomed and not near edges.
+   * Draw clipped points in that case. */
+  rcti scissor_for_points;
+  scissor_for_points.xmin = std::max(
+      0,
+      scissor_new.xmin -
+          int(point_size * ((profile->clip_rect.xmin == profile->view_rect.xmin) ? 1 : 0)));
+  scissor_for_points.ymin = std::max(
+      0,
+      scissor_new.ymin -
+          int(point_size * ((profile->clip_rect.ymin == profile->view_rect.ymin) ? 1 : 0)));
+  scissor_for_points.xmax = std::max(
+      0,
+      scissor_new.xmax +
+          int(point_size * ((profile->clip_rect.xmax == profile->view_rect.xmax) ? 1 : 0)));
+  scissor_for_points.ymax = std::max(
+      0,
+      scissor_new.ymax +
+          int(point_size * ((profile->clip_rect.ymax == profile->view_rect.ymax) ? 1 : 0)));
+
+  GPU_scissor(scissor_for_points.xmin,
+              scissor_for_points.ymin,
+              BLI_rcti_size_x(&scissor_for_points),
+              BLI_rcti_size_y(&scissor_for_points));
+
+  GPU_line_smooth(false);
+  GPU_blend(GPU_BLEND_ALPHA);
 
   if ((path_len - selected) > 0) {
     /* Unselected control points. */
@@ -2309,17 +2401,15 @@ void draw_but_CURVEPROFILE(ARegion *region,
   }
   immUnbindProgram();
 
+  GPU_scissor(scissor_new.xmin,
+              scissor_new.ymin,
+              BLI_rcti_size_x(&scissor_new),
+              BLI_rcti_size_y(&scissor_new));
+
   /* Restore scissor-test. */
+  GPU_scissor_test(false);
   GPU_scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
 
-  /* Outline */
-  format = immVertexFormat();
-  pos = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
-  immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
-
-  immUniformColor3ubv(static_cast<const uchar *>(wcol->outline));
-  imm_draw_box_wire_2d(pos, rect->xmin, rect->ymin, rect->xmax, rect->ymax);
-  immUnbindProgram();
   GPU_blend(GPU_BLEND_NONE);
 }
 
@@ -2356,6 +2446,7 @@ void draw_but_TRACKPREVIEW(ARegion *region,
               scissor_new.ymin,
               BLI_rcti_size_x(&scissor_new),
               BLI_rcti_size_y(&scissor_new));
+  GPU_scissor_test(true);
 
   if (scopes->track_disabled) {
     const float color[4] = {0.7f, 0.3f, 0.3f, 0.3f};
@@ -2388,11 +2479,11 @@ void draw_but_TRACKPREVIEW(ARegion *region,
                                                  height,
                                                  scopes->track_pos);
     if (tmpibuf) {
-      if (tmpibuf->float_buffer.data) {
+      if (tmpibuf->float_data()) {
         IMB_byte_from_float(tmpibuf);
       }
 
-      if (tmpibuf->byte_buffer.data) {
+      if (tmpibuf->byte_data()) {
         scopes->track_preview = tmpibuf;
       }
       else {
@@ -2422,18 +2513,17 @@ void draw_but_TRACKPREVIEW(ARegion *region,
         draw_roundbox_4fv(&mask_rect, true, 3.0f, color);
       }
 
-      IMMDrawPixelsTexState state = immDrawPixelsTexSetup(GPU_SHADER_3D_IMAGE_COLOR);
-      immDrawPixelsTexTiled(&state,
-                            rect.xmin,
-                            rect.ymin + 1,
-                            drawibuf->x,
-                            drawibuf->y,
-                            gpu::TextureFormat::UNORM_8_8_8_8,
-                            true,
-                            drawibuf->byte_buffer.data,
-                            1.0f,
-                            1.0f,
-                            nullptr);
+      PixelBitmapDrawer drawer(GPU_SHADER_3D_IMAGE_COLOR);
+      drawer.draw(rect.xmin,
+                  rect.ymin + 1,
+                  drawibuf->x,
+                  drawibuf->y,
+                  gpu::TextureFormat::UNORM_8_8_8_8,
+                  true,
+                  drawibuf->byte_data(),
+                  1.0f,
+                  1.0f,
+                  nullptr);
 
       /* draw cross for pixel position */
       GPU_matrix_translate_2f(rect.xmin + scopes->track_pos[0], rect.ymin + scopes->track_pos[1]);
@@ -2491,6 +2581,7 @@ void draw_but_TRACKPREVIEW(ARegion *region,
   }
 
   /* Restore scissor test. */
+  GPU_scissor_test(false);
   GPU_scissor(UNPACK4(scissor));
   /* outline */
   draw_scope_end(&rect);

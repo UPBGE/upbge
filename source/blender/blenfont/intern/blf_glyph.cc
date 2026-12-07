@@ -25,10 +25,10 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_color.h"
-#include "BLI_math_geom.h"
-#include "BLI_rect.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_color_c.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_rect.hh"
 
 #include "BLF_api.hh"
 
@@ -37,15 +37,15 @@
 #include "blf_internal.hh"
 #include "blf_internal_types.hh"
 
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 
 #ifndef WITH_HEADLESS
-#  include "nanosvgrast.h"
+#  include "IMB_svg.hh"
 
 #  include "svg_icons.h"
 #endif /* WITH_HEADLESS */
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -136,6 +136,7 @@ GlyphCacheBLF *blf_glyph_cache_acquire(FontBLF *font)
   GlyphCacheBLF *gc = blf_glyph_cache_find(font);
 
   if (!gc) {
+    std::scoped_lock lock(ft_lib_mutex);
     gc = blf_glyph_cache_new(font);
   }
 
@@ -232,6 +233,16 @@ static GlyphBLF *blf_glyph_cache_add_glyph(GlyphCacheBLF *gc,
   g->idx = glyph_index;
   g->advance_x = ft_pix(glyph->advance.x);
   g->subpixel = subpixel;
+  g->flags = GlyphFlagBLF::None;
+
+  /* Use the un-hinted advance as `advance.x` is rounded to whole pixels when hinting,
+   * so narrow glyphs at small sizes have a zero advance (an "l" at size 1 for e.g.).
+   *
+   * Check the code-point as well since some fonts use zero-width glyphs for spacing characters
+   * (the "." in LCD style digit fonts for e.g.), see #162036. */
+  if ((glyph->linearHoriAdvance == 0) && (BLI_wcwidth_or_error(char32_t(charcode)) == 0)) {
+    g->flags |= GlyphFlagBLF::Combining;
+  }
 
   FT_BBox bbox;
   FT_Outline_Get_CBox(&(glyph->outline), &bbox);
@@ -362,47 +373,41 @@ static GlyphBLF *blf_glyph_cache_add_svg(GlyphCacheBLF *gc,
     edit_source_cb(svg_source);
   }
 
-  NSVGimage *image = nsvgParse(svg_source.data(), "px", 96.0f);
+  std::optional<SVGImage> image = SVGImage::from_memory(svg_source);
 
-  if (image == nullptr) {
+  if (!image) {
     return blf_glyph_cache_add_blank(gc, charcode);
   }
 
-  if (image->width == 0 || image->height == 0) {
-    nsvgDelete(image);
-    return blf_glyph_cache_add_blank(gc, charcode);
-  }
-
-  NSVGrasterizer *rast = nsvgCreateRasterizer();
-  if (rast == nullptr) {
-    nsvgDelete(image);
+  const float2 image_size = image->size();
+  if (image_size.x == 0.0f || image_size.y == 0.0f) {
     return blf_glyph_cache_add_blank(gc, charcode);
   }
 
   float scale = (gc->size / 1600.0f);
-  const int dest_w = int(ceil(image->width * scale));
-  const int dest_h = int(ceil(image->height * scale));
-  scale = float(dest_w) / image->width;
+  const int dest_w = int(ceil(image_size.x * scale));
+  const int dest_h = int(ceil(image_size.y * scale));
+  scale = float(dest_w) / image_size.x;
 
   Array<uchar> render_bmp(dest_w * dest_h * 4);
 
-  nsvgRasterize(rast, image, 0.0f, 0.0f, scale, render_bmp.data(), dest_w, dest_h, dest_w * 4);
-  nsvgDeleteRasterizer(rast);
+  if (!image->rasterize(render_bmp, int2(dest_w, dest_h), scale, float2(0.0f))) {
+    return blf_glyph_cache_add_blank(gc, charcode);
+  }
 
   /* Bitmaps vary in size, so calculate the offsets needed when drawn. */
-  const int offset_x = std::max(int(round((gc->size - (image->width * scale)) / 2.0f)),
+  const int offset_x = std::max(int(round((gc->size - (image_size.x * scale)) / 2.0f)),
                                 int(-100.0f * scale));
 
   const int offset_y = std::max(int(ceil((gc->size + float(dest_h)) / 2.0f)),
                                 dest_h - int(100.0f * scale));
-
-  nsvgDelete(image);
 
   std::unique_ptr<GlyphBLF> g = std::make_unique<GlyphBLF>();
   g->c = charcode;
   g->idx = 0;
   g->advance_x = dest_w * 64;
   g->subpixel = 0;
+  g->flags = GlyphFlagBLF::None;
   g->box_xmin = 0;
   g->box_xmax = dest_w * 64;
   g->box_ymin = 0;
@@ -507,7 +512,7 @@ static const UnicodeBlock unicode_blocks[] = {
     {0x1800, 0x18AF, 81},     /* Mongolian. */
     {0x1900, 0x194F, 93},     /* Limbu. */
     {0x1950, 0x197F, 94},     /* Tai Le. */
-    {0x1980, 0x19DF, 95},     /* New Tai Lue". */
+    {0x1980, 0x19DF, 95},     /* New Tai Lue. */
     {0x19E0, 0x19FF, 80},     /* Khmer. */
     {0x1A00, 0x1A1F, 96},     /* Buginese. */
     {0x1A20, 0x1AAF, -1},     /* Tai Tham. */
@@ -1036,7 +1041,7 @@ static bool blf_glyph_set_variation_float(const FontBLF *font,
  * Set the #BLF_VARIATION_AXIS_WEIGHT (Weight) axis to a specific weight value.
  *
  * \param coords: Array of design coordinates, per axis.
- * \param weight: Weight class value (1-1000 allowed, 100-900 typical).
+ * \param current_weight: Weight class value (1-1000 allowed, 100-900 typical).
  * \return value set (could be clamped), or current weight if the axis does not exist.
  */
 static float blf_glyph_set_variation_weight(const FontBLF *font,
@@ -1055,7 +1060,7 @@ static float blf_glyph_set_variation_weight(const FontBLF *font,
  * Set the #BLF_VARIATION_AXIS_SLANT (Slant) axis to a specific slant value.
  *
  * \param coords: Array of design coordinates, per axis.
- * \param degrees: Slant in clockwise (opposite to spec) degrees.
+ * \param target_degrees: Slant in clockwise (opposite to spec) degrees.
  * \return value set (could be clamped), or current slant if the axis does not exist.
  */
 static float blf_glyph_set_variation_slant(const FontBLF *font,
@@ -1074,7 +1079,7 @@ static float blf_glyph_set_variation_slant(const FontBLF *font,
  * Set the #BLF_VARIATION_AXIS_WIDTH (Width) axis to a specific width value.
  *
  * \param coords: Array of design coordinates, per axis.
- * \param width: Glyph width value. 1.0 is normal, as per spec (which uses percent).
+ * \param target_width: Glyph width value. 1.0 is normal, as per spec (which uses percent).
  * \return value set (could be clamped), or current width if the axis does not exist.
  */
 static float blf_glyph_set_variation_width(const FontBLF *font,
@@ -1093,7 +1098,7 @@ static float blf_glyph_set_variation_width(const FontBLF *font,
  * Set the proposed #BLF_VARIATION_AXIS_SPACING (Spacing) axis to a specific value.
  *
  * \param coords: Array of design coordinates, per axis.
- * \param spacing: Glyph spacing value. 0.0 is normal, as per spec.
+ * \param target_spacing: Glyph spacing value. 0.0 is normal, as per spec.
  * \return value set (could be clamped), or current spacing if the axis does not exist.
  */
 static float blf_glyph_set_variation_spacing(const FontBLF *font,
@@ -1147,8 +1152,10 @@ static bool blf_glyph_transform_weight(FT_GlyphSlot glyph, float width, bool mon
       /* Widened fixed-pitch font needs a nudge left. */
       FT_Outline_Translate(&glyph->outline, change / -2, 0);
     }
-    else {
-      /* Need to increase horizontal advance. */
+    else if (glyph->linearHoriAdvance != 0) {
+      /* Need to increase horizontal advance.
+       * Zero advance glyphs (combining characters for e.g.) must not be given an advance.
+       * Check the un-hinted advance since narrow glyphs at small sizes round down to zero. */
       glyph->advance.x += change / 2;
     }
     return true;
@@ -1316,7 +1323,10 @@ static FT_GlyphSlot blf_glyph_render(FontBLF *settings_font,
   /* Fallback glyph transforms, but only if required and not yet done. */
 
   if (weight != weight_target) {
-    blf_glyph_transform_weight(glyph, weight_target - weight, FT_IS_FIXED_WIDTH(glyph_font));
+    /* Check the settings font as fallback glyphs are also given a fixed advance,
+     * see #blf_glyph_transform_monospace. */
+    blf_glyph_transform_weight(
+        glyph, weight_target - weight, (settings_font->flags & BLF_MONOSPACED) != 0);
   }
   if (slant != slant_target) {
     blf_glyph_transform_slant(glyph, slant_target - slant);
@@ -1353,19 +1363,22 @@ FT_GlyphSlot blf_glyph_render_outline(FontBLF *settings_font,
 GlyphBLF *blf_glyph_ensure(FontBLF *font, GlyphCacheBLF *gc, const uint charcode, uint8_t subpixel)
 {
   if (charcode < 32) {
-    if (ELEM(charcode, 0x10, 0x13)) {
+    if (ELEM(charcode, '\n', '\r')) {
       /* Do not render line feed or carriage return. #134972. */
       return nullptr;
     }
     /* Other C0 controls (U+0000 - U+001F) can show as space. #135421. */
     /* TODO: Return all but TAB as ".notdef" character when we have our own. */
-    return blf_glyph_cache_find_glyph(gc, ' ', 0);
+    return blf_glyph_ensure(font, gc, ' ');
   }
 
   GlyphBLF *g = blf_glyph_cache_find_glyph(gc, charcode, subpixel);
   if (g) {
     return g;
   }
+
+  /* Rendering may use and change the state of fallback fonts. */
+  std::scoped_lock lock(ft_lib_mutex);
 
   /* Glyph might not come from the initial font. */
   FontBLF *font_with_glyph = font;
@@ -1417,7 +1430,7 @@ GlyphBLF *blf_glyph_ensure_subpixel(FontBLF *font, GlyphCacheBLF *gc, GlyphBLF *
     return g;
   }
 
-  if (font->size > 35.0f || g->dims[0] == 0 || g->advance_x < 0) {
+  if (font->size > 35.0f || g->dims[0] == 0 || flag_is_set(g->flags, GlyphFlagBLF::Combining)) {
     /* Single position for large sizes, spaces, and combining characters. */
     return g;
   }
@@ -1522,8 +1535,10 @@ void blf_glyph_draw(FontBLF *font, GlyphCacheBLF *gc, GlyphBLF *g, const int x, 
       int h = bitmap_len / w + 1;
 
       gc->bitmap_len_alloc = w * h;
-      gc->bitmap_result = static_cast<char *>(
-          MEM_realloc_uninitialized(gc->bitmap_result, size_t(gc->bitmap_len_alloc)));
+      char *new_bitmap = MEM_new_array_uninitialized<char>(size_t(gc->bitmap_len_alloc), __func__);
+      std::copy_n(gc->bitmap_result, gc->bitmap_len, new_bitmap);
+      MEM_delete(gc->bitmap_result);
+      gc->bitmap_result = new_bitmap;
 
       /* Keep in sync with the texture. */
       if (gc->texture) {
@@ -1584,5 +1599,7 @@ void blf_glyph_draw(FontBLF *font, GlyphCacheBLF *gc, GlyphBLF *g, const int x, 
   blf_texture_draw(
       g, font->color, FontShadowType::None, rect.xmin, rect.ymin, rect.xmax, rect.ymax);
 }
+
+/** \} */
 
 }  // namespace blender

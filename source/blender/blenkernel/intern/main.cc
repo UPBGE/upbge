@@ -15,13 +15,13 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_ghash.h"
-#include "BLI_listbase.h"
+#include "BLI_ghash.hh"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_mempool.h"
+#include "BLI_mempool.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_threads.h"
+#include "BLI_string.hh"
+#include "BLI_threads.hh"
 #include "BLI_vector.hh"
 
 #include "DNA_ID.h"
@@ -95,6 +95,12 @@ Main *BKE_main_new()
   return bmain;
 }
 
+void BKE_main_init_from_reference(Main &bmain, const Main &reference)
+{
+  STRNCPY(bmain.filepath, reference.filepath);
+  bmain.colorspace = reference.colorspace;
+}
+
 void BKE_main_clear(Main &bmain)
 {
   /* Also call when reading a file, erase all, etc */
@@ -112,7 +118,7 @@ void BKE_main_clear(Main &bmain)
     ListBaseT<ID> *lb = lbarray[a];
     ID *id, *id_next;
 
-    for (id = static_cast<ID *>(lb->first); id != nullptr; id = id_next) {
+    for (id = lb->first(); id != nullptr; id = id_next) {
       id_next = static_cast<ID *>(id->next);
 #if 1
       BKE_id_free_ex(&bmain, id, free_flag, false);
@@ -175,7 +181,7 @@ void BKE_main_clear(Main &bmain)
 
 #endif
     }
-    BLI_listbase_clear(lb);
+    lb->clear_no_delete();
   }
 
   if (bmain.relations) {
@@ -214,7 +220,7 @@ static bool are_ids_from_different_mains_matching(Main *bmain_1, ID *id_1, Main 
    *     - Neither of their absolute filepaths should match any of the bmain filepaths.
    *   - If one of the library is null:
    *      - The other library should match the bmain filepath of the null library. */
-  if ((!id_1 && GS(id_2->name) == ID_LI) || GS(id_1->name) == ID_LI) {
+  if ((!id_1 && id_2->id_type() == ID_LI) || id_1->id_type() == ID_LI) {
     BLI_assert(!id_1 || !ID_IS_LINKED(id_1));
     BLI_assert(!id_2 || !ID_IS_LINKED(id_2));
 
@@ -351,7 +357,10 @@ static void main_merge_add_id_to_move(Main *bmain_dst,
   }
 }
 
-void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &reports)
+void BKE_main_merge(Main *bmain_dst,
+                    Set<ID *> *force_merge_src_ids,
+                    Main **r_bmain_src,
+                    MainMergeReport &reports)
 {
   Main *bmain_src = *r_bmain_src;
   /* NOTE: Dedicated mapping type is needed here, to handle properly the library cases. */
@@ -361,7 +370,7 @@ void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &report
   Map<IDHash, ID *> id_packed_map_dst;
   ID *id_iter_dst, *id_iter_src;
   FOREACH_MAIN_ID_BEGIN (bmain_dst, id_iter_dst) {
-    if (GS(id_iter_dst->name) == ID_LI) {
+    if (id_iter_dst->id_type() == ID_LI) {
       /* Libraries need specific handling, as we want to check them by their filepath, not the IDs
        * themselves. */
       Library *lib_dst = reinterpret_cast<Library *>(id_iter_dst);
@@ -396,7 +405,7 @@ void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &report
   Vector<ID *> ids_to_move;
 
   FOREACH_MAIN_ID_BEGIN (bmain_src, id_iter_src) {
-    const bool is_library = GS(id_iter_src->name) == ID_LI;
+    const bool is_library = id_iter_src->id_type() == ID_LI;
     const bool is_packed = ID_IS_PACKED(id_iter_src);
     BLI_assert(!is_packed || !is_library);
     BLI_assert(!is_library || !ID_IS_LINKED(id_iter_src));
@@ -436,25 +445,30 @@ void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &report
       }
 
       bool src_has_match_in_dst = false;
-      for (ID *id_iter_dst : ids_dst) {
-        if (are_ids_from_different_mains_matching(bmain_dst, id_iter_dst, bmain_src, id_iter_src))
-        {
-          /* There should only ever be one potential match, never more. */
-          BLI_assert(!src_has_match_in_dst);
-          if (!src_has_match_in_dst) {
-            if (is_library) {
-              id_remapper_libraries.add(id_iter_src, id_iter_dst);
-              reports.num_remapped_libraries++;
+      /* Never try to find a matching ID in destination Main if the source ID is forced to be
+       * merged. */
+      if (!force_merge_src_ids || !force_merge_src_ids->contains(id_iter_src)) {
+        for (ID *id_iter_dst : ids_dst) {
+          if (are_ids_from_different_mains_matching(
+                  bmain_dst, id_iter_dst, bmain_src, id_iter_src))
+          {
+            /* There should only ever be one potential match, never more. */
+            BLI_assert(!src_has_match_in_dst);
+            if (!src_has_match_in_dst) {
+              if (is_library) {
+                id_remapper_libraries.add(id_iter_src, id_iter_dst);
+                reports.num_remapped_libraries++;
+              }
+              else {
+                id_remapper.add(id_iter_src, id_iter_dst);
+                reports.num_remapped_ids++;
+              }
+              src_has_match_in_dst = true;
             }
-            else {
-              id_remapper.add(id_iter_src, id_iter_dst);
-              reports.num_remapped_ids++;
-            }
-            src_has_match_in_dst = true;
-          }
 #ifdef NDEBUG /* In DEBUG builds, keep looping to ensure there is only one match. */
-          break;
+            break;
 #endif
+          }
         }
       }
       if (!src_has_match_in_dst) {
@@ -471,12 +485,12 @@ void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &report
    * absolute if destination bmain has no filepath. */
   if (bmain_src->filepath[0] != '\0') {
     char dir_src[FILE_MAXDIR];
-    BLI_path_split_dir_part(bmain_src->filepath, dir_src, sizeof(dir_src));
+    BLI_path_split_dir_part(bmain_src->filepath, dir_src);
     BLI_path_normalize_native(dir_src);
 
     if (bmain_dst->filepath[0] != '\0') {
       char dir_dst[FILE_MAXDIR];
-      BLI_path_split_dir_part(bmain_dst->filepath, dir_dst, sizeof(dir_dst));
+      BLI_path_split_dir_part(bmain_dst->filepath, dir_dst);
       BLI_path_normalize_native(dir_dst);
       BKE_bpath_relative_rebase(bmain_src, dir_src, dir_dst, reports.reports);
     }
@@ -491,7 +505,7 @@ void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &report
       /* Set the packed ID's library back to the regular library, so that the call to
        * #BKE_libblock_management_main_add() later in that function can select or create a suitable
        * archive library for it in `bmain_dst`. */
-      id_iter_src->lib = id_iter_src->lib->archive_parent_library;
+      bke::id::id_lib_set(*id_iter_src, id_iter_src->lib->archive_parent_library);
     }
     /* Libraries need to be remapped:
      *  - _After_ removing IDs from the old source Main, to ensure that they get properly removed
@@ -551,6 +565,63 @@ void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &report
   *r_bmain_src = nullptr;
 }
 
+void BKE_main_merge(Main *bmain_dst, Main **r_bmain_src, MainMergeReport &reports)
+{
+  BKE_main_merge(bmain_dst, nullptr, r_bmain_src, reports);
+}
+
+void BKE_main_merge_as_archive_library(Main &bmain_dst,
+                                       Main *&r_bmain_src,
+                                       Library &dst_external_library,
+                                       MainMergeReport &reports)
+{
+  BLI_assert(dst_external_library.flag & LIBRARY_FLAG_IS_ARCHIVE);
+  BLI_assert(dst_external_library.flag & LIBRARY_FLAG_IS_EXTERNAL);
+
+  Main &bmain_src = *r_bmain_src;
+  Vector<ID *> ids_to_move;
+
+  /* Collect all non-Library IDs from the source Main. Library IDs are dropped: the destination
+   * already has the authoritative external_library representing this import source. */
+  for (ID &id_iter : MainAllIDsIterator(bmain_src)) {
+    if (id_iter.id_type() == ID_LI) {
+      BLI_assert_msg(false,
+                     "Unexpected Library ID in source Main when merging as archive library");
+      continue;
+    }
+    ids_to_move.append(&id_iter);
+  }
+
+  reports.num_merged_ids = int(ids_to_move.size());
+
+  /* Remove IDs from the source Main and assign them to the external library namespace. */
+  for (ID *id : ids_to_move) {
+    BKE_libblock_management_main_remove(&bmain_src, id);
+    bke::id::id_lib_set(*id, &dst_external_library);
+
+    /* Consider these IDs as directly linked and packed. */
+    id->flag |= ID_FLAG_LINKED_AND_PACKED;
+
+    /* Need to tag embedded IDs as well. */
+    BKE_idtype_id_foreach_embedded_id(
+        id, [](ID &embedded_id) { embedded_id.flag |= ID_FLAG_LINKED_AND_PACKED; });
+
+    /* Needs to be done after setting library for embedded IDs above too. */
+    id_lib_extern(id, true);
+  }
+
+  /* Add all IDs into the destination Main under the external library. */
+  for (ID *id : ids_to_move) {
+    BLI_assert((id->tag & ID_TAG_NO_MAIN) != 0);
+    BKE_libblock_management_main_add(&bmain_dst, id);
+  }
+
+  BLI_assert(BKE_main_namemap_validate(bmain_dst));
+
+  BKE_main_free(&bmain_src);
+  r_bmain_src = nullptr;
+}
+
 bool BKE_main_is_empty(Main *bmain)
 {
   bool result = true;
@@ -598,7 +669,8 @@ static int main_relations_create_idlink_cb(LibraryIDLinkCallbackData *cb_data)
     {
       MainIDRelationsEntry *entry = bmain_relations->relations_from_pointers->lookup_or_add_cb(
           self_id, [&]() {
-            auto *entry = MEM_new_zeroed<MainIDRelationsEntry>(__func__);
+            auto *entry = MEM_new_zeroed<MainIDRelationsEntry>(
+                "main_relations_create_idlink_cb entry");
             entry->session_uid = self_id->session_uid;
             return entry;
           });
@@ -617,7 +689,8 @@ static int main_relations_create_idlink_cb(LibraryIDLinkCallbackData *cb_data)
     if (*id_pointer != nullptr) {
       MainIDRelationsEntry *entry = bmain_relations->relations_from_pointers->lookup_or_add_cb(
           *id_pointer, [&]() {
-            auto *entry = MEM_new_zeroed<MainIDRelationsEntry>(__func__);
+            auto *entry = MEM_new_zeroed<MainIDRelationsEntry>(
+                "main_relations_create_idlink_cb entry");
             entry->session_uid = (*id_pointer)->session_uid;
             return entry;
           });
@@ -659,7 +732,7 @@ void BKE_main_relations_create(Main *bmain, const short flag)
     /* Ensure all IDs do have an entry, even if they are not connected to any other. */
     MainIDRelationsEntry *entry = bmain->relations->relations_from_pointers->lookup_or_add_cb(
         id, [&]() {
-          auto *entry = MEM_new_zeroed<MainIDRelationsEntry>(__func__);
+          auto *entry = MEM_new_zeroed<MainIDRelationsEntry>("BKE_main_relations_create entry");
           entry->session_uid = id->session_uid;
           return entry;
         });
@@ -746,17 +819,18 @@ MainLibraryWeakReferenceMap *BKE_main_library_weak_reference_create(Main *bmain)
 
   ListBaseT<ID> *lb;
   FOREACH_MAIN_LISTBASE_BEGIN (bmain, lb) {
-    ID *id_iter = static_cast<ID *>(lb->first);
+    ID *id_iter = lb->first();
     if (id_iter == nullptr) {
       continue;
     }
-    if (!BKE_idtype_idcode_append_is_reusable(GS(id_iter->name))) {
+    if (!BKE_idtype_idcode_append_is_reusable(id_iter->id_type())) {
       continue;
     }
-    BLI_assert(BKE_idtype_idcode_is_linkable(GS(id_iter->name)));
+    BLI_assert(BKE_idtype_idcode_is_linkable(id_iter->id_type()));
 
     FOREACH_MAIN_LISTBASE_ID_BEGIN (lb, id_iter) {
-      if (id_iter->library_weak_reference == nullptr) {
+      /* Only local IDs can be reused, not linked editable assets. */
+      if (id_iter->library_weak_reference == nullptr || ID_IS_LINKED(id_iter)) {
         continue;
       }
       const LibWeakRefKey key{id_iter->library_weak_reference->library_filepath,
@@ -859,6 +933,9 @@ ID *BKE_main_library_weak_reference_find(Main *bmain,
 
   ListBaseT<ID> *id_list = which_libbase(bmain, GS(library_id_name));
   for (ID &existing_id : *id_list) {
+    if (ID_IS_LINKED(&existing_id)) {
+      continue;
+    }
     if (!(existing_id.library_weak_reference &&
           STREQ(existing_id.library_weak_reference->library_id_name, library_id_name)))
     {
@@ -928,7 +1005,7 @@ BlendThumbnail *BKE_main_thumbnail_from_imbuf(Main *bmain, ImBuf *img)
     IMB_byte_from_float(img); /* Just in case... */
     data->width = img->x;
     data->height = img->y;
-    memcpy(data->rect, img->byte_buffer.data, data_size - sizeof(*data));
+    memcpy(data->rect, img->byte_data(), data_size - sizeof(*data));
   }
 
   if (bmain) {
@@ -1143,21 +1220,22 @@ MainAllIDsIterator &MainAllIDsIterator::operator++()
   }
 
   BLI_assert(curr_id_ == nullptr);
-  BLI_assert(curr_lbarray_index_ >= -1 && curr_lbarray_index_ <= int64_t(lbarray_.size()));
+  BLI_assert(lbarray_index_is_valid());
 
-  if (curr_lbarray_index_ >= int64_t(lbarray_.size())) {
+  if (curr_lbarray_index_ == lbarray_index_upper_bound()) {
     return *this;
   }
   while (true) {
-    curr_lbarray_index_++;
-    if (curr_lbarray_index_ == int64_t(lbarray_.size())) {
+    lbarray_index_step_next();
+    BLI_assert(lbarray_index_is_valid());
+    if (curr_lbarray_index_ == lbarray_index_upper_bound()) {
       return *this;
     }
     /* Listbase pointers from lbarray_ can be nullptr when no data was provided (default
      * constructor case). */
     ListBaseT<ID> *lb_ids = lbarray_[size_t(curr_lbarray_index_)];
-    if (lb_ids && !BLI_listbase_is_empty(lb_ids)) {
-      curr_id_ = static_cast<ID *>(lb_ids->first);
+    if (lb_ids && !lb_ids->is_empty()) {
+      curr_id_ = lb_ids->first();
       return *this;
     }
   }
@@ -1175,21 +1253,22 @@ MainAllIDsIterator &MainAllIDsIterator::operator--()
     }
   }
   BLI_assert(curr_id_ == nullptr);
-  BLI_assert(curr_lbarray_index_ >= -1 && curr_lbarray_index_ <= int64_t(lbarray_.size()));
+  BLI_assert(lbarray_index_is_valid());
 
-  if (this->curr_lbarray_index_ <= -1) {
+  if (curr_lbarray_index_ == lbarray_index_lower_bound()) {
     return *this;
   }
   while (true) {
-    curr_lbarray_index_--;
-    if (curr_lbarray_index_ == -1) {
+    lbarray_index_step_prev();
+    BLI_assert(lbarray_index_is_valid());
+    if (curr_lbarray_index_ == lbarray_index_lower_bound()) {
       return *this;
     }
     /* Listbase pointers from lbarray_ can be nullptr when no data was provided (default
      * constructor case). */
     ListBaseT<ID> *lb_ids = lbarray_[size_t(curr_lbarray_index_)];
-    if (lb_ids && !BLI_listbase_is_empty(lb_ids)) {
-      curr_id_ = static_cast<ID *>(lb_ids->last);
+    if (lb_ids && !lb_ids->is_empty()) {
+      curr_id_ = lb_ids->last();
       return *this;
     }
   }
@@ -1206,7 +1285,7 @@ int64_t MainAllIDsIterator::size() const
     if (!lb_ids) {
       continue;
     }
-    size += BLI_listbase_count(lb_ids);
+    size += lb_ids->count();
   }
   return size;
 }

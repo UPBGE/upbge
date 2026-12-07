@@ -13,9 +13,9 @@
 #include "BKE_node_tree_update.hh"
 #include "BKE_object.hh"
 #include "BKE_pointcloud.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_math_quaternion_types.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "DNA_collection_types.h"
 #include "DNA_node_types.h"
@@ -33,7 +33,7 @@ static bNode *add_input_named_attrib_node(bNodeTree *ntree, const char *name, in
   auto *storage = reinterpret_cast<NodeGeometryInputNamedAttribute *>(node->storage);
   storage->data_type = prop_type;
 
-  bNodeSocket *socket = bke::node_find_socket(*node, SOCK_IN, "Name");
+  bNodeSocket *socket = bke::node_find_socket(*node, SOCK_IN, "Name"_ustr);
   bNodeSocketValueString *str_value = static_cast<bNodeSocketValueString *>(socket->default_value);
   BLI_strncpy(str_value->value, name, MAX_NAME);
   return node;
@@ -66,7 +66,7 @@ void USDPointInstancerReader::read_geometry(bke::GeometrySet &geometry_set,
   PointCloud *pointcloud = geometry_set.get_pointcloud_for_write();
   if (pointcloud->totpoint != usd_positions.size()) {
     /* Size changed so we must reallocate. */
-    pointcloud = BKE_pointcloud_new_nomain(usd_positions.size());
+    pointcloud = BKE_pointcloud_new_nomain(PointCloudType::Points, usd_positions.size());
   }
 
   MutableSpan<float3> point_positions = pointcloud->positions_for_write();
@@ -75,7 +75,7 @@ void USDPointInstancerReader::read_geometry(bke::GeometrySet &geometry_set,
   bke::MutableAttributeAccessor attributes = pointcloud->attributes_for_write();
 
   bke::SpanAttributeWriter<float3> scales_attribute =
-      attributes.lookup_or_add_for_write_only_span<float3>("scale", bke::AttrDomain::Point);
+      attributes.ensure_for_write_only_span<float3>("scale", bke::AttrDomain::Point);
 
   /* Here and below, handle the case where instancing attributes are empty or
    * not of the expected size. */
@@ -91,8 +91,8 @@ void USDPointInstancerReader::read_geometry(bke::GeometrySet &geometry_set,
   scales_attribute.finish();
 
   bke::SpanAttributeWriter<math::Quaternion> orientations_attribute =
-      attributes.lookup_or_add_for_write_only_span<math::Quaternion>("orientation",
-                                                                     bke::AttrDomain::Point);
+      attributes.ensure_for_write_only_span<math::Quaternion>("orientation",
+                                                              bke::AttrDomain::Point);
 
   if (usd_orientations.size() < usd_positions.size()) {
     orientations_attribute.span.fill(math::Quaternion::identity());
@@ -109,8 +109,8 @@ void USDPointInstancerReader::read_geometry(bke::GeometrySet &geometry_set,
   orientations_attribute.finish();
 
   if (!usd_ids.empty()) {
-    bke::SpanAttributeWriter<int> ids_attribute =
-        attributes.lookup_or_add_for_write_only_span<int>("id", bke::AttrDomain::Point);
+    bke::SpanAttributeWriter<int> ids_attribute = attributes.ensure_for_write_only_span<int>(
+        "id", bke::AttrDomain::Point);
 
     const Span<int64_t> usd_data(usd_ids.cdata(), usd_ids.size());
     if (usd_data.size() < ids_attribute.span.size()) {
@@ -126,7 +126,7 @@ void USDPointInstancerReader::read_geometry(bke::GeometrySet &geometry_set,
   }
 
   bke::SpanAttributeWriter<int> proto_indices_attribute =
-      attributes.lookup_or_add_for_write_only_span<int>("proto_index", bke::AttrDomain::Point);
+      attributes.ensure_for_write_only_span<int>("proto_index", bke::AttrDomain::Point);
 
   if (usd_proto_indices.size() < usd_positions.size()) {
     proto_indices_attribute.span.fill(0);
@@ -139,8 +139,8 @@ void USDPointInstancerReader::read_geometry(bke::GeometrySet &geometry_set,
 
   proto_indices_attribute.finish();
 
-  bke::SpanAttributeWriter<bool> mask_attribute =
-      attributes.lookup_or_add_for_write_only_span<bool>("mask", bke::AttrDomain::Point);
+  bke::SpanAttributeWriter<bool> mask_attribute = attributes.ensure_for_write_only_span<bool>(
+      "mask", bke::AttrDomain::Point);
 
   if (usd_mask.size() < usd_positions.size()) {
     mask_attribute.span.fill(true);
@@ -201,7 +201,8 @@ void USDPointInstancerReader::read_object_data(Main *bmain, const pxr::UsdTimeCo
   bNode *instance_on_points_node = bke::node_add_static_node(
       nullptr, *ntree, GEO_NODE_INSTANCE_ON_POINTS);
   instance_on_points_node->location[0] = 300.0f;
-  bNodeSocket *socket = bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Pick Instance");
+  bNodeSocket *socket = bke::node_find_socket(
+      *instance_on_points_node, SOCK_IN, "Pick Instance"_ustr);
   socket->default_value_typed<bNodeSocketValueBoolean>()->value = true;
 
   bNode *mask_attrib_node = add_input_named_attrib_node(ntree, "mask", CD_PROP_BOOL);
@@ -212,7 +213,7 @@ void USDPointInstancerReader::read_object_data(Main *bmain, const pxr::UsdTimeCo
       nullptr, *ntree, GEO_NODE_COLLECTION_INFO);
   collection_info_node->location[0] = 100.0f;
   collection_info_node->location[1] = -300.0f;
-  socket = bke::node_find_socket(*collection_info_node, SOCK_IN, "Separate Children");
+  socket = bke::node_find_socket(*collection_info_node, SOCK_IN, "Separate Children"_ustr);
   socket->default_value_typed<bNodeSocketValueBoolean>()->value = true;
 
   bNode *indices_attrib_node = add_input_named_attrib_node(ntree, "proto_index", CD_PROP_INT32);
@@ -230,45 +231,46 @@ void USDPointInstancerReader::read_object_data(Main *bmain, const pxr::UsdTimeCo
 
   bke::node_add_link(*ntree,
                      *group_input,
-                     *static_cast<bNodeSocket *>(group_input->outputs.first),
+                     *group_input->outputs.first(),
                      *instance_on_points_node,
-                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Points"));
+                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Points"_ustr));
 
   bke::node_add_link(*ntree,
                      *mask_attrib_node,
-                     *bke::node_find_socket(*mask_attrib_node, SOCK_OUT, "Attribute"),
+                     *bke::node_find_socket(*mask_attrib_node, SOCK_OUT, "Attribute"_ustr),
                      *instance_on_points_node,
-                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Selection"));
+                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Selection"_ustr));
 
-  bke::node_add_link(*ntree,
-                     *indices_attrib_node,
-                     *bke::node_find_socket(*indices_attrib_node, SOCK_OUT, "Attribute"),
-                     *instance_on_points_node,
-                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Instance Index"));
+  bke::node_add_link(
+      *ntree,
+      *indices_attrib_node,
+      *bke::node_find_socket(*indices_attrib_node, SOCK_OUT, "Attribute"_ustr),
+      *instance_on_points_node,
+      *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Instance Index"_ustr));
 
   bke::node_add_link(*ntree,
                      *scale_attrib_node,
-                     *bke::node_find_socket(*scale_attrib_node, SOCK_OUT, "Attribute"),
+                     *bke::node_find_socket(*scale_attrib_node, SOCK_OUT, "Attribute"_ustr),
                      *instance_on_points_node,
-                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Scale"));
+                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Scale"_ustr));
 
   bke::node_add_link(*ntree,
                      *rotation_attrib_node,
-                     *bke::node_find_socket(*rotation_attrib_node, SOCK_OUT, "Attribute"),
+                     *bke::node_find_socket(*rotation_attrib_node, SOCK_OUT, "Attribute"_ustr),
                      *instance_on_points_node,
-                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Rotation"));
+                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Rotation"_ustr));
 
   bke::node_add_link(*ntree,
                      *collection_info_node,
-                     *bke::node_find_socket(*collection_info_node, SOCK_OUT, "Instances"),
+                     *bke::node_find_socket(*collection_info_node, SOCK_OUT, "Instances"_ustr),
                      *instance_on_points_node,
-                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Instance"));
+                     *bke::node_find_socket(*instance_on_points_node, SOCK_IN, "Instance"_ustr));
 
   bke::node_add_link(*ntree,
                      *instance_on_points_node,
-                     *bke::node_find_socket(*instance_on_points_node, SOCK_OUT, "Instances"),
+                     *bke::node_find_socket(*instance_on_points_node, SOCK_OUT, "Instances"_ustr),
                      *group_output,
-                     *static_cast<bNodeSocket *>(group_output->inputs.first));
+                     *group_output->inputs.first());
 
   BKE_ntree_update_after_single_tree_change(*bmain, *ntree);
 
@@ -310,7 +312,7 @@ void USDPointInstancerReader::set_collection(Main *bmain, Collection &coll)
     return;
   }
 
-  bNodeSocket *sock = bke::node_find_socket(*collection_node, SOCK_IN, "Collection");
+  bNodeSocket *sock = bke::node_find_socket(*collection_node, SOCK_IN, "Collection"_ustr);
   if (!sock) {
     BLI_assert_unreachable();
     return;

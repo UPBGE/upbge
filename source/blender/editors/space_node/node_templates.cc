@@ -17,9 +17,9 @@
 #include "DNA_node_types.h"
 #include "DNA_screen_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
@@ -159,7 +159,7 @@ static void node_remove_linked(Main *bmain, bNodeTree *ntree, bNode *rem_node)
   }
 
   /* remove nodes */
-  for (node = static_cast<bNode *>(ntree->nodes.first); node; node = next) {
+  for (node = ntree->nodes.first(); node; node = next) {
     next = node->next;
 
     if (node->flag & NODE_TEST) {
@@ -219,16 +219,14 @@ static void node_socket_add_replace(const bContext *C,
   }
 
   /* find existing node that we can use */
-  for (node_from = static_cast<bNode *>(ntree->nodes.first); node_from;
-       node_from = node_from->next)
-  {
+  for (node_from = ntree->nodes.first(); node_from; node_from = node_from->next) {
     if (node_from->type_legacy == type) {
       break;
     }
   }
 
   if (node_from) {
-    if (node_from->inputs.first || node_from->typeinfo->draw_buttons ||
+    if (node_from->inputs.first() || node_from->typeinfo->draw_buttons ||
         node_from->typeinfo->draw_buttons_ex)
     {
       node_from = nullptr;
@@ -282,8 +280,8 @@ static void node_socket_add_replace(const bContext *C,
             bke::node_add_link(*ntree, *link->fromnode, *link->fromsock, *node_from, sock_from);
             bke::node_remove_link(ntree, *link);
           }
-
-          node_socket_copy_default_value(&sock_from, &sock_prev);
+          bke::socket_value_copy_content(
+              sock_from.type, sock_from.default_value, sock_prev.default_value, true);
         }
       }
     }
@@ -357,9 +355,8 @@ static Vector<NodeLinkItem> ui_node_link_items(NodeLinkArg *arg,
         /* NOTE: int stemp->type is not fully reliable, not used for node group
          * interface sockets. use the typeinfo->type instead.
          */
-        const bke::bNodeSocketType *typeinfo = iosock->socket_typeinfo();
-        item.socket_type = typeinfo->type;
-        item.socket_name = iosock->name;
+        item.socket_type = iosock->socket_typeinfo().type;
+        item.socket_name = iosock->name().c_str();
         item.node_name = ngroup.id.name + 2;
         item.ngroup = &ngroup;
 
@@ -437,7 +434,7 @@ static void ui_node_sock_name(const bNodeTree *ntree,
     bNode *node = sock->link->fromnode;
     const std::string node_name = bke::node_label(*ntree, *node);
 
-    if (BLI_listbase_is_empty(&node->inputs) && node->outputs.first != node->outputs.last) {
+    if (node->inputs.is_empty() && node->outputs.first() != node->outputs.last()) {
       BLI_snprintf_utf8(name,
                         UI_MAX_NAME_STR,
                         "%s | %s",
@@ -470,7 +467,7 @@ static int ui_node_item_name_compare(const void *a, const void *b)
 
 static bool ui_node_item_special_poll(const bNodeTree * /*ntree*/, const bke::bNodeType *ntype)
 {
-  if (ntype->idname == "ShaderNodeUVAlongStroke") {
+  if (ntype->is_type("ShaderNodeUVAlongStroke"_ustr)) {
     /* TODO(sergey): Currently we don't have Freestyle nodes edited from
      * the buttons context, so can ignore its nodes completely.
      *
@@ -667,6 +664,8 @@ void uiTemplateNodeLink(
 {
   using namespace blender::ed::space_node;
 
+  layout->active_set(!input->is_inactive());
+
   ui::Block *block = layout->block();
   NodeLinkArg *arg;
   ui::Button *but;
@@ -683,7 +682,9 @@ void uiTemplateNodeLink(
 
   ui::block_layout_set_current(block, layout);
 
-  if (input->link || input->type == SOCK_SHADER || (input->flag & SOCK_HIDE_VALUE)) {
+  if ((input->link && !input->link->fromsock->owner_node().is_muted()) ||
+      (input->type == SOCK_SHADER || (input->flag & SOCK_HIDE_VALUE)))
+  {
     char name[UI_MAX_NAME_STR];
     ui_node_sock_name(ntree, input, name);
     but = uiDefMenuBut(
@@ -698,7 +699,8 @@ void uiTemplateNodeLink(
   button_node_link_set(but, input, socket_col);
   button_drawflag_enable(but, ui::BUT_ICON_LEFT);
 
-  ui::button_poin_menu_argN_set(but, but, arg, MEM_delete_void, MEM_dupalloc_void);
+  ui::button_poin_menu_argN_set(
+      but, but, arg, ui::but_func_argN_free<NodeLinkArg>, ui::but_func_argN_copy<NodeLinkArg>);
 
   if (input->link && input->link->fromnode) {
     if (input->link->fromnode->flag & NODE_ACTIVE_TEXTURE) {
@@ -784,7 +786,8 @@ static void ui_node_draw_recursive(ui::Layout &layout,
     }
     else if (const auto *layout_decl = dynamic_cast<const nodes::LayoutDeclaration *>(item_decl)) {
       PointerRNA nodeptr = RNA_pointer_create_discrete(&ntree.id, RNA_Node, &node);
-      layout_decl->draw(*panel_layout.body, &C, &nodeptr);
+      ui::Layout &layout = panel_layout.body->column(false);
+      layout_decl->draw(layout, &C, &nodeptr);
     }
   }
 }
@@ -830,7 +833,8 @@ static void ui_node_draw_node(
       {
         if (!layout_decl->is_default) {
           PointerRNA nodeptr = RNA_pointer_create_discrete(&ntree.id, RNA_Node, &node);
-          layout_decl->draw(layout, &C, &nodeptr);
+          ui::Layout &column = layout.column(false);
+          layout_decl->draw(column, &C, &nodeptr);
         }
       }
     }
@@ -891,7 +895,7 @@ static void ui_node_draw_input(ui::Layout &layout,
          * - linked node has inputs
          * - linked node has dedicated button drawing
          * - linked node has dedicated socket drawing */
-        bool can_expand = lnode->inputs.first;
+        bool can_expand = lnode->inputs.first();
         if (lnode->type_legacy != NODE_GROUP) {
           if (lnode->typeinfo->draw_buttons) {
             can_expand = true;
@@ -909,7 +913,7 @@ static void ui_node_draw_input(ui::Layout &layout,
             }
           }
         }
-        if (can_expand) {
+        if (can_expand && !lnode->is_muted()) {
           int icon = (input.flag & SOCK_COLLAPSED) ? ICON_RIGHTARROW : ICON_DOWNARROW_HLT;
           sub->prop(&inputptr, "show_expanded", ui::ITEM_R_ICON_ONLY, "", icon);
         }
@@ -924,10 +928,10 @@ static void ui_node_draw_input(ui::Layout &layout,
   }
 
   if (dependency_loop) {
-    row->label(RPT_("Dependency Loop"), ICON_ERROR);
+    row->label(RPT_("Dependency Loop"), ICON_STATUS_WARNING_FILLED);
     add_dummy_decorator = true;
   }
-  else if (lnode) {
+  else if (lnode && !lnode->is_muted()) {
     /* input linked to a node */
     uiTemplateNodeLink(row, &C, &ntree, &node, &input);
     add_dummy_decorator = true;

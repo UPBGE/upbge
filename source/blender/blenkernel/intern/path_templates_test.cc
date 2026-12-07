@@ -4,6 +4,7 @@
 
 #include <fmt/format.h>
 
+#include "BKE_gtest_base.hh"
 #include "BKE_path_templates.hh"
 
 #include "testing/testing.h"
@@ -60,7 +61,9 @@ static std::string errors_to_string(Span<Error> errors)
   return s;
 }
 
-TEST(path_templates, VariableMap)
+class PathTemplatesTest : public BlenderGTestBase {};
+
+TEST_F(PathTemplatesTest, VariableMap)
 {
   VariableMap map;
 
@@ -146,7 +149,7 @@ TEST(path_templates, VariableMap)
   EXPECT_FALSE(map.remove("what"));
 }
 
-TEST(path_templates, VariableMap_add_filename_only)
+TEST_F(PathTemplatesTest, VariableMap_add_filename_only)
 {
   VariableMap map;
 
@@ -183,7 +186,7 @@ TEST(path_templates, VariableMap_add_filename_only)
   EXPECT_FALSE(map.add_filename_only("i", "", "fallback"));
 }
 
-TEST(path_templates, VariableMap_add_path_up_to_file)
+TEST_F(PathTemplatesTest, VariableMap_add_path_up_to_file)
 {
   VariableMap map;
 
@@ -221,7 +224,7 @@ struct PathTemplateTestCase {
   Vector<Error> expected_errors;
 };
 
-TEST(path_templates, validate_and_apply_template)
+TEST_F(PathTemplatesTest, validate_and_apply_template)
 {
   VariableMap variables;
   {
@@ -437,7 +440,7 @@ TEST(path_templates, validate_and_apply_template)
         << "  Note: test_case.path_in = " << test_case.path_in << std::endl;
 
     /* Then do application, which should modify the path. */
-    const Vector<Error> application_errors = BKE_path_apply_template(path, FILE_MAX, variables);
+    const Vector<Error> application_errors = BKE_path_apply_template(path, variables);
     EXPECT_EQ(application_errors, test_case.expected_errors)
         << "  Template errors: " << errors_to_string(application_errors) << std::endl
         << "  Expected errors: " << errors_to_string(test_case.expected_errors) << std::endl
@@ -447,7 +450,17 @@ TEST(path_templates, validate_and_apply_template)
   }
 }
 
-TEST(path_templates, apply_template_alloc)
+TEST_F(PathTemplatesTest, escape_template)
+{
+  EXPECT_EQ(BKE_path_template_escape(""), "");
+  EXPECT_EQ(BKE_path_template_escape("{"), "{{");
+  EXPECT_EQ(BKE_path_template_escape("}"), "}}");
+  EXPECT_EQ(BKE_path_template_escape("/studio/pröj/日本語.ocio"), "/studio/pröj/日本語.ocio");
+  EXPECT_EQ(BKE_path_template_escape("/studio/{pröj}/日本語.ocio"),
+            "/studio/{{pröj}}/日本語.ocio");
+}
+
+TEST_F(PathTemplatesTest, apply_template_alloc)
 {
   VariableMap variables;
   {

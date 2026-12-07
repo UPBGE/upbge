@@ -22,35 +22,21 @@
  *  \ingroup ketsji
  */
 
-#include "BKE_image.hh"
-
 #include "BL_Texture.h"
 
-#include "GPU_texture.hh"
+#include "BKE_image.hh"
+#include "BKE_node.hh"
 
 using namespace blender;
 
-BL_Texture::BL_Texture(blender::Image *ima)
-    : EXP_Value(),
-      m_isCubeMap(false), m_ima(ima)
+BL_Texture::BL_Texture(blender::Image *ima, bNode *node)
+    : EXP_Value(), m_isCubeMap(false), m_ima(ima), m_node(node), m_name(node->id->name + 2)
 {
   m_isCubeMap = false;
-  m_name = m_ima->id.name + 2;
-  m_gpuTex = nullptr;
-  m_textarget = TEXTARGET_2D;
-  /* only add support for existing gputextures */
-  if (BKE_image_has_opengl_texture(ima)) {
-    m_gpuTex = ima->runtime->gputexture[TEXTARGET_2D][0];
-  }
 }
 
 BL_Texture::~BL_Texture()
 {
-}
-
-bool BL_Texture::Ok() const
-{
-  return (m_gpuTex != nullptr);
 }
 
 bool BL_Texture::IsCubeMap() const
@@ -63,20 +49,10 @@ blender::Image *BL_Texture::GetImage() const
   return m_ima;
 }
 
-blender::gpu::Texture *BL_Texture::GetGPUTexture() const
-{
-  return m_gpuTex;
-}
-
-unsigned int BL_Texture::GetTextureType()
-{
-  return m_textarget;
-}
-
 // stuff for cvalue related things
 std::string BL_Texture::GetName()
 {
-  return RAS_Texture::GetName();
+  return m_name;
 }
 
 #ifdef WITH_PYTHON

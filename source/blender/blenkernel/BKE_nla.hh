@@ -63,13 +63,19 @@ void BKE_nla_tracks_free(ListBaseT<NlaTrack> *tracks, bool do_id_user);
 /**
  * Copy NLA strip
  *
- * \param use_same_action: When true, the existing action is used (instead of being duplicated)
+ * \param bmain May be null if `use_same_action` is `true`.
+ * \param use_same_action If `true`, re-use the same Action IDs, otherwise, create new copies of
+ * them for the new strips.
  * \param flag: Control ID pointers management, see LIB_ID_CREATE_.../LIB_ID_COPY_...
  * flags in BKE_lib_id.hh
  */
 NlaStrip *BKE_nlastrip_copy(Main *bmain, NlaStrip *strip, bool use_same_action, int flag);
 /**
  * Copy a single NLA Track.
+ *
+ * \param bmain May be null if `use_same_action` is `true`.
+ * \param use_same_action If `true`, re-use the same Action IDs, otherwise, create new copies of
+ * them for the new strips.
  * \param flag: Control ID pointers management, see LIB_ID_CREATE_.../LIB_ID_COPY_...
  * flags in BKE_lib_id.hh
  */
@@ -392,7 +398,7 @@ float BKE_nlastrip_compute_frame_to_next_strip(NlaStrip *strip);
  * Returns the next strip in this strip's NLA track, or a null pointer.
  *
  * \param strip: The strip to find the next trip from.
- * \param check_transitions: Whether or not to skip transitions.
+ * \param skip_transitions: Whether or not to skip transitions.
  * \return The next strip in the track, or NULL if none are present.
  */
 NlaStrip *BKE_nlastrip_next_in_track(NlaStrip *strip, bool skip_transitions);
@@ -401,7 +407,7 @@ NlaStrip *BKE_nlastrip_next_in_track(NlaStrip *strip, bool skip_transitions);
  * Returns the previous strip in this strip's NLA track, or a null pointer.
  *
  * \param strip: The strip to find the previous trip from.
- * \param check_transitions: Whether or not to skip transitions.
+ * \param skip_transitions: Whether or not to skip transitions.
  * \return The previous strip in the track, or NULL if none are present.
  */
 NlaStrip *BKE_nlastrip_prev_in_track(NlaStrip *strip, bool skip_transitions);

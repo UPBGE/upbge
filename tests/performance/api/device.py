@@ -75,8 +75,20 @@ def get_gpu_device_backend(args: dict) -> dict:
             result.append({'type': gpu_backend, 'name': gpu_backend})
         prefs.system.gpu_backend = original_gpu_backend
     else:
-        if gpu.platform.backend_type_get() == args['gpu_backend'].upper():
-            result.append({'type': gpu.platform.backend_type_get(), 'name': gpu.platform.renderer_get()})
+        backend_type = gpu.platform.backend_type_get()
+        if backend_type != args['gpu_backend'].upper():
+            return {'devices': []}
+
+        try:
+            devices = gpu.platform.devices_get()
+        except (AttributeError, RuntimeError):
+            devices = []
+
+        if devices:
+            for device in devices:
+                result.append({'type': backend_type, 'name': device.name, 'index': device.index})
+        else:
+            result.append({'type': backend_type, 'name': gpu.platform.renderer_get()})
 
     return {'devices': result}
 
@@ -101,7 +113,7 @@ def get_gpu_devices(env) -> list:
             backend_devices, _ = env.run_in_blender(
                 get_gpu_device_backend, {'gpu_backend': backend}, ['--gpu-backend', backend])
         except TestFailure as failure:
-            logger.error("Unable to receive device list for '{backend}'", exc_info=failure)
+            logger.error(f"Unable to receive device list for '{backend}'", exc_info=failure)
         else:
             result += backend_devices.get('devices', [])
 
@@ -138,3 +150,11 @@ class TestMachine:
 
     def cpu_device(self) -> TestDevice:
         return self.devices[0]
+
+
+def combine_devices(devices: list[TestDevice]) -> TestDevice:
+    return TestDevice(device_type="+".join([device.type for device in devices]),
+                      device_id="+".join([device.id for device in devices]),
+                      name=" + ".join([device.name for device in devices]),
+                      cpu=devices[0].cpu,
+                      operating_system=devices[0].operating_system)

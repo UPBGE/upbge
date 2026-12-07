@@ -61,7 +61,7 @@ class CPUDevice : public Device {
   CPUDevice(const DeviceInfo &info_, Stats &stats_, Profiler &profiler_, bool headless_);
   ~CPUDevice() override;
 
-  BVHLayoutMask get_bvh_layout_mask(uint /*kernel_features*/) const override;
+  BVHLayoutMask get_bvh_layout_mask(uint64_t kernel_features) const override;
 
   void mem_alloc(device_memory &mem) override;
   void mem_copy_to(device_memory &mem) override;
@@ -70,6 +70,7 @@ class CPUDevice : public Device {
       device_memory &mem, const size_t y, size_t w, const size_t h, size_t elem) override;
   void mem_zero(device_memory &mem) override;
   void mem_free(device_memory &mem) override;
+  void mem_or_from_device(device_memory &mem) override;
   device_ptr mem_alloc_sub_ptr(device_memory &mem, const size_t offset, size_t /*size*/) override;
 
   void const_copy_to(const char *name, void *host, const size_t size) override;
@@ -80,7 +81,7 @@ class CPUDevice : public Device {
   void image_alloc(device_image &mem);
   void image_free(device_image &mem);
 
-  bool has_unified_memory() const override;
+  bool has_unified_image_memory_all() const override;
 
   void build_bvh(BVH *bvh, Progress &progress, bool refit) override;
 
@@ -93,7 +94,7 @@ class CPUDevice : public Device {
                             KernelImageLoadRequestedGPU image_load_requested_gpu) override;
 
  protected:
-  bool load_kernels(uint /*kernel_features*/) override;
+  bool load_kernels(uint64_t kernel_features) override;
 };
 
 CCL_NAMESPACE_END

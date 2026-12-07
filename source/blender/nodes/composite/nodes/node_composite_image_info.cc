@@ -26,6 +26,12 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::IntVector>("Resolution"_ustr)
       .dimensions(2)
       .description("The original resolution of the image in pixels before any transformations");
+  b.add_output<decl::Vector>("Pixel Size"_ustr)
+      .dimensions(2)
+      .description(
+          "The size of the pixel relative to its original size in case the image is a proxy or an "
+          "anamorphic image. For instance, a 50% proxy image would have a pixel size of 0.5, "
+          "while an anamorphic image could have a pixel size of (0.5,1)");
   b.add_output<decl::Vector>("Location"_ustr).dimensions(2);
   b.add_output<decl::Float>("Rotation"_ustr);
   b.add_output<decl::Vector>("Scale"_ustr).dimensions(2);
@@ -64,6 +70,12 @@ class ImageInfoOperation : public NodeOperation {
       resolution_result.set_single_value(domain.data_size);
     }
 
+    Result &pixel_size_result = this->get_result("Pixel Size");
+    if (pixel_size_result.should_compute()) {
+      pixel_size_result.allocate_single_value();
+      pixel_size_result.set_single_value(domain.pixel_size);
+    }
+
     math::AngleRadian rotation;
     float2 location, scale;
     math::to_loc_rot_scale(domain.transformation, location, rotation, scale);
@@ -86,6 +98,11 @@ class ImageInfoOperation : public NodeOperation {
       scale_result.set_single_value(scale);
     }
   }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
+  }
 };
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
@@ -97,7 +114,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeImageInfo", CMP_NODE_IMAGE_INFO);
+  cmp_node_type_base(&ntype, "CompositorNodeImageInfo"_ustr, CMP_NODE_IMAGE_INFO);
   ntype.ui_name = "Image Info";
   ntype.ui_description = "Returns information about an image";
   ntype.nclass = NODE_CLASS_INPUT;

@@ -16,8 +16,8 @@
 #include <cstring> /* required for memset */
 
 #include "BLI_index_range.hh"
-#include "BLI_math_bits.h"
-#include "BLI_utildefines.h"
+#include "BLI_math_bits.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_curve_types.h"
 #include "DNA_key_types.h"
@@ -214,13 +214,15 @@ void depsgraph_tag_to_component_opcode(const ID *id,
       *component_type = NodeType::NTREE_OUTPUT;
       *operation_code = OperationCode::NTREE_OUTPUT;
       break;
-
     case ID_RECALC_HIERARCHY:
       *component_type = NodeType::HIERARCHY;
       *operation_code = OperationCode::HIERARCHY;
       break;
+    case ID_RECALC_COMPOSITOR:
+      *component_type = NodeType::COMPOSITOR;
+      *operation_code = OperationCode::COMPOSITOR_EVAL;
+      break;
 
-    case ID_RECALC_PROVISION_27:
     case ID_RECALC_PROVISION_28:
     case ID_RECALC_PROVISION_29:
     case ID_RECALC_PROVISION_30:
@@ -390,12 +392,17 @@ void graph_id_tag_update_single_flag(Main *bmain,
   DepsNodeFactory *factory = type_get_factory(component_type);
   BLI_assert(factory != nullptr);
   id_node->id_cow->recalc |= factory->id_recalc_tag();
+  /* A frame change is a time update, even when the legacy tag API reports it as a user edit. */
+  const eUpdateSource operation_update_source = tag == ID_RECALC_FRAME_CHANGE ?
+                                                    DEG_UPDATE_SOURCE_TIME :
+                                                    update_source;
   /* Tag corresponding dependency graph operation for update. */
   if (component_type == NodeType::ID_REF) {
-    id_node->tag_update(graph, update_source);
+    id_node->tag_update(graph, operation_update_source);
   }
   else {
-    depsgraph_tag_component(graph, id_node, component_type, operation_code, update_source);
+    depsgraph_tag_component(
+        graph, id_node, component_type, operation_code, operation_update_source);
   }
   /* TODO(sergey): Get rid of this once all areas are using proper data ID
    * for tagging. */
@@ -430,9 +437,8 @@ const char *update_source_as_string(eUpdateSource source)
 
 int deg_recalc_flags_for_legacy_zero()
 {
-  const uint ID_RECALC_PROVISION_ALL = (ID_RECALC_PROVISION_27 | ID_RECALC_PROVISION_28 |
-                                        ID_RECALC_PROVISION_29 | ID_RECALC_PROVISION_30 |
-                                        ID_RECALC_PROVISION_31);
+  const uint ID_RECALC_PROVISION_ALL = (ID_RECALC_PROVISION_28 | ID_RECALC_PROVISION_29 |
+                                        ID_RECALC_PROVISION_30 | ID_RECALC_PROVISION_31);
   return ID_RECALC_ALL & ~(ID_RECALC_PSYS_ALL | ID_RECALC_ANIMATION | ID_RECALC_FRAME_CHANGE |
                            ID_RECALC_SOURCE | ID_RECALC_EDITORS | ID_RECALC_PROVISION_ALL);
 }
@@ -606,6 +612,14 @@ NodeType geometry_tag_to_component(const ID *id)
     case ID_OB: {
       const Object *object = id_cast<Object *>(const_cast<ID *>(id));
       switch (object->type) {
+        /* Empties don't contain original geometry, but can have evaluated geometry if there are
+         * modifiers. */
+        case OB_EMPTY: {
+          if (!BLI_listbase_is_empty(&object->modifiers)) {
+            return NodeType::GEOMETRY;
+          }
+          break;
+        }
         case OB_MESH:
         case OB_CURVES_LEGACY:
         case OB_SURF:
@@ -620,6 +634,8 @@ NodeType geometry_tag_to_component(const ID *id)
         case OB_ARMATURE:
           return NodeType::EVAL_POSE;
           /* TODO(sergey): More cases here? */
+        default:
+          break;
       }
       break;
     }
@@ -810,11 +826,11 @@ const char *DEG_update_tag_as_string(IDRecalcFlag flag)
       return "TAG_FOR_UNDO";
     case ID_RECALC_NTREE_OUTPUT:
       return "ID_RECALC_NTREE_OUTPUT";
-
     case ID_RECALC_HIERARCHY:
       return "ID_RECALC_HIERARCHY";
+    case ID_RECALC_COMPOSITOR:
+      return "ID_RECALC_COMPOSITOR";
 
-    case ID_RECALC_PROVISION_27:
     case ID_RECALC_PROVISION_28:
     case ID_RECALC_PROVISION_29:
     case ID_RECALC_PROVISION_30:
@@ -963,6 +979,9 @@ void DEG_ids_clear_recalc(Depsgraph *depsgraph, const bool backup)
      * the recalc flag. */
     id_node->is_user_modified = false;
     id_node->is_cow_explicitly_tagged = false;
+    for (deg::ComponentNode *component_node : id_node->components.values()) {
+      component_node->is_user_modified = false;
+    }
     deg_graph_clear_id_recalc_flags(id_node->id_cow);
     if (deg_graph->is_active) {
       deg_graph_clear_id_recalc_flags(id_node->id_orig);

@@ -10,14 +10,17 @@
 
 #include <numeric>
 
+#include "BLI_bytes_type.hh"
 #include "BLI_execution_mode.hh"
 #include "BLI_generic_span.hh"
 #include "BLI_generic_virtual_array.hh"
 #include "BLI_index_mask.hh"
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_offset_indices.hh"
 #include "BLI_task.hh"
 #include "BLI_virtual_array.hh"
+
+#include "PRF_profile.hh"
 
 namespace blender::array_utils {
 
@@ -45,6 +48,131 @@ constexpr auto exec_mode_tag_for_copy(const Mode mode, const int64_t type_size)
   }
 }
 
+namespace detail {
+
+template<typename T, typename IndexT>
+BLI_NOINLINE_NOCLONE void scatter_to_indices(const T *__restrict src,
+                                             const IndexT *__restrict indices,
+                                             const int64_t size,
+                                             T *__restrict dst)
+{
+  for (const int64_t i : IndexRange(size)) {
+    dst[indices[i]] = src[i];
+  }
+}
+
+template<typename T>
+inline void copy_impl(const Span<T> src,
+                      const IndexMask &selection,
+                      MutableSpan<T> dst,
+                      const exec_mode::Mode mode)
+{
+  if (!mode.is_parallel) {
+    index_mask::copy_assign(src, selection, dst);
+    return;
+  }
+  threading::parallel_for(
+      selection.index_range(),
+      calc_copy_grain_size(mode, int64_t(sizeof(T))),
+      [&](const IndexRange range) { index_mask::copy_assign(src, selection.slice(range), dst); });
+}
+
+template<typename T, typename IndexT>
+inline void scatter_impl(const Span<T> src,
+                         const Span<IndexT> indices,
+                         MutableSpan<T> dst,
+                         const exec_mode::Mode mode)
+{
+  if (!mode.is_parallel) {
+    scatter_to_indices(src.data(), indices.data(), indices.size(), dst.data());
+    return;
+  }
+  threading::parallel_for(indices.index_range(),
+                          calc_copy_grain_size(mode, int64_t(sizeof(T))),
+                          [&](const IndexRange range) {
+                            scatter_to_indices(src.slice(range).data(),
+                                               indices.slice(range).data(),
+                                               range.size(),
+                                               dst.data());
+                          });
+}
+
+template<typename T>
+inline void scatter_impl(const Span<T> src,
+                         const IndexMask &indices,
+                         MutableSpan<T> dst,
+                         const exec_mode::Mode mode)
+{
+  if (!mode.is_parallel) {
+    index_mask::scatter_assign(src, indices, dst);
+    return;
+  }
+  threading::parallel_for(indices.index_range(),
+                          calc_copy_grain_size(mode, int64_t(sizeof(T))),
+                          [&](const IndexRange range) {
+                            index_mask::scatter_assign(
+                                src.slice(range), indices.slice(range), dst);
+                          });
+}
+
+template<typename T, typename IndexT>
+inline void gather_impl(const Span<T> src,
+                        const Span<IndexT> indices,
+                        const IndexMask &dst_mask,
+                        MutableSpan<T> dst,
+                        const exec_mode::Mode mode)
+{
+  PRF_scope(ProfileCategory::Default);
+  if (!mode.is_parallel) {
+    index_mask::gather_assign(src, indices, dst_mask, dst);
+    return;
+  }
+  threading::parallel_for(dst_mask.index_range(),
+                          calc_copy_grain_size(mode, int64_t(sizeof(T))),
+                          [&](const IndexRange range) {
+                            index_mask::gather_assign(src, indices, dst_mask.slice(range), dst);
+                          });
+}
+
+template<typename T>
+BLI_NOINLINE_NOCLONE void gather_to_groups_impl(const OffsetIndices<int> dst_offsets,
+                                                const IndexMask &src_selection,
+                                                const Span<T> src,
+                                                MutableSpan<T> dst)
+{
+  PRF_scope(ProfileCategory::Default);
+  src_selection.foreach_index(
+      [&](const int src_i, const int dst_i) { dst.slice(dst_offsets[dst_i]).fill(src[src_i]); },
+      exec_mode::grain_size(1024));
+}
+
+/**
+ * The trivial versions of functions that copy contiguous ranges of values can be even simpler by
+ * using `memcpy`.
+ */
+
+void copy_bytes(const void *src, void *dst, int64_t size, int64_t type_size, exec_mode::Mode mode);
+void gather_group_to_group_bytes(OffsetIndices<int> src_offsets,
+                                 OffsetIndices<int> dst_offsets,
+                                 const IndexMask &selection,
+                                 const void *src,
+                                 void *dst,
+                                 int64_t type_size);
+void gather_group_to_group_bytes(OffsetIndices<int> src_offsets,
+                                 OffsetIndices<int> dst_offsets,
+                                 Span<int> selection,
+                                 const void *src,
+                                 void *dst,
+                                 int64_t type_size);
+void copy_group_to_group_bytes(OffsetIndices<int> src_offsets,
+                               OffsetIndices<int> dst_offsets,
+                               const IndexMask &selection,
+                               const void *src,
+                               void *dst,
+                               int64_t type_size);
+
+}  // namespace detail
+
 /**
  * Fill the destination span by copying all values from the `src` array.
  */
@@ -54,12 +182,12 @@ inline void copy(const VArray<T> &src, MutableSpan<T> dst, const Mode mode = {})
 {
   BLI_assert(src.size() == dst.size());
   if constexpr (!mode.is_parallel) {
-    src.materialize_compressed_to_uninitialized(dst.index_range(), dst);
+    src.materialize_compressed(dst.index_range(), dst);
   }
   else {
     const int64_t grain_size = calc_copy_grain_size(mode, sizeof(T));
     threading::parallel_for(src.index_range(), grain_size, [&](const IndexRange range) {
-      src.materialize_to_uninitialized(range, dst);
+      src.materialize(range, dst);
     });
   }
 }
@@ -71,13 +199,16 @@ template<typename T, exec_mode::Tag Mode = exec_mode::Parallel>
 inline void copy(const Span<T> src, MutableSpan<T> dst, const Mode mode = {})
 {
   BLI_assert(src.size() == dst.size());
-  if constexpr (!mode.is_parallel) {
+  if constexpr (std::is_trivially_copyable_v<T>) {
+    detail::copy_bytes(src.data(), dst.data(), src.size(), sizeof(T), mode);
+  }
+  else if constexpr (!mode.is_parallel) {
     dst.copy_from(src);
   }
   else {
     const int64_t grain_size = calc_copy_grain_size(mode, sizeof(T));
     threading::parallel_for(src.index_range(), grain_size, [&](const IndexRange range) {
-      copy(src.slice(range), dst.slice(range), exec_mode::serial);
+      dst.slice(range).copy_from(src.slice(range));
     });
   }
 }
@@ -100,9 +231,15 @@ inline void copy(const Span<T> src,
                  const Mode mode = {})
 {
   BLI_assert(src.size() == dst.size());
-  selection.foreach_index_optimized<int64_t>([&](const int64_t i) { dst[i] = src[i]; },
-                                             exec_mode_tag_for_copy(mode, sizeof(T)));
+  using U = bytes_type::to_copy_type<T>;
+  detail::copy_impl(src.template cast<U>(), selection, dst.template cast<U>(), mode);
 }
+
+/** Copy integers from a between two spans while adding an offset. */
+void copy_ints_with_offset(Span<int> src,
+                           int offset,
+                           MutableSpan<int> dst,
+                           int64_t grain_size = 4096);
 
 template<typename T> T compute_sum(const Span<T> data)
 {
@@ -137,17 +274,8 @@ inline void scatter(const Span<T> src,
                     const Mode mode = {})
 {
   BLI_assert(indices.size() == src.size());
-  if constexpr (!mode.is_parallel) {
-    for (const int64_t i : indices.index_range()) {
-      dst[indices[i]] = src[i];
-    }
-  }
-  else {
-    const int64_t grain_size = calc_copy_grain_size(mode, sizeof(T));
-    threading::parallel_for(indices.index_range(), grain_size, [&](const IndexRange range) {
-      scatter(src.slice(range), indices.slice(range), dst, exec_mode::serial);
-    });
-  }
+  using U = bytes_type::to_copy_type<T>;
+  detail::scatter_impl(src.template cast<U>(), indices, dst.template cast<U>(), mode);
 }
 
 template<typename T, exec_mode::Tag Mode = exec_mode::Parallel>
@@ -158,9 +286,8 @@ inline void scatter(const Span<T> src,
 {
   BLI_assert(indices.size() == src.size());
   BLI_assert(indices.min_array_size() <= dst.size());
-  indices.foreach_index_optimized<int64_t>(
-      [&](const int64_t index, const int64_t pos) { dst[index] = src[pos]; },
-      exec_mode_tag_for_copy(mode, sizeof(T)));
+  using U = bytes_type::to_copy_type<T>;
+  detail::scatter_impl(src.template cast<U>(), indices, dst.template cast<U>(), mode);
 }
 
 /**
@@ -188,14 +315,15 @@ inline void gather(const VArray<T> &src,
                    MutableSpan<T> dst,
                    const Mode mode = {})
 {
+  PRF_scope_with_name("array_utils::gather", ProfileCategory::Default);
   BLI_assert(indices.size() >= dst.size());
   if constexpr (!mode.is_parallel) {
-    src.materialize_compressed_to_uninitialized(indices, dst);
+    src.materialize_compressed(indices, dst);
   }
   else {
     const int64_t grain_size = calc_copy_grain_size(mode, sizeof(T));
     threading::parallel_for(indices.index_range(), grain_size, [&](const IndexRange range) {
-      src.materialize_compressed_to_uninitialized(indices.slice(range), dst.slice(range));
+      src.materialize_compressed(indices.slice(range), dst.slice(range));
     });
   }
 }
@@ -211,8 +339,8 @@ inline void gather(const Span<T> src,
                    const Mode mode = {})
 {
   BLI_assert(indices.size() >= dst.size());
-  dst_mask.foreach_index_optimized<int64_t>([&](const int64_t i) { dst[i] = src[indices[i]]; },
-                                            exec_mode_tag_for_copy(mode, sizeof(T)));
+  using U = bytes_type::to_copy_type<T>;
+  detail::gather_impl(src.template cast<U>(), indices, dst_mask, dst.template cast<U>(), mode);
 }
 
 /**
@@ -237,6 +365,7 @@ inline void gather(const VArray<T> &src,
                    MutableSpan<T> dst,
                    const Mode mode = {})
 {
+  PRF_scope_with_name("array_utils::gather", ProfileCategory::Default);
   BLI_assert(indices.size() >= dst_mask.min_array_size());
   const CommonVArrayInfo info = src.common_info();
   switch (info.type) {
@@ -276,11 +405,37 @@ inline void gather_group_to_group(const OffsetIndices<int> src_offsets,
                                   const Span<T> src,
                                   MutableSpan<T> dst)
 {
-  selection.foreach_index(
-      [&](const int64_t src_i, const int64_t dst_i) {
-        dst.slice(dst_offsets[dst_i]).copy_from(src.slice(src_offsets[src_i]));
-      },
-      exec_mode::grain_size(512));
+  if constexpr (std::is_trivially_copyable_v<T>) {
+    detail::gather_group_to_group_bytes(
+        src_offsets, dst_offsets, selection, src.data(), dst.data(), sizeof(T));
+  }
+  else {
+    selection.foreach_index(
+        [&](const int64_t src_i, const int64_t dst_i) {
+          dst.slice(dst_offsets[dst_i]).copy_from(src.slice(src_offsets[src_i]));
+        },
+        exec_mode::grain_size(512));
+  }
+}
+
+template<typename T>
+inline void gather_group_to_group(const OffsetIndices<int> src_offsets,
+                                  const OffsetIndices<int> dst_offsets,
+                                  const Span<int> selection,
+                                  const Span<T> src,
+                                  MutableSpan<T> dst)
+{
+  if constexpr (std::is_trivially_copyable_v<T>) {
+    detail::gather_group_to_group_bytes(
+        src_offsets, dst_offsets, selection, src.data(), dst.data(), sizeof(T));
+  }
+  else {
+    threading::parallel_for(selection.index_range(), 512, [&](const IndexRange range) {
+      for (const int dst_i : range) {
+        dst.slice(dst_offsets[dst_i]).copy_from(src.slice(src_offsets[selection[dst_i]]));
+      }
+    });
+  }
 }
 
 template<typename T>
@@ -303,10 +458,46 @@ inline void gather_to_groups(const OffsetIndices<int> dst_offsets,
                              const Span<T> src,
                              MutableSpan<T> dst)
 {
-  src_selection.foreach_index(
-      [&](const int src_i, const int dst_i) { dst.slice(dst_offsets[dst_i]).fill(src[src_i]); },
-      exec_mode::grain_size(1024));
+  using U = bytes_type::to_copy_type<T>;
+  detail::gather_to_groups_impl(
+      dst_offsets, src_selection, src.template cast<U>(), dst.template cast<U>());
 }
+
+void gather(GSpan src, Span<int> indices, const IndexMask &dst_mask, GMutableSpan dst);
+void gather(GSpan src, Span<int> indices, GMutableSpan dst);
+void gather(const GVArray &src, Span<int> indices, const IndexMask &dst_mask, GMutableSpan dst);
+void gather(const GVArray &src, Span<int> indices, GMutableSpan dst);
+
+/** Generic version of the #gather_group_to_group template above. */
+void gather_group_to_group(OffsetIndices<int> src_offsets,
+                           OffsetIndices<int> dst_offsets,
+                           const IndexMask &selection,
+                           GSpan src,
+                           GMutableSpan dst);
+
+/** Generic version of the #gather_to_groups template above. */
+void gather_to_groups(OffsetIndices<int> dst_offsets,
+                      const IndexMask &src_selection,
+                      GSpan src,
+                      GMutableSpan dst);
+
+/** Copy each range in \a src_ranges to the group in \a dst with the same index. */
+void gather_ranges_to_groups(Span<IndexRange> src_ranges,
+                             OffsetIndices<int> dst_offsets,
+                             GSpan src,
+                             GMutableSpan dst);
+
+/**
+ * Move elements from [src_begin, src_end) to a range starting at \a dst_begin.
+ * \a dst_begin must be <= \a src_begin.
+ */
+void shift_left(GMutableSpan data, int src_begin, int src_end, int dst_begin);
+
+/**
+ * Move elements from [src_begin, src_end) to a range ending at \a dst_end.
+ * \a dst_end must be >= \a src_end.
+ */
+void shift_right(GMutableSpan data, int src_begin, int src_end, int dst_end);
 
 /**
  * Copy the \a src data from the groups defined by \a src_offsets to the groups in \a dst defined
@@ -325,7 +516,13 @@ void copy_group_to_group(OffsetIndices<int> src_offsets,
                          Span<T> src,
                          MutableSpan<T> dst)
 {
-  copy_group_to_group(src_offsets, dst_offsets, selection, GSpan(src), GMutableSpan(dst));
+  if constexpr (std::is_trivially_copyable_v<T>) {
+    detail::copy_group_to_group_bytes(
+        src_offsets, dst_offsets, selection, src.data(), dst.data(), sizeof(T));
+  }
+  else {
+    copy_group_to_group(src_offsets, dst_offsets, selection, GSpan(src), GMutableSpan(dst));
+  }
 }
 
 /**
@@ -337,6 +534,32 @@ void copy_group_to_group(OffsetIndices<int> src_offsets,
  * \note The memory referenced by the two spans must not overlap.
  */
 void count_indices(Span<int> indices, MutableSpan<int> counts);
+
+/**
+ * Find a compact index for every unique arbitrary ID, in the order that the IDs first appear.
+ *
+ * \param mask: The elements whose IDs are processed.
+ * \param r_group_indices: The group index of every element, for every index in the mask.
+ * \param r_first_indices: Optional. Filled with the first element with each ID, for every group,
+ * which can be useful to choose a representative element for each group.
+ * \return The number of groups.
+ */
+int group_ids_to_indices(Span<int> ids,
+                         const IndexMask &mask,
+                         MutableSpan<int> r_group_indices,
+                         Vector<int> *r_first_indices = nullptr);
+
+/**
+ * For each ID in \a dst_ids, find the index of the first element with the same ID in \a src_ids,
+ * or -1 if the ID is not present in \a src_ids.
+ *
+ * \param src_ids: The IDs to search in (indices in to \a r_src_by_dst_indices refer to this).
+ * \param dst_ids: The IDs to look up (must have the same size as \a r_src_by_dst_indices).
+ * \param r_src_by_dst_indices: Output indices into \a src_ids, or -1 for unmatched IDs.
+ */
+void map_ids_to_indices(Span<int> src_ids,
+                        Span<int> dst_ids,
+                        MutableSpan<int> r_src_by_dst_indices);
 
 void invert_booleans(MutableSpan<bool> span);
 void invert_booleans(MutableSpan<bool> span, const IndexMask &mask);
@@ -401,6 +624,26 @@ template<typename T> inline Vector<IndexRange> find_all_ranges(const Span<T> spa
 template<typename T> inline void fill_index_range(MutableSpan<T> span, const T start = 0)
 {
   std::iota(span.begin(), span.end(), start);
+}
+
+template<typename T, exec_mode::Tag Mode = exec_mode::Parallel>
+inline void fill_index_range(const IndexMask &mask, MutableSpan<T> span, const Mode mode = {})
+{
+  mask.foreach_index_optimized<T>([&](const T index) { span[index] = index; }, mode);
+}
+
+template<typename T, exec_mode::Tag Mode = exec_mode::Parallel>
+inline void fill_index_range(const IndexMask &mask,
+                             MutableSpan<T> span,
+                             const T start,
+                             const Mode mode = {})
+{
+  if (start == 0) {
+    fill_index_range(mask, span, mode);
+  }
+  else {
+    mask.foreach_index_optimized<T>([&](const T index) { span[index] = start + index; }, mode);
+  }
 }
 
 template<typename T>

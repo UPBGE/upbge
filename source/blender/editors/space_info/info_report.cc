@@ -12,9 +12,9 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_dynstr.h"
-#include "BLI_listbase.h"
-#include "BLI_utildefines.h"
+#include "BLI_dynstr.hh"
+#include "BLI_listbase.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
 
@@ -184,7 +184,7 @@ void INFO_OT_select_pick(wmOperatorType *ot)
   ot->idname = "INFO_OT_select_pick";
 
   /* API callbacks. */
-  ot->poll = ED_operator_info_active;
+  ot->poll = ED_operator_region_info_active;
   ot->invoke = select_report_pick_invoke;
   ot->exec = select_report_pick_exec;
 
@@ -240,7 +240,7 @@ static wmOperatorStatus box_select_exec(bContext *C, wmOperator *op)
 
   WM_operator_properties_border_to_rcti(op, &rect);
 
-  const eSelectOp sel_op = eSelectOp(RNA_enum_get(op->ptr, "mode"));
+  const eSelectOp sel_op = RNA_enum_get<eSelectOp>(op->ptr, "mode");
   const int select = (sel_op != SEL_OP_SUB);
   if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
     for (Report &report : reports->list) {
@@ -306,7 +306,7 @@ void INFO_OT_select_box(wmOperatorType *ot)
   ot->modal = WM_gesture_box_modal;
   ot->cancel = WM_gesture_box_cancel;
 
-  ot->poll = ED_operator_info_active;
+  ot->poll = ED_operator_region_info_active;
 
   /* flags */
   // ot->flag = OPTYPE_REGISTER;
@@ -324,7 +324,7 @@ static wmOperatorStatus report_delete_exec(bContext *C, wmOperator * /*op*/)
 
   Report *report, *report_next;
 
-  for (report = static_cast<Report *>(reports->list.first); report;) {
+  for (report = reports->list.first(); report;) {
     report_next = report->next;
 
     if ((report->type & report_mask) && (report->flag & SELECT)) {

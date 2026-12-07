@@ -102,6 +102,11 @@ class ConvolveOperation : public NodeOperation {
   {
     return this->get_input("Normalize Kernel").get_single_value_default<bool>();
   }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
+  }
 };
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
@@ -113,7 +118,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeConvolve");
+  cmp_node_type_base(&ntype, "CompositorNodeConvolve"_ustr);
   ntype.ui_name = "Convolve";
   ntype.ui_description = "Convolves an image with a kernel";
   ntype.nclass = NODE_CLASS_OP_FILTER;

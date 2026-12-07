@@ -9,8 +9,8 @@
 #pragma once
 
 #include "BLI_enum_flags.hh"
-#include "BLI_implicit_sharing.h"
-#include "BLI_math_constants.h"
+#include "BLI_implicit_sharing.hh"
+#include "BLI_math_constants.hh"
 #include "BLI_span.hh"
 
 #include "DNA_armature_types.h"
@@ -24,8 +24,8 @@
 namespace blender {
 
 struct NodesModifierRuntime;
-namespace bke {
-struct BVHTreeFromMesh;
+namespace bke::bvh {
+class Tree;
 }
 
 struct LineartModifierRuntime;
@@ -35,7 +35,7 @@ struct Mesh;
  * (ONLY ADD NEW ITEMS AT THE END)
  */
 
-enum ModifierType {
+enum ModifierType : int {
   eModifierType_None = 0,
   eModifierType_Subsurf = 1,
   eModifierType_Lattice = 2,
@@ -129,7 +129,7 @@ enum ModifierType {
   NUM_MODIFIER_TYPES,
 };
 
-enum ModifierMode {
+enum ModifierMode : uint32_t {
   eModifierMode_Realtime = (1 << 0),
   eModifierMode_Render = (1 << 1),
   eModifierMode_Editmode = (1 << 2),
@@ -144,7 +144,7 @@ enum ModifierMode {
 };
 ENUM_OPERATORS(ModifierMode);
 
-enum ModifierFlag {
+enum ModifierFlag : short {
   /** This modifier has been inserted in local override, and hence can be fully edited. */
   eModifierFlag_OverrideLibrary_Local = (1 << 0),
   /** This modifier does not own its caches, but instead shares them with another modifier. */
@@ -165,18 +165,16 @@ enum ModifierFlag {
    */
   eModifierFlag_PinLast = (1 << 4),
 };
+ENUM_OPERATORS(ModifierFlag);
 
 struct ModifierData {
   struct ModifierData *next = nullptr, *prev = nullptr;
 
-  /** #ModifierType. */
-  int type = 0;
-  /** #ModifierMode. */
-  int mode = 0;
+  ModifierType type = eModifierType_None;
+  ModifierMode mode = {};
   /** Time in seconds that the modifier took to evaluate. This is only set on evaluated objects. */
   float execution_time = 0;
-  /** #ModifierFlag. */
-  short flag = 0;
+  ModifierFlag flag = {};
   /** An "expand" bit for each of the modifier's (sub)panels (#uiPanelDataExpansion). */
   short ui_expand_flag = 0;
   /**
@@ -223,7 +221,7 @@ struct MappingInfoModifierData {
   int texmapping = 0;
 };
 
-enum SubsurfModifierFlag {
+enum SubsurfModifierFlag : short {
   eSubsurfModifierFlag_Incremental = (1 << 0),
   eSubsurfModifierFlag_DebugIncr = (1 << 1),
   eSubsurfModifierFlag_ControlEdges = (1 << 2),
@@ -234,18 +232,19 @@ enum SubsurfModifierFlag {
   eSubsurfModifierFlag_UseRecursiveSubdivision = (1 << 6),
   eSubsurfModifierFlag_UseAdaptiveSubdivision = (1 << 7),
 };
+ENUM_OPERATORS(SubsurfModifierFlag);
 
-enum eSubsurfAdaptiveSpace {
+enum eSubsurfAdaptiveSpace : short {
   SUBSURF_ADAPTIVE_SPACE_PIXEL = 0,
   SUBSURF_ADAPTIVE_SPACE_OBJECT = 1,
 };
 
-enum eSubsurfModifierType {
+enum eSubsurfModifierType : short {
   SUBSURF_TYPE_CATMULL_CLARK = 0,
   SUBSURF_TYPE_SIMPLE = 1,
 };
 
-enum eSubsurfUVSmooth {
+enum eSubsurfUVSmooth : short {
   SUBSURF_UV_SMOOTH_NONE = 0,
   SUBSURF_UV_SMOOTH_PRESERVE_CORNERS = 1,
   SUBSURF_UV_SMOOTH_PRESERVE_CORNERS_AND_JUNCTIONS = 2,
@@ -254,7 +253,7 @@ enum eSubsurfUVSmooth {
   SUBSURF_UV_SMOOTH_ALL = 5,
 };
 
-enum eSubsurfBoundarySmooth {
+enum eSubsurfBoundarySmooth : short {
   SUBSURF_BOUNDARY_SMOOTH_ALL = 0,
   SUBSURF_BOUNDARY_SMOOTH_PRESERVE_CORNERS = 1,
 };
@@ -265,24 +264,21 @@ struct SubsurfModifierData {
   /** #MeshSubdivType. */
   short subdivType = 0;
   short levels = 1, renderLevels = 2;
-  /** #SubsurfModifierFlag. */
-  short flags = eSubsurfModifierFlag_UseCrease | eSubsurfModifierFlag_ControlEdges;
-  /** #eSubsurfUVSmooth. */
-  short uv_smooth = SUBSURF_UV_SMOOTH_PRESERVE_BOUNDARIES;
+  SubsurfModifierFlag flags = eSubsurfModifierFlag_UseCrease | eSubsurfModifierFlag_ControlEdges;
+  eSubsurfUVSmooth uv_smooth = SUBSURF_UV_SMOOTH_PRESERVE_BOUNDARIES;
   short quality = 3;
-  /** #eSubsurfBoundarySmooth. */
-  short boundary_smooth = SUBSURF_BOUNDARY_SMOOTH_ALL;
+  eSubsurfBoundarySmooth boundary_smooth = SUBSURF_BOUNDARY_SMOOTH_ALL;
   /* Adaptive subdivision. */
-  /** #eSubsurfAdaptiveSpace */
-  short adaptive_space = SUBSURF_ADAPTIVE_SPACE_PIXEL;
+  eSubsurfAdaptiveSpace adaptive_space = SUBSURF_ADAPTIVE_SPACE_PIXEL;
   float adaptive_pixel_size = 1.0f;
   float adaptive_object_edge_length = 0.01f;
 };
 
 /** #LatticeModifierData.flag */
-enum LatticeModifierFlag {
+enum LatticeModifierFlag : short {
   MOD_LATTICE_INVERT_VGROUP = (1 << 0),
 };
+ENUM_OPERATORS(LatticeModifierFlag);
 
 struct LatticeModifierData {
   ModifierData modifier;
@@ -291,8 +287,7 @@ struct LatticeModifierData {
   /** Optional vertex-group name. */
   char name[/*MAX_VGROUP_NAME*/ 64] = "";
   float strength = 1.0f;
-  /** #LatticeModifierFlag. */
-  short flag = 0;
+  LatticeModifierFlag flag = {};
   short deform_method = 0;
   void *_pad1 = nullptr;
 };
@@ -304,12 +299,13 @@ typedef enum {
 } LatticeModifierDeformMethod;
 
 /** #CurveModifierData.flag */
-enum CurveModifierFlag {
+enum CurveModifierFlag : short {
   MOD_CURVE_INVERT_VGROUP = (1 << 0),
 };
+ENUM_OPERATORS(CurveModifierFlag);
 
 /** #CurveModifierData.defaxis */
-enum CurveModifierDefaultAxis {
+enum CurveModifierDefaultAxis : short {
   MOD_CURVE_POSX = 1,
   MOD_CURVE_POSY = 2,
   MOD_CURVE_POSZ = 3,
@@ -324,28 +320,27 @@ struct CurveModifierData {
   struct Object *object = nullptr;
   /** Optional vertex-group name. */
   char name[/*MAX_VGROUP_NAME*/ 64] = "";
-  /** #CurveModifierDefaultAxis. Axis along which curve deforms. */
-  short defaxis = MOD_CURVE_POSX;
-  /** #CurveModifierFlag. */
-  short flag = 0;
+  /** Axis along which curve deforms. */
+  CurveModifierDefaultAxis defaxis = MOD_CURVE_POSX;
+  CurveModifierFlag flag = {};
   char _pad[4] = {};
   void *_pad1 = nullptr;
 };
 
 /** #BuildModifierData.flag */
-enum BuildModifierFlag {
+enum BuildModifierFlag : short {
   /** order of vertices is randomized */
   MOD_BUILD_FLAG_RANDOMIZE = (1 << 0),
   /** frame range is reversed, resulting in a deconstruction effect */
   MOD_BUILD_FLAG_REVERSE = (1 << 1),
 };
+ENUM_OPERATORS(BuildModifierFlag);
 
 struct BuildModifierData {
   ModifierData modifier;
 
   float start = 1.0f, length = 100.0f;
-  /** #BuildModifierFlag. */
-  short flag = 0;
+  BuildModifierFlag flag = {};
 
   /** (bool) whether order of vertices is randomized - legacy files (for readfile conversion). */
   short randomize = 0;
@@ -354,16 +349,17 @@ struct BuildModifierData {
 };
 
 /** #MaskModifierData.mode */
-enum MaskModifierMode {
+enum MaskModifierMode : short {
   MOD_MASK_MODE_VGROUP = 0,
   MOD_MASK_MODE_ARM = 1,
 };
 
 /** #MaskModifierData.flag */
-enum MaskModifierFlag {
+enum MaskModifierFlag : short {
   MOD_MASK_INV = (1 << 0),
   MOD_MASK_SMOOTH = (1 << 1),
 };
+ENUM_OPERATORS(MaskModifierFlag);
 
 /** Mask Modifier. */
 struct MaskModifierData {
@@ -374,33 +370,35 @@ struct MaskModifierData {
   /** Name of vertex group to use to mask. */
   char vgroup[/*MAX_VGROUP_NAME*/ 64] = "";
 
-  /** #MaskModifierMode. Using armature or hardcoded vgroup. */
-  short mode = 0;
-  /** #MaskModifierFlag. Flags for various things. */
-  short flag = 0;
+  /** Using armature or hardcoded vgroup. */
+  MaskModifierMode mode = MOD_MASK_MODE_VGROUP;
+  /** Flags for various things. */
+  MaskModifierFlag flag = {};
   float threshold = 0.0f;
   void *_pad1 = nullptr;
 };
 
 /** #ArrayModifierData.fit_type */
-enum ArrayModifierFitType {
+enum ArrayModifierFitType : int {
   MOD_ARR_FIXEDCOUNT = 0,
   MOD_ARR_FITLENGTH = 1,
   MOD_ARR_FITCURVE = 2,
 };
 
 /** #ArrayModifierData.offset_type */
-enum ArrayModifierOffsetType {
+enum ArrayModifierOffsetType : int {
   MOD_ARR_OFF_CONST = (1 << 0),
   MOD_ARR_OFF_RELATIVE = (1 << 1),
   MOD_ARR_OFF_OBJ = (1 << 2),
 };
+ENUM_OPERATORS(ArrayModifierOffsetType);
 
 /** #ArrayModifierData.flags */
-enum ArrayModifierFlag {
+enum ArrayModifierFlag : int {
   MOD_ARR_MERGE = (1 << 0),
   MOD_ARR_MERGEFINAL = (1 << 1),
 };
+ENUM_OPERATORS(ArrayModifierFlag);
 
 struct ArrayModifierData {
   ModifierData modifier;
@@ -428,35 +426,32 @@ struct ArrayModifierData {
   /** The limit below which to merge vertices in adjacent duplicates. */
   float merge_dist = 0.01f;
   /**
-   * #ArrayModifierFitType.
    * Determines how duplicate count is calculated; one of:
    * - #MOD_ARR_FIXEDCOUNT -> fixed.
    * - #MOD_ARR_FITLENGTH  -> calculated to fit a set length.
    * - #MOD_ARR_FITCURVE   -> calculated to fit the length of a Curve object.
    */
-  int fit_type = MOD_ARR_FIXEDCOUNT;
+  ArrayModifierFitType fit_type = MOD_ARR_FIXEDCOUNT;
   /**
-   * #ArrayModifierOffsetType.
    * Flags specifying how total offset is calculated; binary OR of:
    * - #MOD_ARR_OFF_CONST    -> total offset += offset.
    * - #MOD_ARR_OFF_RELATIVE -> total offset += relative * object width.
    * - #MOD_ARR_OFF_OBJ      -> total offset += offset_ob's matrix.
    * Total offset is the sum of the individual enabled offsets.
    */
-  int offset_type = MOD_ARR_OFF_RELATIVE;
+  ArrayModifierOffsetType offset_type = MOD_ARR_OFF_RELATIVE;
   /**
-   * #ArrayModifierFlag.
    * General flags:
    * #MOD_ARR_MERGE -> merge vertices in adjacent duplicates.
    */
-  int flags = 0;
+  ArrayModifierFlag flags = {};
   /** The number of duplicates to generate for #MOD_ARR_FIXEDCOUNT. */
   int count = 2;
   float uv_offset[2] = {0.0f, 0.0f};
 };
 
 /** #MirrorModifierData.flag */
-enum MirrorModifierFlag {
+enum MirrorModifierFlag : short {
   MOD_MIR_CLIPPING = (1 << 0),
   MOD_MIR_MIRROR_U = (1 << 1),
   MOD_MIR_MIRROR_V = (1 << 2),
@@ -473,6 +468,7 @@ enum MirrorModifierFlag {
   MOD_MIR_BISECT_FLIP_AXIS_Z = (1 << 13),
   MOD_MIR_MIRROR_UDIM = (1 << 14),
 };
+ENUM_OPERATORS(MirrorModifierFlag);
 
 struct MirrorModifierData {
   DNA_DEFINE_CXX_METHODS(MirrorModifierData)
@@ -481,8 +477,7 @@ struct MirrorModifierData {
 
   /** Deprecated, use flag instead. */
   DNA_DEPRECATED short axis = 0;
-  /** #MirrorModifierFlag. */
-  short flag = MOD_MIR_AXIS_X | MOD_MIR_VGROUP;
+  MirrorModifierFlag flag = MOD_MIR_AXIS_X | MOD_MIR_VGROUP;
   float tolerance = 0.001f;
   float bisect_threshold = 0.001f;
 
@@ -501,22 +496,22 @@ struct MirrorModifierData {
 };
 
 /** #EdgeSplitModifierData.flags */
-enum EdgeSplitModifierFlag {
+enum EdgeSplitModifierFlag : int {
   MOD_EDGESPLIT_FROMANGLE = (1 << 1),
   MOD_EDGESPLIT_FROMFLAG = (1 << 2),
 };
+ENUM_OPERATORS(EdgeSplitModifierFlag);
 
 struct EdgeSplitModifierData {
   ModifierData modifier;
 
   /** Angle above which edges should be split. */
   float split_angle = DEG2RADF(30.0f);
-  /** #EdgeSplitModifierFlag. */
-  int flags = MOD_EDGESPLIT_FROMANGLE | MOD_EDGESPLIT_FROMFLAG;
+  EdgeSplitModifierFlag flags = MOD_EDGESPLIT_FROMANGLE | MOD_EDGESPLIT_FROMFLAG;
 };
 
 /** #BevelModifierData.flags and BevelModifierData.lim_flags */
-enum BevelModifierFlag {
+enum BevelModifierFlag : short {
 #ifdef DNA_DEPRECATED_ALLOW
   MOD_BEVEL_VERT_DEPRECATED = (1 << 1),
 #endif
@@ -535,11 +530,12 @@ enum BevelModifierFlag {
   /* unused                  = (1 << 12), */
   MOD_BEVEL_OVERLAP_OK = (1 << 13),
   MOD_BEVEL_EVEN_WIDTHS = (1 << 14),
-  MOD_BEVEL_HARDEN_NORMALS = (1 << 15),
+  MOD_BEVEL_HARDEN_NORMALS = static_cast<short>(1 << 15),
 };
+ENUM_OPERATORS(BevelModifierFlag);
 
 /** #BevelModifierData.val_flags (not used as flags any more) */
-enum BevelModifierValFlag {
+enum BevelModifierValFlag : short {
   MOD_BEVEL_AMT_OFFSET = 0,
   MOD_BEVEL_AMT_WIDTH = 1,
   MOD_BEVEL_AMT_DEPTH = 2,
@@ -548,19 +544,20 @@ enum BevelModifierValFlag {
 };
 
 /** #BevelModifierData.profile_type */
-enum BevelModifierProfileType {
+enum BevelModifierProfileType : short {
   MOD_BEVEL_PROFILE_SUPERELLIPSE = 0,
   MOD_BEVEL_PROFILE_CUSTOM = 1,
 };
 
 /** #BevelModifierData.edge_flags */
-enum BevelModifierEdgeFlag {
+enum BevelModifierEdgeFlag : short {
   MOD_BEVEL_MARK_SEAM = (1 << 0),
   MOD_BEVEL_MARK_SHARP = (1 << 1),
 };
+ENUM_OPERATORS(BevelModifierEdgeFlag);
 
 /** #BevelModifierData.face_str_mode */
-enum BevelModifierFaceStrengthMode {
+enum BevelModifierFaceStrengthMode : short {
   MOD_BEVEL_FACE_STRENGTH_NONE = 0,
   MOD_BEVEL_FACE_STRENGTH_NEW = 1,
   MOD_BEVEL_FACE_STRENGTH_AFFECTED = 2,
@@ -568,20 +565,20 @@ enum BevelModifierFaceStrengthMode {
 };
 
 /** #BevelModifier.miter_inner & #BevelModifier.miter_outer */
-enum BevelModifierMiter {
+enum BevelModifierMiter : short {
   MOD_BEVEL_MITER_SHARP = 0,
   MOD_BEVEL_MITER_PATCH = 1,
   MOD_BEVEL_MITER_ARC = 2,
 };
 
 /** #BevelModifier.vmesh_method */
-enum BevelModifierVMeshMethod {
+enum BevelModifierVMeshMethod : short {
   MOD_BEVEL_VMESH_ADJ = 0,
   MOD_BEVEL_VMESH_CUTOFF = 1,
 };
 
 /** #BevelModifier.affect_type */
-enum BevelModifierAffectType {
+enum BevelModifierAffectType : char {
   MOD_BEVEL_AFFECT_VERTICES = 0,
   MOD_BEVEL_AFFECT_EDGES = 1,
 };
@@ -593,29 +590,27 @@ struct BevelModifierData {
   float value = 0.1f;
   /** The resolution (as originally coded, it is the number of recursive bevels). */
   int res = 1;
-  /** #BevelModifierFlag. General option flags. */
-  short flags = 0;
-  /** #BevelModifierValFlag. Used to interpret the bevel value. */
-  short val_flags = MOD_BEVEL_AMT_OFFSET;
-  /** #BevelModifierProfileType. For the type and how we build the bevel's profile. */
-  short profile_type = MOD_BEVEL_PROFILE_SUPERELLIPSE;
-  /** #BevelModifierFlag. Flags to tell the tool how to limit the bevel. */
-  short lim_flags = MOD_BEVEL_ANGLE;
+  /** General option flags. */
+  BevelModifierFlag flags = {};
+  /** Used to interpret the bevel value. */
+  BevelModifierValFlag val_flags = MOD_BEVEL_AMT_OFFSET;
+  /** For the type and how we build the bevel's profile. */
+  BevelModifierProfileType profile_type = MOD_BEVEL_PROFILE_SUPERELLIPSE;
+  /** Flags to tell the tool how to limit the bevel. */
+  BevelModifierFlag lim_flags = MOD_BEVEL_ANGLE;
   /** Flags to direct how edge weights are applied to verts. */
   short e_flags = 0;
   /** Material index if >= 0, else material inherited from surrounding faces. */
   short mat = -1;
-  /** #BevelModifierEdgeFlag. */
-  short edge_flags = 0;
-  /** #BevelModifierFaceStrengthMode. */
-  short face_str_mode = MOD_BEVEL_FACE_STRENGTH_NONE;
-  /** #BevelModifierMiter. Patterns to use for mitering non-reflex and reflex miter edges */
-  short miter_inner = MOD_BEVEL_MITER_SHARP;
-  short miter_outer = MOD_BEVEL_MITER_SHARP;
-  /** #BevelModifierVMeshMethod. The method to use for creating >2-way intersections */
-  short vmesh_method = 0;
-  /** #BevelModifierAffectType. Whether to affect vertices or edges. */
-  char affect_type = MOD_BEVEL_AFFECT_EDGES;
+  BevelModifierEdgeFlag edge_flags = {};
+  BevelModifierFaceStrengthMode face_str_mode = MOD_BEVEL_FACE_STRENGTH_NONE;
+  /** Patterns to use for mitering non-reflex and reflex miter edges */
+  BevelModifierMiter miter_inner = MOD_BEVEL_MITER_SHARP;
+  BevelModifierMiter miter_outer = MOD_BEVEL_MITER_SHARP;
+  /** The method to use for creating >2-way intersections */
+  BevelModifierVMeshMethod vmesh_method = {};
+  /** Whether to affect vertices or edges. */
+  BevelModifierAffectType affect_type = MOD_BEVEL_AFFECT_EDGES;
   char _pad = {};
   /** Controls profile shape (0->1, .5 is round). */
   float profile = 0.5f;
@@ -638,11 +633,12 @@ struct BevelModifierData {
 };
 
 /** #FluidModifierData.type */
-enum FluidModifierType {
+enum FluidModifierType : int {
   MOD_FLUID_TYPE_DOMAIN = (1 << 0),
   MOD_FLUID_TYPE_FLOW = (1 << 1),
   MOD_FLUID_TYPE_EFFEC = (1 << 2),
 };
+ENUM_OPERATORS(FluidModifierType);
 
 struct FluidModifierData {
   ModifierData modifier;
@@ -653,18 +649,19 @@ struct FluidModifierData {
   /** Effector objects (collision, guiding). */
   struct FluidEffectorSettings *effector = nullptr;
   float time = 0;
-  /** #FluidModifierType. Domain, inflow, outflow, .... */
-  int type = 0;
+  /** Domain, inflow, outflow, .... */
+  FluidModifierType type = {};
   void *_pad1 = nullptr;
 };
 
 /** #DisplaceModifierData.flag */
-enum DisplaceModifierFlag {
+enum DisplaceModifierFlag : short {
   MOD_DISP_INVERT_VGROUP = (1 << 0),
 };
+ENUM_OPERATORS(DisplaceModifierFlag);
 
 /** #DisplaceModifierData.direction */
-enum DisplaceModifierDirection {
+enum DisplaceModifierDirection : int {
   MOD_DISP_DIR_X = 0,
   MOD_DISP_DIR_Y = 1,
   MOD_DISP_DIR_Z = 2,
@@ -674,7 +671,7 @@ enum DisplaceModifierDirection {
 };
 
 /** #DisplaceModifierData.texmapping */
-enum DisplaceModifierTexMapping {
+enum DisplaceModifierTexMapping : int {
   MOD_DISP_MAP_LOCAL = 0,
   MOD_DISP_MAP_GLOBAL = 1,
   MOD_DISP_MAP_OBJECT = 2,
@@ -682,7 +679,7 @@ enum DisplaceModifierTexMapping {
 };
 
 /** #DisplaceModifierData.space */
-enum DisplaceModifierSpace {
+enum DisplaceModifierSpace : int {
   MOD_DISP_SPACE_LOCAL = 0,
   MOD_DISP_SPACE_GLOBAL = 1,
 };
@@ -698,19 +695,15 @@ struct DisplaceModifierData {
   char uvlayer_name[/*MAX_CUSTOMDATA_LAYER_NAME*/ 68] = "";
   char _pad1[4] = {};
   int uvlayer_tmp = 0;
-  /** #DisplaceModifierTexMapping. */
-  int texmapping = 0;
+  DisplaceModifierTexMapping texmapping = MOD_DISP_MAP_LOCAL;
   /* end MappingInfoModifierData */
 
   float strength = 1.0f;
-  /** #DisplaceModifierDirection. */
-  int direction = MOD_DISP_DIR_NOR;
+  DisplaceModifierDirection direction = MOD_DISP_DIR_NOR;
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
   float midlevel = 0.5f;
-  /** #DisplaceModifierSpace. */
-  int space = MOD_DISP_SPACE_LOCAL;
-  /** #DisplaceModifierFlag. */
-  short flag = 0;
+  DisplaceModifierSpace space = MOD_DISP_SPACE_LOCAL;
+  DisplaceModifierFlag flag = {};
   short deform_method = 0;
   char _pad2[4] = {};
 };
@@ -737,7 +730,7 @@ struct UVProjectModifierData {
   int uvlayer_tmp = 0;
 };
 
-enum DecimateModifierFlag {
+enum DecimateModifierFlag : short {
   MOD_DECIM_FLAG_INVERT_VGROUP = (1 << 0),
   /** For collapse only. don't convert triangle pairs back to quads. */
   MOD_DECIM_FLAG_TRIANGULATE = (1 << 1),
@@ -745,8 +738,9 @@ enum DecimateModifierFlag {
   MOD_DECIM_FLAG_ALL_BOUNDARY_VERTS = (1 << 2),
   MOD_DECIM_FLAG_SYMMETRY = (1 << 3),
 };
+ENUM_OPERATORS(DecimateModifierFlag);
 
-enum DecimateModifierMode {
+enum DecimateModifierMode : short {
   MOD_DECIM_MODE_COLLAPSE = 0,
   MOD_DECIM_MODE_UNSUBDIV = 1,
   /** called planar in the UI */
@@ -769,35 +763,32 @@ struct DecimateModifierData {
 
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
   float defgrp_factor = 1.0f;
-  /** #DecimateModifierFlag. */
-  short flag = 0;
-  /** #DecimateModifierMode. */
-  short mode = 0;
+  DecimateModifierFlag flag = {};
+  DecimateModifierMode mode = MOD_DECIM_MODE_COLLAPSE;
 
   /** runtime only. */
   int face_count = 0;
 };
 
 /** #SmoothModifierData.flag */
-enum SmoothModifierFlag {
+enum SmoothModifierFlag : short {
   MOD_SMOOTH_INVERT_VGROUP = (1 << 0),
   MOD_SMOOTH_X = (1 << 1),
   MOD_SMOOTH_Y = (1 << 2),
   MOD_SMOOTH_Z = (1 << 3),
 };
+ENUM_OPERATORS(SmoothModifierFlag);
 
 struct SmoothModifierData {
   ModifierData modifier;
   float fac = 0.5f;
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
-  /** #SmoothModifierFlag. */
-  short flag = MOD_SMOOTH_X | MOD_SMOOTH_Y | MOD_SMOOTH_Z;
+  SmoothModifierFlag flag = MOD_SMOOTH_X | MOD_SMOOTH_Y | MOD_SMOOTH_Z;
   short repeat = 1;
 };
 
 /** #CastModifierData.flag */
-enum CastModifierFlag {
-  /* And what bout (1 << 0) flag? ;) */
+enum CastModifierFlag : short {
   MOD_CAST_INVERT_VGROUP = (1 << 0),
   MOD_CAST_X = (1 << 1),
   MOD_CAST_Y = (1 << 2),
@@ -805,9 +796,10 @@ enum CastModifierFlag {
   MOD_CAST_USE_OB_TRANSFORM = (1 << 4),
   MOD_CAST_SIZE_FROM_RADIUS = (1 << 5),
 };
+ENUM_OPERATORS(CastModifierFlag);
 
 /** #CastModifierData.type */
-enum CastModifierType {
+enum CastModifierType : short {
   MOD_CAST_TYPE_SPHERE = 0,
   MOD_CAST_TYPE_CYLINDER = 1,
   MOD_CAST_TYPE_CUBOID = 2,
@@ -821,15 +813,14 @@ struct CastModifierData {
   float radius = 0.0f;
   float size = 0.0f;
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
-  /** #CastModifierFlag. */
-  short flag = MOD_CAST_X | MOD_CAST_Y | MOD_CAST_Z | MOD_CAST_SIZE_FROM_RADIUS;
-  /** #CastModifierType. Cast modifier projection type. */
-  short type = MOD_CAST_TYPE_SPHERE;
+  CastModifierFlag flag = MOD_CAST_X | MOD_CAST_Y | MOD_CAST_Z | MOD_CAST_SIZE_FROM_RADIUS;
+  /** Cast modifier projection type. */
+  CastModifierType type = MOD_CAST_TYPE_SPHERE;
   void *_pad1 = nullptr;
 };
 
 /** #WaveModifierData.flag */
-enum WaveModifierFlag {
+enum WaveModifierFlag : short {
   MOD_WAVE_INVERT_VGROUP = (1 << 0),
   MOD_WAVE_X = (1 << 1),
   MOD_WAVE_Y = (1 << 2),
@@ -839,6 +830,7 @@ enum WaveModifierFlag {
   MOD_WAVE_NORM_Y = (1 << 6),
   MOD_WAVE_NORM_Z = (1 << 7),
 };
+ENUM_OPERATORS(WaveModifierFlag);
 
 struct WaveModifierData {
   ModifierData modifier;
@@ -852,15 +844,14 @@ struct WaveModifierData {
   short deform_method = 0;
   char _pad1[2] = {};
   int uvlayer_tmp = 0;
-  int texmapping = MOD_DISP_MAP_LOCAL;
+  DisplaceModifierTexMapping texmapping = MOD_DISP_MAP_LOCAL;
   /* End MappingInfoModifierData. */
 
   struct Object *objectcenter = nullptr;
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
 
-  /** #WaveModifierFlag. */
-  short flag = MOD_WAVE_X | MOD_WAVE_Y | MOD_WAVE_CYCL | MOD_WAVE_NORM_X | MOD_WAVE_NORM_Y |
-               MOD_WAVE_NORM_Z;
+  WaveModifierFlag flag = MOD_WAVE_X | MOD_WAVE_Y | MOD_WAVE_CYCL | MOD_WAVE_NORM_X |
+                          MOD_WAVE_NORM_Y | MOD_WAVE_NORM_Z;
   char _pad2[2] = {};
 
   float startx = 0.0f, starty = 0.0f, height = 0.5f, width = 1.5f;
@@ -896,13 +887,14 @@ typedef enum {
   ARM_DEFORM_METHOD_GPU = 1,
 } ArmatureModifierDeformMethod;
 
-enum HookModifierFlag {
+enum HookModifierFlag : char {
   MOD_HOOK_UNIFORM_SPACE = (1 << 0),
   MOD_HOOK_INVERT_VGROUP = (1 << 1),
 };
+ENUM_OPERATORS(HookModifierFlag);
 
 /** \note same as #WarpModifierFalloff */
-enum HookModifierFalloff {
+enum HookModifierFalloff : char {
   eHook_Falloff_None = 0,
   eHook_Falloff_Curve = 1,
   eHook_Falloff_Sharp = 2,     /* PROP_SHARP */
@@ -922,10 +914,9 @@ struct HookModifierData {
   /** Optional name of bone target. */
   char subtarget[/*MAX_NAME*/ 64] = "";
 
-  /** #HookModifierFlag. */
-  char flag = 0;
+  HookModifierFlag flag = {};
   /** Use enums from WarpModifier (exact same functionality). */
-  char falloff_type = eHook_Falloff_Smooth;
+  HookModifierFalloff falloff_type = eHook_Falloff_Smooth;
   char _pad[6] = {};
   /** Matrix making current transform unmodified. */
   float parentinv[4][4] = _DNA_DEFAULT_UNIT_M4;
@@ -1025,8 +1016,11 @@ struct SurfaceModifierData_Runtime {
 
   struct Mesh *mesh = nullptr;
 
-  /** Bounding volume hierarchy of the mesh faces. */
-  bke::BVHTreeFromMesh *bvhtree = nullptr;
+  /**
+   * Bounding volume hierarchy of the mesh triangles, or of the edges when the mesh has no faces.
+   * Owned by #mesh's tree cache rather than by this struct.
+   */
+  const bke::bvh::Tree *bvhtree = nullptr;
 
   int cfra_prev = 0, verts_num = 0;
 };
@@ -1038,39 +1032,41 @@ struct SurfaceModifierData {
       nullptr}; /* Include to avoid empty an struct (for MSVC). */
 };
 
-enum BooleanModifierMaterialMode {
+enum BooleanModifierMaterialMode : char {
   eBooleanModifierMaterialMode_Index = 0,
   eBooleanModifierMaterialMode_Transfer = 1,
 };
 
 /** #BooleanModifierData.operation */
-enum BooleanModifierOp {
+enum BooleanModifierOp : char {
   eBooleanModifierOp_Intersect = 0,
   eBooleanModifierOp_Union = 1,
   eBooleanModifierOp_Difference = 2,
 };
 
 /** #BooleanModifierData.solver */
-enum BooleanModifierSolver {
+enum BooleanModifierSolver : char {
   eBooleanModifierSolver_Float = 0,
   eBooleanModifierSolver_Mesh_Arr = 1,
   eBooleanModifierSolver_Manifold = 2,
 };
 
 /** #BooleanModifierData.flag */
-enum BooleanModifierFlag {
+enum BooleanModifierFlag : char {
   eBooleanModifierFlag_Self = (1 << 0),
   eBooleanModifierFlag_Object = (1 << 1),
   eBooleanModifierFlag_Collection = (1 << 2),
   eBooleanModifierFlag_HoleTolerant = (1 << 3),
 };
+ENUM_OPERATORS(BooleanModifierFlag);
 
 /** #BooleanModifierData.bm_flag (only used when #G_DEBUG is set). */
-enum BooleanModifierBMeshFlag {
+enum BooleanModifierBMeshFlag : char {
   eBooleanModifierBMeshFlag_BMesh_Separate = (1 << 0),
   eBooleanModifierBMeshFlag_BMesh_NoDissolve = (1 << 1),
   eBooleanModifierBMeshFlag_BMesh_NoConnectRegions = (1 << 2),
 };
+ENUM_OPERATORS(BooleanModifierBMeshFlag);
 
 struct BooleanModifierData {
   ModifierData modifier;
@@ -1078,16 +1074,11 @@ struct BooleanModifierData {
   struct Object *object = nullptr;
   struct Collection *collection = nullptr;
   float double_threshold = 1e-6f;
-  /** #BooleanModifierOp. */
-  char operation = eBooleanModifierOp_Difference;
-  /** #BooleanModifierSolver. */
-  char solver = eBooleanModifierSolver_Mesh_Arr;
-  /** #BooleanModifierMaterialMode. */
-  char material_mode = 0;
-  /** #BooleanModifierFlag. */
-  char flag = eBooleanModifierFlag_Object;
-  /** #BooleanModifierBMeshFlag. */
-  char bm_flag = 0;
+  BooleanModifierOp operation = eBooleanModifierOp_Difference;
+  BooleanModifierSolver solver = eBooleanModifierSolver_Mesh_Arr;
+  BooleanModifierMaterialMode material_mode = eBooleanModifierMaterialMode_Index;
+  BooleanModifierFlag flag = eBooleanModifierFlag_Object;
+  BooleanModifierBMeshFlag bm_flag = {};
   char _pad[7] = {};
 };
 
@@ -1101,10 +1092,11 @@ struct MDefCell {
   int influences_num = 0;
 };
 
-enum MeshDeformModifierFlag {
+enum MeshDeformModifierFlag : short {
   MOD_MDEF_INVERT_VGROUP = (1 << 0),
   MOD_MDEF_DYNAMIC_BIND = (1 << 1),
 };
+ENUM_OPERATORS(MeshDeformModifierFlag);
 
 struct MeshDeformModifierData {
   ModifierData modifier;
@@ -1115,8 +1107,7 @@ struct MeshDeformModifierData {
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
 
   short gridsize = 5;
-  /** #MeshDeformModifierFlag. */
-  short flag = 0;
+  MeshDeformModifierFlag flag = {};
   char _pad[4] = {};
 
   /* result of static binding */
@@ -1168,13 +1159,14 @@ struct MeshDeformModifierData {
                    float cagemat[4][4]) = nullptr;
 };
 
-enum ParticleSystemModifierFlag {
+enum ParticleSystemModifierFlag : short {
   eParticleSystemFlag_Pars = (1 << 0),
   eParticleSystemFlag_psys_updated = (1 << 1),
   eParticleSystemFlag_file_loaded = (1 << 2),
 };
+ENUM_OPERATORS(ParticleSystemModifierFlag);
 
-enum ParticleInstanceModifierFlag {
+enum ParticleInstanceModifierFlag : short {
   eParticleInstanceFlag_Parents = (1 << 0),
   eParticleInstanceFlag_Children = (1 << 1),
   eParticleInstanceFlag_Path = (1 << 2),
@@ -1184,8 +1176,9 @@ enum ParticleInstanceModifierFlag {
   eParticleInstanceFlag_KeepShape = (1 << 6),
   eParticleInstanceFlag_UseSize = (1 << 7),
 };
+ENUM_OPERATORS(ParticleInstanceModifierFlag);
 
-enum ParticleInstanceModifierSpace {
+enum ParticleInstanceModifierSpace : short {
   eParticleInstanceSpace_World = 0,
   eParticleInstanceSpace_Local = 1,
 };
@@ -1205,8 +1198,7 @@ struct ParticleSystemModifierData {
   /** Original mesh that particles are attached to. */
   struct Mesh *mesh_original = nullptr;
   int totdmvert = 0, totdmedge = 0, totdmface = 0;
-  /** #ParticleSystemModifierFlag. */
-  short flag = 0;
+  ParticleSystemModifierFlag flag = {};
   char _pad[2] = {};
   void *_pad1 = nullptr;
 };
@@ -1216,12 +1208,11 @@ struct ParticleInstanceModifierData {
 
   struct Object *ob = nullptr;
   short psys = 1;
-  /** #ParticleInstanceModifierFlag. */
-  short flag = eParticleInstanceFlag_Parents | eParticleInstanceFlag_Unborn |
-               eParticleInstanceFlag_Alive | eParticleInstanceFlag_Dead;
+  ParticleInstanceModifierFlag flag = eParticleInstanceFlag_Parents |
+                                      eParticleInstanceFlag_Unborn | eParticleInstanceFlag_Alive |
+                                      eParticleInstanceFlag_Dead;
   short axis = 2;
-  /** #ParticleInstanceModifierSpace. */
-  short space = eParticleInstanceSpace_World;
+  ParticleInstanceModifierSpace space = eParticleInstanceSpace_World;
   float position = 1.0f, random_position = 0.0f;
   float rotation = 0.0f, random_rotation = 0.0f;
   float particle_amount = 1.0f, particle_offset = 0.0f;
@@ -1230,7 +1221,7 @@ struct ParticleInstanceModifierData {
   void *_pad1 = nullptr;
 };
 
-enum ExplodeModifierFlag {
+enum ExplodeModifierFlag : short {
   eExplodeFlag_CalcFaces = (1 << 0),
   eExplodeFlag_PaSize = (1 << 1),
   eExplodeFlag_EdgeCut = (1 << 2),
@@ -1239,13 +1230,14 @@ enum ExplodeModifierFlag {
   eExplodeFlag_Dead = (1 << 5),
   eExplodeFlag_INVERT_VGROUP = (1 << 6),
 };
+ENUM_OPERATORS(ExplodeModifierFlag);
 
 struct ExplodeModifierData {
   ModifierData modifier;
 
-  int *facepa = nullptr;
-  /** #ExplodeModifierFlag. */
-  short flag = eExplodeFlag_Unborn | eExplodeFlag_Alive | eExplodeFlag_Dead;
+  /** Runtime pointer to `blender::Array<int, 0>`, or null. */
+  void *facepa = nullptr;
+  ExplodeModifierFlag flag = eExplodeFlag_Unborn | eExplodeFlag_Alive | eExplodeFlag_Dead;
   short vgroup = 0;
   float protect = 0.0f;
   char uvname[/*MAX_CUSTOMDATA_LAYER_NAME*/ 68] = "";
@@ -1253,7 +1245,7 @@ struct ExplodeModifierData {
   void *_pad2 = nullptr;
 };
 
-enum MultiresModifierFlag {
+enum MultiresModifierFlag : char {
   eMultiresModifierFlag_ControlEdges = (1 << 0),
   /* DEPRECATED, only used for versioning. */
   eMultiresModifierFlag_PlainUv_DEPRECATED = (1 << 1),
@@ -1261,6 +1253,7 @@ enum MultiresModifierFlag {
   eMultiresModifierFlag_UseCustomNormals = (1 << 3),
   eMultiresModifierFlag_UseSculptBaseMesh = (1 << 4),
 };
+ENUM_OPERATORS(MultiresModifierFlag);
 
 struct MultiresModifierData {
   DNA_DEFINE_CXX_METHODS(MultiresModifierData)
@@ -1269,8 +1262,8 @@ struct MultiresModifierData {
 
   char lvl = 0, sculptlvl = 0, renderlvl = 0, totlvl = 0;
   DNA_DEPRECATED char simple = 0;
-  /** #MultiresModifierFlag. */
-  char flags = eMultiresModifierFlag_UseCrease | eMultiresModifierFlag_ControlEdges;
+  MultiresModifierFlag flags = eMultiresModifierFlag_UseCrease |
+                               eMultiresModifierFlag_ControlEdges;
   char _pad[2] = {};
   short quality = 4;
   short uv_smooth = SUBSURF_UV_SMOOTH_PRESERVE_BOUNDARIES;
@@ -1333,22 +1326,24 @@ typedef struct SimpleDeformModifierDataBGE {
 } SimpleDeformModifierDataBGE;
 
 /** #SimpleDeformModifierData.flag */
-enum SimpleDeformModifierFlag {
+enum SimpleDeformModifierFlag : char {
   MOD_SIMPLEDEFORM_FLAG_INVERT_VGROUP = (1 << 0),
 };
+ENUM_OPERATORS(SimpleDeformModifierFlag);
 
-enum SimpleDeformModifierMode {
+enum SimpleDeformModifierMode : char {
   MOD_SIMPLEDEFORM_MODE_TWIST = 1,
   MOD_SIMPLEDEFORM_MODE_BEND = 2,
   MOD_SIMPLEDEFORM_MODE_TAPER = 3,
   MOD_SIMPLEDEFORM_MODE_STRETCH = 4,
 };
 
-enum SimpleDeformModifierLockAxis {
+enum SimpleDeformModifierLockAxis : char {
   MOD_SIMPLEDEFORM_LOCK_AXIS_X = (1 << 0),
   MOD_SIMPLEDEFORM_LOCK_AXIS_Y = (1 << 1),
   MOD_SIMPLEDEFORM_LOCK_AXIS_Z = (1 << 2),
 };
+ENUM_OPERATORS(SimpleDeformModifierLockAxis);
 
 struct SimpleDeformModifierData {
   ModifierData modifier;
@@ -1362,21 +1357,19 @@ struct SimpleDeformModifierData {
   /** Lower and upper limit. */
   float limit[2] = {0.0f, 1.0f};
 
-  /** #SimpleDeformModifierMode. Deform function. */
-  char mode = MOD_SIMPLEDEFORM_MODE_TWIST;
+  /** Deform function. */
+  SimpleDeformModifierMode mode = MOD_SIMPLEDEFORM_MODE_TWIST;
   /** Lock axis (for taper and stretch). */
   char axis = 0;
   /**
-   * #SimpleDeformModifierLockAxis.
-   * Axis to perform the deform on (default is X, but can be overridden by origin.
+   * Axis to perform the deform on (default is X, but can be overridden by origin).
    */
-  char deform_axis = 0;
-  /** #SimpleDeformModifierFlag. */
-  char flag = 0;
-  short deform_method = 0;
-  char _pad[6] = {};
+  SimpleDeformModifierLockAxis deform_axis = {};
+  SimpleDeformModifierFlag flag = {};
 
-  void *_pad1 = nullptr;
+  short deform_method = 0;
+
+  char _pad[6] = {};
 };
 
 /** SimpleDeformModifierData.deform_method */
@@ -1390,7 +1383,7 @@ struct ShapeKeyModifierData {
 };
 
 /** #SolidifyModifierData.flag */
-enum SolidifyModifierFlag {
+enum SolidifyModifierFlag : int {
   MOD_SOLIDIFY_RIM = (1 << 0),
   MOD_SOLIDIFY_EVEN = (1 << 1),
   MOD_SOLIDIFY_NORMAL_CALC = (1 << 2),
@@ -1403,22 +1396,23 @@ enum SolidifyModifierFlag {
   MOD_SOLIDIFY_OFFSET_ANGLE_CLAMP = (1 << 7),
   MOD_SOLIDIFY_NONMANIFOLD_FLAT_FACES = (1 << 8),
 };
+ENUM_OPERATORS(SolidifyModifierFlag);
 
 /** #SolidifyModifierData.mode */
-enum SolidifyModifierMode {
+enum SolidifyModifierMode : char {
   MOD_SOLIDIFY_MODE_EXTRUDE = 0,
   MOD_SOLIDIFY_MODE_NONMANIFOLD = 1,
 };
 
 /** #SolidifyModifierData.nonmanifold_offset_mode */
-enum SolifyModifierNonManifoldOffsetMode {
+enum SolidifyModifierNonManifoldOffsetMode : char {
   MOD_SOLIDIFY_NONMANIFOLD_OFFSET_MODE_FIXED = 0,
   MOD_SOLIDIFY_NONMANIFOLD_OFFSET_MODE_EVEN = 1,
   MOD_SOLIDIFY_NONMANIFOLD_OFFSET_MODE_CONSTRAINTS = 2,
 };
 
 /** #SolidifyModifierData.nonmanifold_boundary_mode */
-enum SolidifyModifierNonManifoldBoundaryMode {
+enum SolidifyModifierNonManifoldBoundaryMode : char {
   MOD_SOLIDIFY_NONMANIFOLD_BOUNDARY_MODE_NONE = 0,
   MOD_SOLIDIFY_NONMANIFOLD_BOUNDARY_MODE_ROUND = 1,
   MOD_SOLIDIFY_NONMANIFOLD_BOUNDARY_MODE_FLAT = 2,
@@ -1442,21 +1436,19 @@ struct SolidifyModifierData {
   float offset_fac_vg = 0.0f;
   /** Clamp offset based on surrounding geometry. */
   float offset_clamp = 0.0f;
-  /** #SolidifyModifierMode. */
-  char mode = MOD_SOLIDIFY_MODE_EXTRUDE;
+  SolidifyModifierMode mode = MOD_SOLIDIFY_MODE_EXTRUDE;
 
   /** Variables for #MOD_SOLIDIFY_MODE_NONMANIFOLD. */
-  /** #SolifyModifierNonManifoldOffsetMode. */
-  char nonmanifold_offset_mode = MOD_SOLIDIFY_NONMANIFOLD_OFFSET_MODE_CONSTRAINTS;
-  /** #SolidifyModifierNonManifoldBoundaryMode. */
-  char nonmanifold_boundary_mode = MOD_SOLIDIFY_NONMANIFOLD_BOUNDARY_MODE_NONE;
+  SolidifyModifierNonManifoldOffsetMode nonmanifold_offset_mode =
+      MOD_SOLIDIFY_NONMANIFOLD_OFFSET_MODE_CONSTRAINTS;
+  SolidifyModifierNonManifoldBoundaryMode nonmanifold_boundary_mode =
+      MOD_SOLIDIFY_NONMANIFOLD_BOUNDARY_MODE_NONE;
 
   char _pad = {};
   float crease_inner = 0.0f;
   float crease_outer = 0.0f;
   float crease_rim = 0.0f;
-  /** #SolidifyModifierFlag. */
-  int flag = MOD_SOLIDIFY_RIM;
+  SolidifyModifierFlag flag = MOD_SOLIDIFY_RIM;
   short mat_ofs = 0;
   short mat_ofs_rim = 0;
 
@@ -1464,7 +1456,7 @@ struct SolidifyModifierData {
   float bevel_convex = 0.0f;
 };
 
-enum ScrewModifierFlag {
+enum ScrewModifierFlag : short {
   MOD_SCREW_NORMAL_FLIP = (1 << 0),
   MOD_SCREW_NORMAL_CALC = (1 << 1),
   MOD_SCREW_OBJECT_OFFSET = (1 << 2),
@@ -1474,6 +1466,7 @@ enum ScrewModifierFlag {
   MOD_SCREW_UV_STRETCH_V = (1 << 7),
   MOD_SCREW_MERGE = (1 << 8),
 };
+ENUM_OPERATORS(ScrewModifierFlag);
 
 struct ScrewModifierData {
   ModifierData modifier;
@@ -1485,32 +1478,32 @@ struct ScrewModifierData {
   float screw_ofs = 0.0f;
   float angle = 2.0f * M_PI;
   float merge_dist = 0.01f;
-  /** #ScrewModifierFlag. */
-  short flag = MOD_SCREW_SMOOTH_SHADING;
+  ScrewModifierFlag flag = MOD_SCREW_SMOOTH_SHADING;
   char axis = 2;
   char _pad[5] = {};
   void *_pad1 = nullptr;
 };
 
-enum OceanModifierGeometryMode {
+enum OceanModifierGeometryMode : char {
   MOD_OCEAN_GEOM_GENERATE = 0,
   MOD_OCEAN_GEOM_DISPLACE = 1,
   MOD_OCEAN_GEOM_SIM_ONLY = 2,
 };
 
-enum OceanModifierSpectrum {
+enum OceanModifierSpectrum : int {
   MOD_OCEAN_SPECTRUM_PHILLIPS = 0,
   MOD_OCEAN_SPECTRUM_PIERSON_MOSKOWITZ = 1,
   MOD_OCEAN_SPECTRUM_JONSWAP = 2,
   MOD_OCEAN_SPECTRUM_TEXEL_MARSEN_ARSLOE = 3,
 };
 
-enum OceanModifierFlag {
+enum OceanModifierFlag : char {
   MOD_OCEAN_GENERATE_FOAM = (1 << 0),
   MOD_OCEAN_GENERATE_NORMALS = (1 << 1),
   MOD_OCEAN_GENERATE_SPRAY = (1 << 2),
   MOD_OCEAN_INVERT_SPRAY = (1 << 3),
 };
+ENUM_OPERATORS(OceanModifierFlag);
 
 struct OceanModifierData {
   ModifierData modifier;
@@ -1539,8 +1532,8 @@ struct OceanModifierData {
   float foam_coverage = 0.0f;
   float time = 1.0f;
 
-  /** #OceanModifierSpectrum. Spectrum being used. */
-  int spectrum = MOD_OCEAN_SPECTRUM_PHILLIPS;
+  /** Spectrum being used. */
+  OceanModifierSpectrum spectrum = MOD_OCEAN_SPECTRUM_PHILLIPS;
 
   /* Common JONSWAP parameters. */
   /**
@@ -1558,11 +1551,9 @@ struct OceanModifierData {
   char foamlayername[/*MAX_CUSTOMDATA_LAYER_NAME*/ 68] = "";
   char spraylayername[/*MAX_CUSTOMDATA_LAYER_NAME*/ 68] = "";
   char cached = 0;
-  /** #OceanModifierGeometryMode. */
-  char geometry_mode = 0;
+  OceanModifierGeometryMode geometry_mode = MOD_OCEAN_GEOM_GENERATE;
 
-  /** #OceanModifierFlag. */
-  char flag = 0;
+  OceanModifierFlag flag = {};
   char _pad2 = {};
 
   short repeat_x = 1;
@@ -1578,13 +1569,14 @@ struct OceanModifierData {
 };
 
 /** #WarpModifierData.flag */
-enum WarpModifierFlag {
+enum WarpModifierFlag : char {
   MOD_WARP_VOLUME_PRESERVE = (1 << 0),
   MOD_WARP_INVERT_VGROUP = (1 << 1),
 };
+ENUM_OPERATORS(WarpModifierFlag);
 
 /** \note same as #HookModifierFalloff. */
-enum WarpModifierFalloff {
+enum WarpModifierFalloff : char {
   eWarp_Falloff_None = 0,
   eWarp_Falloff_Curve = 1,
   eWarp_Falloff_Sharp = 2,     /* PROP_SHARP */
@@ -1609,7 +1601,7 @@ struct WarpModifierData {
   short deform_method = 0;
   char _pad1[2] = {};
   int uvlayer_tmp = 0;
-  int texmapping = 0;
+  DisplaceModifierTexMapping texmapping = MOD_DISP_MAP_LOCAL;
   /* End #MappingInfoModifierData. */
 
   struct Object *object_from = nullptr;
@@ -1624,9 +1616,8 @@ struct WarpModifierData {
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
   float strength = 1.0f;
   float falloff_radius = 1.0f;
-  /** #WarpModifierFlag. */
-  char flag = 0;
-  char falloff_type = eWarp_Falloff_Smooth;
+  WarpModifierFlag flag = {};
+  WarpModifierFalloff falloff_type = eWarp_Falloff_Smooth;
   char _pad2[6] = {};
   void *_pad3 = nullptr;
 };
@@ -1640,7 +1631,7 @@ typedef enum {
 /* Defines common to all WeightVG modifiers. */
 
 /** #WeightVGEdit.edit_flags */
-enum WeigthVGEditModifierEditFlags {
+enum WeightVGEditModifierEditFlags : short {
   MOD_WVG_EDIT_WEIGHTS_NORMALIZE = (1 << 0),
   MOD_WVG_INVERT_FALLOFF = (1 << 1),
   MOD_WVG_EDIT_INVERT_VGROUP_MASK = (1 << 2),
@@ -1649,9 +1640,10 @@ enum WeigthVGEditModifierEditFlags {
   /** Remove vertices with lower weight than threshold from vgroup. */
   MOD_WVG_EDIT_REMFVG = (1 << 4),
 };
+ENUM_OPERATORS(WeightVGEditModifierEditFlags);
 
 /** #WeightVGMixModifierData.mix_mode (how second vgroup's weights affect first ones). */
-enum WeightVGMixModifierMixMode {
+enum WeightVGMixModifierMixMode : char {
   /** Second weights replace weights. */
   MOD_WVG_MIX_SET = 1,
   /** Second weights are added to weights. */
@@ -1673,7 +1665,7 @@ enum WeightVGMixModifierMixMode {
 };
 
 /** #WeightVGMixModifierData.mix_set (what vertices to affect). */
-enum WeightVGMixModifierMixSet {
+enum WeightVGMixModifierMixSet : char {
   /** Affect all vertices. */
   MOD_WVG_SET_ALL = 1,
   /** Affect only vertices in first vgroup. */
@@ -1687,26 +1679,28 @@ enum WeightVGMixModifierMixSet {
 };
 
 /** #WeightVGMixModifierData.flag */
-enum WeightVGMixModifierFlag {
+enum WeightVGMixModifierFlag : char {
   MOD_WVG_MIX_INVERT_VGROUP_MASK = (1 << 0),
   MOD_WVG_MIX_WEIGHTS_NORMALIZE = (1 << 1),
   MOD_WVG_MIX_INVERT_VGROUP_A = (1 << 2),
   MOD_WVG_MIX_INVERT_VGROUP_B = (1 << 3),
 };
+ENUM_OPERATORS(WeightVGMixModifierFlag);
 
-enum GreasePencilWeightProximityFlag {
+enum GreasePencilWeightProximityFlag : int {
   MOD_GREASE_PENCIL_WEIGHT_PROXIMITY_INVERT_OUTPUT = (1 << 0),
   MOD_GREASE_PENCIL_WEIGHT_PROXIMITY_MULTIPLY_DATA = (1 << 1),
 };
+ENUM_OPERATORS(GreasePencilWeightProximityFlag);
 
 /** #WeightVGProximityModifierData.proximity_mode */
-enum WeightVGProximityModifierProximityMode {
+enum WeightVGProximityModifierProximityMode : int {
   MOD_WVG_PROXIMITY_OBJECT = 1,   /* source vertex to other location */
   MOD_WVG_PROXIMITY_GEOMETRY = 2, /* source vertex to other geometry */
 };
 
 /** #WeightVGProximityModifierData.proximity_flags */
-enum WeightVGProximityModifierFlag {
+enum WeightVGProximityModifierFlag : int {
   /* Use nearest vertices of target obj, in MOD_WVG_PROXIMITY_GEOMETRY mode. */
   MOD_WVG_PROXIMITY_GEOM_VERTS = (1 << 0),
   /* Use nearest edges of target obj, in MOD_WVG_PROXIMITY_GEOMETRY mode. */
@@ -1717,9 +1711,10 @@ enum WeightVGProximityModifierFlag {
   MOD_WVG_PROXIMITY_INVERT_FALLOFF = (1 << 4),
   MOD_WVG_PROXIMITY_WEIGHTS_NORMALIZE = (1 << 5),
 };
+ENUM_OPERATORS(WeightVGProximityModifierFlag);
 
 /** #WeightVGProximityModifierData.falloff_type */
-enum {
+enum WeightVGProximityFalloff : short {
   MOD_WVG_MAPPING_NONE = 0,
   MOD_WVG_MAPPING_CURVE = 1,
   MOD_WVG_MAPPING_SHARP = 2,  /* PROP_SHARP */
@@ -1733,7 +1728,7 @@ enum {
 };
 
 /** #WeightVGProximityModifierData.mask_tex_use_channel */
-enum WeightVGProximityModifierMaskTexChannel {
+enum WeightVGProximityModifierMaskTexChannel : int {
   MOD_WVG_MASK_TEX_USE_INT = 1,
   MOD_WVG_MASK_TEX_USE_RED = 2,
   MOD_WVG_MASK_TEX_USE_GREEN = 3,
@@ -1750,10 +1745,9 @@ struct WeightVGEditModifierData {
   /** Name of vertex group to edit. */
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
 
-  /** #WeigthVGEditModifierEditFlags. */
-  short edit_flags = 0;
+  WeightVGEditModifierEditFlags edit_flags = {};
   /** Using MOD_WVG_MAPPING_* defines. */
-  short falloff_type = MOD_WVG_MAPPING_NONE;
+  WeightVGProximityFalloff falloff_type = MOD_WVG_MAPPING_NONE;
   /** Weight for vertices not in vgroup. */
   float default_weight = 0.0f;
 
@@ -1772,7 +1766,7 @@ struct WeightVGEditModifierData {
 
   /* Texture masking. */
   /** Which channel to use as weight/mask. */
-  int mask_tex_use_channel = MOD_WVG_MASK_TEX_USE_INT;
+  WeightVGProximityModifierMaskTexChannel mask_tex_use_channel = MOD_WVG_MASK_TEX_USE_INT;
   /** The texture. */
   struct Tex *mask_texture = nullptr;
   /** Name of the map object. */
@@ -1780,7 +1774,7 @@ struct WeightVGEditModifierData {
   /** Name of the map bone. */
   char mask_tex_map_bone[/*MAXBONENAME*/ 64] = "";
   /** How to map the texture (using MOD_DISP_MAP_* enums). */
-  int mask_tex_mapping = MOD_DISP_MAP_LOCAL;
+  DisplaceModifierTexMapping mask_tex_mapping = MOD_DISP_MAP_LOCAL;
   /** Name of the UV map. */
   char mask_tex_uvlayer_name[/*MAX_CUSTOMDATA_LAYER_NAME*/ 68] = "";
 
@@ -1799,10 +1793,10 @@ struct WeightVGMixModifierData {
   float default_weight_a = 0.0f;
   /** Default weight value to mix in. */
   float default_weight_b = 0.0f;
-  /** #WeightVGMixModifierMixMode. How second vgroups weights affect first ones. */
-  char mix_mode = MOD_WVG_MIX_SET;
-  /** #WeightVGMixModifierMixSet. What vertices to affect. */
-  char mix_set = MOD_WVG_SET_AND;
+  /** How second vgroups weights affect first ones. */
+  WeightVGMixModifierMixMode mix_mode = MOD_WVG_MIX_SET;
+  /** What vertices to affect. */
+  WeightVGMixModifierMixSet mix_set = MOD_WVG_SET_AND;
 
   char _pad0[6] = {};
 
@@ -1814,7 +1808,7 @@ struct WeightVGMixModifierData {
 
   /* Texture masking. */
   /** Which channel to use as weightf. */
-  int mask_tex_use_channel = MOD_WVG_MASK_TEX_USE_INT;
+  WeightVGProximityModifierMaskTexChannel mask_tex_use_channel = MOD_WVG_MASK_TEX_USE_INT;
   /** The texture. */
   struct Tex *mask_texture = nullptr;
   /** Name of the map object. */
@@ -1822,13 +1816,12 @@ struct WeightVGMixModifierData {
   /** Name of the map bone. */
   char mask_tex_map_bone[/*MAXBONENAME*/ 64] = "";
   /** How to map the texture. */
-  int mask_tex_mapping = MOD_DISP_MAP_LOCAL;
+  DisplaceModifierTexMapping mask_tex_mapping = MOD_DISP_MAP_LOCAL;
   /** Name of the UV map. */
   char mask_tex_uvlayer_name[/*MAX_CUSTOMDATA_LAYER_NAME*/ 68] = "";
   char _pad1[4] = {};
 
-  /** #WeightVGMixModifierFlag. */
-  char flag = 0;
+  WeightVGMixModifierFlag flag = {};
 
   /* Padding... */
   char _pad2[3] = {};
@@ -1844,10 +1837,10 @@ struct WeightVGProximityModifierData {
   /** The custom mapping curve. */
   struct CurveMapping *cmap_curve = nullptr;
 
-  /** #WeightVGProximityModifierProximityMode. Modes of proximity weighting. */
-  int proximity_mode = MOD_WVG_PROXIMITY_OBJECT;
-  /** #WeightVGProximityModifierFlag. Options for proximity weighting. */
-  int proximity_flags = MOD_WVG_PROXIMITY_GEOM_VERTS;
+  /** Modes of proximity weighting. */
+  WeightVGProximityModifierProximityMode proximity_mode = MOD_WVG_PROXIMITY_OBJECT;
+  /** Options for proximity weighting. */
+  WeightVGProximityModifierFlag proximity_flags = MOD_WVG_PROXIMITY_GEOM_VERTS;
 
   /* Target object from which to calculate vertices distances. */
   struct Object *proximity_ob_target = nullptr;
@@ -1859,8 +1852,8 @@ struct WeightVGProximityModifierData {
   char mask_defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
 
   /* Texture masking. */
-  /** #WeightVGProximityModifierMaskTexChannel. Which channel to use as weightf. */
-  int mask_tex_use_channel = MOD_WVG_MASK_TEX_USE_INT;
+  /** Which channel to use as weightf. */
+  WeightVGProximityModifierMaskTexChannel mask_tex_use_channel = MOD_WVG_MASK_TEX_USE_INT;
   /** The texture. */
   struct Tex *mask_texture = nullptr;
   /** Name of the map object. */
@@ -1868,7 +1861,7 @@ struct WeightVGProximityModifierData {
   /** Name of the map bone. */
   char mask_tex_map_bone[/*MAXBONENAME*/ 64] = "";
   /** How to map the texture. */
-  int mask_tex_mapping = MOD_DISP_MAP_LOCAL;
+  DisplaceModifierTexMapping mask_tex_mapping = MOD_DISP_MAP_LOCAL;
   /** Name of the UV Map. */
   char mask_tex_uvlayer_name[/*MAX_CUSTOMDATA_LAYER_NAME*/ 68] = "";
   char _pad1[4] = {};
@@ -1879,35 +1872,37 @@ struct WeightVGProximityModifierData {
   /* Put here to avoid breaking existing struct... */
   /**
    * Mapping modes (using MOD_WVG_MAPPING_* enums). */
-  short falloff_type = MOD_WVG_MAPPING_NONE;
+  WeightVGProximityFalloff falloff_type = MOD_WVG_MAPPING_NONE;
 
   /* Padding... */
   char _pad0[2] = {};
 };
 
 /** #DynamicPaintModifierData.type */
-enum DynamicPaintModifierType {
+enum DynamicPaintModifierType : int {
   MOD_DYNAMICPAINT_TYPE_CANVAS = (1 << 0),
   MOD_DYNAMICPAINT_TYPE_BRUSH = (1 << 1),
 };
+ENUM_OPERATORS(DynamicPaintModifierType);
 
 struct DynamicPaintModifierData {
   ModifierData modifier;
 
   struct DynamicPaintCanvasSettings *canvas = nullptr;
   struct DynamicPaintBrushSettings *brush = nullptr;
-  /** #DynamicPaintModifierType. UI display: canvas / brush. */
-  int type = MOD_DYNAMICPAINT_TYPE_CANVAS;
+  /** UI display: canvas / brush. */
+  DynamicPaintModifierType type = MOD_DYNAMICPAINT_TYPE_CANVAS;
   char _pad[4] = {};
 };
 
 /** Remesh modifier. */
-enum eRemeshModifierFlags {
+enum eRemeshModifierFlags : char {
   MOD_REMESH_FLOOD_FILL = (1 << 0),
   MOD_REMESH_SMOOTH_SHADING = (1 << 1),
 };
+ENUM_OPERATORS(eRemeshModifierFlags);
 
-enum eRemeshModifierMode {
+enum eRemeshModifierMode : char {
   /* blocky */
   MOD_REMESH_CENTROID = 0,
   /* smooth */
@@ -1932,9 +1927,8 @@ struct RemeshModifierData {
   /* octree depth */
   char depth = 4;
   /** #RemeshModifierFlags. */
-  char flag = MOD_REMESH_FLOOD_FILL;
-  /** #eRemeshModifierMode. */
-  char mode = MOD_REMESH_VOXEL;
+  eRemeshModifierFlags flag = MOD_REMESH_FLOOD_FILL;
+  eRemeshModifierMode mode = MOD_REMESH_VOXEL;
   char _pad = {};
 
   /* OpenVDB Voxel remesh properties. */
@@ -1943,16 +1937,18 @@ struct RemeshModifierData {
 };
 
 /** #SkinModifierData.symmetry_axes */
-enum SkinModifierSymmetryAxis {
+enum SkinModifierSymmetryAxis : char {
   MOD_SKIN_SYMM_X = (1 << 0),
   MOD_SKIN_SYMM_Y = (1 << 1),
   MOD_SKIN_SYMM_Z = (1 << 2),
 };
+ENUM_OPERATORS(SkinModifierSymmetryAxis);
 
 /** #SkinModifierData.flag */
-enum SkinModifierFlag {
+enum SkinModifierFlag : char {
   MOD_SKIN_SMOOTH_SHADING = 1,
 };
+ENUM_OPERATORS(SkinModifierFlag);
 
 /** Skin modifier. */
 struct SkinModifierData {
@@ -1960,31 +1956,30 @@ struct SkinModifierData {
 
   float branch_smoothing = 0.0f;
 
-  /** #SkinModifierFlag. */
-  char flag = 0;
+  SkinModifierFlag flag = {};
 
-  /** #SkinModifierSymmetryAxis. */
-  char symmetry_axes = MOD_SKIN_SYMM_X;
+  SkinModifierSymmetryAxis symmetry_axes = MOD_SKIN_SYMM_X;
 
   char _pad[2] = {};
 };
 
 /** #TriangulateModifierData.flag */
-enum TriangulateModifierFlag {
+enum TriangulateModifierFlag : int {
 #ifdef DNA_DEPRECATED_ALLOW
   MOD_TRIANGULATE_BEAUTY = (1 << 0), /* deprecated */
 #endif
   MOD_TRIANGULATE_KEEP_CUSTOMLOOP_NORMALS = 1 << 1,
 };
+ENUM_OPERATORS(TriangulateModifierFlag);
 
 /** #TriangulateModifierData.ngon_method triangulate method (N-gons). */
-enum TriangulateModifierNgonMethod {
+enum TriangulateModifierNgonMethod : int {
   MOD_TRIANGULATE_NGON_BEAUTY = 0,
   MOD_TRIANGULATE_NGON_EARCLIP = 1,
 };
 
 /** #TriangulateModifierData.quad_method triangulate method (quads). */
-enum TriangulateModifierQuadMethod {
+enum TriangulateModifierQuadMethod : int {
   MOD_TRIANGULATE_QUAD_BEAUTY = 0,
   MOD_TRIANGULATE_QUAD_FIXED = 1,
   MOD_TRIANGULATE_QUAD_ALTERNATE = 2,
@@ -1996,17 +1991,14 @@ enum TriangulateModifierQuadMethod {
 struct TriangulateModifierData {
   ModifierData modifier;
 
-  /** #TriangulateModifierFlag. */
-  int flag = 0;
-  /** #TriangulateModifierQuadMethod. */
-  int quad_method = MOD_TRIANGULATE_QUAD_SHORTEDGE;
-  /** #TriangulateModifierNgonMethod. */
-  int ngon_method = MOD_TRIANGULATE_NGON_BEAUTY;
+  TriangulateModifierFlag flag = {};
+  TriangulateModifierQuadMethod quad_method = MOD_TRIANGULATE_QUAD_SHORTEDGE;
+  TriangulateModifierNgonMethod ngon_method = MOD_TRIANGULATE_NGON_BEAUTY;
   int min_vertices = 4;
 };
 
 /** #LaplacianSmoothModifierData.flag */
-enum LaplacianSmoothModifierFlag {
+enum LaplacianSmoothModifierFlag : short {
   MOD_LAPLACIANSMOOTH_X = (1 << 1),
   MOD_LAPLACIANSMOOTH_Y = (1 << 2),
   MOD_LAPLACIANSMOOTH_Z = (1 << 3),
@@ -2014,6 +2006,7 @@ enum LaplacianSmoothModifierFlag {
   MOD_LAPLACIANSMOOTH_NORMALIZED = (1 << 5),
   MOD_LAPLACIANSMOOTH_INVERT_VGROUP = (1 << 6),
 };
+ENUM_OPERATORS(LaplacianSmoothModifierFlag);
 
 struct LaplacianSmoothModifierData {
   ModifierData modifier;
@@ -2021,28 +2014,29 @@ struct LaplacianSmoothModifierData {
   float lambda = 0.01f, lambda_border = 0.01f;
   char _pad1[4] = {};
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
-  /** #LaplacianSmoothModifierFlag. */
-  short flag = MOD_LAPLACIANSMOOTH_X | MOD_LAPLACIANSMOOTH_Y | MOD_LAPLACIANSMOOTH_Z |
-               MOD_LAPLACIANSMOOTH_PRESERVE_VOLUME | MOD_LAPLACIANSMOOTH_NORMALIZED;
+  LaplacianSmoothModifierFlag flag = MOD_LAPLACIANSMOOTH_X | MOD_LAPLACIANSMOOTH_Y |
+                                     MOD_LAPLACIANSMOOTH_Z | MOD_LAPLACIANSMOOTH_PRESERVE_VOLUME |
+                                     MOD_LAPLACIANSMOOTH_NORMALIZED;
   short repeat = 1;
 };
 
-enum CorrectiveSmoothModifierType {
+enum CorrectiveSmoothModifierType : char {
   MOD_CORRECTIVESMOOTH_SMOOTH_SIMPLE = 0,
   MOD_CORRECTIVESMOOTH_SMOOTH_LENGTH_WEIGHT = 1,
 };
 
-enum CorrectiveSmoothRestSource {
+enum CorrectiveSmoothRestSource : char {
   MOD_CORRECTIVESMOOTH_RESTSOURCE_ORCO = 0,
   MOD_CORRECTIVESMOOTH_RESTSOURCE_BIND = 1,
 };
 
 /** #CorrectiveSmoothModifierData.flag */
-enum CorrectiveSmoothModifierFlag {
+enum CorrectiveSmoothModifierFlag : short {
   MOD_CORRECTIVESMOOTH_INVERT_VGROUP = (1 << 0),
   MOD_CORRECTIVESMOOTH_ONLY_SMOOTH = (1 << 1),
   MOD_CORRECTIVESMOOTH_PIN_BOUNDARY = (1 << 2),
 };
+ENUM_OPERATORS(CorrectiveSmoothModifierFlag);
 
 struct CorrectiveSmoothDeltaCache {
   /**
@@ -2074,12 +2068,9 @@ struct CorrectiveSmoothModifierData {
 
   float lambda = 0.5f, scale = 1.0f;
   short repeat = 5;
-  /** #CorrectiveSmoothModifierFlag. */
-  short flag = 0;
-  /** #CorrectiveSmoothModifierType. */
-  char smooth_type = MOD_CORRECTIVESMOOTH_SMOOTH_SIMPLE;
-  /** #CorrectiveSmoothRestSource. */
-  char rest_source = 0;
+  CorrectiveSmoothModifierFlag flag = {};
+  CorrectiveSmoothModifierType smooth_type = MOD_CORRECTIVESMOOTH_SMOOTH_SIMPLE;
+  CorrectiveSmoothRestSource rest_source = MOD_CORRECTIVESMOOTH_RESTSOURCE_ORCO;
   char _pad[6] = {};
 
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
@@ -2089,16 +2080,16 @@ struct CorrectiveSmoothModifierData {
 };
 
 /** #UVWarpModifierData.flag */
-enum UVWarpModifierFlag {
+enum UVWarpModifierFlag : short {
   MOD_UVWARP_INVERT_VGROUP = 1 << 0,
 };
+ENUM_OPERATORS(UVWarpModifierFlag);
 
 struct UVWarpModifierData {
   ModifierData modifier;
 
   char axis_u = 0, axis_v = 1;
-  /** #UVWarpModifierFlag. */
-  short flag = 0;
+  UVWarpModifierFlag flag = {};
   /** Used for rotate/scale. */
   float center[2] = {0.5f, 0.5f};
 
@@ -2122,68 +2113,64 @@ struct UVWarpModifierData {
 };
 
 /** #MeshCacheModifierData.flag */
-enum MeshCacheModifierFlag {
+enum MeshCacheModifierFlag : char {
   MOD_MESHCACHE_INVERT_VERTEX_GROUP = 1 << 0,
 };
+ENUM_OPERATORS(MeshCacheModifierFlag);
 
-enum MeshCacheModifierType {
+enum MeshCacheModifierType : char {
   MOD_MESHCACHE_TYPE_MDD = 1,
   MOD_MESHCACHE_TYPE_PC2 = 2,
 };
 
-enum MeshCacheModifierDeformMode {
+enum MeshCacheModifierDeformMode : char {
   MOD_MESHCACHE_DEFORM_OVERWRITE = 0,
   MOD_MESHCACHE_DEFORM_INTEGRATE = 1,
 };
 
-enum MeshCacheModifierInterpolation {
+enum MeshCacheModifierInterpolation : char {
   MOD_MESHCACHE_INTERP_NONE = 0,
   MOD_MESHCACHE_INTERP_LINEAR = 1,
   // MOD_MESHCACHE_INTERP_CARDINAL = 2,
 };
 
-enum MeshCacheModifierTimeMode {
+enum MeshCacheModifierTimeMode : char {
   MOD_MESHCACHE_TIME_FRAME = 0,
   MOD_MESHCACHE_TIME_SECONDS = 1,
   MOD_MESHCACHE_TIME_FACTOR = 2,
 };
 
-enum MeshCacheModifierPlayMode {
+enum MeshCacheModifierPlayMode : char {
   MOD_MESHCACHE_PLAY_CFEA = 0,
   MOD_MESHCACHE_PLAY_EVAL = 1,
 };
 
-enum MeshCacheModifierFlipAxis {
+enum MeshCacheModifierFlipAxis : char {
   MOD_MESHCACHE_FLIP_AXIS_X = 1 << 0,
   MOD_MESHCACHE_FLIP_AXIS_Y = 1 << 1,
   MOD_MESHCACHE_FLIP_AXIS_Z = 1 << 2,
 };
+ENUM_OPERATORS(MeshCacheModifierFlipAxis);
 
 /** Mesh cache modifier. */
 struct MeshCacheModifierData {
   ModifierData modifier;
 
-  /** #MeshCacheModifierFlag. */
-  char flag = 0;
-  /** #MeshCacheModifierType. File format. */
-  char type = MOD_MESHCACHE_TYPE_MDD;
-  /** #MeshCacheModifierTimeMode. */
-  char time_mode = 0;
-  /** #MeshCacheModifierPlayMode. */
-  char play_mode = 0;
+  MeshCacheModifierFlag flag = {};
+  /** File format. */
+  MeshCacheModifierType type = MOD_MESHCACHE_TYPE_MDD;
+  MeshCacheModifierTimeMode time_mode = MOD_MESHCACHE_TIME_FRAME;
+  MeshCacheModifierPlayMode play_mode = MOD_MESHCACHE_PLAY_CFEA;
 
   /* axis conversion */
   char forward_axis = 1;
   char up_axis = 2;
-  /** #MeshCacheModifierFlipAxis. */
-  char flip_axis = 0;
+  MeshCacheModifierFlipAxis flip_axis = {};
 
-  /** #MeshCacheModifierInterpolation. */
-  char interp = MOD_MESHCACHE_INTERP_LINEAR;
+  MeshCacheModifierInterpolation interp = MOD_MESHCACHE_INTERP_LINEAR;
 
   float factor = 1.0f;
-  /** #MeshCacheModifierDeformMode. */
-  char deform_mode = 0.0f;
+  MeshCacheModifierDeformMode deform_mode = MOD_MESHCACHE_DEFORM_OVERWRITE;
   char defgrp_name[64] = "";
   char _pad[7] = {};
 
@@ -2201,10 +2188,11 @@ struct MeshCacheModifierData {
 };
 
 /** #LaplacianDeformModifierData.flag */
-enum LaplacianDeformModifierFlag {
+enum LaplacianDeformModifierFlag : short {
   MOD_LAPLACIANDEFORM_BIND = 1 << 0,
   MOD_LAPLACIANDEFORM_INVERT_VGROUP = 1 << 1,
 };
+ENUM_OPERATORS(LaplacianDeformModifierFlag);
 
 struct LaplacianDeformModifierData {
   ModifierData modifier;
@@ -2214,12 +2202,11 @@ struct LaplacianDeformModifierData {
   const ImplicitSharingInfoHandle *vertexco_sharing_info = nullptr;
   /** Runtime only. */
   void *cache_system = nullptr;
-  /** #LaplacianDeformModifierFlag. */
-  short flag = 0;
+  LaplacianDeformModifierFlag flag = {};
   char _pad[6] = {};
 };
 
-enum WireframeModifierFlag {
+enum WireframeModifierFlag : short {
   MOD_WIREFRAME_INVERT_VGROUP = (1 << 0),
   MOD_WIREFRAME_REPLACE = (1 << 1),
   MOD_WIREFRAME_BOUNDARY = (1 << 2),
@@ -2227,6 +2214,7 @@ enum WireframeModifierFlag {
   MOD_WIREFRAME_OFS_RELATIVE = (1 << 4),
   MOD_WIREFRAME_CREASE = (1 << 5),
 };
+ENUM_OPERATORS(WireframeModifierFlag);
 
 /**
  * \note many of these options match 'solidify'.
@@ -2238,20 +2226,20 @@ struct WireframeModifierData {
   float offset_fac = 0.0f;
   float offset_fac_vg = 0.0f;
   float crease_weight = 1.0f;
-  /** #WireframeModifierFlag. */
-  short flag = MOD_WIREFRAME_REPLACE | MOD_WIREFRAME_OFS_EVEN;
+  WireframeModifierFlag flag = MOD_WIREFRAME_REPLACE | MOD_WIREFRAME_OFS_EVEN;
   short mat_ofs = 0;
   char _pad[4] = {};
 };
 
 /** #WeldModifierData.flag */
-enum WeldModifierFlag {
+enum WeldModifierFlag : char {
   MOD_WELD_INVERT_VGROUP = (1 << 0),
   MOD_WELD_LOOSE_EDGES = (1 << 1),
 };
+ENUM_OPERATORS(WeldModifierFlag);
 
 /** #WeldModifierData.mode */
-enum WeldModifierMode {
+enum WeldModifierMode : char {
   MOD_WELD_MODE_ALL = 0,
   MOD_WELD_MODE_CONNECTED = 1,
 };
@@ -2264,15 +2252,13 @@ struct WeldModifierData {
   /** Name of vertex group to use to mask. */
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
 
-  /** #WeldModifierMode. */
-  char mode = MOD_WELD_MODE_ALL;
-  /** #WeldModifierFlag. */
-  char flag = 0;
+  WeldModifierMode mode = MOD_WELD_MODE_ALL;
+  WeldModifierFlag flag = {};
   char _pad[2] = {};
 };
 
 /** #DataTransferModifierData.flags */
-enum DataTransferModifierFlag {
+enum DataTransferModifierFlag : uint32_t {
   MOD_DATATRANSFER_OBSRC_TRANSFORM = 1 << 0,
   MOD_DATATRANSFER_MAP_MAXDIST = 1 << 1,
   MOD_DATATRANSFER_INVERT_VGROUP = 1 << 2,
@@ -2283,6 +2269,7 @@ enum DataTransferModifierFlag {
   MOD_DATATRANSFER_USE_LOOP = 1 << 30,
   MOD_DATATRANSFER_USE_POLY = 1u << 31,
 };
+ENUM_OPERATORS(DataTransferModifierFlag);
 
 struct DataTransferModifierData {
   ModifierData modifier;
@@ -2316,26 +2303,26 @@ struct DataTransferModifierData {
   float mix_factor = 0.0f;
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
 
-  /** #DataTransferModifierFlag. */
-  int flags = MOD_DATATRANSFER_OBSRC_TRANSFORM;
+  DataTransferModifierFlag flags = MOD_DATATRANSFER_OBSRC_TRANSFORM;
   void *_pad2 = nullptr;
 };
 
 /** #NormalEditModifierData.mode */
-enum NormalEditModifierMode {
+enum NormalEditModifierMode : short {
   MOD_NORMALEDIT_MODE_RADIAL = 0,
   MOD_NORMALEDIT_MODE_DIRECTIONAL = 1,
 };
 
 /** #NormalEditModifierData.flag */
-enum NormalEditModifierFlag {
+enum NormalEditModifierFlag : short {
   MOD_NORMALEDIT_INVERT_VGROUP = (1 << 0),
   MOD_NORMALEDIT_USE_DIRECTION_PARALLEL = (1 << 1),
   MOD_NORMALEDIT_NO_POLYNORS_FIX = (1 << 2),
 };
+ENUM_OPERATORS(NormalEditModifierFlag);
 
 /** #NormalEditModifierData.mix_mode */
-enum NormalEditModifierMixMode {
+enum NormalEditModifierMixMode : short {
   MOD_NORMALEDIT_MIX_COPY = 0,
   MOD_NORMALEDIT_MIX_ADD = 1,
   MOD_NORMALEDIT_MIX_SUB = 2,
@@ -2348,12 +2335,9 @@ struct NormalEditModifierData {
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
   /** Source of normals, or center of ellipsoid. */
   struct Object *target = nullptr;
-  /** #NormalEditModifierMode. */
-  short mode = MOD_NORMALEDIT_MODE_RADIAL;
-  /** #NormalEditModifierFlag. */
-  short flag = 0;
-  /** #NormalEditModifierMixMode. */
-  short mix_mode = MOD_NORMALEDIT_MIX_COPY;
+  NormalEditModifierMode mode = MOD_NORMALEDIT_MODE_RADIAL;
+  NormalEditModifierFlag flag = {};
+  NormalEditModifierMixMode mix_mode = MOD_NORMALEDIT_MIX_COPY;
   char _pad[2] = {};
   float mix_factor = 1.0f;
   float mix_limit = M_PI;
@@ -2363,7 +2347,7 @@ struct NormalEditModifierData {
 };
 
 /** #MeshSeqCacheModifierData.read_flag */
-enum MeshSeqCacheModifierReadFlag {
+enum MeshSeqCacheModifierReadFlag : char {
   MOD_MESHSEQ_READ_VERT = (1 << 0),
   MOD_MESHSEQ_READ_POLY = (1 << 1),
   MOD_MESHSEQ_READ_UV = (1 << 2),
@@ -2377,6 +2361,7 @@ enum MeshSeqCacheModifierReadFlag {
   /* Read animated custom attributes from point cache files. */
   MOD_MESHSEQ_READ_ATTRIBUTES = (1 << 5),
 };
+ENUM_OPERATORS(MeshSeqCacheModifierReadFlag);
 
 #define MOD_MESHSEQ_READ_ALL \
   (MOD_MESHSEQ_READ_VERT | MOD_MESHSEQ_READ_POLY | MOD_MESHSEQ_READ_UV | MOD_MESHSEQ_READ_COLOR | \
@@ -2388,10 +2373,10 @@ struct MeshSeqCacheModifierData {
   struct CacheFile *cache_file = nullptr;
   char object_path[/*FILE_MAX*/ 1024] = "";
 
-  /** #MeshSeqCacheModifierReadFlag. */
-  char read_flag = MOD_MESHSEQ_READ_VERT | MOD_MESHSEQ_READ_POLY | MOD_MESHSEQ_READ_UV |
-                   MOD_MESHSEQ_READ_COLOR | MOD_MESHSEQ_INTERPOLATE_VERTICES |
-                   MOD_MESHSEQ_READ_ATTRIBUTES;
+  MeshSeqCacheModifierReadFlag read_flag = MOD_MESHSEQ_READ_VERT | MOD_MESHSEQ_READ_POLY |
+                                           MOD_MESHSEQ_READ_UV | MOD_MESHSEQ_READ_COLOR |
+                                           MOD_MESHSEQ_INTERPOLATE_VERTICES |
+                                           MOD_MESHSEQ_READ_ATTRIBUTES;
   char _pad[3] = {};
 
   float velocity_scale = 1.0f;
@@ -2402,16 +2387,17 @@ struct MeshSeqCacheModifierData {
 };
 
 /** Surface Deform modifier flags. */
-enum SurfaceDeformModifierFlag {
+enum SurfaceDeformModifierFlag : int {
   /* This indicates "do bind on next modifier evaluation" as well as "is bound". */
   MOD_SDEF_BIND = (1 << 0),
   MOD_SDEF_INVERT_VGROUP = (1 << 1),
   /* Only store bind data for nonzero vgroup weights at the time of bind. */
   MOD_SDEF_SPARSE_BIND = (1 << 2),
 };
+ENUM_OPERATORS(SurfaceDeformModifierFlag);
 
 /** Surface Deform vertex bind modes. */
-enum SurfaceDeformModifierBindMode {
+enum SurfaceDeformModifierBindMode : int {
   MOD_SDEF_MODE_CORNER_TRIS = 0,
   MOD_SDEF_MODE_NGONS = 1,
   MOD_SDEF_MODE_CENTROID = 2,
@@ -2420,8 +2406,7 @@ enum SurfaceDeformModifierBindMode {
 struct SDefBind {
   unsigned int *vert_inds = nullptr;
   unsigned int verts_num = 0;
-  /** #SurfaceDeformModifierBindMode. */
-  int mode = 0;
+  SurfaceDeformModifierBindMode mode = MOD_SDEF_MODE_CORNER_TRIS;
   float *vert_weights = nullptr;
   float normal_dist = 0;
   float influence = 0;
@@ -2449,8 +2434,7 @@ struct SurfaceDeformModifierData {
   unsigned int bind_verts_num = 0;
   /* Number of vertices and polygons on the target mesh upon bind process. */
   unsigned int target_verts_num = 0, target_polys_num = 0;
-  /** #SurfaceDeformModifierFlag. */
-  int flags = 0;
+  SurfaceDeformModifierFlag flags = {};
   float mat[4][4] = {};
   float strength = 1.0f;
   char defgrp_name[64] = "";
@@ -2461,52 +2445,53 @@ struct SurfaceDeformModifierData {
 #define MOD_WEIGHTEDNORMALS_FACEWEIGHT_CDLAYER_ID "__mod_weightednormals_faceweight"
 
 /** #WeightedNormalModifierData.mode */
-enum WeightedNormalModifierMode {
+enum WeightedNormalModifierMode : char {
   MOD_WEIGHTEDNORMAL_MODE_FACE = 0,
   MOD_WEIGHTEDNORMAL_MODE_ANGLE = 1,
   MOD_WEIGHTEDNORMAL_MODE_FACE_ANGLE = 2,
 };
 
 /** #WeightedNormalModifierData.flag */
-enum WeightedNormalModifierFlag {
+enum WeightedNormalModifierFlag : char {
   MOD_WEIGHTEDNORMAL_KEEP_SHARP = (1 << 0),
   MOD_WEIGHTEDNORMAL_INVERT_VGROUP = (1 << 1),
   MOD_WEIGHTEDNORMAL_FACE_INFLUENCE = (1 << 2),
 };
+ENUM_OPERATORS(WeightedNormalModifierFlag);
 
 struct WeightedNormalModifierData {
   ModifierData modifier;
 
   char defgrp_name[/*MAX_VGROUP_NAME*/ 64] = "";
-  /** #WeightedNormalModifierMode. */
-  char mode = MOD_WEIGHTEDNORMAL_MODE_FACE;
-  /** #WeightedNormalModifierFlag. */
-  char flag = 0;
+  WeightedNormalModifierMode mode = MOD_WEIGHTEDNORMAL_MODE_FACE;
+  WeightedNormalModifierFlag flag = {};
   short weight = 50;
   float thresh = 0.01f;
 };
 
-enum NodesModifierPanelFlag {
+enum NodesModifierPanelFlag : uint32_t {
   NODES_MODIFIER_PANEL_OPEN = 1 << 0,
 };
+ENUM_OPERATORS(NodesModifierPanelFlag);
 
-enum NodesModifierBakeFlag {
+enum NodesModifierBakeFlag : uint32_t {
   NODES_MODIFIER_BAKE_CUSTOM_SIMULATION_FRAME_RANGE = 1 << 0,
   NODES_MODIFIER_BAKE_CUSTOM_PATH = 1 << 1,
 };
+ENUM_OPERATORS(NodesModifierBakeFlag);
 
-enum NodesModifierBakeTarget {
+enum NodesModifierBakeTarget : int8_t {
   NODES_MODIFIER_BAKE_TARGET_INHERIT = 0,
   NODES_MODIFIER_BAKE_TARGET_PACKED = 1,
   NODES_MODIFIER_BAKE_TARGET_DISK = 2,
 };
 
-enum NodesModifierBakeMode {
+enum NodesModifierBakeMode : uint8_t {
   NODES_MODIFIER_BAKE_MODE_ANIMATION = 0,
   NODES_MODIFIER_BAKE_MODE_STILL = 1,
 };
 
-enum GeometryNodesModifierPanel {
+enum GeometryNodesModifierPanel : int {
   NODES_MODIFIER_PANEL_OUTPUT_ATTRIBUTES = 0,
   NODES_MODIFIER_PANEL_MANAGE = 1,
   NODES_MODIFIER_PANEL_BAKE = 2,
@@ -2515,10 +2500,11 @@ enum GeometryNodesModifierPanel {
   NODES_MODIFIER_PANEL_WARNINGS = 5,
 };
 
-enum NodesModifierFlag {
+enum NodesModifierFlag : int8_t {
   NODES_MODIFIER_HIDE_DATABLOCK_SELECTOR = (1 << 0),
   NODES_MODIFIER_HIDE_MANAGE_PANEL = (1 << 1),
 };
+ENUM_OPERATORS(NodesModifierFlag);
 
 struct NodesModifierSettings {
   /* This stores data that is passed into the node group. */
@@ -2580,12 +2566,9 @@ struct NodesModifierPackedBake {
 struct NodesModifierBake {
   /** An id that references a nested node in the node tree. Also see #bNestedNodeRef. */
   int id = 0;
-  /** #NodesModifierBakeFlag. */
-  uint32_t flag = 0;
-  /** #NodesModifierBakeMode. */
-  uint8_t bake_mode = 0;
-  /** #NodesModifierBakeTarget. */
-  int8_t bake_target = 0;
+  NodesModifierBakeFlag flag = {};
+  NodesModifierBakeMode bake_mode = NODES_MODIFIER_BAKE_MODE_ANIMATION;
+  NodesModifierBakeTarget bake_target = NODES_MODIFIER_BAKE_TARGET_INHERIT;
   char _pad[6] = {};
   /**
    * Directory where the baked data should be stored. This is only used when
@@ -2615,33 +2598,20 @@ struct NodesModifierBake {
   int64_t bake_size = 0;
 };
 
-struct NodesModifierPanel {
-  /** ID of the corresponding panel from #bNodeTreeInterfacePanel::identifier. */
-  int id = 0;
-  /** #NodesModifierPanelFlag. */
-  uint32_t flag = 0;
-};
-
 struct NodesModifierData {
   ModifierData modifier;
   struct bNodeTree *node_group = nullptr;
-  struct NodesModifierSettings settings;
+  struct NodesModifierSettings settings_legacy;
   /**
    * Directory where baked simulation states are stored. This may be relative to the .blend file.
    */
   char *bake_directory = nullptr;
-  /** NodesModifierFlag. */
-  int8_t flag = 0;
-  /** #NodesModifierBakeTarget. */
-  int8_t bake_target = NODES_MODIFIER_BAKE_TARGET_PACKED;
+  NodesModifierFlag flag = {};
+  NodesModifierBakeTarget bake_target = NODES_MODIFIER_BAKE_TARGET_PACKED;
 
   char _pad[2] = {};
   int bakes_num = 0;
   NodesModifierBake *bakes = nullptr;
-
-  char _pad2[4] = {};
-  int panels_num = 0;
-  NodesModifierPanel *panels = nullptr;
 
   NodesModifierRuntime *runtime = nullptr;
 
@@ -2652,7 +2622,7 @@ struct NodesModifierData {
 };
 
 /** #MeshToVolumeModifierData.resolution_mode */
-enum MeshToVolumeModifierResolutionMode {
+enum MeshToVolumeModifierResolutionMode : int {
   MESH_TO_VOLUME_RESOLUTION_MODE_VOXEL_AMOUNT = 0,
   MESH_TO_VOLUME_RESOLUTION_MODE_VOXEL_SIZE = 1,
 };
@@ -2663,8 +2633,7 @@ struct MeshToVolumeModifierData {
   /** This is the object that is supposed to be converted to a volume. */
   struct Object *object = nullptr;
 
-  /** MeshToVolumeModifierResolutionMode */
-  int resolution_mode = 0;
+  MeshToVolumeModifierResolutionMode resolution_mode = MESH_TO_VOLUME_RESOLUTION_MODE_VOXEL_AMOUNT;
   /** Size of a voxel in object space. */
   float voxel_size = 0;
   /** The desired amount of voxels along one axis. The actual amount of voxels might be slightly
@@ -2679,7 +2648,7 @@ struct MeshToVolumeModifierData {
 };
 
 /** #VolumeDisplaceModifierData.texture_map_mode */
-enum VolumeDisplaceModifierTextureMapMode {
+enum VolumeDisplaceModifierTextureMapMode : int {
   MOD_VOLUME_DISPLACE_MAP_LOCAL = 0,
   MOD_VOLUME_DISPLACE_MAP_GLOBAL = 1,
   MOD_VOLUME_DISPLACE_MAP_OBJECT = 2,
@@ -2690,8 +2659,7 @@ struct VolumeDisplaceModifierData {
 
   struct Tex *texture = nullptr;
   struct Object *texture_map_object = nullptr;
-  /** #VolumeDisplaceModifierTextureMapMode. */
-  int texture_map_mode = 0;
+  VolumeDisplaceModifierTextureMapMode texture_map_mode = MOD_VOLUME_DISPLACE_MAP_LOCAL;
 
   float strength = 0;
   float texture_mid_level[3] = {};
@@ -2699,16 +2667,17 @@ struct VolumeDisplaceModifierData {
 };
 
 /** VolumeToMeshModifierData->resolution_mode */
-enum VolumeToMeshResolutionMode {
+enum VolumeToMeshResolutionMode : int {
   VOLUME_TO_MESH_RESOLUTION_MODE_GRID = 0,
   VOLUME_TO_MESH_RESOLUTION_MODE_VOXEL_AMOUNT = 1,
   VOLUME_TO_MESH_RESOLUTION_MODE_VOXEL_SIZE = 2,
 };
 
 /** VolumeToMeshModifierData->flag */
-enum VolumeToMeshFlag {
+enum VolumeToMeshFlag : uint32_t {
   VOLUME_TO_MESH_USE_SMOOTH_SHADE = 1 << 0,
 };
+ENUM_OPERATORS(VolumeToMeshFlag);
 
 struct VolumeToMeshModifierData {
   ModifierData modifier;
@@ -2719,11 +2688,9 @@ struct VolumeToMeshModifierData {
   float threshold = 0;
   float adaptivity = 0;
 
-  /** VolumeToMeshFlag */
-  uint32_t flag = 0;
+  VolumeToMeshFlag flag = {};
 
-  /** VolumeToMeshResolutionMode */
-  int resolution_mode = 0;
+  VolumeToMeshResolutionMode resolution_mode = VOLUME_TO_MESH_RESOLUTION_MODE_GRID;
   float voxel_size = 0;
   int voxel_amount = 0;
 
@@ -2731,7 +2698,7 @@ struct VolumeToMeshModifierData {
   void *_pad1 = nullptr;
 };
 
-enum GreasePencilModifierInfluenceFlag {
+enum GreasePencilModifierInfluenceFlag : int {
   GREASE_PENCIL_INFLUENCE_INVERT_LAYER_FILTER = (1 << 0),
   GREASE_PENCIL_INFLUENCE_USE_LAYER_PASS_FILTER = (1 << 1),
   GREASE_PENCIL_INFLUENCE_INVERT_LAYER_PASS_FILTER = (1 << 2),
@@ -2742,14 +2709,14 @@ enum GreasePencilModifierInfluenceFlag {
   GREASE_PENCIL_INFLUENCE_USE_CUSTOM_CURVE = (1 << 7),
   GREASE_PENCIL_INFLUENCE_USE_LAYER_GROUP_FILTER = (1 << 8),
 };
+ENUM_OPERATORS(GreasePencilModifierInfluenceFlag);
 
 /**
  * Common influence data for grease pencil modifiers.
  * Not all parts may be used by all modifier types.
  */
 struct GreasePencilModifierInfluenceData {
-  /** GreasePencilModifierInfluenceFlag */
-  int flag = 0;
+  GreasePencilModifierInfluenceFlag flag = {};
   char _pad1[4] = {};
   /** Filter by layer name. */
   char layer_name[64] = "";
@@ -2765,34 +2732,33 @@ struct GreasePencilModifierInfluenceData {
 };
 
 /** Which attributes are affected by color modifiers. */
-enum GreasePencilModifierColorMode {
+enum GreasePencilModifierColorMode : char {
   MOD_GREASE_PENCIL_COLOR_STROKE = 0,
   MOD_GREASE_PENCIL_COLOR_FILL = 1,
   MOD_GREASE_PENCIL_COLOR_BOTH = 2,
   MOD_GREASE_PENCIL_COLOR_HARDNESS = 3,
 };
 
-enum GreasePencilOpacityModifierFlag {
+enum GreasePencilOpacityModifierFlag : int {
   /* Use vertex group as opacity factors instead of influence. */
   MOD_GREASE_PENCIL_OPACITY_USE_WEIGHT_AS_FACTOR = (1 << 0),
   /* Set the opacity for every point in a stroke, otherwise multiply existing opacity. */
   MOD_GREASE_PENCIL_OPACITY_USE_UNIFORM_OPACITY = (1 << 1),
 };
+ENUM_OPERATORS(GreasePencilOpacityModifierFlag);
 
 struct GreasePencilOpacityModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** GreasePencilOpacityModifierFlag */
-  int flag = 0;
-  /** GreasePencilModifierColorMode */
-  char color_mode = MOD_GREASE_PENCIL_COLOR_BOTH;
+  GreasePencilOpacityModifierFlag flag = {};
+  GreasePencilModifierColorMode color_mode = MOD_GREASE_PENCIL_COLOR_BOTH;
   char _pad1[3] = {};
   float color_factor = 1.0f;
   float hardness_factor = 1.0f;
   void *_pad2 = nullptr;
 };
 
-enum GreasePencilSubdivideType {
+enum GreasePencilSubdivideType : int {
   MOD_GREASE_PENCIL_SUBDIV_CATMULL = 0,
   MOD_GREASE_PENCIL_SUBDIV_SIMPLE = 1,
 };
@@ -2800,8 +2766,7 @@ enum GreasePencilSubdivideType {
 struct GreasePencilSubdivModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** #GreasePencilSubdivideType. */
-  int type = 0;
+  GreasePencilSubdivideType type = MOD_GREASE_PENCIL_SUBDIV_CATMULL;
   /** Level of subdivisions, will generate 2^level segments. */
   int level = 1;
 
@@ -2812,33 +2777,30 @@ struct GreasePencilSubdivModifierData {
 struct GreasePencilColorModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** GreasePencilModifierColorMode */
-  char color_mode = MOD_GREASE_PENCIL_COLOR_BOTH;
+  GreasePencilModifierColorMode color_mode = MOD_GREASE_PENCIL_COLOR_BOTH;
   char _pad1[3] = {};
   /** HSV factors. */
   float hsv[3] = {0.5f, 1.0f, 1.0f};
   void *_pad2 = nullptr;
 };
 
-enum GreasePencilTintModifierMode {
+enum GreasePencilTintModifierMode : char {
   MOD_GREASE_PENCIL_TINT_UNIFORM = 0,
   MOD_GREASE_PENCIL_TINT_GRADIENT = 1,
 };
 
-enum GreasePencilTintModifierFlag {
+enum GreasePencilTintModifierFlag : short {
   /* Use vertex group as factors instead of influence. */
   MOD_GREASE_PENCIL_TINT_USE_WEIGHT_AS_FACTOR = (1 << 0),
 };
+ENUM_OPERATORS(GreasePencilTintModifierFlag);
 
 struct GreasePencilTintModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** GreasePencilTintModifierFlag */
-  short flag = 0;
-  /** GreasePencilModifierColorMode */
-  char color_mode = MOD_GREASE_PENCIL_COLOR_BOTH;
-  /** GreasePencilTintModifierMode */
-  char tint_mode = MOD_GREASE_PENCIL_TINT_UNIFORM;
+  GreasePencilTintModifierFlag flag = {};
+  GreasePencilModifierColorMode color_mode = MOD_GREASE_PENCIL_COLOR_BOTH;
+  GreasePencilTintModifierMode tint_mode = MOD_GREASE_PENCIL_TINT_UNIFORM;
   float factor = 0.5f;
   /** Influence distance from the gradient object. */
   float radius = 1.0f;
@@ -2851,7 +2813,7 @@ struct GreasePencilTintModifierData {
   void *_pad = nullptr;
 };
 
-enum eGreasePencilSmooth_Flag {
+enum eGreasePencilSmooth_Flag : int {
   MOD_GREASE_PENCIL_SMOOTH_MOD_LOCATION = (1 << 0),
   MOD_GREASE_PENCIL_SMOOTH_MOD_STRENGTH = (1 << 1),
   MOD_GREASE_PENCIL_SMOOTH_MOD_THICKNESS = (1 << 2),
@@ -2859,13 +2821,13 @@ enum eGreasePencilSmooth_Flag {
   MOD_GREASE_PENCIL_SMOOTH_KEEP_SHAPE = (1 << 4),
   MOD_GREASE_PENCIL_SMOOTH_SMOOTH_ENDS = (1 << 5),
 };
+ENUM_OPERATORS(eGreasePencilSmooth_Flag);
 
 /* Enum definitions for length modifier stays in the old DNA for the moment. */
 struct GreasePencilSmoothModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** #eGreasePencilSmooth_Flag. */
-  int flag = MOD_GREASE_PENCIL_SMOOTH_MOD_LOCATION;
+  eGreasePencilSmooth_Flag flag = MOD_GREASE_PENCIL_SMOOTH_MOD_LOCATION;
   /** Factor of smooth. */
   float factor = 1.0f;
   /** How many times apply smooth. */
@@ -2874,11 +2836,12 @@ struct GreasePencilSmoothModifierData {
   void *_pad1 = nullptr;
 };
 
-enum GreasePencilOffsetModifierFlag {
+enum GreasePencilOffsetModifierFlag : int {
   MOD_GREASE_PENCIL_OFFSET_UNIFORM_RANDOM_SCALE = (1 << 0),
 };
+ENUM_OPERATORS(GreasePencilOffsetModifierFlag);
 
-enum GreasePencilOffsetModifierMode {
+enum GreasePencilOffsetModifierMode : int {
   MOD_GREASE_PENCIL_OFFSET_RANDOM = 0,
   MOD_GREASE_PENCIL_OFFSET_LAYER = 1,
   MOD_GREASE_PENCIL_OFFSET_MATERIAL = 2,
@@ -2888,10 +2851,8 @@ enum GreasePencilOffsetModifierMode {
 struct GreasePencilOffsetModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** GreasePencilOffsetModifierFlag */
-  int flag = 0;
-  /** GreasePencilOffsetModifierMode */
-  int offset_mode = MOD_GREASE_PENCIL_OFFSET_RANDOM;
+  GreasePencilOffsetModifierFlag flag = {};
+  GreasePencilOffsetModifierMode offset_mode = MOD_GREASE_PENCIL_OFFSET_RANDOM;
   /** Global offset. */
   float loc[3] = {0.0f, 0.0f, 0.0f};
   float rot[3] = {0.0f, 0.0f, 0.0f};
@@ -2932,31 +2893,31 @@ struct GreasePencilNoiseModifierData {
   void *_pad1 = nullptr;
 };
 
-enum GreasePencilMirrorModifierFlag {
+enum GreasePencilMirrorModifierFlag : int {
   MOD_GREASE_PENCIL_MIRROR_AXIS_X = (1 << 0),
   MOD_GREASE_PENCIL_MIRROR_AXIS_Y = (1 << 1),
   MOD_GREASE_PENCIL_MIRROR_AXIS_Z = (1 << 2),
 };
+ENUM_OPERATORS(GreasePencilMirrorModifierFlag);
 
 struct GreasePencilMirrorModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
   struct Object *object = nullptr;
-  /** #GreasePencilMirrorModifierFlag */
-  int flag = MOD_GREASE_PENCIL_MIRROR_AXIS_X;
+  GreasePencilMirrorModifierFlag flag = MOD_GREASE_PENCIL_MIRROR_AXIS_X;
   char _pad[4] = {};
 };
 
-enum GreasePencilThicknessModifierFlag {
+enum GreasePencilThicknessModifierFlag : int {
   MOD_GREASE_PENCIL_THICK_NORMALIZE = (1 << 0),
   MOD_GREASE_PENCIL_THICK_WEIGHT_FACTOR = (1 << 1),
 };
+ENUM_OPERATORS(GreasePencilThicknessModifierFlag);
 
 struct GreasePencilThickModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** #GreasePencilThicknessModifierFlag */
-  int flag = 0;
+  GreasePencilThicknessModifierFlag flag = {};
   /** Relative thickness factor. */
   float thickness_fac = 1.0f;
   /** Absolute thickness override. */
@@ -2973,9 +2934,10 @@ struct GreasePencilLatticeModifierData {
   char _pad[4] = {};
 };
 
-enum GreasePencilDashModifierFlag {
+enum GreasePencilDashModifierFlag : int {
   MOD_GREASE_PENCIL_DASH_USE_CYCLIC = (1 << 0),
 };
+ENUM_OPERATORS(GreasePencilDashModifierFlag);
 
 struct GreasePencilDashModifierSegment {
   char name[64] = "Segment";
@@ -2984,8 +2946,7 @@ struct GreasePencilDashModifierSegment {
   float radius = 1.0f;
   float opacity = 1.0f;
   int mat_nr = -1;
-  /** #GreasePencilDashModifierFlag */
-  int flag = 0;
+  GreasePencilDashModifierFlag flag = {};
 };
 
 struct GreasePencilDashModifierData {
@@ -3005,17 +2966,17 @@ struct GreasePencilDashModifierData {
 #endif
 };
 
-enum GreasePencilMultiplyModifierFlag {
+enum GreasePencilMultiplyModifierFlag : int {
   /* GP_MULTIPLY_ENABLE_ANGLE_SPLITTING = (1 << 1),  Deprecated. */
   MOD_GREASE_PENCIL_MULTIPLY_ENABLE_FADING = (1 << 2),
 };
+ENUM_OPERATORS(GreasePencilMultiplyModifierFlag);
 
 struct GreasePencilMultiModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
 
-  /* #GreasePencilMultiplyModifierFlag */
-  int flag = 0;
+  GreasePencilMultiplyModifierFlag flag = {};
 
   int duplications = 3;
   float distance = 0.1f;
@@ -3053,11 +3014,12 @@ struct GreasePencilLengthModifierData {
   void *_pad1 = nullptr;
 };
 
-enum GreasePencilWeightAngleModifierFlag {
+enum GreasePencilWeightAngleModifierFlag : int {
   MOD_GREASE_PENCIL_WEIGHT_ANGLE_MULTIPLY_DATA = (1 << 5),
   MOD_GREASE_PENCIL_WEIGHT_ANGLE_INVERT_OUTPUT = (1 << 6),
 };
-enum GreasePencilWeightAngleModifierSpace {
+ENUM_OPERATORS(GreasePencilWeightAngleModifierFlag);
+enum GreasePencilWeightAngleModifierSpace : int16_t {
   MOD_GREASE_PENCIL_WEIGHT_ANGLE_SPACE_LOCAL = 0,
   MOD_GREASE_PENCIL_WEIGHT_ANGLE_SPACE_WORLD = 1,
 };
@@ -3065,13 +3027,11 @@ enum GreasePencilWeightAngleModifierSpace {
 struct GreasePencilWeightAngleModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** #GreasePencilWeightAngleModifierFlag */
-  int flag = 0;
+  GreasePencilWeightAngleModifierFlag flag = {};
   float min_weight = 0;
   /** Axis. */
   int16_t axis = 1;
-  /** #GreasePencilWeightAngleModifierSpace */
-  int16_t space = 0;
+  GreasePencilWeightAngleModifierSpace space = MOD_GREASE_PENCIL_WEIGHT_ANGLE_SPACE_LOCAL;
   /** Angle */
   float angle = 0;
   /** Weights output to this vertex group, can be the same as source group. */
@@ -3080,20 +3040,20 @@ struct GreasePencilWeightAngleModifierData {
   void *_pad = nullptr;
 };
 
-enum GreasePencilArrayModifierFlag {
+enum GreasePencilArrayModifierFlag : int {
   MOD_GREASE_PENCIL_ARRAY_USE_OFFSET = (1 << 7),
   MOD_GREASE_PENCIL_ARRAY_USE_RELATIVE = (1 << 8),
   MOD_GREASE_PENCIL_ARRAY_USE_OB_OFFSET = (1 << 9),
   MOD_GREASE_PENCIL_ARRAY_UNIFORM_RANDOM_SCALE = (1 << 10),
 };
+ENUM_OPERATORS(GreasePencilArrayModifierFlag);
 
 struct GreasePencilArrayModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
   struct Object *object = nullptr;
   int count = 2;
-  /** #GreasePencilArrayModifierFlag */
-  int flag = GP_ARRAY_USE_RELATIVE;
+  GreasePencilArrayModifierFlag flag = MOD_GREASE_PENCIL_ARRAY_USE_RELATIVE;
   float offset[3] = {0.0f, 0.0f, 0.0f};
   float shift[3] = {1.0f, 0.0f, 0.0f};
 
@@ -3113,8 +3073,7 @@ struct GreasePencilWeightProximityModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
 
-  /* #GreasePencilWeightProximityFlag. */
-  int flag = 0;
+  GreasePencilWeightProximityFlag flag = {};
   char target_vgname[64] = "";
   float min_weight = 0;
 
@@ -3124,11 +3083,12 @@ struct GreasePencilWeightProximityModifierData {
   struct Object *object = nullptr;
 };
 
-enum GreasePencilHookFlag {
+enum GreasePencilHookFlag : int {
   MOD_GREASE_PENCIL_HOOK_UNIFORM_SPACE = (1 << 0),
 };
+ENUM_OPERATORS(GreasePencilHookFlag);
 
-enum GreasePencilHookFalloff {
+enum GreasePencilHookFalloff : char {
   MOD_GREASE_PENCIL_HOOK_Falloff_None = 0,
   MOD_GREASE_PENCIL_HOOK_Falloff_Curve = 1,
   MOD_GREASE_PENCIL_HOOK_Falloff_Sharp = 2,
@@ -3149,10 +3109,8 @@ struct GreasePencilHookModifierData {
   char subtarget[/*MAX_NAME*/ 64] = "";
   char _pad[4] = {};
 
-  /** #GreasePencilHookFlag. */
-  int flag = 0;
-  /** #GreasePencilHookFalloff. */
-  char falloff_type = MOD_GREASE_PENCIL_HOOK_Falloff_Smooth;
+  GreasePencilHookFlag flag = {};
+  GreasePencilHookFalloff falloff_type = MOD_GREASE_PENCIL_HOOK_Falloff_Smooth;
   char _pad1[3] = {};
   /** Matrix making current transform unmodified. */
   float parentinv[4][4] = _DNA_DEFAULT_UNIT_M4;
@@ -3164,7 +3122,7 @@ struct GreasePencilHookModifierData {
 };
 
 /* This enum is for modifier internal state only. */
-enum eGreasePencilLineartFlags {
+enum eGreasePencilLineartFlags : int {
   /* These two moved to #eLineartMainFlags to keep consistent with flag variable purpose. */
   /* LINEART_GPENCIL_INVERT_SOURCE_VGROUP = (1 << 0), */
   /* LINEART_GPENCIL_MATCH_OUTPUT_VGROUP = (1 << 1), */
@@ -3176,14 +3134,15 @@ enum eGreasePencilLineartFlags {
   LINEART_GPENCIL_INVERT_COLLECTION = (1 << 6),
   LINEART_GPENCIL_INVERT_SILHOUETTE_FILTER = (1 << 7),
 };
+ENUM_OPERATORS(eGreasePencilLineartFlags);
 
-enum GreasePencilLineartModifierSource {
+enum GreasePencilLineartModifierSource : char {
   LINEART_SOURCE_COLLECTION = 0,
   LINEART_SOURCE_OBJECT = 1,
   LINEART_SOURCE_SCENE = 2,
 };
 
-enum GreasePencilLineartModifierShadowFilter {
+enum GreasePencilLineartModifierShadowFilter : uchar {
   /* These options need to be ordered in this way because those latter options requires line art to
    * run a few extra stages. Having those values set up this way will allow
    * #BKE_gpencil_get_lineart_modifier_limits() to find out maximum stages needed in multiple
@@ -3194,38 +3153,28 @@ enum GreasePencilLineartModifierShadowFilter {
   LINEART_SHADOW_FILTER_ILLUMINATED_ENCLOSED_SHAPES = 3,
 };
 
-/* This enum is for modifier internal state only. */
-enum eLineArtGPencilModifierFlags {
-  /* These two moved to #eLineartMainFlags to keep consistent with flag variable purpose. */
-  /* MOD_LINEART_INVERT_SOURCE_VGROUP = (1 << 0), */
-  /* MOD_LINEART_MATCH_OUTPUT_VGROUP = (1 << 1), */
-  MOD_LINEART_BINARY_WEIGHTS = (1 << 2) /* Deprecated, this is removed for lack of use case. */,
-  MOD_LINEART_IS_BAKED = (1 << 3),
-  MOD_LINEART_USE_CACHE = (1 << 4),
-  MOD_LINEART_OFFSET_TOWARDS_CUSTOM_CAMERA = (1 << 5),
-  MOD_LINEART_INVERT_COLLECTION = (1 << 6),
-  MOD_LINEART_INVERT_SILHOUETTE_FILTER = (1 << 7),
-};
-
-enum GreasePencilLineartMaskSwitches {
+enum GreasePencilLineartMaskSwitches : uchar {
   MOD_LINEART_MATERIAL_MASK_ENABLE = (1 << 0),
   /** When set, material mask bit comparisons are done with bit wise "AND" instead of "OR". */
   MOD_LINEART_MATERIAL_MASK_MATCH = (1 << 1),
   MOD_LINEART_INTERSECTION_MATCH = (1 << 2),
 };
+ENUM_OPERATORS(GreasePencilLineartMaskSwitches);
 
-enum eGreasePencilLineartMaskSwitches {
+enum eGreasePencilLineartMaskSwitches : char {
   LINEART_GPENCIL_MATERIAL_MASK_ENABLE = (1 << 0),
   /** When set, material mask bit comparisons are done with bit wise "AND" instead of "OR". */
   LINEART_GPENCIL_MATERIAL_MASK_MATCH = (1 << 1),
   LINEART_GPENCIL_INTERSECTION_MATCH = (1 << 2),
 };
+ENUM_OPERATORS(eGreasePencilLineartMaskSwitches);
 
-enum eGreasePencilLineartSilhouetteFilter {
+enum eGreasePencilLineartSilhouetteFilter : uchar {
   LINEART_SILHOUETTE_FILTER_NONE = 0,
   LINEART_SILHOUETTE_FILTER_GROUP = (1 << 0),
   LINEART_SILHOUETTE_FILTER_INDIVIDUAL = (1 << 1),
 };
+ENUM_OPERATORS(eGreasePencilLineartSilhouetteFilter);
 
 struct LineartCache;
 
@@ -3236,7 +3185,7 @@ struct GreasePencilLineartModifierData {
       MOD_LINEART_EDGE_FLAG_INIT_TYPE; /* line type enable flags, bits in eLineartEdgeFlag */
 
   /** Object or Collection, from #eGreasePencilLineartSource. */
-  char source_type = 0;
+  GreasePencilLineartModifierSource source_type = LINEART_SOURCE_COLLECTION;
 
   char use_multiple_levels = 0;
   short level_start = 0;
@@ -3276,7 +3225,7 @@ struct GreasePencilLineartModifierData {
 
   short thickness_legacy = 25; /* Deprecated, use `radius`. */
 
-  unsigned char mask_switches = 0; /* #eGreasePencilLineartMaskSwitches */
+  eGreasePencilLineartMaskSwitches mask_switches = {};
   unsigned char material_mask_bits = 0;
   unsigned char intersection_mask = 0;
 
@@ -3303,8 +3252,8 @@ struct GreasePencilLineartModifierData {
                           MOD_LINEART_FILTER_FACE_MARK_KEEP_CONTOUR |
                           MOD_LINEART_MATCH_OUTPUT_VGROUP;
 
-  /* #eGreasePencilLineartFlags, modifier internal state. */
-  int flags = 0;
+  /* modifier internal state. */
+  eGreasePencilLineartFlags flags = {};
 
   /* Move strokes towards camera to avoid clipping while preserve depth for the viewport. */
   float stroke_depth_offset = 0.05;
@@ -3348,12 +3297,13 @@ struct GreasePencilArmatureModifierData {
   char _pad[6] = {};
 };
 
-enum GreasePencilTimeModifierFlag {
+enum GreasePencilTimeModifierFlag : int {
   MOD_GREASE_PENCIL_TIME_KEEP_LOOP = (1 << 0),
   MOD_GREASE_PENCIL_TIME_CUSTOM_RANGE = (1 << 1),
 };
+ENUM_OPERATORS(GreasePencilTimeModifierFlag);
 
-enum GreasePencilTimeModifierMode {
+enum GreasePencilTimeModifierMode : int {
   MOD_GREASE_PENCIL_TIME_MODE_NORMAL = 0,
   MOD_GREASE_PENCIL_TIME_MODE_REVERSE = 1,
   MOD_GREASE_PENCIL_TIME_MODE_FIX = 2,
@@ -3361,7 +3311,7 @@ enum GreasePencilTimeModifierMode {
   MOD_GREASE_PENCIL_TIME_MODE_CHAIN = 4,
 };
 
-enum GreasePencilTimeModifierSegmentMode {
+enum GreasePencilTimeModifierSegmentMode : int {
   MOD_GREASE_PENCIL_TIME_SEG_MODE_NORMAL = 0,
   MOD_GREASE_PENCIL_TIME_SEG_MODE_REVERSE = 1,
   MOD_GREASE_PENCIL_TIME_SEG_MODE_PINGPONG = 2,
@@ -3371,21 +3321,18 @@ struct GreasePencilTimeModifierSegment {
   char name[64] = "Segment";
   int segment_start = 1;
   int segment_end = 2;
-  /** #GreasePencilTimeModifierSegmentMode. */
-  int segment_mode = 0;
+  GreasePencilTimeModifierSegmentMode segment_mode = MOD_GREASE_PENCIL_TIME_SEG_MODE_NORMAL;
   int segment_repeat = 1;
 };
 
 struct GreasePencilTimeModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /** #GreasePencilTimeModifierFlag */
-  int flag = MOD_GREASE_PENCIL_TIME_KEEP_LOOP;
+  GreasePencilTimeModifierFlag flag = MOD_GREASE_PENCIL_TIME_KEEP_LOOP;
   int offset = 1;
   /** Animation scale. */
   float frame_scale = 1.0f;
-  /** #GreasePencilTimeModifierMode. */
-  int mode = 0;
+  GreasePencilTimeModifierMode mode = MOD_GREASE_PENCIL_TIME_MODE_NORMAL;
   /** Start and end frame for custom range. */
   int sfra = 1, efra = 250;
 
@@ -3400,7 +3347,7 @@ struct GreasePencilTimeModifierData {
 };
 
 /* Texture->mode */
-enum GreasePencilEnvelopeModifierMode {
+enum GreasePencilEnvelopeModifierMode : int {
   MOD_GREASE_PENCIL_ENVELOPE_DEFORM = 0,
   MOD_GREASE_PENCIL_ENVELOPE_SEGMENTS = 1,
   MOD_GREASE_PENCIL_ENVELOPE_FILLS = 2,
@@ -3409,8 +3356,7 @@ enum GreasePencilEnvelopeModifierMode {
 struct GreasePencilEnvelopeModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
-  /* #GreasePencilEnvelopeModifierMode. */
-  int mode = MOD_GREASE_PENCIL_ENVELOPE_SEGMENTS;
+  GreasePencilEnvelopeModifierMode mode = MOD_GREASE_PENCIL_ENVELOPE_SEGMENTS;
   /** Material for the new strokes. */
   int mat_nr = -1;
   /** Thickness multiplier for the new strokes. */
@@ -3423,9 +3369,10 @@ struct GreasePencilEnvelopeModifierData {
   int spread = 10;
 };
 
-enum GreasePencilOutlineModifierFlag {
+enum GreasePencilOutlineModifierFlag : int {
   MOD_GREASE_PENCIL_OUTLINE_KEEP_SHAPE = (1 << 0),
 };
+ENUM_OPERATORS(GreasePencilOutlineModifierFlag);
 
 struct GreasePencilOutlineModifierData {
   ModifierData modifier;
@@ -3433,8 +3380,7 @@ struct GreasePencilOutlineModifierData {
 
   /** Target stroke origin. */
   struct Object *object = nullptr;
-  /** #GreasePencilOutlineModifierFlag. */
-  int flag = MOD_GREASE_PENCIL_OUTLINE_KEEP_SHAPE;
+  GreasePencilOutlineModifierFlag flag = MOD_GREASE_PENCIL_OUTLINE_KEEP_SHAPE;
   /** Thickness. */
   int thickness = 1;
   /** Sample Length. */
@@ -3481,7 +3427,7 @@ struct GreasePencilShrinkwrapModifierData {
   struct ShrinkwrapTreeData *cache_data = nullptr;
 };
 
-enum GreasePencilBuildMode {
+enum GreasePencilBuildMode : short {
   /* Strokes are shown one by one until all have appeared */
   MOD_GREASE_PENCIL_BUILD_MODE_SEQUENTIAL = 0,
   /* All strokes start at the same time */
@@ -3490,7 +3436,7 @@ enum GreasePencilBuildMode {
   MOD_GREASE_PENCIL_BUILD_MODE_ADDITIVE = 2,
 };
 
-enum GreasePencilBuildTransition {
+enum GreasePencilBuildTransition : short {
   /* Show in forward order */
   MOD_GREASE_PENCIL_BUILD_TRANSITION_GROW = 0,
   /* Hide in reverse order */
@@ -3499,7 +3445,7 @@ enum GreasePencilBuildTransition {
   MOD_GREASE_PENCIL_BUILD_TRANSITION_VANISH = 2,
 };
 
-enum GreasePencilBuildTimeAlignment {
+enum GreasePencilBuildTimeAlignment : short {
   /* All strokes start at same time */
   MOD_GREASE_PENCIL_BUILD_TIMEALIGN_START = 0,
   /* All strokes end at same time */
@@ -3508,7 +3454,7 @@ enum GreasePencilBuildTimeAlignment {
   /* TODO: Random Offsets, Stretch-to-Fill */
 };
 
-enum GreasePencilBuildTimeMode {
+enum GreasePencilBuildTimeMode : short {
   /** Use a number of frames build. */
   MOD_GREASE_PENCIL_BUILD_TIMEMODE_FRAMES = 0,
   /** Use manual percentage to build. */
@@ -3517,11 +3463,12 @@ enum GreasePencilBuildTimeMode {
   MOD_GREASE_PENCIL_BUILD_TIMEMODE_DRAWSPEED = 2,
 };
 
-enum GreasePencilBuildFlag {
+enum GreasePencilBuildFlag : short {
   /* Restrict modifier to only operating between the nominated frames */
   MOD_GREASE_PENCIL_BUILD_RESTRICT_TIME = (1 << 0),
   MOD_GREASE_PENCIL_BUILD_USE_FADING = (1 << 14),
 };
+ENUM_OPERATORS(GreasePencilBuildFlag);
 
 struct GreasePencilBuildModifierData {
   ModifierData modifier;
@@ -3537,26 +3484,21 @@ struct GreasePencilBuildModifierData {
   float start_delay = 0.0f;
   float length = 100.0f;
 
-  /** #GreasePencilBuildFlag. */
-  short flag = 0;
+  GreasePencilBuildFlag flag = {};
 
-  /** #GreasePencilBuildMode. */
-  short mode = 0;
-  /** #GreasePencilBuildTransition. */
-  short transition = 0;
+  GreasePencilBuildMode mode = MOD_GREASE_PENCIL_BUILD_MODE_SEQUENTIAL;
+  GreasePencilBuildTransition transition = MOD_GREASE_PENCIL_BUILD_TRANSITION_GROW;
 
   /**
-   * #GreasePencilBuildTimeAlignment.
    * For the "Concurrent" mode, when should "shorter" strips start/end.
    */
-  short time_alignment = 0;
+  GreasePencilBuildTimeAlignment time_alignment = MOD_GREASE_PENCIL_BUILD_TIMEALIGN_START;
 
   /** Speed factor for #GP_BUILD_TIMEMODE_DRAWSPEED. */
   float speed_fac = 1.2f;
   /** Maximum time gap between strokes for #GP_BUILD_TIMEMODE_DRAWSPEED. */
   float speed_maxgap = 0.5f;
-  /** GreasePencilBuildTimeMode. */
-  short time_mode = 0;
+  GreasePencilBuildTimeMode time_mode = MOD_GREASE_PENCIL_BUILD_TIMEMODE_FRAMES;
   char _pad[6] = {};
 
   /** Build origin control object. */
@@ -3574,7 +3516,7 @@ struct GreasePencilBuildModifierData {
   float fade_thickness_strength = 0;
 };
 
-enum GreasePencilSimplifyModifierMode {
+enum GreasePencilSimplifyModifierMode : short {
   MOD_GREASE_PENCIL_SIMPLIFY_FIXED = 0,
   MOD_GREASE_PENCIL_SIMPLIFY_ADAPTIVE = 1,
   MOD_GREASE_PENCIL_SIMPLIFY_SAMPLE = 2,
@@ -3585,8 +3527,7 @@ struct GreasePencilSimplifyModifierData {
   ModifierData modifier;
   GreasePencilModifierInfluenceData influence;
 
-  /** #GreasePencilSimplifyModifierMode. */
-  short mode = MOD_GREASE_PENCIL_SIMPLIFY_FIXED;
+  GreasePencilSimplifyModifierMode mode = MOD_GREASE_PENCIL_SIMPLIFY_FIXED;
   char _pad[4] = {};
   /** Every n vertex to keep. */
   short step = 1;
@@ -3600,13 +3541,13 @@ struct GreasePencilSimplifyModifierData {
 };
 
 /* Texture->fit_method */
-enum GreasePencilTextureModifierFit {
+enum GreasePencilTextureModifierFit : short {
   MOD_GREASE_PENCIL_TEXTURE_FIT_STROKE = 0,
   MOD_GREASE_PENCIL_TEXTURE_CONSTANT_LENGTH = 1,
 };
 
 /* Texture->mode */
-enum GreasePencilTextureModifierMode {
+enum GreasePencilTextureModifierMode : short {
   MOD_GREASE_PENCIL_TEXTURE_STROKE = 0,
   MOD_GREASE_PENCIL_TEXTURE_FILL = 1,
   MOD_GREASE_PENCIL_TEXTURE_STROKE_AND_FILL = 2,
@@ -3623,10 +3564,9 @@ struct GreasePencilTextureModifierData {
   float fill_scale = 1.0f;
   /* Custom index for passes. */
   int layer_pass = 0;
-  /**  #GreasePencilTextureModifierFit.Texture fit options. */
-  short fit_method = GP_TEX_CONSTANT_LENGTH;
-  /** #GreasePencilTextureModifierMode. */
-  short mode = 0;
+  /** Texture fit options. */
+  GreasePencilTextureModifierFit fit_method = MOD_GREASE_PENCIL_TEXTURE_CONSTANT_LENGTH;
+  GreasePencilTextureModifierMode mode = MOD_GREASE_PENCIL_TEXTURE_STROKE;
   /* Dot texture rotation. */
   float alignment_rotation = 0;
   char _pad[4] = {};

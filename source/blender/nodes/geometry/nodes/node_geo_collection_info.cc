@@ -2,8 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 
 #include "DNA_collection_types.h"
 
@@ -194,15 +194,17 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeCollectionInfo", GEO_NODE_COLLECTION_INFO);
+  geo_node_type_base(&ntype, "GeometryNodeCollectionInfo"_ustr, GEO_NODE_COLLECTION_INFO);
   ntype.ui_name = "Collection Info";
   ntype.ui_description = "Retrieve geometry instances from a collection";
   ntype.enum_name_legacy = "COLLECTION_INFO";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
   ntype.initfunc = node_node_init;
-  bke::node_type_storage(
-      ntype, "NodeGeometryCollectionInfo", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryCollectionInfo",
+                         node_free_standard_storage<NodeGeometryCollectionInfo>,
+                         node_copy_standard_storage<NodeGeometryCollectionInfo>);
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;
   bke::node_register_type(ntype);

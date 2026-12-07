@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "BLI_math_color.h"
+#include "BLI_math_color_c.hh"
 #include "BLI_math_matrix.hh"
 
 #include "BKE_vfont.hh"
@@ -34,9 +34,9 @@ class Text : Overlay {
   LinePrimitiveBuf box_line_buf_;
 
   /** A solid quad. */
-  gpu::Batch *quad = nullptr;
+  Batch *quad = nullptr;
   /** A wire quad. */
-  gpu::Batch *quad_wire = nullptr;
+  Batch *quad_wire = nullptr;
 
  public:
   Text(SelectionType selection_type) : box_line_buf_(selection_type, "box_line_buf_") {}

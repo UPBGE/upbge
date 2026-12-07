@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_math_vector.h"
+#include "BLI_math_vector_c.hh"
 #include "BLI_string_ref.hh"
 
 #include "DNA_node_types.h"
@@ -14,7 +14,6 @@
 
 #include "COM_shader_node.hh"
 #include "COM_utilities.hh"
-#include "COM_utilities_gpu_material.hh"
 
 namespace blender::compositor {
 
@@ -32,25 +31,23 @@ void ShaderNode::compile(GPUMaterial *material)
 
 GPUNodeStack &ShaderNode::get_input(const StringRef identifier)
 {
-  return get_shader_node_input(node_, inputs_.data(), identifier);
+  return GPU_node_get_input(node_, inputs_.data(), identifier);
 }
 
 GPUNodeStack &ShaderNode::get_output(const StringRef identifier)
 {
-  return get_shader_node_output(node_, outputs_.data(), identifier);
+  return GPU_node_get_output(node_, outputs_.data(), identifier);
 }
 
 static GPUType gpu_type_from_socket(const bNodeSocket &socket)
 {
-  switch (eNodeSocketDatatype(socket.type)) {
+  switch (socket.type) {
     case SOCK_FLOAT:
       return GPU_FLOAT;
     case SOCK_INT:
-      /* GPUMaterial doesn't support int, so it is passed as a float. */
-      return GPU_FLOAT;
+      return GPU_INT;
     case SOCK_BOOLEAN:
-      /* GPUMaterial doesn't support boolean, so it is passed as a float. */
-      return GPU_FLOAT;
+      return GPU_BOOL;
     case SOCK_VECTOR:
       switch (socket.default_value_typed<bNodeSocketValueVector>()->dimensions) {
         case 2:
@@ -64,23 +61,22 @@ static GPUType gpu_type_from_socket(const bNodeSocket &socket)
           return GPU_NONE;
       }
     case SOCK_INT_VECTOR:
-      /* GPUMaterial doesn't support int[23], so it is passed as a float[23]. */
       switch (socket.default_value_typed<bNodeSocketValueIntVector>()->dimensions) {
         case 2:
-          return GPU_VEC2;
+          return GPU_INT2;
         case 3:
-          return GPU_VEC3;
+          return GPU_INT3;
         default:
           BLI_assert_unreachable();
           return GPU_NONE;
       }
     case SOCK_RGBA:
+    case SOCK_ROTATION:
       return GPU_VEC4;
     case SOCK_MATRIX:
       return GPU_MAT4;
     case SOCK_MENU:
-      /* GPUMaterial doesn't support int, so it is passed as a float. */
-      return GPU_FLOAT;
+      return GPU_INT;
     case SOCK_STRING:
     case SOCK_OBJECT:
     case SOCK_IMAGE:
@@ -88,6 +84,9 @@ static GPUType gpu_type_from_socket(const bNodeSocket &socket)
     case SOCK_SCENE:
     case SOCK_TEXT_ID:
     case SOCK_MASK:
+    case SOCK_BUNDLE:
+    case SOCK_CLOSURE:
+    case SOCK_DYNAMIC:
       /* Single only types do not support GPU code path. */
       BLI_assert(Result::is_single_value_only_type(get_node_socket_result_type(&socket)));
       BLI_assert_unreachable();
@@ -105,11 +104,12 @@ static void populate_gpu_node_stack(const bNodeSocket &socket, GPUNodeStack &sta
   stack.end = false;
   /* This will be initialized later by the GPU material compiler or the compile method. */
   stack.link = nullptr;
-  /* This will be initialized by the GPU material compiler if needed. */
-  zero_v4(stack.vec);
 
   stack.sockettype = socket.type;
   stack.type = gpu_type_from_socket(socket);
+
+  /* This will be initialized by the GPU material compiler if needed. */
+  stack.value = GPU_node_stack_default_value(stack.type);
 
   stack.hasinput = socket.is_logically_linked();
   stack.hasoutput = socket.is_logically_linked();

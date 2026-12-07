@@ -10,6 +10,8 @@
 
 #include <cstddef>
 
+#include "BLI_span.hh"
+
 #include "BKE_path_templates.hh"
 
 namespace blender {
@@ -91,10 +93,9 @@ int BKE_image_path_ext_from_imformat(const ImageFormatData *im_format,
                                      const char *r_ext[BKE_IMAGE_PATH_EXT_MAX]);
 int BKE_image_path_ext_from_imtype(const char imtype, const char *r_ext[BKE_IMAGE_PATH_EXT_MAX]);
 
-int BKE_image_path_ext_from_imformat_ensure(char *filepath,
-                                            size_t filepath_maxncpy,
+int BKE_image_path_ext_from_imformat_ensure(MutableCStr filepath,
                                             const ImageFormatData *im_format);
-int BKE_image_path_ext_from_imtype_ensure(char *filepath, size_t filepath_maxncpy, char imtype);
+int BKE_image_path_ext_from_imtype_ensure(MutableCStr filepath, char imtype);
 
 /* File Types */
 
@@ -115,9 +116,9 @@ bool BKE_imtype_supports_compress(char imtype);
 bool BKE_imtype_supports_quality(char imtype);
 bool BKE_imtype_requires_linear_float(char imtype);
 char BKE_imtype_valid_channels(char imtype);
-char BKE_imtype_valid_depths(char imtype);
-char BKE_imtype_valid_depths_with_video(char imtype, const ID *owner_id);
-char BKE_imtype_first_valid_depth(const char valid_depths);
+eImageFormatDepth BKE_imtype_valid_depths(char imtype);
+eImageFormatDepth BKE_imtype_valid_depths_with_video(char imtype, const ID *owner_id);
+eImageFormatDepth BKE_imtype_first_valid_depth(eImageFormatDepth valid_depths);
 
 /**
  * String is from command line `--render-format` argument,

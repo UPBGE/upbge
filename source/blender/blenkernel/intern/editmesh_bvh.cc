@@ -9,8 +9,8 @@
 #include "MEM_guardedalloc.h"
 
 #include "BLI_kdopbvh.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "BKE_editmesh.hh"
 
@@ -31,12 +31,10 @@ struct BMBVHTree {
   int flag = 0;
 };
 
-BMBVHTree *BKE_bmbvh_new_from_editmesh(BMEditMesh *em,
-                                       int flag,
-                                       const float3 *cos_cage,
-                                       const bool cos_cage_free)
+BMBVHTree *BKE_bmbvh_new_from_editmesh(
+    EditMesh *em, BMesh *bm, int flag, const float3 *cos_cage, const bool cos_cage_free)
 {
-  return BKE_bmbvh_new(em->bm, em->looptris, flag, cos_cage, cos_cage_free);
+  return BKE_bmbvh_new(bm, em->looptris, flag, cos_cage, cos_cage_free);
 }
 
 BMBVHTree *BKE_bmbvh_new_ex(BMesh *bm,
@@ -532,7 +530,7 @@ static bool bmbvh_overlap_cb(void *userdata, int index_a, int index_b, int /*thr
   int verts_shared = 0;
 
   if (bmtree_a->looptris == bmtree_b->looptris) {
-    if (UNLIKELY(ltri_a[0]->f == ltri_b[0]->f)) {
+    if (ltri_a[0]->f == ltri_b[0]->f) [[unlikely]] {
       return false;
     }
 

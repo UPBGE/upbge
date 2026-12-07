@@ -29,15 +29,11 @@ class USDXformReader : public USDPrimReader {
  private:
   bool use_parent_xform_ = false;
 
-  /* Indicates if the created object is the root of a
-   * transform hierarchy. */
-  bool is_root_xform_;
-
  public:
   USDXformReader(const pxr::UsdPrim &prim,
                  const USDImportParams &import_params,
                  const ImportSettings &settings)
-      : USDPrimReader(prim, import_params, settings), is_root_xform_(is_root_xform_prim())
+      : USDPrimReader(prim, import_params, settings)
   {
   }
 
@@ -55,14 +51,27 @@ class USDXformReader : public USDPrimReader {
   void set_use_parent_xform(bool flag)
   {
     use_parent_xform_ = flag;
-    is_root_xform_ = is_root_xform_prim();
   }
 
   bool prim_has_xform_ops() const;
 
+  /**
+   * Return true if the prim's transform ops start with `!resetXformStack!`, meaning the prim
+   * doesn't inherit the transform of its parent and its local transform is its world transform.
+   * Like #get_local_usd_xform, this checks the parent Xform when this reader is merged with it
+   * (#use_parent_xform), since that is the prim the object represents.
+   */
+  bool resets_xform_stack() const;
+
+  /**
+   * Return true if the transform of an ancestor that this prim would otherwise inherit might be
+   * time-varying. Ancestors above a prim that resets the transform stack are ignored.
+   */
+  bool ancestor_xform_might_be_time_varying() const;
+
  protected:
   /* Returns true if the contained USD prim is the root of a transform hierarchy. */
-  bool is_root_xform_prim() const;
+  virtual bool is_root_xform_prim() const;
 
   /**
    * Return the USD prim's local transformation.

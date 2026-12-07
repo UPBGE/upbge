@@ -362,7 +362,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeMapUV", CMP_NODE_MAP_UV);
+  cmp_node_type_base(&ntype, "CompositorNodeMapUV"_ustr, CMP_NODE_MAP_UV);
   ntype.ui_name = "Map UV";
   ntype.ui_description =
       "Map a texture using UV coordinates, to apply a texture to objects in compositing";
@@ -371,8 +371,10 @@ static void node_register()
   ntype.declare = node_declare;
   ntype.get_compositor_operation = get_compositor_operation;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeMapUVData", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeMapUVData",
+                         node_free_standard_storage<NodeMapUVData>,
+                         node_copy_standard_storage<NodeMapUVData>);
 
   bke::node_register_type(ntype);
 }

@@ -32,7 +32,12 @@ const EnumPropertyItem rna_enum_color_space_convert_default_items[] = {
     {0, nullptr, 0, nullptr, nullptr},
 };
 
-}
+const EnumPropertyItem rna_enum_color_space_interop_id_default_items[] = {
+    {-1, "NONE", 0, "None", "The color space has no interop ID"},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+}  // namespace blender
 
 #ifdef RNA_RUNTIME
 
@@ -51,8 +56,8 @@ const EnumPropertyItem rna_enum_color_space_convert_default_items[] = {
 
 #  include "MEM_guardedalloc.h"
 
-#  include "BLI_listbase.h"
-#  include "BLI_string_utf8.h"
+#  include "BLI_listbase.hh"
+#  include "BLI_string_utf8.hh"
 
 #  include "BKE_colorband.hh"
 #  include "BKE_colortools.hh"
@@ -236,7 +241,7 @@ static std::optional<std::string> rna_ColorRamp_path(const PointerRNA *ptr)
         bNodeTree *ntree = id_cast<bNodeTree *>(id);
         bNode *node;
 
-        for (node = static_cast<bNode *>(ntree->nodes.first); node; node = node->next) {
+        for (node = ntree->nodes.first(); node; node = node->next) {
           if (ELEM(node->type_legacy, SH_NODE_VALTORGB, TEX_NODE_VALTORGB)) {
             if (node->storage == ptr->data) {
               /* all node color ramp properties called 'color_ramp'
@@ -255,6 +260,11 @@ static std::optional<std::string> rna_ColorRamp_path(const PointerRNA *ptr)
         /* may be nullptr */
         return BKE_linestyle_path_to_color_ramp(id_cast<FreestyleLineStyle *>(id),
                                                 static_cast<ColorBand *>(ptr->data));
+      }
+
+      /* Grease Pencil gradients are stored under the #MaterialGPencilStyle the material. */
+      case ID_MA: {
+        return "grease_pencil.gradient";
       }
 
       default:
@@ -304,7 +314,7 @@ static std::optional<std::string> rna_ColorRampElement_path(const PointerRNA *pt
         bNodeTree *ntree = id_cast<bNodeTree *>(id);
         bNode *node;
 
-        for (node = static_cast<bNode *>(ntree->nodes.first); node; node = node->next) {
+        for (node = ntree->nodes.first(); node; node = node->next) {
           if (ELEM(node->type_legacy, SH_NODE_VALTORGB, TEX_NODE_VALTORGB)) {
             ramp_ptr = RNA_pointer_create_discrete(id, RNA_ColorRamp, node->storage);
             COLRAMP_GETPATH;
@@ -317,11 +327,21 @@ static std::optional<std::string> rna_ColorRampElement_path(const PointerRNA *pt
         LinkData *link;
 
         BKE_linestyle_modifier_list_color_ramps(id_cast<FreestyleLineStyle *>(id), &listbase);
-        for (link = static_cast<LinkData *>(listbase.first); link; link = link->next) {
+        for (link = listbase.first(); link; link = link->next) {
           ramp_ptr = RNA_pointer_create_discrete(id, RNA_ColorRamp, link->data);
           COLRAMP_GETPATH;
         }
-        BLI_freelistN(&listbase);
+        listbase.free_no_destruct();
+        break;
+      }
+      case ID_MA: {
+
+        /** Grease Pencil gradients are stored under the #MaterialGPencilStyle the material.
+         * Create pointer to the ID block, and try to resolve "gradient" pointer. */
+        ramp_ptr = RNA_id_pointer_create(id);
+        if (RNA_path_resolve(&ramp_ptr, "grease_pencil.gradient", &ramp_ptr, &prop)) {
+          COLRAMP_GETPATH;
+        }
         break;
       }
 
@@ -360,7 +380,7 @@ static void rna_ColorRamp_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr
         bNodeTree *ntree = id_cast<bNodeTree *>(id);
         bNode *node;
 
-        for (node = static_cast<bNode *>(ntree->nodes.first); node; node = node->next) {
+        for (node = ntree->nodes.first(); node; node = node->next) {
           if (ELEM(node->type_legacy, SH_NODE_VALTORGB, TEX_NODE_VALTORGB)) {
             BKE_ntree_update_tag_node_property(ntree, node);
             BKE_main_ensure_invariants(*bmain, ntree->id);
@@ -381,12 +401,16 @@ static void rna_ColorRamp_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr
         WM_main_add_notifier(NC_LINESTYLE, linestyle);
         break;
       }
-      /* Color Ramp for particle display is owned by the object (see #54422) */
-      case ID_OB:
+      case ID_OB: {
+        Object *ob = id_cast<Object *>(ptr->owner_id);
+        /* Color Ramp for particle display is owned by the object (see #54422) */
+        WM_main_add_notifier(NC_OBJECT | ND_PARTICLE | NA_EDITED, ob);
+        break;
+      }
       case ID_PA: {
         ParticleSettings *part = id_cast<ParticleSettings *>(ptr->owner_id);
-
         WM_main_add_notifier(NC_OBJECT | ND_PARTICLE | NA_EDITED, part);
+        break;
       }
       default:
         break;
@@ -446,7 +470,7 @@ static const ColorManagedDisplaySettings *rna_display_settings_from_view_setting
 {
   /* Assumes view_settings and display_settings are stored next to each other. */
   PointerRNA parent_ptr = ptr->parent();
-  if (parent_ptr.data) {
+  if (parent_ptr) {
     PointerRNA display_ptr = RNA_pointer_get(&parent_ptr, "display_settings");
     if (display_ptr.type == RNA_ColorManagedDisplaySettings) {
       return display_ptr.data_as<const ColorManagedDisplaySettings>();
@@ -469,7 +493,7 @@ static ColorManagedViewSettings *rna_view_settings_from_display_settings(Pointer
 {
   /* Assumes view_settings and display_settings are stored next to each other. */
   PointerRNA parent_ptr = ptr->parent();
-  if (parent_ptr.data) {
+  if (parent_ptr) {
     PointerRNA view_ptr = RNA_pointer_get(&parent_ptr, "view_settings");
     if (view_ptr.type == RNA_ColorManagedViewSettings) {
       return view_ptr.data_as<ColorManagedViewSettings>();
@@ -491,7 +515,8 @@ static void rna_ColorManagedDisplaySettings_display_device_set(PointerRNA *ptr, 
   ColorManagedDisplaySettings *display = static_cast<ColorManagedDisplaySettings *>(ptr->data);
   const char *name = IMB_colormanagement_display_get_indexed_name(value);
 
-  if (name) {
+  /* Keep the current display for invalid indices, that may come from animation. */
+  if (name && name[0]) {
     STRNCPY_UTF8(display->display_device, name);
   }
 }
@@ -517,11 +542,11 @@ static void rna_display_and_view_settings_node_update(Main *bmain, PointerRNA *p
   if (id && GS(id->name) == ID_NT) {
     /* Find a node ancestor and tag it. */
     PointerRNA node_ptr = ptr->parent();
-    while (node_ptr.data && !RNA_struct_is_a(node_ptr.type, RNA_Node)) {
+    while (node_ptr && !RNA_struct_is_a(node_ptr.type, RNA_Node)) {
       node_ptr = node_ptr.parent();
     }
 
-    if (node_ptr.data) {
+    if (node_ptr) {
       bNodeTree *ntree = reinterpret_cast<bNodeTree *>(id);
       bNode *node = node_ptr.data_as<bNode>();
       BKE_ntree_update_tag_node_property(ntree, node);
@@ -545,9 +570,7 @@ static void rna_ColorManagedDisplaySettings_display_device_update(Main *bmain,
     WM_main_add_notifier(NC_SCENE | ND_SEQUENCER, nullptr);
 
     /* Color management can be baked into shaders, need to refresh. */
-    for (Material *ma = static_cast<Material *>(bmain->materials.first); ma;
-         ma = static_cast<Material *>(ma->id.next))
-    {
+    for (Material *ma = bmain->materials.first(); ma; ma = static_cast<Material *>(ma->id.next)) {
       DEG_id_tag_update(&ma->id, ID_RECALC_SYNC_TO_EVAL);
     }
   }
@@ -723,7 +746,7 @@ static void rna_ColorManagedColorspaceSettings_is_data_set(PointerRNA *ptr, bool
       ptr->data);
   if (value) {
     const char *data_name = IMB_colormanagement_role_colorspace_name_get(COLOR_ROLE_DATA);
-    STRNCPY_UTF8(colorspace->name, data_name);
+    IMB_colormanagement_colorspace_settings_set(colorspace, data_name);
   }
 }
 
@@ -742,8 +765,38 @@ static void rna_ColorManagedColorspaceSettings_colorspace_set(PointerRNA *ptr, i
   const char *name = IMB_colormanagement_colorspace_get_indexed_name(value);
 
   if (name && name[0]) {
-    STRNCPY_UTF8(colorspace->name, name);
+    IMB_colormanagement_colorspace_settings_set(colorspace, name);
   }
+}
+
+static int rna_ColorManagedColorspaceSettings_interop_id_get(PointerRNA *ptr)
+{
+  ColorManagedColorspaceSettings *colorspace = static_cast<ColorManagedColorspaceSettings *>(
+      ptr->data);
+  return IMB_colormanagement_colorspace_get_interop_id_index(colorspace->name,
+                                                             colorspace->interop_id);
+}
+
+static void rna_ColorManagedColorspaceSettings_interop_id_set(PointerRNA *ptr, int value)
+{
+  ColorManagedColorspaceSettings *colorspace = static_cast<ColorManagedColorspaceSettings *>(
+      ptr->data);
+  IMB_colormanagement_colorspace_interop_id_set(colorspace->name, colorspace->interop_id, value);
+}
+
+static const EnumPropertyItem *rna_ColorManagedColorspaceSettings_interop_id_itemf(
+    bContext * /*C*/, PointerRNA * /*ptr*/, PropertyRNA * /*prop*/, bool *r_free)
+{
+  EnumPropertyItem *items = nullptr;
+  int totitem = 0;
+
+  RNA_enum_items_add(&items, &totitem, rna_enum_color_space_interop_id_default_items);
+  IMB_colormanagement_interop_id_items_add(&items, &totitem);
+  RNA_enum_item_end(&items, &totitem);
+
+  *r_free = true;
+
+  return items;
 }
 
 static const EnumPropertyItem *rna_ColorManagedColorspaceSettings_colorspace_itemf(
@@ -808,8 +861,6 @@ static void rna_ColorManagedColorspaceSettings_reload_update(Main *bmain,
         Strip *strip = rna_strip_find_by_colorspace_settings(scene->ed, colorspace_settings);
 
         if (strip) {
-          seq::strip_free_movie_readers(strip);
-
           if (strip->data->proxy && strip->data->proxy->anim) {
             MOV_close(strip->data->proxy->anim);
             strip->data->proxy->anim = nullptr;
@@ -933,6 +984,7 @@ static void rna_def_curvemap_points_api(BlenderRNA *brna, PropertyRNA *cprop)
       func, "value", 0.0f, -FLT_MAX, FLT_MAX, "Value", "Value of point", -FLT_MAX, FLT_MAX);
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_pointer(func, "point", "CurveMapPoint", "", "New point");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_CurveMap_remove_point");
@@ -1120,7 +1172,7 @@ static void rna_def_color_ramp_element(BlenderRNA *brna)
   prop = RNA_def_property(srna, "position", PROP_FLOAT, PROP_NONE);
   RNA_def_property_float_sdna(prop, nullptr, "pos");
   RNA_def_property_range(prop, 0, 1);
-  RNA_def_property_ui_range(prop, 0, 1, 1, 3);
+  RNA_def_property_ui_range(prop, 0, 1, 0.5f, 3);
   RNA_def_property_ui_text(prop, "Position", "Set position of selected color stop");
   RNA_def_property_update(prop, 0, "rna_ColorRamp_update");
 }
@@ -1146,6 +1198,7 @@ static void rna_def_color_ramp_element_api(BlenderRNA *brna, PropertyRNA *cprop)
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   /* return type */
   parm = RNA_def_pointer(func, "element", "ColorRampElement", "", "New element");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_ColorRampElement_remove");
@@ -1411,6 +1464,7 @@ static void rna_def_colormanage(BlenderRNA *brna)
       "Display name. For viewing, this is the display device that will be emulated by limiting "
       "the gamut and HDR colors. For image and video output, this is the display space used for "
       "writing.");
+  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_COLOR_MANAGEMENT);
   RNA_def_property_update(
       prop, NC_WINDOW, "rna_ColorManagedDisplaySettings_display_device_update");
 
@@ -1438,6 +1492,7 @@ static void rna_def_colormanage(BlenderRNA *brna)
                               "rna_ColorManagedViewSettings_look_itemf");
   RNA_def_property_ui_text(
       prop, "Look", "Additional transform applied before view transform for artistic needs");
+  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_COLOR_MANAGEMENT);
   RNA_def_property_update(prop, NC_WINDOW, "rna_ColorManagement_update");
 
   prop = RNA_def_property(srna, "view_transform", PROP_ENUM, PROP_NONE);
@@ -1447,6 +1502,7 @@ static void rna_def_colormanage(BlenderRNA *brna)
                               "rna_ColorManagedViewSettings_view_transform_set",
                               "rna_ColorManagedViewSettings_view_transform_itemf");
   RNA_def_property_ui_text(prop, "View", "View used when converting image to a display space");
+  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_COLOR_MANAGEMENT);
   RNA_def_property_update(prop, NC_WINDOW, "rna_ColorManagement_update");
 
   prop = RNA_def_property(srna, "exposure", PROP_FLOAT, PROP_FACTOR);
@@ -1557,6 +1613,21 @@ static void rna_def_colormanage(BlenderRNA *brna)
       prop,
       "Input Color Space",
       "Color space in the image file, to convert to and from when saving and loading the image");
+  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_COLOR_MANAGEMENT);
+  RNA_def_property_update(prop, NC_WINDOW, "rna_ColorManagedColorspaceSettings_reload_update");
+
+  prop = RNA_def_property(srna, "interop_id", PROP_ENUM, PROP_NONE);
+  RNA_def_property_flag(prop, PROP_ENUM_NO_CONTEXT);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_enum_items(prop, rna_enum_color_space_interop_id_default_items);
+  RNA_def_property_enum_funcs(prop,
+                              "rna_ColorManagedColorspaceSettings_interop_id_get",
+                              "rna_ColorManagedColorspaceSettings_interop_id_set",
+                              "rna_ColorManagedColorspaceSettings_interop_id_itemf");
+  RNA_def_property_ui_text(prop,
+                           "Interop ID",
+                           "Identifier of the color space that works across OpenColorIO "
+                           "configurations, as defined by the ASWF Color Interop Forum");
   RNA_def_property_update(prop, NC_WINDOW, "rna_ColorManagedColorspaceSettings_reload_update");
 
   prop = RNA_def_property(srna, "is_data", PROP_BOOLEAN, PROP_NONE);
@@ -1584,6 +1655,21 @@ static void rna_def_colormanage(BlenderRNA *brna)
                               "rna_ColorManagedColorspaceSettings_colorspace_set",
                               "rna_ColorManagedColorspaceSettings_colorspace_itemf");
   RNA_def_property_ui_text(prop, "Color Space", "Color space that the sequencer operates in");
+  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_COLOR_MANAGEMENT);
+  RNA_def_property_update(prop, NC_WINDOW, "rna_ColorManagedColorspaceSettings_reload_update");
+
+  prop = RNA_def_property(srna, "interop_id", PROP_ENUM, PROP_NONE);
+  RNA_def_property_flag(prop, PROP_ENUM_NO_CONTEXT);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_enum_items(prop, rna_enum_color_space_interop_id_default_items);
+  RNA_def_property_enum_funcs(prop,
+                              "rna_ColorManagedColorspaceSettings_interop_id_get",
+                              "rna_ColorManagedColorspaceSettings_interop_id_set",
+                              "rna_ColorManagedColorspaceSettings_interop_id_itemf");
+  RNA_def_property_ui_text(prop,
+                           "Interop ID",
+                           "Identifier of the color space that works across OpenColorIO "
+                           "configurations, as defined by the ASWF Color Interop Forum");
   RNA_def_property_update(prop, NC_WINDOW, "rna_ColorManagedColorspaceSettings_reload_update");
 }
 

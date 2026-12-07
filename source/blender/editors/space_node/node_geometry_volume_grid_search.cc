@@ -2,8 +2,12 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup spnode
+ */
+
 #include "BLI_string_ref.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 
 #include "BLT_translation.hh"
 #include "DNA_node_types.h"
@@ -23,7 +27,7 @@
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 
-#include "NOD_geometry_nodes_log.hh"
+#include "NOD_eval_log.hh"
 
 #include "UI_string_search.hh"
 
@@ -33,8 +37,8 @@
 
 namespace blender {
 
-using nodes::geo_eval_log::GeometryInfoLog;
-using nodes::geo_eval_log::VolumeGridInfo;
+using nodes::eval_log::GeometryInfoLog;
+using nodes::eval_log::VolumeGridInfo;
 
 namespace ed::space_node {
 
@@ -44,14 +48,10 @@ struct GridSearchData {
   bool can_create_grid;
 };
 
-/* This class must not have a destructor, since it is used by buttons and freed with
- * #MEM_delete_void. */
-BLI_STATIC_ASSERT(std::is_trivially_destructible_v<GridSearchData>, "");
-
 static Vector<const VolumeGridInfo *> get_grid_names_from_context(const bContext &C,
                                                                   GridSearchData &data)
 {
-  using namespace nodes::geo_eval_log;
+  using namespace nodes::eval_log;
 
   SpaceNode *snode = CTX_wm_space_node(&C);
   if (!snode) {
@@ -72,16 +72,16 @@ static Vector<const VolumeGridInfo *> get_grid_names_from_context(const bContext
   if (!tree_zones) {
     return {};
   }
-  const ContextualGeoTreeLogs tree_logs = GeoNodesLog::get_contextual_tree_logs(*snode);
+  const ContextualNodeTreeLogs tree_logs = NodesEvalLog::get_contextual_tree_logs(C);
 
   Set<StringRef> names;
 
-  GeoTreeLog *tree_log = tree_logs.get_main_tree_log(*node);
+  NodeTreeLog *tree_log = tree_logs.get_main_tree_log(*node);
   if (!tree_log) {
     return {};
   }
   tree_log->ensure_socket_values();
-  GeoNodeLog *node_log = tree_log->nodes.lookup_ptr(node->identifier);
+  NodeLog *node_log = tree_log->find_node_log(node->identifier);
   if (node_log == nullptr) {
     return {};
   }
@@ -125,7 +125,7 @@ static bool grid_search_item_add(ui::SearchItems &items, const VolumeGridInfo &i
 static void volume_grid_search_add_items(const StringRef str,
                                          const bool can_create_grid,
                                          const Span<const VolumeGridInfo *> grids,
-                                         ui::SearchItems &seach_items,
+                                         ui::SearchItems &search_items,
                                          const bool is_first)
 {
   static std::string dummy_str;
@@ -140,7 +140,8 @@ static void volume_grid_search_add_items(const StringRef str,
     }
     if (!contained) {
       dummy_str = str;
-      search_item_add(&seach_items, str, &dummy_str, can_create_grid ? ICON_ADD : ICON_NONE, 0, 0);
+      search_item_add(
+          &search_items, str, &dummy_str, can_create_grid ? ICON_ADD : ICON_NONE, 0, 0);
     }
   }
 
@@ -148,7 +149,7 @@ static void volume_grid_search_add_items(const StringRef str,
     /* Allow clearing the text field when the string is empty, but not on the first pass,
      * or opening a name field for the first time would show this search item. */
     dummy_str = str;
-    search_item_add(&seach_items, str, &dummy_str, ICON_X, 0, 0);
+    search_item_add(&search_items, str, &dummy_str, ICON_X, 0, 0);
   }
 
   /* Don't filter when the menu is first opened, but still run the search
@@ -162,7 +163,7 @@ static void volume_grid_search_add_items(const StringRef str,
 
   const Vector<const VolumeGridInfo *> filtered_names = search.query(string);
   for (const VolumeGridInfo *info : filtered_names) {
-    if (!grid_search_item_add(seach_items, *info)) {
+    if (!grid_search_item_add(search_items, *info)) {
       break;
     }
   }
@@ -246,19 +247,12 @@ void node_geometry_add_volume_grid_search_button(const bContext & /*C*/,
   const bNodeSocket &socket = *static_cast<const bNodeSocket *>(socket_ptr.data);
   GridSearchData *data = MEM_new_zeroed<GridSearchData>(__func__);
   data->node_id = node.identifier;
-  data->can_create_grid = node.is_type("GeometryNodeStoreNamedGrid");
+  data->can_create_grid = node.is_type("GeometryNodeStoreNamedGrid"_ustr);
   STRNCPY_UTF8(data->socket_identifier, socket.identifier);
 
   button_func_search_set_results_are_suggestions(but, true);
   button_func_search_set_sep_string(but, UI_MENU_ARROW_SEP);
-  button_func_search_set(but,
-                         nullptr,
-                         grid_search_update_fn,
-                         static_cast<void *>(data),
-                         true,
-                         nullptr,
-                         grid_search_exec_fn,
-                         nullptr);
+  button_func_search_set(but, nullptr, grid_search_update_fn, data, grid_search_exec_fn, nullptr);
 }
 
 }  // namespace ed::space_node

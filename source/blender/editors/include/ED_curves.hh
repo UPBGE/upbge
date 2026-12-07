@@ -189,9 +189,7 @@ void remove_selection_attributes(
  * Get the position span associated with the given selection attribute name.
  */
 std::optional<Span<float3>> get_selection_attribute_positions(
-    const bke::CurvesGeometry &curves,
-    const bke::crazyspace::GeometryDeformation &deformation,
-    StringRef attribute_name);
+    const bke::crazyspace::GeometryDeformation &deformation, StringRef attribute_name);
 
 using SelectionRangeFn = FunctionRef<void(
     IndexRange range, Span<float3> positions, StringRef selection_attribute_name)>;
@@ -332,7 +330,7 @@ IndexMask retrieve_selected_curves(const Curves &curves_id, LinearAllocator<> &m
 
 /**
  * Find points that are selected (a selection factor greater than zero),
- * or points in curves with a selection factor greater than zero).
+ * or points in curves with a selection factor greater than zero.
  */
 IndexMask retrieve_selected_points(const bke::CurvesGeometry &curves, LinearAllocator<> &memory);
 IndexMask retrieve_selected_points(const Curves &curves_id, LinearAllocator<> &memory);
@@ -389,8 +387,10 @@ void select_all(bke::CurvesGeometry &curves,
  *
  * \param curves_mask: (optional) The curves that should be affected.
  */
-void select_linked(bke::CurvesGeometry &curves);
-void select_linked(bke::CurvesGeometry &curves, const IndexMask &curves_mask);
+void select_linked(bke::CurvesGeometry &curves, const bool unselect = false);
+void select_linked(bke::CurvesGeometry &curves,
+                   const IndexMask &curves_mask,
+                   const bool unselect = false);
 
 /**
  * Select alternated points in strokes with already selected points

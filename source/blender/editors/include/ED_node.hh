@@ -2,12 +2,17 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup editors
+ */
+
 #pragma once
 
 #include <optional>
 
 #include "BLI_bounds.hh"
 #include "BLI_compute_context.hh"
+#include "BLI_map.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_vector_set.hh"
@@ -74,7 +79,7 @@ void node_insert_on_link_flags_set(SpaceNode &snode,
 /**
  * Tag the editor to highlight the frame that currently transformed nodes will be attached to.
  */
-void node_insert_on_frame_flag_set(bContext &C, SpaceNode &snode, const int2 &cursor);
+void node_insert_on_frame_flag_set(SpaceNode &snode, ARegion &region, const int2 &cursor);
 void node_insert_on_frame_flag_clear(SpaceNode &snode);
 
 /**
@@ -104,14 +109,20 @@ std::optional<nodes::FoundNestedNodeID> find_nested_node_id_in_root(const SpaceN
 std::optional<nodes::FoundNestedNodeID> find_nested_node_id_in_root(
     const bNodeTree &root_tree, const ComputeContext *compute_context, const int node_id);
 
+/**
+ * Finds the context object for the node editor, taking pinning into account.
+ */
+Object *get_space_editor_object(const bContext *C);
+
 struct ObjectAndModifier {
   const Object *object = nullptr;
   const NodesModifierData *nmd = nullptr;
 };
 /**
- * Finds the context-modifier for the node editor.
+ * Finds the geometry nodes context-modifier for the node editor.
  */
-std::optional<ObjectAndModifier> get_modifier_for_node_editor(const SpaceNode &snode);
+std::optional<ObjectAndModifier> get_geometry_nodes_modifier_for_node_editor(
+    const SpaceNode &snode);
 
 bool node_editor_is_for_geometry_nodes_modifier(const SpaceNode &snode,
                                                 const Object &object,

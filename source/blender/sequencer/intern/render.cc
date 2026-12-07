@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2001-2002 NaN Holding BV. All rights reserved.
- * SPDX-FileCopyrightText: 2003-2024 Blender Authors
+ * SPDX-FileCopyrightText: 2003-2026 Blender Authors
  * SPDX-FileCopyrightText: 2005-2006 Peter Schlaile <peter [at] schlaile [dot] de>
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -7,8 +7,6 @@
 /** \file
  * \ingroup sequencer
  */
-
-#include <ctime>
 
 #include "MEM_guardedalloc.h"
 
@@ -18,16 +16,17 @@
 #include "DNA_space_types.h"
 #include "DNA_world_types.h"
 
-#include "BLI_linklist.h"
-#include "BLI_listbase.h"
-#include "BLI_math_geom.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
+#include "BLI_math_vector.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_rect.h"
+#include "BLI_rect.hh"
 #include "BLI_task.hh"
 
 #include "BKE_anim_data.hh"
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
+#include "BKE_compositor.hh"
 #include "BKE_global.hh"
 #include "BKE_image.hh"
 #include "BKE_layer.hh"
@@ -52,6 +51,8 @@
 #include "IMB_imbuf_types.hh"
 #include "IMB_metadata.hh"
 
+#include "PRF_profile.hh"
+
 #include "MOV_read.hh"
 
 #include "RE_engine.h"
@@ -65,6 +66,7 @@
 #include "SEQ_relations.hh"
 #include "SEQ_render.hh"
 #include "SEQ_sequencer.hh"
+#include "SEQ_thumbnail_cache.hh"
 #include "SEQ_time.hh"
 #include "SEQ_transform.hh"
 #include "SEQ_utils.hh"
@@ -73,6 +75,7 @@
 
 #include "cache/final_image_cache.hh"
 #include "cache/intra_frame_cache.hh"
+#include "cache/movie_reader_cache.hh"
 #include "cache/source_image_cache.hh"
 #include "effects/effects.hh"
 #include "intern/movie_read.hh"
@@ -84,15 +87,16 @@
 #include "utils.hh"
 
 #include <algorithm>
+#include <utility>
 
 namespace blender::seq {
 
-static ImBuf *seq_render_strip_stack(const RenderData *context,
-                                     SeqRenderState *state,
-                                     ListBaseT<SeqTimelineChannel> *channels,
-                                     ListBaseT<Strip> *seqbasep,
-                                     float timeline_frame,
-                                     int chanshown);
+static SeqResult seq_render_strip_stack(const RenderData *context,
+                                        SeqRenderState *state,
+                                        ListBaseT<SeqTimelineChannel> *channels,
+                                        ListBaseT<Strip> *seqbasep,
+                                        float timeline_frame,
+                                        int chanshown);
 
 static Mutex seq_render_mutex;
 DrawViewFn view3d_fn = nullptr; /* nullptr in background mode */
@@ -101,16 +105,14 @@ DrawViewFn view3d_fn = nullptr; /* nullptr in background mode */
 /** \name Color-space utility functions
  * \{ */
 
-void seq_imbuf_assign_spaces(const Scene *scene, ImBuf *ibuf)
+void seq_imbuf_assign_sequencer_space(const Scene *scene, ImBuf *ibuf)
 {
-#if 0
-  /* Byte buffer is supposed to be in sequencer working space already. */
-  if (ibuf->rect != nullptr) {
-    IMB_colormanagement_assign_byte_colorspace(ibuf, scene->sequencer_colorspace_settings.name);
+  const char *name = scene->sequencer_colorspace_settings.name;
+  if (ibuf->float_data() != nullptr) {
+    IMB_colormanagement_assign_float_colorspace(ibuf, name);
   }
-#endif
-  if (ibuf->float_buffer.data != nullptr) {
-    IMB_colormanagement_assign_float_colorspace(ibuf, scene->sequencer_colorspace_settings.name);
+  if (ibuf->byte_data() != nullptr) {
+    IMB_colormanagement_assign_byte_colorspace(ibuf, name);
   }
 }
 
@@ -118,11 +120,11 @@ static void ensure_ibuf_is_color_space(ImBuf *ibuf, bool make_float, const char 
 {
   BLI_assert(ibuf != nullptr);
   /* No pixels: nothing to do. */
-  if (ibuf->float_buffer.data == nullptr && ibuf->byte_buffer.data == nullptr) {
+  if (ibuf->float_data() == nullptr && ibuf->byte_data() == nullptr) {
     return;
   }
 
-  if (ibuf->float_buffer.data == nullptr) {
+  if (ibuf->float_data() == nullptr) {
     /* Input image contains byte pixels. */
     /* Not requested to become float and already in the needed colorspace: nothing to do. */
     const char *from_colorspace = IMB_colormanagement_get_byte_colorspace(ibuf);
@@ -132,8 +134,8 @@ static void ensure_ibuf_is_color_space(ImBuf *ibuf, bool make_float, const char 
 
     /* Turn into a float and convert colorspace. */
     IMB_alloc_float_pixels(ibuf, 4, false);
-    IMB_colormanagement_transform_byte_to_float(ibuf->float_buffer.data,
-                                                ibuf->byte_buffer.data,
+    IMB_colormanagement_transform_byte_to_float(ibuf->float_data_for_write(),
+                                                ibuf->byte_data(),
                                                 ibuf->x,
                                                 ibuf->y,
                                                 ibuf->channels,
@@ -151,16 +153,20 @@ static void ensure_ibuf_is_color_space(ImBuf *ibuf, bool make_float, const char 
     }
 
     /* Discard byte pixels if there are any. */
-    if (ibuf->byte_buffer.data != nullptr) {
+    if (ibuf->byte_data() != nullptr) {
       IMB_free_byte_pixels(ibuf);
     }
-    IMB_colormanagement_transform_float(ibuf->float_buffer.data,
+    /* Already in the needed colorspace: nothing to do. */
+    if (STREQ(from_colorspace, to_colorspace)) {
+      return;
+    }
+    IMB_colormanagement_transform_float(ibuf->float_data_for_write(),
                                         ibuf->x,
                                         ibuf->y,
                                         ibuf->channels,
                                         from_colorspace,
                                         to_colorspace,
-                                        true);
+                                        ibuf->can_contain_alpha() && IMB_alpha_affects_rgb(ibuf));
     IMB_colormanagement_assign_float_colorspace(ibuf, to_colorspace);
   }
 }
@@ -174,7 +180,7 @@ void ensure_ibuf_is_sequencer_space(const Scene *scene, ImBuf *ibuf, bool make_f
 void ensure_ibuf_is_linear_space(ImBuf *ibuf, bool make_float)
 {
   /* Not requested to make float, and only have byte pixels: do nothing. */
-  if (!make_float && !ibuf->float_buffer.data) {
+  if (!make_float && !ibuf->float_data()) {
     return;
   }
 
@@ -206,8 +212,6 @@ void render_new_render_data(Main *bmain,
   r_context->preview_render_size = preview_render_size;
   r_context->ignore_missing_media = false;
   r_context->render = render;
-  r_context->motion_blur_samples = 0;
-  r_context->motion_blur_shutter = 0;
   r_context->skip_cache = false;
   r_context->view_id = 0;
   r_context->gpu_offscreen = nullptr;
@@ -242,7 +246,7 @@ StripScreenQuad get_strip_screen_quad(const RenderData *context, const Strip *st
   const int y = context->recty;
   const float2 offset{x * 0.5f, y * 0.5f};
 
-  Array<float2> quad = image_transform_final_quad_get(scene, strip);
+  Array<float2> quad = image_transform_quad_get(scene, strip);
   const float scale = get_render_scale_factor(*context);
   return StripScreenQuad{float2(quad[0] * scale + offset),
                          float2(quad[1] * scale + offset),
@@ -370,7 +374,7 @@ static bool seq_input_have_to_preprocess(const Strip *strip)
     return true;
   }
 
-  if (strip->modifiers.first) {
+  if (strip->modifiers.first_) {
     return true;
   }
 
@@ -378,8 +382,8 @@ static bool seq_input_have_to_preprocess(const Strip *strip)
 }
 
 /**
- * Effect, mask and scene in strip input strips are rendered in preview resolution.
- * They are already down-scaled. #input_preprocess() does not expect this to happen.
+ * Effect (except color), mask, meta, and sequencer-input scene strips are rendered in the preview
+ * resolution. They are already down-scaled. #input_preprocess() does not expect this to happen.
  * Other strip types are rendered with original media resolution, unless proxies are
  * enabled for them. With proxies `is_proxy_image` will be set correctly to true.
  */
@@ -388,7 +392,8 @@ static bool seq_need_scale_to_render_size(const Strip *strip, bool is_proxy_imag
   if (is_proxy_image) {
     return false;
   }
-  if (strip->is_effect() || strip->type == STRIP_TYPE_MASK || strip->type == STRIP_TYPE_META ||
+  if ((strip->is_effect() && strip->type != STRIP_TYPE_COLOR) || strip->type == STRIP_TYPE_MASK ||
+      strip->type == STRIP_TYPE_META ||
       (strip->type == STRIP_TYPE_SCENE && ((strip->flag & SEQ_SCENE_STRIPS) != 0)))
   {
     return false;
@@ -396,35 +401,64 @@ static bool seq_need_scale_to_render_size(const Strip *strip, bool is_proxy_imag
   return true;
 }
 
+/**
+ * Get the matrix that maps some input image of size `in_size` to an output canvas of `out_size`,
+ * with the strip's scale, rotate, and position properly applied.
+ *
+ * Some strips have already been scaled down:
+ * - Strips with proxies enabled and built currently keep their chosen proxy size in sync with the
+ *   preview resolution (which ideally should be split in the future for clarity). In this case, or
+ *   if #seq_need_scale_to_render_size is false, `image_scale_factor` is kept at 1.
+ * - Otherwise, `image_scale_factor` should be the same as `preview_scale_factor`, which
+ *   is some percentage of full render resolution. Note that this parameter is always present, even
+ *   in final renders (which use "Scene Size"), where it is equal to the % / "Resolution Scale".
+ *
+ * After scaling down strips, we need to adjust the strip's translation, which refers to full
+ * render resolution pixels; we do this with `preview_scale_factor`.
+ */
 static float3x3 calc_strip_transform_matrix(const Scene *scene,
                                             const Strip *strip,
-                                            const int in_x,
-                                            const int in_y,
-                                            const int out_x,
-                                            const int out_y,
+                                            const int2 in_size,
+                                            const int2 out_size,
                                             const float image_scale_factor,
-                                            const float preview_scale_factor)
+                                            const float preview_scale_factor,
+                                            float3x3 *r_centered_transform = nullptr)
 {
+  /* Step 1: Convert image coordinates from (0,0) bottom-left to (0,0) image center. */
+  const float3x3 center_image = math::from_location<float3x3>(-float2(in_size) / 2.0f);
+
+  /* Step 2: Resize image about its center if needed. */
+  const float3x3 resize = math::from_scale<float3x3>(float2(image_scale_factor));
+
+  /* Step 3: Apply user scale/rotate/translate about the remapped origin. */
   const StripTransform *transform = strip->data->transform;
-
-  /* This value is intentionally kept as integer. Otherwise images with odd dimensions would
-   * be translated to center of canvas by non-integer value, which would cause it to be
-   * interpolated. Interpolation with 0 user defined translation is unwanted behavior. */
-  const int3 image_center_offs((out_x - in_x) / 2, (out_y - in_y) / 2, 0);
-
+  const float2 origin_mapped = math::transform_point(
+      resize * center_image, float2(in_size) * image_transform_origin_get(scene, strip));
   const float2 translation(transform->xofs * preview_scale_factor,
                            transform->yofs * preview_scale_factor);
   const float rotation = transform->rotation;
-  const float2 scale(transform->scale_x * image_scale_factor,
-                     transform->scale_y * image_scale_factor);
+  const float2 scale(transform->scale_x, transform->scale_y);
 
-  const float2 origin = image_transform_origin_get(scene, strip);
-  const float2 pivot(in_x * origin[0], in_y * origin[1]);
+  const float3x3 user_transforms = math::from_origin_transform(
+      math::from_loc_rot_scale<float3x3>(translation, rotation, scale), origin_mapped);
+  const float3x3 centered_transform = user_transforms * resize;
+  if (r_centered_transform) {
+    /* Compositor results use centered coordinates. */
+    *r_centered_transform = centered_transform;
+  }
 
-  const float3x3 matrix = math::from_loc_rot_scale<float3x3>(
-      translation + float2(image_center_offs), rotation, scale);
-  const float3x3 mat_pivot = math::from_origin_transform(matrix, pivot);
-  return mat_pivot;
+  /* Step 4: Map input image center to output canvas center, where (0,0) is canvas bottom-left. */
+  /* TODO(@john): Existing tests expect no interpolation of untransformed images that cannot
+   * cleanly center themselves in the canvas. However, this is arguably incorrect as it results in
+   * positional error (de-centering). Uncomment this line for future PR that updates tests, and for
+   * now, use a workaround that should pixel-perfect reproduce old behavior.  */
+
+  /* const float3x3 center_in_canvas = math::from_location<float3x3>(float2(out_size) / 2.0f); */
+  const float3x3 center_in_canvas = math::from_location<float3x3>(
+      float2(in_size) / 2.0f + float2((out_size - in_size) / 2));
+
+  /* Apply all the steps from right to left as matrix multiplication. */
+  return center_in_canvas * centered_transform * center_image;
 }
 
 static void sequencer_image_crop_init(const Strip *strip,
@@ -439,6 +473,39 @@ static void sequencer_image_crop_init(const Strip *strip,
   const int bottom = c->bottom * crop_scale_factor;
 
   BLI_rctf_init(r_crop, left, in->x - right, bottom, in->y - top);
+}
+
+/* Check bounds used by strip occlusion against the actual cropped and transformed image. */
+static bool strip_result_covers_strip_quad(const RenderData *context,
+                                           const Strip *strip,
+                                           const ImBuf *image,
+                                           const float3x3 &matrix,
+                                           const float crop_scale_factor)
+{
+  rctf crop;
+  sequencer_image_crop_init(strip, image, crop_scale_factor, &crop);
+  const rctf image_bounds{0.0f, float(image->x), 0.0f, float(image->y)};
+  BLI_rctf_isect(&crop, &image_bounds, &crop);
+  if (BLI_rctf_is_empty(&crop)) {
+    return false;
+  }
+
+  const float2 center(context->rectx * 0.5f, context->recty * 0.5f);
+  const float2 display_scale = image_transform_mirror_factor_get(strip) *
+                               float2(context->scene->r.xasp / context->scene->r.yasp, 1.0f);
+  const auto to_screen = [&](const float2 point) {
+    return (math::transform_point(matrix, point) - center) * display_scale + center;
+  };
+  const StripScreenQuad actual_quad{to_screen(float2(crop.xmin, crop.ymin)),
+                                    to_screen(float2(crop.xmax, crop.ymin)),
+                                    to_screen(float2(crop.xmax, crop.ymax)),
+                                    to_screen(float2(crop.xmin, crop.ymax))};
+  if (math::cross(actual_quad.v1 - actual_quad.v0, actual_quad.v3 - actual_quad.v0) == 0.0f) {
+    /* Zero area quad. */
+    return false;
+  }
+  const StripScreenQuad strip_quad = get_strip_screen_quad(context, strip);
+  return !strip_quad.is_empty() && is_quad_a_inside_b(strip_quad, actual_quad);
 }
 
 static bool is_strip_covering_screen(const RenderData *context, const Strip *strip)
@@ -529,12 +596,12 @@ static void sequencer_preprocess_transform_crop(ImBuf *in,
   IMB_transform(in, out, IMB_TRANSFORM_MODE_CROP_SRC, filter, matrix, &source_crop);
 
   if (is_strip_covering_screen(context, strip)) {
-    out->planes = in->planes;
+    out->color_mode = in->color_mode;
   }
   else {
     /* Strip is not covering full viewport, which means areas with transparency
      * are introduced for sure. */
-    out->planes = R_IMF_PLANES_RGBA;
+    out->color_mode = ImColorMode::RGBA;
   }
 }
 
@@ -543,9 +610,9 @@ static void multiply_ibuf(ImBuf *ibuf, const float fmul, const bool multiply_alp
   BLI_assert_msg(ibuf->channels == 0 || ibuf->channels == 4,
                  "Sequencer only supports 4 channel images");
   const size_t pixel_count = IMB_get_pixel_count(ibuf);
-  if (ibuf->byte_buffer.data != nullptr) {
+  if (uchar *byte_data = ibuf->byte_data_for_write()) {
     threading::parallel_for(IndexRange(pixel_count), 64 * 1024, [&](IndexRange range) {
-      uchar *ptr = ibuf->byte_buffer.data + range.first() * 4;
+      uchar *ptr = byte_data + range.first() * 4;
       const int imul = int(256.0f * fmul);
       for ([[maybe_unused]] const int64_t i : range) {
         ptr[0] = min_ii((imul * ptr[0]) >> 8, 255);
@@ -559,9 +626,9 @@ static void multiply_ibuf(ImBuf *ibuf, const float fmul, const bool multiply_alp
     });
   }
 
-  if (ibuf->float_buffer.data != nullptr) {
+  if (float *float_data = ibuf->float_data_for_write()) {
     threading::parallel_for(IndexRange(pixel_count), 64 * 1024, [&](IndexRange range) {
-      float *ptr = ibuf->float_buffer.data + range.first() * 4;
+      float *ptr = float_data + range.first() * 4;
       for ([[maybe_unused]] const int64_t i : range) {
         ptr[0] *= fmul;
         ptr[1] *= fmul;
@@ -575,38 +642,47 @@ static void multiply_ibuf(ImBuf *ibuf, const float fmul, const bool multiply_alp
   }
 }
 
-static ImBuf *input_preprocess(const RenderData *context,
-                               SeqRenderState *state,
-                               Strip *strip,
-                               float timeline_frame,
-                               ImBuf *ibuf,
-                               const bool is_proxy_image)
+static SeqResult input_preprocess(const RenderData *context,
+                                  SeqRenderState *state,
+                                  Strip *strip,
+                                  float timeline_frame,
+                                  const SeqResult &input,
+                                  const bool is_proxy_image)
 {
+  PRF_scope_with_name("SeqPreprocess", ProfileCategory::Draw);
+
+  BLI_assert(input.is_valid());
+
+  SeqResult result = input;
+
   Scene *scene = context->scene;
 
   /* Deinterlace. */
   if ((strip->flag & SEQ_DEINTERLACE) &&
       !ELEM(strip->type, STRIP_TYPE_MOVIE, STRIP_TYPE_MOVIECLIP))
   {
-    ibuf = IMB_makeSingleUser(ibuf);
-    IMB_filtery(ibuf);
+    PRF_scope_with_name("SeqStripDeinterlace", ProfileCategory::Draw);
+    result.image = IMB_makeSingleUser(result.image);
+    IMB_filtery(result.image);
   }
 
   const bool make_float = strip->flag & SEQ_MAKE_FLOAT;
 
   if (strip->sat != 1.0f) {
-    ibuf = IMB_makeSingleUser(ibuf);
-    ensure_ibuf_is_sequencer_space(scene, ibuf, make_float);
-    IMB_saturation(ibuf, strip->sat);
+    PRF_scope_with_name("SeqStripSaturation", ProfileCategory::Draw);
+    result.image = IMB_makeSingleUser(result.image);
+    ensure_ibuf_is_sequencer_space(scene, result.image, make_float);
+    IMB_saturation(result.image, strip->sat);
   }
 
   if (make_float) {
-    if (!ibuf->float_buffer.data) {
-      ibuf = IMB_makeSingleUser(ibuf);
-      ensure_ibuf_is_sequencer_space(scene, ibuf, true);
+    PRF_scope_with_name("SeqStripMakeFloat", ProfileCategory::Draw);
+    if (!result.image->float_data()) {
+      result.image = IMB_makeSingleUser(result.image);
+      ensure_ibuf_is_sequencer_space(scene, result.image, true);
     }
-    if (ibuf->byte_buffer.data) {
-      IMB_free_byte_pixels(ibuf);
+    if (result.image->byte_data()) {
+      IMB_free_byte_pixels(result.image);
     }
   }
 
@@ -616,87 +692,121 @@ static ImBuf *input_preprocess(const RenderData *context,
   }
 
   if (mul != 1.0f) {
-    ibuf = IMB_makeSingleUser(ibuf);
-    ensure_ibuf_is_sequencer_space(scene, ibuf, make_float);
+    PRF_scope_with_name("SeqStripMultiply", ProfileCategory::Draw);
+    result.image = IMB_makeSingleUser(result.image);
+    ensure_ibuf_is_sequencer_space(scene, result.image, make_float);
     const bool multiply_alpha = (strip->flag & SEQ_MULTIPLY_ALPHA);
-    multiply_ibuf(ibuf, mul, multiply_alpha);
+    multiply_ibuf(result.image, mul, multiply_alpha);
+    if (multiply_alpha && mul < 1.0f) {
+      result.image->color_mode = ImColorMode::RGBA;
+    }
   }
 
   const float preview_scale_factor = get_render_scale_factor(*context);
   const bool do_scale_to_render_size = seq_need_scale_to_render_size(strip, is_proxy_image);
   const float image_scale_factor = do_scale_to_render_size ? preview_scale_factor : 1.0f;
 
-  float2 modifier_translation = float2(0, 0);
-  if (strip->modifiers.first) {
-    ibuf = IMB_makeSingleUser(ibuf);
-    float3x3 matrix = calc_strip_transform_matrix(scene,
-                                                  strip,
-                                                  ibuf->x,
-                                                  ibuf->y,
-                                                  context->rectx,
-                                                  context->recty,
-                                                  image_scale_factor,
-                                                  preview_scale_factor);
-    ModifierApplyContext mod_context(*context, *state, *strip, matrix, ibuf);
-    modifier_apply_stack(mod_context, timeline_frame);
-    modifier_translation = mod_context.result_translation;
+  if (strip->modifiers.first_) {
+    result.image = IMB_makeSingleUser(result.image);
+    float3x3 centered_transform;
+    const float3x3 matrix = calc_strip_transform_matrix(scene,
+                                                        strip,
+                                                        int2(result.image->x, result.image->y),
+                                                        int2(context->rectx, context->recty),
+                                                        image_scale_factor,
+                                                        preview_scale_factor,
+                                                        &centered_transform);
+    ModifierApplyContext mod_context(*context,
+                                     *state,
+                                     *strip,
+                                     matrix,
+                                     math::invert(centered_transform),
+                                     timeline_frame,
+                                     result);
+    modifier_apply_stack(mod_context);
   }
 
-  if (sequencer_use_crop(strip) || sequencer_use_transform(strip) || context->rectx != ibuf->x ||
-      context->recty != ibuf->y || modifier_translation != float2(0, 0))
-  {
+  const bool do_transform = sequencer_use_crop(strip) || sequencer_use_transform(strip) ||
+                            context->rectx != result.image->x ||
+                            context->recty != result.image->y ||
+                            (strip->is_effect() && image_scale_factor != 1.0f) ||
+                            result.translation != float2(0, 0);
+  /* Modifiers can change image dimensions and translation. Use the final transform for both
+   * coverage validation and image processing, including preview/proxy scaling and centering. */
+  const float3x3 matrix = do_transform ?
+                              calc_strip_transform_matrix(scene,
+                                                          strip,
+                                                          int2(result.image->x, result.image->y),
+                                                          int2(context->rectx, context->recty),
+                                                          image_scale_factor,
+                                                          preview_scale_factor) *
+                                  math::from_location<float3x3>(result.translation) :
+                              float3x3::identity();
+
+  /* Only use opaque source content as an occluder if it covers the assumed strip bounds. */
+  result.is_opaque_before_transform = !result.image->can_contain_alpha() &&
+                                      strip_result_covers_strip_quad(
+                                          context,
+                                          strip,
+                                          result.image,
+                                          matrix,
+                                          do_scale_to_render_size ? 1.0f : preview_scale_factor);
+
+  if (do_transform) {
+    PRF_scope_with_name("SeqStripTransform", ProfileCategory::Draw);
+
     const int x = context->rectx;
     const int y = context->recty;
     ImBuf *transformed_ibuf = IMB_allocImBuf(
-        x, y, 32, ibuf->float_buffer.data ? IB_float_data : IB_byte_data);
+        x,
+        y,
+        (result.image->float_data() ? ImBufFlags::FloatData : ImBufFlags::ByteData) |
+            ImBufFlags::PoolPixels);
 
-    /* Note: calculate matrix again; modifiers can actually change the image size. */
-    float3x3 matrix = calc_strip_transform_matrix(scene,
-                                                  strip,
-                                                  ibuf->x,
-                                                  ibuf->y,
-                                                  context->rectx,
-                                                  context->recty,
-                                                  image_scale_factor,
-                                                  preview_scale_factor);
-    matrix *= math::from_location<float3x3>(modifier_translation);
-    matrix = math::invert(matrix);
-    sequencer_preprocess_transform_crop(ibuf,
+    sequencer_preprocess_transform_crop(result.image,
                                         transformed_ibuf,
                                         context,
                                         strip,
-                                        matrix,
+                                        math::invert(matrix),
                                         !do_scale_to_render_size,
                                         preview_scale_factor);
-    transformed_ibuf->byte_buffer.colorspace = ibuf->byte_buffer.colorspace;
-    transformed_ibuf->float_buffer.colorspace = ibuf->float_buffer.colorspace;
-    IMB_metadata_copy(transformed_ibuf, ibuf);
-    IMB_freeImBuf(ibuf);
-    ibuf = transformed_ibuf;
+    if (!result.is_opaque_before_transform) {
+      transformed_ibuf->color_mode = ImColorMode::RGBA;
+    }
+    transformed_ibuf->byte_buffer.colorspace = result.image->byte_buffer.colorspace;
+    transformed_ibuf->float_buffer.colorspace = result.image->float_buffer.colorspace;
+    IMB_metadata_copy(transformed_ibuf, result.image);
+    IMB_freeImBuf(result.image);
+    result.image = transformed_ibuf;
   }
 
   if (strip->flag & SEQ_FLIPX) {
-    ibuf = IMB_makeSingleUser(ibuf);
-    IMB_flipx(ibuf);
+    PRF_scope_with_name("SeqStripFlipX", ProfileCategory::Draw);
+    result.image = IMB_makeSingleUser(result.image);
+    IMB_flipx(result.image);
   }
 
   if (strip->flag & SEQ_FLIPY) {
-    ibuf = IMB_makeSingleUser(ibuf);
-    IMB_flipy(ibuf);
+    PRF_scope_with_name("SeqStripFlipY", ProfileCategory::Draw);
+    result.image = IMB_makeSingleUser(result.image);
+    IMB_flipy(result.image);
   }
 
-  return ibuf;
+  return result;
 }
 
-static ImBuf *seq_render_preprocess_ibuf(const RenderData *context,
-                                         SeqRenderState *state,
-                                         Strip *strip,
-                                         ImBuf *ibuf,
-                                         float timeline_frame,
-                                         bool use_preprocess,
-                                         const bool is_proxy_image)
+static SeqResult seq_render_preprocess_ibuf(const RenderData *context,
+                                            SeqRenderState *state,
+                                            Strip *strip,
+                                            const SeqResult &input,
+                                            float timeline_frame,
+                                            bool use_preprocess,
+                                            const bool is_proxy_image)
 {
-  if (ibuf->x != context->rectx || ibuf->y != context->recty) {
+  BLI_assert(input.is_valid());
+  if (input.image->x != context->rectx || input.image->y != context->recty ||
+      input.translation != float2(0, 0))
+  {
     use_preprocess = true;
   }
 
@@ -706,50 +816,47 @@ static ImBuf *seq_render_preprocess_ibuf(const RenderData *context,
   if (!is_proxy_image && !is_effect_with_inputs) {
     Scene *orig_scene = prefetch_get_original_scene(context);
     if (orig_scene->ed->cache_flag & SEQ_CACHE_STORE_RAW) {
-      source_image_cache_put(context, strip, timeline_frame, ibuf);
+      source_image_cache_put(context, strip, timeline_frame, input);
     }
   }
 
-  if (use_preprocess) {
-    ibuf = input_preprocess(context, state, strip, timeline_frame, ibuf, is_proxy_image);
+  if (!use_preprocess) {
+    return input;
   }
 
-  return ibuf;
+  return input_preprocess(context, state, strip, timeline_frame, input, is_proxy_image);
 }
 
-static ImBuf *seq_render_effect_strip_impl(const RenderData *context,
-                                           SeqRenderState *state,
-                                           Strip *strip,
-                                           float timeline_frame)
+static SeqResult seq_render_effect_strip_impl(const RenderData *context,
+                                              SeqRenderState *state,
+                                              Strip *strip,
+                                              float timeline_frame)
 {
+  PRF_scope_with_name("SeqRenderFx", ProfileCategory::Draw);
+
   Scene *scene = context->scene;
-  int i;
   EffectHandle sh = strip_effect_handle_get(strip);
-  ImBuf *ibuf[2];
-  Strip *input[2];
-  ImBuf *out = nullptr;
-
-  ibuf[0] = ibuf[1] = nullptr;
-
-  input[0] = strip->input1;
-  input[1] = strip->input2;
+  SeqResult ibuf[2] = {};
+  Strip *input[2] = {strip->input1, strip->input2};
+  SeqResult out;
 
   if (!sh.execute) {
     /* effect not supported in this version... */
-    out = IMB_allocImBuf(context->rectx, context->recty, 32, IB_byte_data);
+    out.image = IMB_allocImBuf(
+        context->rectx, context->recty, ImBufFlags::ByteData | ImBufFlags::PoolPixels);
     return out;
   }
 
-  float fac = effect_fader_calc(scene, strip, timeline_frame);
+  float fac = effect_fader_calc(scene, strip, timeline_frame, state->is_current_frame);
 
   StripEarlyOut early_out = sh.early_out(strip, fac);
 
   switch (early_out) {
     case StripEarlyOut::NoInput:
-      out = sh.execute(context, state, strip, timeline_frame, fac, nullptr, nullptr);
+      out = sh.execute(context, state, strip, timeline_frame, fac, {}, {});
       break;
     case StripEarlyOut::DoEffect:
-      for (i = 0; i < 2; i++) {
+      for (int i = 0; i < 2; i++) {
         /* Speed effect requires time remapping of `timeline_frame` for input(s). */
         if (input[0] && strip->type == STRIP_TYPE_SPEED) {
           float target_frame = strip_speed_effect_target_frame_get(
@@ -761,8 +868,12 @@ static ImBuf *seq_render_effect_strip_impl(const RenderData *context,
             target_frame = std::floor(target_frame);
           }
 
-          intra_frame_cache_set_cur_frame(
-              context->scene, target_frame, context->view_id, context->rectx, context->recty);
+          intra_frame_cache_set_cur_frame(context->scene,
+                                          target_frame,
+                                          context->view_id,
+                                          context->rectx,
+                                          context->recty,
+                                          context->render != nullptr);
           ibuf[i] = seq_render_strip(context, state, input[0], target_frame);
         }
         else { /* Other effects. */
@@ -772,7 +883,7 @@ static ImBuf *seq_render_effect_strip_impl(const RenderData *context,
         }
       }
 
-      if (ibuf[0] && (ibuf[1] || strip->effect_num_inputs_get() == 1)) {
+      if (ibuf[0].is_valid() && (ibuf[1].is_valid() || strip->effect_num_inputs_get() == 1)) {
         out = sh.execute(context, state, strip, timeline_frame, fac, ibuf[0], ibuf[1]);
       }
       break;
@@ -788,12 +899,13 @@ static ImBuf *seq_render_effect_strip_impl(const RenderData *context,
       break;
   }
 
-  for (i = 0; i < 2; i++) {
-    IMB_freeImBuf(ibuf[i]);
+  for (int i = 0; i < 2; i++) {
+    IMB_freeImBuf(ibuf[i].image);
   }
 
-  if (out == nullptr) {
-    out = IMB_allocImBuf(context->rectx, context->recty, 32, IB_byte_data);
+  if (!out.is_valid()) {
+    out.image = IMB_allocImBuf(
+        context->rectx, context->recty, ImBufFlags::ByteData | ImBufFlags::PoolPixels);
   }
 
   return out;
@@ -805,90 +917,85 @@ static ImBuf *seq_render_effect_strip_impl(const RenderData *context,
 /** \name Individual strip rendering functions
  * \{ */
 
-void convert_multilayer_ibuf(ImBuf *ibuf)
+void ensure_ibuf_is_rgba(ImBuf *ibuf)
 {
-  /* Load the combined/RGB layer, if this is a multi-layer image. */
-  BKE_movieclip_convert_multilayer_ibuf(ibuf);
+  if (ibuf == nullptr) {
+    return;
+  }
 
   /* Combined layer might be non-4 channels, however the rest
    * of sequencer assumes RGBA everywhere. Convert to 4 channel if needed. */
-  if (ibuf->float_buffer.data != nullptr && ibuf->channels != 4) {
-    float *dst = MEM_new_array_uninitialized<float>(4 * size_t(ibuf->x) * size_t(ibuf->y),
-                                                    __func__);
-    IMB_buffer_float_from_float_threaded(dst,
-                                         ibuf->float_buffer.data,
-                                         ibuf->channels,
-                                         IB_PROFILE_LINEAR_RGB,
-                                         IB_PROFILE_LINEAR_RGB,
-                                         false,
-                                         ibuf->x,
-                                         ibuf->y,
-                                         ibuf->x,
-                                         ibuf->x);
-    IMB_assign_float_buffer(ibuf, dst, IB_TAKE_OWNERSHIP);
-    ibuf->channels = 4;
+  if (ibuf->float_data() != nullptr && ibuf->channels != 4) {
+    const ImBufFloatBuffer source = ibuf->float_buffer;
+    const int channels = ibuf->channels;
+    IMB_alloc_float_pixels(ibuf, 4, false);
+    IMB_buffer_float_rgba_from_float(
+        ibuf->float_data_for_write(), source.data, channels, ibuf->x, ibuf->y);
   }
 }
 
 /**
  * Render individual view for multi-view or single (default view) for mono-view.
  */
-static ImBuf *seq_render_image_strip_view(const RenderData *context,
-                                          Strip *strip,
-                                          char *filepath,
-                                          char *prefix,
-                                          const char *ext,
-                                          int view_id)
+static ImBuf *seq_render_image_strip_view(
+    const RenderData *context, Strip *strip, const char *filepath, const char *prefix, int view_id)
 {
   ImBuf *ibuf = nullptr;
 
-  int flag = IB_byte_data | IB_metadata | IB_multilayer;
+  ImBufFlags flag = ImBufFlags::ByteData | ImBufFlags::Metadata | ImBufFlags::PoolPixels;
   if (strip->alpha_mode == SEQ_ALPHA_PREMUL) {
-    flag |= IB_alphamode_premul;
+    flag |= ImBufFlags::AlphaPremul;
   }
 
   if (prefix[0] == '\0') {
-    ibuf = IMB_load_image_from_filepath(filepath, flag, strip->data->colorspace_settings.name);
+    ibuf = IMB_load_image_from_filepath(filepath, flag, &strip->data->colorspace_settings);
   }
   else {
     char filepath_view[FILE_MAX];
-    BKE_scene_multiview_view_prefix_get(context->scene, filepath, prefix, &ext);
-    seq_multiview_name(context->scene, view_id, prefix, ext, filepath_view, FILE_MAX);
-    ibuf = IMB_load_image_from_filepath(
-        filepath_view, flag, strip->data->colorspace_settings.name);
+    if (!seq_multiview_view_filepath_get(
+            *context->scene, filepath, view_id, filepath_view, nullptr))
+    {
+      return nullptr;
+    }
+    ibuf = IMB_load_image_from_filepath(filepath_view, flag, &strip->data->colorspace_settings);
   }
 
   if (ibuf == nullptr) {
     return nullptr;
   }
-  convert_multilayer_ibuf(ibuf);
+  ensure_ibuf_is_rgba(ibuf);
 
   /* We don't need both (speed reasons)! */
-  if (ibuf->float_buffer.data != nullptr && ibuf->byte_buffer.data != nullptr) {
+  if (ibuf->float_data() != nullptr && ibuf->byte_data() != nullptr) {
     IMB_free_byte_pixels(ibuf);
   }
 
   return ibuf;
 }
 
-bool seq_image_strip_is_multiview_render(const Scene *scene,
-                                         const Strip *strip,
-                                         int totfiles,
-                                         const char *filepath,
-                                         char *r_prefix,
-                                         const char *r_ext)
+bool seq_strip_do_multiview_render(const Scene *scene,
+                                   const Strip *strip,
+                                   const char *filepath,
+                                   char *r_prefix)
 {
-  if (totfiles > 1) {
-    BKE_scene_multiview_view_prefix_get(scene, filepath, r_prefix, &r_ext);
-    if (r_prefix[0] == '\0') {
-      return false;
-    }
-  }
-  else {
-    r_prefix[0] = '\0';
+  r_prefix[0] = '\0';
+
+  if ((strip->flag & SEQ_USE_VIEWS) == 0 || (scene->r.scemode & R_MULTIVIEW) == 0 ||
+      BKE_scene_multiview_num_views_get(&scene->r) <= 1)
+  {
+    return false;
   }
 
-  return (strip->flag & SEQ_USE_VIEWS) != 0 && (scene->r.scemode & R_MULTIVIEW) != 0;
+  if (strip->views_format != R_IMF_VIEWS_INDIVIDUAL) {
+    /* Strips interpreted as a single stereo file always force multiview. */
+    return true;
+  }
+
+  /* For "Individual" view, if strip's file suffix does not match any view suffix,
+   * (implying no common prefix), fallback to mono render. */
+  const char *ext = nullptr;
+  BKE_scene_multiview_view_prefix_get(scene, filepath, r_prefix, &ext);
+  return r_prefix[0] != '\0';
 }
 
 static ImBuf *create_missing_media_image(const RenderData *context, int width, int height)
@@ -902,20 +1009,21 @@ static ImBuf *create_missing_media_image(const RenderData *context, int width, i
     return nullptr;
   }
 
-  ImBuf *ibuf = IMB_allocImBuf(max_ii(width, 1), max_ii(height, 1), 32, IB_byte_data);
+  ImBuf *ibuf = IMB_allocImBuf(
+      max_ii(width, 1), max_ii(height, 1), ImBufFlags::ByteData | ImBufFlags::PoolPixels);
   float col[4] = {0.85f, 0.0f, 0.75f, 1.0f};
   IMB_rectfill(ibuf, col);
   return ibuf;
 }
 
 static ImBuf *seq_render_image_strip(const RenderData *context,
-                                     SeqRenderState *state,
                                      Strip *strip,
                                      int timeline_frame,
                                      bool *r_is_proxy_image)
 {
+  PRF_scope_with_name("SeqRenderImage", ProfileCategory::Draw);
+
   char filepath[FILE_MAX];
-  const char *ext = nullptr;
   char prefix[FILE_MAX];
   ImBuf *ibuf = nullptr;
 
@@ -924,7 +1032,7 @@ static ImBuf *seq_render_image_strip(const RenderData *context,
     return nullptr;
   }
 
-  BLI_path_join(filepath, sizeof(filepath), strip->data->dirpath, s_elem->filename);
+  BLI_path_join(filepath, strip->data->dirpath, s_elem->filename);
   BLI_path_abs(filepath, ID_BLEND_PATH_FROM_GLOBAL(&context->scene->id));
 
   /* Try to get a proxy image. */
@@ -935,17 +1043,16 @@ static ImBuf *seq_render_image_strip(const RenderData *context,
   }
 
   /* Proxy not found, render original. */
-  const int totfiles = seq_num_files(context->scene, strip->views_format, true);
-  bool is_multiview_render = seq_image_strip_is_multiview_render(
-      context->scene, strip, totfiles, filepath, prefix, ext);
+  const bool do_multiview_render = seq_strip_do_multiview_render(
+      context->scene, strip, filepath, prefix);
 
-  if (is_multiview_render) {
-    int totviews = BKE_scene_multiview_num_views_get(&context->scene->r);
+  if (do_multiview_render) {
+    const int totfiles = seq_multiview_num_files_get(context->scene, strip->views_format);
+    const int totviews = BKE_scene_multiview_num_views_get(&context->scene->r);
     Array<ImBuf *> ibufs_arr(totviews, nullptr);
 
     for (int view_id = 0; view_id < totfiles; view_id++) {
-      ibufs_arr[view_id] = seq_render_image_strip_view(
-          context, strip, filepath, prefix, ext, view_id);
+      ibufs_arr[view_id] = seq_render_image_strip_view(context, strip, filepath, prefix, view_id);
     }
 
     if (ibufs_arr[0] == nullptr) {
@@ -953,17 +1060,10 @@ static ImBuf *seq_render_image_strip(const RenderData *context,
     }
 
     if (strip->views_format == R_IMF_VIEWS_STEREO_3D) {
-      IMB_ImBufFromStereo3d(strip->stereo3d_format, ibufs_arr[0], &ibufs_arr[0], &ibufs_arr[1]);
-    }
-
-    for (int view_id = 0; view_id < totviews; view_id++) {
-      RenderData localcontext = *context;
-      localcontext.view_id = view_id;
-
-      if (view_id != context->view_id) {
-        ibufs_arr[view_id] = seq_render_preprocess_ibuf(
-            &localcontext, state, strip, ibufs_arr[view_id], timeline_frame, true, false);
-      }
+      IMB_ImBufFromStereo3d(strip->stereo3d_format,
+                            ibufs_arr[0],
+                            &ibufs_arr[0],  // NOLINT(readability-container-data-pointer)
+                            &ibufs_arr[1]);
     }
 
     /* Return the requested image; release the others. */
@@ -975,7 +1075,7 @@ static ImBuf *seq_render_image_strip(const RenderData *context,
     }
   }
   else {
-    ibuf = seq_render_image_strip_view(context, strip, filepath, prefix, ext, context->view_id);
+    ibuf = seq_render_image_strip_view(context, strip, filepath, prefix, context->view_id);
   }
 
   media_presence_set_missing(context->scene, strip, ibuf == nullptr);
@@ -1001,7 +1101,7 @@ static ImBuf *seq_render_movie_strip_custom_file_proxy(const RenderData *context
       /* Sequencer takes care of colorspace conversion of the result. The input is the best to be
        * kept unchanged for the performance reasons. */
       proxy->anim = openanim(
-          filepath, IB_byte_data, 0, true, strip->data->colorspace_settings.name);
+          filepath, ImBufFlags::PoolPixels, 0, true, &strip->data->colorspace_settings);
     }
     if (proxy->anim == nullptr) {
       return nullptr;
@@ -1010,17 +1110,7 @@ static ImBuf *seq_render_movie_strip_custom_file_proxy(const RenderData *context
 
   int frameno = round_fl_to_int(give_frame_index(context->scene, strip, timeline_frame)) +
                 strip->anim_startofs;
-  return MOV_decode_frame(proxy->anim, frameno, IMB_TC_NONE, IMB_PROXY_NONE);
-}
-
-static IMB_Timecode_Type seq_render_movie_strip_timecode_get(Strip *strip)
-{
-  bool use_timecodes = (strip->flag & SEQ_USE_PROXY) != 0;
-  if (!use_timecodes) {
-    return IMB_TC_NONE;
-  }
-  return IMB_Timecode_Type(strip->data->proxy ? IMB_Timecode_Type(strip->data->proxy->tc) :
-                                                IMB_TC_NONE);
+  return MOV_decode_frame(proxy->anim, frameno, IMB_PROXY_NONE);
 }
 
 /**
@@ -1029,7 +1119,7 @@ static IMB_Timecode_Type seq_render_movie_strip_timecode_get(Strip *strip)
 static ImBuf *seq_render_movie_strip_view(const RenderData *context,
                                           Strip *strip,
                                           float timeline_frame,
-                                          MovieReader *reader,
+                                          MovieReaderAccessor &reader,
                                           bool *r_is_proxy_image)
 {
   ImBuf *ibuf = nullptr;
@@ -1045,10 +1135,7 @@ static ImBuf *seq_render_movie_strip_view(const RenderData *context,
       ibuf = seq_render_movie_strip_custom_file_proxy(context, strip, timeline_frame);
     }
     else {
-      ibuf = MOV_decode_frame(reader,
-                              frame_index + strip->anim_startofs,
-                              seq_render_movie_strip_timecode_get(strip),
-                              psize);
+      ibuf = reader.decode_frame(frame_index + strip->anim_startofs, psize);
     }
 
     if (ibuf != nullptr) {
@@ -1058,17 +1145,14 @@ static ImBuf *seq_render_movie_strip_view(const RenderData *context,
 
   /* Fetching for requested proxy size failed, try fetching the original instead. */
   if (ibuf == nullptr) {
-    ibuf = MOV_decode_frame(reader,
-                            frame_index + strip->anim_startofs,
-                            seq_render_movie_strip_timecode_get(strip),
-                            IMB_PROXY_NONE);
+    ibuf = reader.decode_frame(frame_index + strip->anim_startofs, IMB_PROXY_NONE);
   }
   if (ibuf == nullptr) {
     return nullptr;
   }
 
   /* We don't need both (speed reasons)! */
-  if (ibuf->float_buffer.data != nullptr && ibuf->byte_buffer.data != nullptr) {
+  if (ibuf->float_data() != nullptr && ibuf->byte_data() != nullptr) {
     IMB_free_byte_pixels(ibuf);
   }
 
@@ -1076,32 +1160,66 @@ static ImBuf *seq_render_movie_strip_view(const RenderData *context,
 }
 
 static ImBuf *seq_render_movie_strip(const RenderData *context,
-                                     SeqRenderState *state,
                                      Strip *strip,
                                      float timeline_frame,
                                      bool *r_is_proxy_image)
 {
-  /* Load all the videos. */
-  strip_open_anim_file(context->scene, strip, false);
+  PRF_scope_with_name("SeqRenderMovie", ProfileCategory::Draw);
 
   ImBuf *ibuf = nullptr;
-  MovieReader *first_reader = strip->runtime->movie_reader_get();
-  const int totfiles = seq_num_files(context->scene, strip->views_format, true);
-  bool is_multiview_render = (strip->flag & SEQ_USE_VIEWS) != 0 &&
-                             (context->scene->r.scemode & R_MULTIVIEW) != 0 &&
-                             totfiles == strip->runtime->movie_readers.size();
+  const bool use_multiview = (strip->flag & SEQ_USE_VIEWS) != 0 &&
+                             (context->scene->r.scemode & R_MULTIVIEW) != 0;
+  const int totfiles = use_multiview ?
+                           seq_multiview_num_files_get(context->scene, strip->views_format) :
+                           1;
 
-  if (is_multiview_render) {
-    int totviews = BKE_scene_multiview_num_views_get(&context->scene->r);
+  const int frame_index = round_fl_to_int(
+                              give_frame_index(context->scene, strip, timeline_frame)) +
+                          strip->anim_startofs;
+  /* Prefetch renders a scene copy, but movie readers should still get cached into
+   * the original scene. This way invalidation & cleanup affects entries cached
+   * by prefetch too. */
+  Scene &cache_scene = *prefetch_get_original_scene(context);
+  float source_fps = 0.0f;
+
+  Vector<MovieReaderAccessor> readers;
+  bool do_multiview_render = false;
+  if (use_multiview && totfiles > 0) {
+    readers.append(
+        movie_reader_cache_acquire_view(cache_scene, *context->scene, *strip, 0, frame_index));
+
+    do_multiview_render = strip->views_format == R_IMF_VIEWS_STEREO_3D ||
+                          readers[0].uses_multiview_filepath();
+
+    /* Opening individual multiview files is all-or-nothing. Fall back to the original filepath if
+     * any view cannot be opened. */
+    if (do_multiview_render && strip->views_format == R_IMF_VIEWS_INDIVIDUAL) {
+      bool all_readers_open = bool(readers[0]);
+      for (int view_id = 1; view_id < totfiles && all_readers_open; view_id++) {
+        readers.append(movie_reader_cache_acquire_view(
+            cache_scene, *context->scene, *strip, view_id, frame_index));
+        all_readers_open = bool(readers.last());
+      }
+      if (!all_readers_open) {
+        readers.clear();
+        do_multiview_render = false;
+      }
+    }
+  }
+
+  if (do_multiview_render) {
+    const int totviews = BKE_scene_multiview_num_views_get(&context->scene->r);
     Array<ImBuf *> ibuf_arr(totviews, nullptr);
 
-    int ibuf_view_id = 0;
-    for (MovieReader *reader : strip->runtime->movie_readers) {
+    for (const int64_t ibuf_view_id : readers.index_range()) {
+      MovieReaderAccessor &reader = readers[ibuf_view_id];
       if (reader) {
         ibuf_arr[ibuf_view_id] = seq_render_movie_strip_view(
             context, strip, timeline_frame, reader, r_is_proxy_image);
+        if (ibuf_view_id == 0) {
+          source_fps = MOV_get_fps(reader.reader());
+        }
       }
-      ibuf_view_id++;
     }
 
     if (strip->views_format == R_IMF_VIEWS_STEREO_3D) {
@@ -1110,17 +1228,10 @@ static ImBuf *seq_render_movie_strip(const RenderData *context,
         return nullptr;
       }
 
-      IMB_ImBufFromStereo3d(strip->stereo3d_format, ibuf_arr[0], &ibuf_arr[0], &ibuf_arr[1]);
-    }
-
-    for (int view_id = 0; view_id < totviews; view_id++) {
-      RenderData localcontext = *context;
-      localcontext.view_id = view_id;
-
-      if (view_id != context->view_id && ibuf_arr[view_id]) {
-        ibuf_arr[view_id] = seq_render_preprocess_ibuf(
-            &localcontext, state, strip, ibuf_arr[view_id], timeline_frame, true, false);
-      }
+      IMB_ImBufFromStereo3d(strip->stereo3d_format,
+                            ibuf_arr[0],
+                            &ibuf_arr[0],  // NOLINT(readability-container-data-pointer)
+                            &ibuf_arr[1]);
     }
 
     /* Return the requested image; release the others. */
@@ -1132,8 +1243,17 @@ static ImBuf *seq_render_movie_strip(const RenderData *context,
     }
   }
   else {
-    ibuf = seq_render_movie_strip_view(
-        context, strip, timeline_frame, first_reader, r_is_proxy_image);
+    MovieReaderAccessor reader;
+    if (readers.is_empty()) {
+      reader = movie_reader_cache_acquire(cache_scene, *context->scene, *strip, frame_index);
+    }
+    else {
+      reader = std::move(readers[0]);
+    }
+    if (reader) {
+      ibuf = seq_render_movie_strip_view(context, strip, timeline_frame, reader, r_is_proxy_image);
+      source_fps = MOV_get_fps(reader.reader());
+    }
   }
 
   media_presence_set_missing(context->scene, strip, ibuf == nullptr);
@@ -1143,8 +1263,8 @@ static ImBuf *seq_render_movie_strip(const RenderData *context,
   }
 
   if (*r_is_proxy_image == false) {
-    if (first_reader) {
-      strip->data->stripdata->orig_fps = MOV_get_fps(first_reader);
+    if (source_fps != 0.0f) {
+      strip->data->stripdata->orig_fps = source_fps;
     }
     strip->data->stripdata->orig_width = ibuf->x;
     strip->data->stripdata->orig_height = ibuf->y;
@@ -1173,6 +1293,8 @@ static ImBuf *seq_render_movieclip_strip(const RenderData *context,
                                          float frame_index,
                                          bool *r_is_proxy_image)
 {
+  PRF_scope_with_name("SeqRenderMovieClip", ProfileCategory::Draw);
+
   ImBuf *ibuf = nullptr;
   MovieClipUser user = {};
   IMB_Proxy_Size psize = rendersize_to_proxysize(context->preview_render_size);
@@ -1253,18 +1375,20 @@ ImBuf *seq_render_mask(Depsgraph *depsgraph,
   BKE_id_free(nullptr, &mask_temp->id);
 
   /* Evaluate mask over the resulting image. */
-  ImBuf *ibuf = IMB_allocImBuf(
-      width, height, 32, (make_float ? IB_float_data : IB_byte_data) | IB_uninitialized_pixels);
+  ImBuf *ibuf = IMB_allocImBuf(width,
+                               height,
+                               (make_float ? ImBufFlags::FloatData : ImBufFlags::ByteData) |
+                                   ImBufFlags::UninitializedPixels | ImBufFlags::PoolPixels);
   const float x_inv = 1.0f / float(width);
   const float y_inv = 1.0f / float(height);
   const float x_px_ofs = x_inv * 0.5f;
   const float y_px_ofs = y_inv * 0.5f;
-  float *dst_float = ibuf->float_buffer.data;
-  uchar *dst_byte = ibuf->byte_buffer.data;
+  float *dst_float = ibuf->float_data_for_write();
+  uchar *dst_byte = ibuf->byte_data_for_write();
   threading::parallel_for(IndexRange(height), 16, [&](const IndexRange y_range) {
     const int64_t pixel_offset = y_range.first() * width * 4;
-    float *ptr_float = dst_float + pixel_offset;
-    uchar *ptr_byte = dst_byte + pixel_offset;
+    float *ptr_float = dst_float ? dst_float + pixel_offset : nullptr;
+    uchar *ptr_byte = dst_byte ? dst_byte + pixel_offset : nullptr;
     for (int64_t y : y_range) {
       float2 coord;
       coord.y = y * y_inv + y_px_ofs;
@@ -1274,13 +1398,13 @@ ImBuf *seq_render_mask(Depsgraph *depsgraph,
         if (make_float) {
           ptr_float[0] = ptr_float[1] = ptr_float[2] = value;
           ptr_float[3] = 1.0f;
+          ptr_float += 4;
         }
         else {
           ptr_byte[0] = ptr_byte[1] = ptr_byte[2] = uchar(value * 255.0f);
           ptr_byte[3] = 255;
+          ptr_byte += 4;
         }
-        ptr_float += 4;
-        ptr_byte += 4;
       }
     }
   });
@@ -1292,10 +1416,22 @@ ImBuf *seq_render_mask(Depsgraph *depsgraph,
 
 static ImBuf *seq_render_mask_strip(const RenderData *context, Strip *strip, float frame_index)
 {
+  PRF_scope_with_name("SeqRenderMask", ProfileCategory::Draw);
+
   bool make_float = (strip->flag & SEQ_MAKE_FLOAT) != 0;
 
   return seq_render_mask(
       context->depsgraph, context->rectx, context->recty, strip->mask, frame_index, make_float);
+}
+
+static ViewLayer *get_view_layer_for_scene_strip(Scene *scene, const Strip *strip)
+{
+  if (strip->scene_view_layer_name != nullptr) {
+    if (ViewLayer *view_layer = BKE_view_layer_find(scene, strip->scene_view_layer_name)) {
+      return view_layer;
+    }
+  }
+  return BKE_view_layer_default_render(scene);
 }
 
 static Depsgraph *get_depsgraph_for_scene_strip(Main *bmain, Scene *scene, ViewLayer *view_layer)
@@ -1318,6 +1454,92 @@ static Depsgraph *get_depsgraph_for_scene_strip(Main *bmain, Scene *scene, ViewL
   return depsgraph;
 }
 
+/* Render a scene strip through the offscreen viewport path (used for preview and thumbnails).
+ * `scene` is the strip's scene; `display_scene` is the scene that drives the shading
+ * (timeline edit scene). */
+static ImBuf *render_scene_strip_viewport(const Scene *display_scene,
+                                          Scene *scene,
+                                          const Strip *strip,
+                                          Depsgraph *depsgraph,
+                                          Object *camera,
+                                          eDrawType draw_type,
+                                          int width,
+                                          int height,
+                                          int view_id,
+                                          GPUOffScreen *gpu_offscreen,
+                                          GPUViewport *gpu_viewport)
+{
+  const bool use_gpencil = (strip->flag & SEQ_SCENE_NO_ANNOTATION) == 0;
+  const bool use_scene_settings = (display_scene->r.seq_flag & R_SEQ_OVERRIDE_SCENE_SETTINGS) != 0;
+
+  uint draw_flags = V3D_OFSDRAW_NONE;
+  draw_flags |= (use_gpencil) ? V3D_OFSDRAW_SHOW_ANNOTATION : 0;
+  draw_flags |= (use_scene_settings) ? (V3D_OFSDRAW_OVERRIDE_SCENE_SETTINGS |
+                                        V3D_OFSDRAW_NO_WORLD_BACKGROUND_OVERRIDE) :
+                                       0;
+
+  View3DShading scene_shading = display_scene->display.shading;
+  if (use_scene_settings) {
+    /* Allow to render with the scene world color. */
+    if (display_scene->world != nullptr) {
+      copy_v3_v3(&scene_shading.background_color[0], &display_scene->world->horr);
+    }
+    else {
+      copy_v3_fl(&scene_shading.background_color[0], 0.0f);
+    }
+    scene_shading.background_type = V3D_SHADING_BACKGROUND_VIEWPORT;
+  }
+
+  const char *viewname = BKE_scene_multiview_render_view_name_get(&scene->r, view_id);
+
+  BKE_scene_graph_update_for_newframe(depsgraph);
+  Object *camera_eval = DEG_get_evaluated(depsgraph, camera);
+  Scene *scene_eval = DEG_get_evaluated_scene(depsgraph);
+
+  char err_out[256] = "unknown";
+  ImBuf *ibuf = view3d_fn(depsgraph,
+                          scene_eval,
+                          &scene_shading,
+                          draw_type,
+                          camera_eval,
+                          width,
+                          height,
+                          ImBufFlags::ByteData,
+                          eV3DOffscreenDrawFlag(draw_flags),
+                          scene->r.alphamode,
+                          viewname,
+                          gpu_offscreen,
+                          gpu_viewport,
+                          err_out);
+  if (ibuf == nullptr) {
+    fprintf(stderr, "VSE failed to render scene strip image: %s\n", err_out);
+  }
+  return ibuf;
+}
+
+struct SceneStripSavedState {
+  Scene *scene;
+  int scemode, cfra, mode;
+  float subframe;
+
+  SceneStripSavedState(Scene *scene)
+      : scene(scene),
+        scemode(scene->r.scemode),
+        cfra(scene->r.cfra),
+        mode(scene->r.mode),
+        subframe(scene->r.subframe)
+  {
+  }
+
+  ~SceneStripSavedState()
+  {
+    scene->r.scemode = this->scemode;
+    scene->r.cfra = this->cfra;
+    scene->r.subframe = this->subframe;
+    scene->r.mode &= this->mode | ~R_NO_CAMERA_SWITCH;
+  }
+};
+
 static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
                                         Strip *strip,
                                         float frame_index,
@@ -1326,35 +1548,16 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
   ImBuf *ibuf = nullptr;
   Object *camera;
 
-  /* Old info:
-   * Hack! This function can be called from do_render_seq(), in that case
-   * the strip->scene can already have a Render initialized with same name,
-   * so we have to use a default name. (compositor uses scene name to
-   * find render).
-   * However, when called from within the UI (image preview in sequencer)
-   * we do want to use scene Render, that way the render result is defined
-   * for display in render/image-window
-   *
-   * Hmm, don't see, why we can't do that all the time,
-   * and since G.is_rendering is uhm, gone... (Peter)
-   */
-
-  /* New info:
-   * Using the same name for the renders works just fine as the do_render_seq()
-   * render is not used while the scene strips are rendered.
-   *
-   * However rendering from UI (through sequencer_preview_area_draw) can crash in
+  /* Rendering from UI (through sequencer_preview_area_draw) can crash in
    * very many cases since other renders (material preview, an actual render etc.)
    * can be started while this sequence preview render is running. The only proper
    * solution is to make the sequencer preview render a proper job, which can be
    * stopped when needed. This would also give a nice progress bar for the preview
    * space so that users know there's something happening.
    *
-   * As a result the active scene now only uses OpenGL rendering for the sequencer
+   * As a result the active scene now only uses viewport rendering for the sequencer
    * preview. This is far from nice, but is the only way to prevent crashes at this
    * time.
-   *
-   * -jahka
    */
 
   Scene *scene = strip->scene;
@@ -1367,15 +1570,9 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
 
   const bool is_rendering = G.is_rendering;
   const bool is_preview = !context->render && (context->scene->r.seq_prev_type) != OB_RENDER;
-  const bool use_gpencil = (strip->flag & SEQ_SCENE_NO_ANNOTATION) == 0;
-  double frame = double(scene->r.sfra) + double(frame_index) + double(strip->anim_startofs);
+  const float frame = float(scene->r.sfra) + frame_index + float(strip->anim_startofs);
 
-#if 0 /* UNUSED */
-  bool have_seq = (scene->r.scemode & R_DOSEQ) && scene->ed && scene->ed->seqbase.first;
-#endif
-  const bool have_comp = (scene->r.scemode & R_DOCOMP) && scene->compositing_node_group;
-
-  ViewLayer *view_layer = BKE_view_layer_default_render(scene);
+  ViewLayer *view_layer = get_view_layer_for_scene_strip(scene, strip);
   Depsgraph *depsgraph = get_depsgraph_for_scene_strip(context->bmain, scene, view_layer);
 
   BKE_scene_frame_set(scene, frame);
@@ -1388,6 +1585,12 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
     camera = scene->camera;
   }
 
+  const bool is_viewport_render = view3d_fn && is_preview && camera;
+  const bke::compositor::ExecutionMode execution_mode =
+      is_viewport_render ? bke::compositor::ExecutionMode::Preview :
+                           bke::compositor::ExecutionMode::Render;
+  const bool have_comp = bke::compositor::is_enabled(*scene, execution_mode);
+
   if (have_comp == false && camera == nullptr) {
     return nullptr;
   }
@@ -1398,33 +1601,9 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
   /* Temporarily disable camera switching to enforce using `camera`. */
   scene->r.mode |= R_NO_CAMERA_SWITCH;
 
-  if (view3d_fn && is_preview && camera) {
-    char err_out[256] = "unknown";
+  if (is_viewport_render) {
     int width, height;
     BKE_render_resolution(&scene->r, false, &width, &height);
-    const char *viewname = BKE_scene_multiview_render_view_name_get(&scene->r, context->view_id);
-
-    const bool use_scene_settings = (context->scene->r.seq_flag & R_SEQ_OVERRIDE_SCENE_SETTINGS) !=
-                                    0;
-
-    uint draw_flags = V3D_OFSDRAW_NONE;
-    draw_flags |= (use_gpencil) ? V3D_OFSDRAW_SHOW_ANNOTATION : 0;
-    draw_flags |= (use_scene_settings) ? (V3D_OFSDRAW_OVERRIDE_SCENE_SETTINGS |
-                                          V3D_OFSDRAW_NO_WORLD_BACKGROUND_OVERRIDE) :
-                                         0;
-
-    View3DShading scene_shading = context->scene->display.shading;
-
-    if (use_scene_settings) {
-      /* Allow to render with the scene world color. */
-      if (context->scene->world != nullptr) {
-        copy_v3_v3(&scene_shading.background_color[0], &context->scene->world->horr);
-      }
-      else {
-        copy_v3_fl(&scene_shading.background_color[0], 0.0f);
-      }
-      scene_shading.background_type = V3D_SHADING_BACKGROUND_VIEWPORT;
-    }
 
     /* for old scene this can be uninitialized,
      * should probably be added to do_versions at some point if the functionality stays */
@@ -1432,29 +1611,17 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
       context->scene->r.seq_prev_type = OB_SOLID;
     }
 
-    /* opengl offscreen render */
-    BKE_scene_graph_update_for_newframe(depsgraph);
-    Object *camera_eval = DEG_get_evaluated(depsgraph, camera);
-    Scene *scene_eval = DEG_get_evaluated_scene(depsgraph);
-    ibuf = view3d_fn(
-        /* set for OpenGL render (nullptr when scrubbing) */
-        depsgraph,
-        scene_eval,
-        &scene_shading,
-        eDrawType(context->scene->r.seq_prev_type),
-        camera_eval,
-        width,
-        height,
-        IB_byte_data,
-        eV3DOffscreenDrawFlag(draw_flags),
-        scene->r.alphamode,
-        viewname,
-        context->gpu_offscreen,
-        context->gpu_viewport,
-        err_out);
-    if (ibuf == nullptr) {
-      fprintf(stderr, "seq_render_scene_strip failed to get opengl buffer: %s\n", err_out);
-    }
+    ibuf = render_scene_strip_viewport(context->scene,
+                                       scene,
+                                       strip,
+                                       depsgraph,
+                                       camera,
+                                       eDrawType(context->scene->r.seq_prev_type),
+                                       width,
+                                       height,
+                                       context->view_id,
+                                       context->gpu_offscreen,
+                                       context->gpu_viewport);
   }
   else {
     Render *re = RE_GetSceneRender(scene);
@@ -1474,7 +1641,7 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
       return ibuf;
     }
 
-    Array<ImBuf *> ibufs_arr(totviews, nullptr);
+    Array<SeqResult> ibufs_arr(totviews);
 
     if (re == nullptr) {
       re = RE_NewSceneRender(scene);
@@ -1506,24 +1673,17 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
 
       RE_AcquireResultImage(re, &rres, view_id);
 
-      /* TODO: Share the pixel data with the original image buffer from the render result using
-       * implicit sharing. */
-      if (rres.ibuf && rres.ibuf->float_buffer.data) {
-        ibufs_arr[view_id] = IMB_allocImBuf(
-            rres.rectx, rres.recty, 32, IB_float_data | IB_uninitialized_pixels);
-        memcpy(ibufs_arr[view_id]->float_buffer.data,
-               rres.ibuf->float_buffer.data,
-               sizeof(float[4]) * rres.rectx * rres.recty);
+      if (rres.ibuf && rres.ibuf->float_data()) {
+        ibufs_arr[view_id].image = IMB_allocImBuf(rres.rectx, rres.recty, ImBufFlags::PoolPixels);
+        ibufs_arr[view_id].image->float_buffer = rres.ibuf->float_buffer;
       }
-      else if (rres.ibuf && rres.ibuf->byte_buffer.data) {
-        ibufs_arr[view_id] = IMB_allocImBuf(
-            rres.rectx, rres.recty, 32, IB_byte_data | IB_uninitialized_pixels);
-        memcpy(ibufs_arr[view_id]->byte_buffer.data,
-               rres.ibuf->byte_buffer.data,
-               4 * rres.rectx * rres.recty);
+      else if (rres.ibuf && rres.ibuf->byte_data()) {
+        ibufs_arr[view_id].image = IMB_allocImBuf(rres.rectx, rres.recty, ImBufFlags::PoolPixels);
+        ibufs_arr[view_id].image->byte_buffer = rres.ibuf->byte_buffer;
       }
       else {
-        ibufs_arr[view_id] = IMB_allocImBuf(rres.rectx, rres.recty, 32, IB_byte_data);
+        ibufs_arr[view_id].image = IMB_allocImBuf(
+            rres.rectx, rres.recty, ImBufFlags::ByteData | ImBufFlags::PoolPixels);
       }
 
       if (view_id != context->view_id) {
@@ -1537,10 +1697,10 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
     }
 
     /* Return the requested image; release the others. */
-    ibuf = ibufs_arr[context->view_id];
-    for (ImBuf *ib : ibufs_arr) {
-      if (ib != ibuf) {
-        IMB_freeImBuf(ib);
+    ibuf = ibufs_arr[context->view_id].image;
+    for (SeqResult &res : ibufs_arr) {
+      if (res.image != ibuf) {
+        IMB_freeImBuf(res.image);
       }
     }
   }
@@ -1548,84 +1708,133 @@ static ImBuf *seq_render_scene_strip_ex(const RenderData *context,
   return ibuf;
 }
 
-static ImBuf *seq_render_scene_strip(const RenderData *context,
-                                     Strip *strip,
-                                     float frame_index,
-                                     float timeline_frame)
+ImBuf *render_scene_strip_thumbnail(
+    Main *bmain, Scene *timeline_scene, const Strip *strip, float frame_index, int size)
 {
-  if (strip->scene == nullptr) {
-    return create_missing_media_image(context, context->rectx, context->recty);
+  if (view3d_fn == nullptr || G.is_rendering) {
+    return nullptr;
   }
-
   Scene *scene = strip->scene;
-
-  struct {
-    int scemode;
-    int timeline_frame;
-    float subframe;
-    int mode;
-  } orig_data;
-
-  /* Store state. */
-  orig_data.scemode = scene->r.scemode;
-  orig_data.timeline_frame = scene->r.cfra;
-  orig_data.subframe = scene->r.subframe;
-  orig_data.mode = scene->r.mode;
-
-  const bool is_frame_update = (orig_data.timeline_frame != scene->r.cfra) ||
-                               (orig_data.subframe != scene->r.subframe);
-
-  ImBuf *ibuf = seq_render_scene_strip_ex(context, strip, frame_index, timeline_frame);
-
-  /* Restore state. */
-  scene->r.scemode = orig_data.scemode;
-  scene->r.cfra = orig_data.timeline_frame;
-  scene->r.subframe = orig_data.subframe;
-  scene->r.mode &= orig_data.mode | ~R_NO_CAMERA_SWITCH;
-
-  Depsgraph *depsgraph = BKE_scene_get_depsgraph(scene, BKE_view_layer_default_render(scene));
-  if (is_frame_update && (depsgraph != nullptr)) {
-    BKE_scene_graph_update_for_newframe(depsgraph);
+  if (ELEM(scene, nullptr, timeline_scene)) {
+    return nullptr; /* No scene, or recursion with sequencer scene. */
   }
+
+  /* Render at thumbnail size. */
+  int width, height;
+  BKE_render_resolution(&scene->r, false, &width, &height);
+  if (width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  image_size_to_thumb_size(width, height, size);
+
+  ViewLayer *view_layer = get_view_layer_for_scene_strip(scene, strip);
+  Depsgraph *depsgraph = get_depsgraph_for_scene_strip(bmain, scene, view_layer);
+
+  SceneStripSavedState save_state(scene);
+
+  /* Note: passed frame index already includes `strip->anim_startofs`. */
+  const float frame = float(scene->r.sfra) + frame_index;
+  BKE_scene_frame_set(scene, frame);
+
+  Object *camera;
+  if (strip->scene_camera) {
+    camera = strip->scene_camera;
+  }
+  else {
+    BKE_scene_camera_switch_update(scene);
+    camera = scene->camera;
+  }
+  if (camera == nullptr) {
+    return nullptr;
+  }
+
+  /* Prevent rendering this scene's own sequencer, and enforce specific camera. */
+  scene->r.scemode &= ~R_DOSEQ;
+  scene->r.mode |= R_NO_CAMERA_SWITCH;
+
+  ImBuf *ibuf = render_scene_strip_viewport(timeline_scene,
+                                            scene,
+                                            strip,
+                                            depsgraph,
+                                            camera,
+                                            OB_SOLID,
+                                            width,
+                                            height,
+                                            0,
+                                            nullptr,
+                                            nullptr);
 
   return ibuf;
+}
+
+static SeqResult seq_render_scene_strip(const RenderData *context,
+                                        Strip *strip,
+                                        float frame_index,
+                                        float timeline_frame)
+{
+  PRF_scope_with_name("SeqRenderScene", ProfileCategory::Draw);
+
+  SeqResult out;
+  if (strip->scene == nullptr) {
+    out.image = create_missing_media_image(context, context->rectx, context->recty);
+    return out;
+  }
+
+  SceneStripSavedState save_state(strip->scene);
+  out.image = seq_render_scene_strip_ex(context, strip, frame_index, timeline_frame);
+  if (out.image && !out.image->can_contain_alpha()) {
+    out.is_opaque_before_transform = true;
+  }
+  return out;
 }
 
 /**
  * Used for meta-strips & scenes with #SEQ_SCENE_STRIPS flag set.
  */
-static ImBuf *do_render_strip_seqbase(const RenderData *context,
-                                      SeqRenderState *state,
-                                      Strip *strip,
-                                      float frame_index)
+static SeqResult do_render_strip_seqbase(const RenderData *context,
+                                         SeqRenderState *state,
+                                         Strip *strip,
+                                         float frame_index)
 {
-  ImBuf *ibuf = nullptr;
+  SeqResult out;
   ListBaseT<Strip> *seqbase = nullptr;
   ListBaseT<SeqTimelineChannel> *channels = nullptr;
   int offset;
 
   seqbase = get_seqbase_from_strip(strip, &channels, &offset);
 
-  if (seqbase && !BLI_listbase_is_empty(seqbase)) {
+  if (seqbase && !seqbase->is_empty()) {
 
     frame_index += offset;
 
     if (strip->flag & SEQ_SCENE_STRIPS && strip->scene) {
-      BKE_animsys_evaluate_all_animation(context->bmain, context->depsgraph, frame_index);
+      if (AnimData *adt = BKE_animdata_from_id(&strip->scene->id)) {
+        const AnimationEvalContext anim_eval_context = BKE_animsys_eval_context_construct(
+            context->depsgraph, frame_index);
+        BKE_animsys_evaluate_animdata(&strip->scene->id,
+                                      adt,
+                                      &anim_eval_context,
+                                      ADT_RECALC_ANIM,
+                                      DEG_is_active(context->depsgraph));
+      }
     }
 
-    intra_frame_cache_set_cur_frame(
-        context->scene, frame_index, context->view_id, context->rectx, context->recty);
-    ibuf = seq_render_strip_stack(context,
-                                  state,
-                                  channels,
-                                  seqbase,
-                                  /* scene strips don't have their start taken into account */
-                                  frame_index,
-                                  0);
+    intra_frame_cache_set_cur_frame(context->scene,
+                                    frame_index,
+                                    context->view_id,
+                                    context->rectx,
+                                    context->recty,
+                                    context->render != nullptr);
+    out = seq_render_strip_stack(context,
+                                 state,
+                                 channels,
+                                 seqbase,
+                                 /* scene strips don't have their start taken into account */
+                                 frame_index,
+                                 0);
   }
 
-  return ibuf;
+  return out;
 }
 
 /** \} */
@@ -1634,25 +1843,22 @@ static ImBuf *do_render_strip_seqbase(const RenderData *context,
 /** \name Strip Stack Rendering Functions
  * \{ */
 
-static ImBuf *do_render_strip_uncached(const RenderData *context,
-                                       SeqRenderState *state,
-                                       Strip *strip,
-                                       float timeline_frame,
-                                       bool *r_is_proxy_image)
+static SeqResult do_render_strip_uncached(const RenderData *context,
+                                          SeqRenderState *state,
+                                          Strip *strip,
+                                          float timeline_frame,
+                                          bool *r_is_proxy_image)
 {
-  ImBuf *ibuf = nullptr;
+  SeqResult out;
   float frame_index = give_frame_index(context->scene, strip, timeline_frame);
   if (strip->type == STRIP_TYPE_META) {
-    ibuf = do_render_strip_seqbase(context, state, strip, frame_index);
+    out = do_render_strip_seqbase(context, state, strip, frame_index);
+    out.is_opaque_before_transform = out.image && !out.image->can_contain_alpha();
   }
   else if (strip->type == STRIP_TYPE_SCENE) {
     /* Recursive check. */
-    if (BLI_linklist_index(state->scene_parents, strip->scene) == -1) {
-      LinkNode scene_parent{};
-      scene_parent.next = state->scene_parents;
-      scene_parent.link = context->scene;
-      state->scene_parents = &scene_parent;
-      /* End check. */
+    if (!state->scenes_in_progress.contains(strip->scene)) {
+      state->scenes_in_progress.add(context->scene);
 
       if (strip->flag & SEQ_SCENE_STRIPS) {
         if (strip->scene && (context->scene != strip->scene)) {
@@ -1662,80 +1868,92 @@ static ImBuf *do_render_strip_uncached(const RenderData *context,
           local_context.scene = strip->scene;
           local_context.skip_cache = true;
 
-          ibuf = do_render_strip_seqbase(&local_context, state, strip, frame_index);
+          out = do_render_strip_seqbase(&local_context, state, strip, frame_index);
+          out.is_opaque_before_transform = out.image && !out.image->can_contain_alpha();
         }
       }
       else {
         /* scene can be nullptr after deletions */
-        ibuf = seq_render_scene_strip(context, strip, frame_index, timeline_frame);
+        out = seq_render_scene_strip(context, strip, frame_index, timeline_frame);
       }
 
-      /* Step back in the recursive check list. */
-      state->scene_parents = state->scene_parents->next;
+      /* End recursive check. */
+      state->scenes_in_progress.remove(context->scene);
     }
   }
   else if (strip->is_effect()) {
-    ibuf = seq_render_effect_strip_impl(context, state, strip, timeline_frame);
+    out = seq_render_effect_strip_impl(context, state, strip, timeline_frame);
   }
   else if (strip->type == STRIP_TYPE_IMAGE) {
-    ibuf = seq_render_image_strip(context, state, strip, timeline_frame, r_is_proxy_image);
+    out.image = seq_render_image_strip(context, strip, timeline_frame, r_is_proxy_image);
+    if (out.image && !out.image->can_contain_alpha()) {
+      out.is_opaque_before_transform = true;
+    }
   }
   else if (strip->type == STRIP_TYPE_MOVIE) {
-    ibuf = seq_render_movie_strip(context, state, strip, timeline_frame, r_is_proxy_image);
+    out.image = seq_render_movie_strip(context, strip, timeline_frame, r_is_proxy_image);
+    if (out.image && !out.image->can_contain_alpha()) {
+      out.is_opaque_before_transform = true;
+    }
   }
   else if (strip->type == STRIP_TYPE_MOVIECLIP) {
-    ibuf = seq_render_movieclip_strip(
+    out.image = seq_render_movieclip_strip(
         context, strip, round_fl_to_int(frame_index), r_is_proxy_image);
+    if (out.image && !out.image->can_contain_alpha()) {
+      out.is_opaque_before_transform = true;
+    }
 
-    if (ibuf) {
+    if (out.image) {
       /* duplicate frame so movie cache wouldn't be confused by sequencer's stuff */
-      ImBuf *i = IMB_dupImBuf(ibuf);
-      IMB_freeImBuf(ibuf);
-      ibuf = i;
+      ImBuf *i = IMB_dupImBuf(out.image);
+      IMB_freeImBuf(out.image);
+      out.image = i;
     }
   }
   else if (strip->type == STRIP_TYPE_MASK) {
-    /* ibuf is always new */
-    ibuf = seq_render_mask_strip(context, strip, frame_index);
+    out.image = seq_render_mask_strip(context, strip, frame_index);
   }
 
-  return ibuf;
+  return out;
 }
 
-ImBuf *seq_render_strip(const RenderData *context,
-                        SeqRenderState *state,
-                        Strip *strip,
-                        float timeline_frame)
+SeqResult seq_render_strip(const RenderData *context,
+                           SeqRenderState *state,
+                           Strip *strip,
+                           float timeline_frame)
 {
+  PRF_scope_with_name("SeqRenderStrip", ProfileCategory::Draw);
+
   bool use_preprocess = false;
   bool is_proxy_image = false;
 
-  ImBuf *ibuf = intra_frame_cache_get_preprocessed(context->scene, strip);
-  if (ibuf != nullptr) {
-    return ibuf;
+  SeqResult res = intra_frame_cache_get_preprocessed(context->scene, strip);
+  if (res.is_valid()) {
+    return res;
   }
 
   /* Proxies are not stored in cache. */
   if (!can_use_proxy(context, strip, rendersize_to_proxysize(context->preview_render_size))) {
-    ibuf = source_image_cache_get(context, strip, timeline_frame);
+    res = source_image_cache_get(context, strip, timeline_frame);
   }
 
-  if (ibuf == nullptr) {
-    ibuf = do_render_strip_uncached(context, state, strip, timeline_frame, &is_proxy_image);
+  if (!res.is_valid()) {
+    res = do_render_strip_uncached(context, state, strip, timeline_frame, &is_proxy_image);
   }
 
-  if (ibuf) {
+  if (res.is_valid()) {
     use_preprocess = seq_input_have_to_preprocess(strip);
-    ibuf = seq_render_preprocess_ibuf(
-        context, state, strip, ibuf, timeline_frame, use_preprocess, is_proxy_image);
-    intra_frame_cache_put_preprocessed(context->scene, strip, ibuf);
+    res = seq_render_preprocess_ibuf(
+        context, state, strip, res, timeline_frame, use_preprocess, is_proxy_image);
+    intra_frame_cache_put_preprocessed(context->scene, strip, res);
   }
 
-  if (ibuf == nullptr) {
-    ibuf = IMB_allocImBuf(context->rectx, context->recty, 32, IB_byte_data);
+  if (!res.is_valid()) {
+    res.image = IMB_allocImBuf(
+        context->rectx, context->recty, ImBufFlags::ByteData | ImBufFlags::PoolPixels);
   }
 
-  return ibuf;
+  return res;
 }
 
 static bool seq_must_swap_input_in_blend_mode(Strip *strip)
@@ -1764,32 +1982,29 @@ static StripEarlyOut strip_get_early_out_for_blend_mode(Strip *strip)
   return early_out;
 }
 
-static ImBuf *seq_render_strip_stack_apply_effect(
-
-    const RenderData *context,
-    SeqRenderState *state,
-    Strip *strip,
-    float timeline_frame,
-    ImBuf *ibuf1,
-    ImBuf *ibuf2)
+static SeqResult seq_render_strip_stack_apply_effect(const RenderData *context,
+                                                     SeqRenderState *state,
+                                                     Strip *strip,
+                                                     float timeline_frame,
+                                                     const SeqResult &src1,
+                                                     const SeqResult &src2)
 {
-  ImBuf *out;
   EffectHandle sh = strip_blend_mode_handle_get(strip);
   BLI_assert(sh.execute != nullptr);
   float fac = strip->blend_opacity / 100.0f;
-  int swap_input = seq_must_swap_input_in_blend_mode(strip);
+  bool swap_input = seq_must_swap_input_in_blend_mode(strip);
 
-  if (swap_input) {
-    out = sh.execute(context, state, strip, timeline_frame, fac, ibuf2, ibuf1);
-  }
-  else {
-    out = sh.execute(context, state, strip, timeline_frame, fac, ibuf1, ibuf2);
-  }
-
+  SeqResult out = sh.execute(context,
+                             state,
+                             strip,
+                             timeline_frame,
+                             fac,
+                             swap_input ? src2 : src1,
+                             swap_input ? src1 : src2);
   return out;
 }
 
-static bool is_opaque_alpha_over(const Strip *strip)
+static bool is_opaque_alpha_over(const Strip *strip, const RenderData *context)
 {
   if (strip->blend_mode != STRIP_BLEND_ALPHAOVER) {
     return false;
@@ -1801,39 +2016,41 @@ static bool is_opaque_alpha_over(const Strip *strip)
     return false;
   }
   for (StripModifierData &smd : strip->modifiers) {
-    /* Assume result is not opaque if there is an enabled Mask or Compositor modifiers, which could
+    const bool modifier_enabled = (context->render && !(smd.flag & STRIP_MODIFIER_FLAG_MUTE)) ||
+                                  (!context->render &&
+                                   (smd.flag & STRIP_MODIFIER_FLAG_SHOW_PREVIEW));
+    /* Assume result is not opaque if there is an enabled Mask modifier, which could
      * introduce alpha. */
-    if ((smd.flag & STRIP_MODIFIER_FLAG_MUTE) == 0 &&
-        ELEM(smd.type, eSeqModifierType_Mask, eSeqModifierType_Compositor))
-    {
+    if (modifier_enabled && smd.type == eSeqModifierType_Mask) {
       return false;
     }
   }
   return true;
 }
 
-static ImBuf *seq_render_strip_stack(const RenderData *context,
-                                     SeqRenderState *state,
-                                     ListBaseT<SeqTimelineChannel> *channels,
-                                     ListBaseT<Strip> *seqbasep,
-                                     float timeline_frame,
-                                     int chanshown)
+static SeqResult seq_render_strip_stack(const RenderData *context,
+                                        SeqRenderState *state,
+                                        ListBaseT<SeqTimelineChannel> *channels,
+                                        ListBaseT<Strip> *seqbasep,
+                                        float timeline_frame,
+                                        int chanshown)
 {
+  PRF_scope_with_name("SeqRenderStrips", ProfileCategory::Draw);
   Vector<Strip *> strips = query_rendered_strips_sorted(
       context->scene, channels, seqbasep, timeline_frame, chanshown);
   if (strips.is_empty()) {
-    return nullptr;
+    return {};
   }
 
   OpaqueQuadTracker opaques;
 
   int64_t i;
-  ImBuf *out = nullptr;
+  SeqResult out;
   for (i = strips.size() - 1; i >= 0; i--) {
     Strip *strip = strips[i];
 
     out = intra_frame_cache_get_composite(context->scene, strip);
-    if (out) {
+    if (out.is_valid()) {
       break;
     }
     if (strip->blend_mode == STRIP_BLEND_REPLACE) {
@@ -1852,25 +2069,23 @@ static ImBuf *seq_render_strip_stack(const RenderData *context,
      * - Likewise, if we are at the bottom of the stack; the input can be used as-is.
      * - If we are rendering a strip that is known to be opaque, we mark it as an occluder,
      *   so that strips below can check if they are completely hidden. */
-    if (out == nullptr && early_out == StripEarlyOut::DoEffect && is_opaque_alpha_over(strip)) {
-      ImBuf *test = seq_render_strip(context, state, strip, timeline_frame);
-      if (ELEM(test->planes, R_IMF_PLANES_BW, R_IMF_PLANES_RGB) || i == 0) {
+    if (!out.is_valid() && early_out == StripEarlyOut::DoEffect &&
+        is_opaque_alpha_over(strip, context))
+    {
+      SeqResult test = seq_render_strip(context, state, strip, timeline_frame);
+      BLI_assert(test.is_valid());
+      if (!test.image->can_contain_alpha() || i == 0) {
         early_out = StripEarlyOut::UseInput2;
       }
       else {
         early_out = StripEarlyOut::DoEffect;
       }
       /* Free the image. It is stored in cache, so this doesn't affect performance. */
-      IMB_freeImBuf(test);
+      IMB_freeImBuf(test.image);
 
-      /* Check whether the raw (before preprocessing, which can add alpha) strip content
-       * was opaque. */
-      ImBuf *ibuf_raw = source_image_cache_get(context, strip, timeline_frame);
-      if (ibuf_raw != nullptr) {
-        if (ibuf_raw->planes != R_IMF_PLANES_RGBA) {
-          opaques.add_occluder(context, strip, i);
-        }
-        IMB_freeImBuf(ibuf_raw);
+      /* Check whether the strip (before transform) content was opaque. */
+      if (test.is_opaque_before_transform) {
+        opaques.add_occluder(context, strip, i);
       }
     }
 
@@ -1881,7 +2096,8 @@ static ImBuf *seq_render_strip_stack(const RenderData *context,
         break;
       case StripEarlyOut::UseInput1:
         if (i == 0) {
-          out = IMB_allocImBuf(context->rectx, context->recty, 32, IB_byte_data);
+          out.image = IMB_allocImBuf(
+              context->rectx, context->recty, ImBufFlags::ByteData | ImBufFlags::PoolPixels);
         }
         break;
       case StripEarlyOut::DoEffect:
@@ -1889,25 +2105,28 @@ static ImBuf *seq_render_strip_stack(const RenderData *context,
           /* This is an effect at the bottom of the stack, so one of the inputs does not exist yet:
            * create one that is transparent black. Extra optimization for an alpha over strip at
            * the bottom, we can just return it instead of blending with black. */
-          ImBuf *ibuf2 = seq_render_strip(context, state, strip, timeline_frame);
-          const bool use_float = ibuf2 && ibuf2->float_buffer.data;
-          ImBuf *ibuf1 = IMB_allocImBuf(
-              context->rectx, context->recty, 32, use_float ? IB_float_data : IB_byte_data);
-          seq_imbuf_assign_spaces(context->scene, ibuf1);
+          SeqResult ibuf2 = seq_render_strip(context, state, strip, timeline_frame);
+          const bool use_float = ibuf2.is_valid() && ibuf2.image->float_data();
+          SeqResult ibuf1;
+          ibuf1.image = IMB_allocImBuf(context->rectx,
+                                       context->recty,
+                                       (use_float ? ImBufFlags::FloatData : ImBufFlags::ByteData) |
+                                           ImBufFlags::PoolPixels);
+          seq_imbuf_assign_sequencer_space(context->scene, ibuf1.image);
 
           out = seq_render_strip_stack_apply_effect(
               context, state, strip, timeline_frame, ibuf1, ibuf2);
-          IMB_metadata_copy(out, ibuf2);
+          IMB_metadata_copy(out.image, ibuf2.image);
 
           intra_frame_cache_put_composite(context->scene, strip, out);
 
-          IMB_freeImBuf(ibuf1);
-          IMB_freeImBuf(ibuf2);
+          IMB_freeImBuf(ibuf1.image);
+          IMB_freeImBuf(ibuf2.image);
         }
         break;
     }
 
-    if (out) {
+    if (out.is_valid()) {
       break;
     }
   }
@@ -1921,14 +2140,14 @@ static ImBuf *seq_render_strip_stack(const RenderData *context,
     }
 
     if (strip_get_early_out_for_blend_mode(strip) == StripEarlyOut::DoEffect) {
-      ImBuf *ibuf1 = out;
-      ImBuf *ibuf2 = seq_render_strip(context, state, strip, timeline_frame);
+      SeqResult ibuf1 = out;
+      SeqResult ibuf2 = seq_render_strip(context, state, strip, timeline_frame);
 
       out = seq_render_strip_stack_apply_effect(
           context, state, strip, timeline_frame, ibuf1, ibuf2);
 
-      IMB_freeImBuf(ibuf1);
-      IMB_freeImBuf(ibuf2);
+      IMB_freeImBuf(ibuf1.image);
+      IMB_freeImBuf(ibuf2.image);
     }
 
     intra_frame_cache_put_composite(context->scene, strip, out);
@@ -1948,8 +2167,8 @@ ImBuf *render_give_ibuf(const RenderData *context, float timeline_frame, int cha
     return nullptr;
   }
 
-  if ((chanshown < 0) && !BLI_listbase_is_empty(&ed->metastack)) {
-    int count = BLI_listbase_count(&ed->metastack);
+  if ((chanshown < 0) && !ed->metastack.is_empty()) {
+    int count = ed->metastack.count();
     count = max_ii(count + chanshown, 0);
     MetaStack *ms = static_cast<MetaStack *>(BLI_findlink(&ed->metastack, count));
     seqbasep = &ms->old_strip->seqbase;
@@ -1961,31 +2180,39 @@ ImBuf *render_give_ibuf(const RenderData *context, float timeline_frame, int cha
     channels = ed->current_channels();
   }
 
-  intra_frame_cache_set_cur_frame(
-      scene, timeline_frame, context->view_id, context->rectx, context->recty);
+  intra_frame_cache_set_cur_frame(scene,
+                                  timeline_frame,
+                                  context->view_id,
+                                  context->rectx,
+                                  context->recty,
+                                  context->render != nullptr);
 
   Scene *orig_scene = prefetch_get_original_scene(context);
   ImBuf *out = nullptr;
   if (!context->skip_cache) {
-    out = final_image_cache_get(
-        orig_scene, timeline_frame, context->view_id, chanshown, {context->rectx, context->recty});
+    out = final_image_cache_get(orig_scene,
+                                timeline_frame,
+                                context->view_id,
+                                chanshown,
+                                {context->rectx, context->recty},
+                                context->render != nullptr);
   }
 
   Vector<Strip *> strips = query_rendered_strips_sorted(
       scene, channels, seqbasep, timeline_frame, chanshown);
 
-  /* Make sure we only keep the `anim` data for strips that are in view. */
-  relations_free_all_anim_ibufs(context->scene, timeline_frame);
-
   SeqRenderState state;
+  state.is_current_frame = timeline_frame == BKE_scene_frame_get(scene);
 
   if (!strips.is_empty() && !out) {
     std::scoped_lock lock(seq_render_mutex);
+    movie_reader_cache_timestamp_bump();
     /* Try to make space before we add any new frames to the cache if it is full.
      * If we do this after we have added the new cache, we risk removing what we just added. */
     evict_caches_if_full(orig_scene);
 
-    out = seq_render_strip_stack(context, &state, channels, seqbasep, timeline_frame, chanshown);
+    out = seq_render_strip_stack(context, &state, channels, seqbasep, timeline_frame, chanshown)
+              .image;
 
     if (out && (orig_scene->ed->cache_flag & SEQ_CACHE_STORE_FINAL_OUT) && !context->skip_cache) {
       final_image_cache_put(orig_scene,
@@ -1993,6 +2220,7 @@ ImBuf *render_give_ibuf(const RenderData *context, float timeline_frame, int cha
                             context->view_id,
                             chanshown,
                             {context->rectx, context->recty},
+                            context->render != nullptr,
                             out);
     }
   }
@@ -2002,12 +2230,12 @@ ImBuf *render_give_ibuf(const RenderData *context, float timeline_frame, int cha
   return out;
 }
 
-ImBuf *seq_render_give_ibuf_seqbase(const RenderData *context,
-                                    SeqRenderState *state,
-                                    float timeline_frame,
-                                    int chan_shown,
-                                    ListBaseT<SeqTimelineChannel> *channels,
-                                    ListBaseT<Strip> *seqbasep)
+SeqResult seq_render_give_ibuf_seqbase(const RenderData *context,
+                                       SeqRenderState *state,
+                                       float timeline_frame,
+                                       int chan_shown,
+                                       ListBaseT<SeqTimelineChannel> *channels,
+                                       ListBaseT<Strip> *seqbasep)
 {
 
   return seq_render_strip_stack(context, state, channels, seqbasep, timeline_frame, chan_shown);
@@ -2016,17 +2244,24 @@ ImBuf *seq_render_give_ibuf_seqbase(const RenderData *context,
 ImBuf *render_give_ibuf_direct(const RenderData *context, float timeline_frame, Strip *strip)
 {
   SeqRenderState state;
+  state.is_current_frame = timeline_frame == BKE_scene_frame_get(context->scene);
 
-  intra_frame_cache_set_cur_frame(
-      context->scene, timeline_frame, context->view_id, context->rectx, context->recty);
-  ImBuf *ibuf = seq_render_strip(context, &state, strip, timeline_frame);
+  movie_reader_cache_timestamp_bump();
+
+  intra_frame_cache_set_cur_frame(context->scene,
+                                  timeline_frame,
+                                  context->view_id,
+                                  context->rectx,
+                                  context->recty,
+                                  context->render != nullptr);
+  ImBuf *ibuf = seq_render_strip(context, &state, strip, timeline_frame).image;
   return ibuf;
 }
 
 bool render_is_muted(const ListBaseT<SeqTimelineChannel> *channels, const Strip *strip)
 {
   SeqTimelineChannel *channel = channel_get_by_index(channels, strip->channel);
-  return strip->flag & SEQ_MUTE || channel_is_muted(channel);
+  return strip->flag & SEQ_MUTE || channel->is_muted();
 }
 
 /** \} */
@@ -2042,49 +2277,69 @@ float get_render_scale_factor(const RenderData &context)
   return get_render_scale_factor(context.preview_render_size, context.scene->r.size);
 }
 
-void render_begin_gpu(const RenderData &rd)
+GpuContextState render_begin_gpu(const RenderData &rd)
 {
+  GPUContext *active_ctx = GPU_context_active_get();
+  if (active_ctx != nullptr) {
+    GPU_render_begin();
+    return GpuContextState::AlreadyActive;
+  }
+
+  /* Use GPU context from VSE render data (e.g. prefetch render). */
   if (rd.gpu_context.ghost_context != nullptr) {
-    /* Use GPU context from VSE render data. */
     gpu::GPU_activate_secondary_context(rd.gpu_context);
     GPU_render_begin();
+    return GpuContextState::Success;
   }
-  else if (BLI_thread_is_main()) {
-    /* Use main GPU context. */
+
+  /* Use main GPU context (regular preview area drawing, or "render sequence preview" operator). */
+  if (BLI_thread_is_main() || rd.render == nullptr) {
     DRW_gpu_context_enable();
+    return DRW_gpu_context_is_enabled() ? GpuContextState::Success : GpuContextState::Unsupported;
   }
-  else {
-    /* Use GPU context from Render. */
-    BLI_assert(rd.render != nullptr);
-    GHOST_IContext *render_ghost_context = RE_system_gpu_context_get(rd.render);
-    BLI_assert(render_ghost_context != nullptr);
-    WM_system_gpu_context_activate(render_ghost_context);
-    void *render_gpu_context = RE_blender_gpu_context_ensure(rd.render);
-    GPU_render_begin();
-    GPU_context_active_set(static_cast<GPUContext *>(render_gpu_context));
+
+  /* Use GPU context from Render. */
+  GHOST_IContext *render_ghost_context = RE_system_gpu_context_get(rd.render);
+  if (!render_ghost_context) {
+    return GpuContextState::Unsupported;
   }
+
+  WM_system_gpu_context_activate(render_ghost_context);
+  void *render_gpu_context = RE_blender_gpu_context_ensure(rd.render);
+  GPU_render_begin();
+  GPU_context_active_set(static_cast<GPUContext *>(render_gpu_context));
+  return GpuContextState::Success;
 }
 
-void render_end_gpu(const RenderData &rd)
+void render_end_gpu(const RenderData &rd, GpuContextState state)
 {
+  if (state == GpuContextState::Unsupported) {
+    return;
+  }
+  if (state == GpuContextState::AlreadyActive) {
+    GPU_render_end();
+    return;
+  }
+
+  /* Use GPU context from VSE render data (e.g. prefetch render). */
   if (rd.gpu_context.ghost_context != nullptr) {
-    /* Use GPU context from VSE render data. */
     GPU_render_end();
     gpu::GPU_deactivate_secondary_context(rd.gpu_context);
+    return;
   }
-  else if (BLI_thread_is_main()) {
-    /* Use main GPU context. */
+
+  /* Use main GPU context (regular preview area drawing, or "render sequence preview" operator). */
+  if (BLI_thread_is_main() || rd.render == nullptr) {
     DRW_gpu_context_disable();
+    return;
   }
-  else {
-    /* Use GPU context from Render. */
-    BLI_assert(rd.render != nullptr);
-    GHOST_IContext *render_ghost_context = RE_system_gpu_context_get(rd.render);
-    BLI_assert(render_ghost_context != nullptr);
-    GPU_context_active_set(nullptr);
-    GPU_render_end();
-    WM_system_gpu_context_release(render_ghost_context);
-  }
+
+  /* Use GPU context from Render. */
+  GHOST_IContext *render_ghost_context = RE_system_gpu_context_get(rd.render);
+  BLI_assert(render_ghost_context != nullptr);
+  GPU_context_active_set(nullptr);
+  GPU_render_end();
+  WM_system_gpu_context_release(render_ghost_context);
 }
 
 }  // namespace blender::seq

@@ -40,23 +40,26 @@
  * if any of these reference becomes invalid.
  */
 
-#include "BLI_assert.h"
+#include "BLI_assert.hh"
 #include "BLI_listbase_wrapper.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_image.hh"
+#include "BKE_image_gpu.hh"
 
 #include "GPU_batch.hh"
 #include "GPU_debug.hh"
 #include "GPU_index_buffer.hh"
 #include "GPU_material.hh"
 #include "GPU_pass.hh"
+#include "GPU_ray_tracing.hh"
 
 #include "DRW_gpu_wrapper.hh"
 
 #include "draw_command.hh"
 #include "draw_handle.hh"
 #include "draw_manager.hh"
+#include "draw_meshlet.hh"
 #include "draw_shader_shared.hh"
 #include "draw_state.hh"
 
@@ -256,7 +259,7 @@ class PassBase {
    * \note Setting the count or first to -1 will use the values from the batch.
    * \note An instance or vertex count of 0 will discard the draw call. It will not be recorded.
    */
-  void draw(gpu::Batch *batch,
+  void draw(Batch *batch,
             uint instance_len = -1,
             uint vertex_len = -1,
             uint vertex_first = -1,
@@ -267,7 +270,7 @@ class PassBase {
    * Shorter version for the common case.
    * \note Implemented in derived class. Not a virtual function to avoid indirection.
    */
-  void draw(gpu::Batch *batch, ResourceIDRange res_id, uint custom_id = 0);
+  void draw(Batch *batch, ResourceIDRange res_id, uint custom_id = 0);
 
   /**
    * Record a procedural draw call. Geometry is **NOT** source from a gpu::Batch.
@@ -293,7 +296,7 @@ class PassBase {
    * \note Only works for GPU_PRIM_POINTS, GPU_PRIM_LINES, GPU_PRIM_TRIS, GPU_PRIM_LINES_ADJ and
    * GPU_PRIM_TRIS_ADJ original primitive types.
    */
-  void draw_expand(gpu::Batch *batch,
+  void draw_expand(Batch *batch,
                    GPUPrimType primitive_type,
                    uint primitive_len,
                    uint instance_len,
@@ -306,7 +309,7 @@ class PassBase {
    * Shorter version for the common case.
    * \note Implemented in derived class. Not a virtual function to avoid indirection.
    */
-  void draw_expand(gpu::Batch *batch,
+  void draw_expand(Batch *batch,
                    GPUPrimType primitive_type,
                    uint primitive_len,
                    uint instance_len,
@@ -317,7 +320,7 @@ class PassBase {
    * Indirect variants.
    * \note If needed, the resource id need to also be set accordingly in the DrawCommand.
    */
-  void draw_indirect(gpu::Batch *batch,
+  void draw_indirect(Batch *batch,
                      StorageBuffer<DrawCommand, true> &indirect_buffer,
                      ResourceID res_id = {0});
   void draw_procedural_indirect(GPUPrimType primitive,
@@ -384,6 +387,8 @@ class PassBase {
   void bind_ssbo(const char *name, gpu::IndexBuf **buffer);
   void bind_ssbo(int slot, gpu::IndexBuf *buffer);
   void bind_ssbo(int slot, gpu::IndexBuf **buffer);
+  void bind_tlas(const char *name, gpu::TopLevelAS *tlas);
+  void bind_tlas(int slot, gpu::TopLevelAS *tlas);
   void bind_ubo(const char *name, gpu::UniformBuf *buffer);
   void bind_ubo(const char *name, gpu::UniformBuf **buffer);
   void bind_ubo(int slot, gpu::UniformBuf *buffer);
@@ -441,6 +446,11 @@ class PassBase {
   void specialize_constant(gpu::Shader *shader, const char *name, const uint *data);
   void specialize_constant(gpu::Shader *shader, const char *name, const bool *data);
 
+  void texture_copy(gpu::Texture *src, gpu::Texture *dst);
+  void texture_copy(gpu::Texture **src, gpu::Texture **dst);
+  void texture_copy(gpu::Texture **src, gpu::Texture *dst);
+  void texture_copy(gpu::Texture *src, gpu::Texture **dst);
+
   /**
    * Custom resource binding.
    * Syntactic sugar to avoid calling `resources.bind_resources(pass)` which is semantically less
@@ -470,8 +480,6 @@ class PassBase {
   int push_constant_offset(const char *name);
 
   void clear(GPUFrameBufferBits planes, float4 color, float depth, uint8_t stencil);
-
-  gpu::Batch *procedural_batch_get(GPUPrimType primitive);
 
   /**
    * Return a new command recorded with the given type.
@@ -647,7 +655,8 @@ template<class T> inline command::Undetermined &PassBase<T>::create_command(comm
            Type::Dispatch,
            Type::DispatchIndirect,
            Type::Draw,
-           Type::DrawIndirect))
+           Type::DrawIndirect,
+           Type::TextureCopy))
   {
     is_empty_ = false;
   }
@@ -668,24 +677,6 @@ template<class T> inline void PassBase<T>::clear_multi(Span<double4> colors)
 {
   create_command(command::Type::ClearMulti).clear_multi = {colors.data(),
                                                            static_cast<int>(colors.size())};
-}
-
-template<class T> inline gpu::Batch *PassBase<T>::procedural_batch_get(GPUPrimType primitive)
-{
-  switch (primitive) {
-    case GPU_PRIM_POINTS:
-      return GPU_batch_procedural_points_get();
-    case GPU_PRIM_LINES:
-      return GPU_batch_procedural_lines_get();
-    case GPU_PRIM_TRIS:
-      return GPU_batch_procedural_triangles_get();
-    case GPU_PRIM_TRI_STRIP:
-      return GPU_batch_procedural_triangle_strips_get();
-    default:
-      /* Add new one as needed. */
-      BLI_assert_unreachable();
-      return nullptr;
-  }
 }
 
 template<class T> inline PassBase<T> &PassBase<T>::sub(const char *name)
@@ -815,6 +806,8 @@ template<class T> void PassBase<T>::submit(command::RecordingState &state) const
       case command::Type::StencilSet:
         commands_[header.index].stencil_set.execute();
         break;
+      case command::Type::TextureCopy:
+        commands_[header.index].texture_copy.execute();
     }
   }
 
@@ -891,7 +884,7 @@ template<class T> std::string PassBase<T>::serialize(std::string line_prefix) co
  * \{ */
 
 template<class T>
-inline void PassBase<T>::draw(gpu::Batch *batch,
+inline void PassBase<T>::draw(Batch *batch,
                               uint instance_len,
                               uint vertex_len,
                               uint vertex_first,
@@ -917,13 +910,13 @@ inline void PassBase<T>::draw(gpu::Batch *batch,
 }
 
 template<class T>
-inline void PassBase<T>::draw(gpu::Batch *batch, ResourceIDRange res_id, uint custom_id)
+inline void PassBase<T>::draw(Batch *batch, ResourceIDRange res_id, uint custom_id)
 {
   this->draw(batch, -1, -1, -1, res_id, custom_id);
 }
 
 template<class T>
-inline void PassBase<T>::draw_expand(gpu::Batch *batch,
+inline void PassBase<T>::draw_expand(Batch *batch,
                                      GPUPrimType primitive_type,
                                      uint primitive_len,
                                      uint instance_len,
@@ -950,7 +943,7 @@ inline void PassBase<T>::draw_expand(gpu::Batch *batch,
 }
 
 template<class T>
-inline void PassBase<T>::draw_expand(gpu::Batch *batch,
+inline void PassBase<T>::draw_expand(Batch *batch,
                                      GPUPrimType primitive_type,
                                      uint primitive_len,
                                      uint instance_len,
@@ -968,8 +961,14 @@ inline void PassBase<T>::draw_procedural(GPUPrimType primitive,
                                          ResourceIDRange res_id,
                                          uint custom_id)
 {
-  this->draw(
-      procedural_batch_get(primitive), instance_len, vertex_len, vertex_first, res_id, custom_id);
+  /* Geometry is not sourced from a #gpu::Batch. The procedural batches are GPU module singletons
+   * owned by the active context, wrapped into persistent #Batch that resolve them on access. */
+  this->draw(command::procedural_batch_get(primitive),
+             instance_len,
+             vertex_len,
+             vertex_first,
+             res_id,
+             custom_id);
 }
 
 /** \} */
@@ -979,7 +978,7 @@ inline void PassBase<T>::draw_procedural(GPUPrimType primitive,
  * \{ */
 
 template<class T>
-inline void PassBase<T>::draw_indirect(gpu::Batch *batch,
+inline void PassBase<T>::draw_indirect(Batch *batch,
                                        StorageBuffer<DrawCommand, true> &indirect_buffer,
                                        ResourceID res_id)
 {
@@ -991,7 +990,7 @@ template<class T>
 inline void PassBase<T>::draw_procedural_indirect(
     GPUPrimType primitive, StorageBuffer<DrawCommand, true> &indirect_buffer, ResourceID res_id)
 {
-  this->draw_indirect(procedural_batch_get(primitive), indirect_buffer, res_id);
+  this->draw_indirect(command::procedural_batch_get(primitive), indirect_buffer, res_id);
 }
 
 /** \} */
@@ -1144,13 +1143,9 @@ inline void PassBase<T>::material_set(Manager &manager,
       const bool use_tile_mapping = tex->tiled_mapping_name[0];
       ImageUser *iuser = tex->iuser_available ? &tex->iuser : nullptr;
 
-      ImageGPUTextures gputex;
-      if (deferred_texture_loading) {
-        gputex = BKE_image_get_gpu_material_texture_try(tex->ima, iuser, use_tile_mapping);
-      }
-      else {
-        gputex = BKE_image_get_gpu_material_texture(tex->ima, iuser, use_tile_mapping);
-      }
+      /* Try to get image textures, will return null if not loaded yet. */
+      ImageGPUTextures gputex = BKE_image_acquire_gpu_material_texture(
+          tex->ima, iuser, use_tile_mapping, deferred_texture_loading);
 
       GPUSamplerState sampler_state = tex->sampler_state;
       /* If any anisotropic filtering is requested, reset it to the scene setting. */
@@ -1159,21 +1154,37 @@ inline void PassBase<T>::material_set(Manager &manager,
         sampler_state.enable_filtering_flag(anisotropic_filtering);
       }
 
-      if (*gputex.texture == nullptr) {
-        /* Texture not yet loaded. Register a reference inside the draw pass.
-         * The texture will be acquired once it is created. */
-        bind_texture(tex->sampler_name, gputex.texture, sampler_state);
-        if (gputex.tile_mapping) {
-          bind_texture(tex->tiled_mapping_name, gputex.tile_mapping, sampler_state);
+      if (gputex.texture == nullptr && deferred_texture_loading) {
+        /* Texture not yet loaded, add to deferred list and bind by reference.
+         * The pointer will be filled in later by #Manager::load_deferred_textures. */
+        Manager::DeferredTexture &deferred = manager.add_texture_deferred(
+            tex->ima, iuser, use_tile_mapping);
+        bind_texture(tex->sampler_name, &deferred.texture, sampler_state);
+        if (gputex.need_tile_mapping) {
+          bind_texture(tex->tiled_mapping_name, &deferred.tile_mapping, sampler_state);
         }
       }
       else {
-        /* Texture is loaded. Acquire. */
-        manager.acquire_texture(*gputex.texture);
-        bind_texture(tex->sampler_name, *gputex.texture, sampler_state);
+        /* Texture is loaded, bind by value. */
+        /* When an external GPU texture override is set on the Image (via
+         * BKE_image_set_gpu_texture_override()), the image does NOT own the
+         * texture and the draw manager must not keep a reference to
+         * it. */
+        bool is_override = false;
+        if (tex->ima && tex->ima->runtime) {
+          is_override = (tex->ima->runtime->gpu_texture_override == gputex.texture);
+        }
+        if (gputex.texture) {
+          bind_texture(tex->sampler_name, gputex.texture, sampler_state);
+          if (!is_override) {
+            manager.hold_texture(gputex.texture);
+          }
+        }
         if (gputex.tile_mapping) {
-          manager.acquire_texture(*gputex.tile_mapping);
-          bind_texture(tex->tiled_mapping_name, *gputex.tile_mapping, sampler_state);
+          bind_texture(tex->tiled_mapping_name, gputex.tile_mapping, sampler_state);
+          if (!is_override) {
+            manager.hold_texture(gputex.tile_mapping);
+          }
         }
       }
     }
@@ -1250,6 +1261,12 @@ template<class T> inline void PassBase<T>::bind_ssbo(const char *name, gpu::Inde
 {
   BLI_assert(buffer != nullptr);
   this->bind_ssbo(GPU_shader_get_ssbo_binding(shader_, name), buffer);
+}
+
+template<class T> inline void PassBase<T>::bind_tlas(const char *name, gpu::TopLevelAS *tlas)
+{
+  BLI_assert(tlas != nullptr);
+  this->bind_tlas(GPU_shader_get_tlas_binding(shader_, name), tlas);
 }
 
 template<class T> inline void PassBase<T>::bind_ubo(const char *name, gpu::UniformBuf *buffer)
@@ -1344,6 +1361,12 @@ template<class T> inline void PassBase<T>::bind_ssbo(int slot, gpu::IndexBuf **b
   BLI_assert(buffer != nullptr);
   create_command(Type::ResourceBind).resource_bind = {
       slot, buffer, ResourceBind::Type::IndexAsStorageBuf};
+}
+
+template<class T> inline void PassBase<T>::bind_tlas(int slot, gpu::TopLevelAS *tlas)
+{
+  BLI_assert(tlas != nullptr);
+  create_command(Type::ResourceBind).resource_bind = {slot, tlas};
 }
 
 template<class T> inline void PassBase<T>::bind_ubo(int slot, gpu::UniformBuf *buffer)
@@ -1635,6 +1658,33 @@ inline void PassBase<T>::specialize_constant(gpu::Shader *shader,
 {
   create_command(Type::SpecializeConstant).specialize_constant = {
       shader, GPU_shader_get_constant(shader, constant_name), constant_value};
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Resource bind Implementation
+ * \{ */
+
+template<class T> inline void PassBase<T>::texture_copy(gpu::Texture *src, gpu::Texture *dst)
+{
+  create_command(Type::TextureCopy).texture_copy = {
+      .src = src, .dst = dst, .src_is_ref = false, .dst_is_ref = false};
+}
+template<class T> inline void PassBase<T>::texture_copy(gpu::Texture **src, gpu::Texture **dst)
+{
+  create_command(Type::TextureCopy).texture_copy = {
+      .src_ref = src, .dst_ref = dst, .src_is_ref = true, .dst_is_ref = true};
+}
+template<class T> inline void PassBase<T>::texture_copy(gpu::Texture **src, gpu::Texture *dst)
+{
+  create_command(Type::TextureCopy).texture_copy = {
+      .src_ref = src, .dst = dst, .src_is_ref = true, .dst_is_ref = false};
+}
+template<class T> inline void PassBase<T>::texture_copy(gpu::Texture *src, gpu::Texture **dst)
+{
+  create_command(Type::TextureCopy).texture_copy = {
+      .src = src, .dst_ref = dst, .src_is_ref = false, .dst_is_ref = true};
 }
 
 /** \} */

@@ -29,7 +29,7 @@ void MotionBlurModule::init()
 
   /* Disable on viewport outside of animation playback,
    * since it can get distracting while editing the scene. */
-  enabled_ = (scene->r.mode & R_MBLUR) != 0 && (inst_.is_image_render || inst_.is_playback || inst_.scene->flag & SCE_INTERACTIVE);
+  enabled_ = (scene->r.mode & R_MBLUR) != 0 && (inst_.is_image_render || inst_.is_playback);
   if (enabled_) {
     enabled_ = (view_layer->layflag & SCE_LAY_MOTION_BLUR) != 0;
   }
@@ -230,6 +230,16 @@ void MotionBlurModule::render(View &view, gpu::Texture **input_tx, gpu::Texture 
   /* Second motion vector is stored inverted. */
   data_.motion_scale.y = -data_.motion_scale.y;
   data_.target_size_inv = 1.0f / float2(extent);
+
+  if (inst_.camera.is_panoramic()) {
+    float overscan = inst_.camera.data_get().panoramic_view_overscan;
+    const float safety_factor = 0.7f;
+    data_.motion_max_offset_px = (1.0f - 1.0f / overscan) * 0.5f * float(extent.x) * safety_factor;
+  }
+  else {
+    data_.motion_max_offset_px = math::length(float2(extent));
+  }
+
   data_.push_update();
 
   input_color_tx_ = *input_tx;
@@ -241,7 +251,7 @@ void MotionBlurModule::render(View &view, gpu::Texture **input_tx, gpu::Texture 
 
   GPU_debug_group_begin("Motion Blur");
 
-  tiles_tx_.acquire(tiles_extent, gpu::TextureFormat::SFLOAT_16_16_16_16);
+  tiles_tx_.acquire_2d(tiles_extent, gpu::TextureFormat::SFLOAT_16_16_16_16);
 
   tile_indirection_buf_.clear_to_zero();
 

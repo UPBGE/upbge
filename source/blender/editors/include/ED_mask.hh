@@ -11,9 +11,12 @@
 #include "DNA_listBase.h"
 #include "DNA_mask_types.h"
 
+#include "ED_keyframes_edit.hh"
+
 namespace blender {
 
 struct ARegion;
+struct Main;
 struct CfraElem;
 struct Depsgraph;
 struct KeyframeEditData;
@@ -81,8 +84,8 @@ void ED_mask_pixelspace_factor(ScrArea *area, ARegion *region, float *r_scalex, 
 void ED_mask_mouse_pos(ScrArea *area, ARegion *region, const int mval[2], float r_co[2]);
 
 /**
- * \param x/y: input, mval space.
- * \param xr/yr: output, mask point space.
+ * \param x, y: input, mval space.
+ * \param r_x, r_y: output, mask point space.
  */
 void ED_mask_point_pos(ScrArea *area, ARegion *region, float x, float y, float *r_x, float *r_y);
 void ED_mask_point_pos__reverse(
@@ -141,9 +144,9 @@ void ED_mask_draw_frames(Mask *mask, ARegion *region, int cfra, int sfra, int ef
 
 /* `mask_shapekey.cc` */
 
-void ED_mask_layer_shape_auto_key(MaskLayer *mask_layer, int frame);
-bool ED_mask_layer_shape_auto_key_all(Mask *mask, int frame);
-bool ED_mask_layer_shape_auto_key_select(Mask *mask, int frame);
+void ED_mask_layer_shape_auto_key(const bContext *C, MaskLayer *mask_layer, int frame);
+bool ED_mask_layer_shape_auto_key_all(const bContext *C, Mask *mask, int frame);
+bool ED_mask_layer_shape_auto_key_select(const bContext *C, Mask *mask, int frame);
 
 /* ----------- Mask AnimEdit API ------------------ */
 
@@ -165,38 +168,38 @@ bool ED_masklayer_frame_select_check(const MaskLayer *mask_layer);
 /**
  * Set all/none/invert select.
  */
-void ED_masklayer_frame_select_set(MaskLayer *mask_layer, short mode);
+void ED_masklayer_frame_select_set(MaskLayer *mask_layer, eEditKeyframes_Select select_mode);
 /**
  * Select the frames in this layer that occur within the bounds specified.
  */
 void ED_masklayer_frames_select_box(MaskLayer *mask_layer,
                                     float min,
                                     float max,
-                                    short select_mode);
+                                    eEditKeyframes_Select select_mode);
 /**
  * Select the frames in this layer that occur within the lasso/circle region specified.
  */
 void ED_masklayer_frames_select_region(KeyframeEditData *ked,
                                        MaskLayer *mask_layer,
-                                       short tool,
-                                       short select_mode);
+                                       eEditKeyframes_Validate tool,
+                                       eEditKeyframes_Select select_mode);
 /**
  * Set all/none/invert select (like above, but with SELECT_* modes).
  */
-void ED_mask_select_frames(MaskLayer *mask_layer, short select_mode);
+void ED_mask_select_frames(MaskLayer *mask_layer, eEditKeyframes_Select select_mode);
 /**
  * Select the frame in this layer that occurs on this frame (there should only be one at most).
  */
-void ED_mask_select_frame(MaskLayer *mask_layer, int selx, short select_mode);
+void ED_mask_select_frame(MaskLayer *mask_layer, int selx, eEditKeyframes_Select select_mode);
 
 /**
  * Delete selected frames.
  */
-bool ED_masklayer_frames_delete(MaskLayer *mask_layer);
+bool ED_masklayer_frames_delete(Main *main, MaskLayer *mask_layer);
 /**
  * Duplicate selected frames from given mask-layer.
  */
-bool ED_masklayer_frames_duplicate(MaskLayer *mask_layer);
+bool ED_masklayer_frames_duplicate(Main *main, MaskLayer *mask_layer);
 
 /**
  * Snap selected frames to ...

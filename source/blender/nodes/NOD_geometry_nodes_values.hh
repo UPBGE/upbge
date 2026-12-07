@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #pragma once
 
 #include "BKE_geometry_set.hh"
@@ -32,13 +36,6 @@ struct GeoNodesUserData;
 }
 
 namespace nodes {
-
-template<typename T> struct GeoNodesMultiInput {
-  using value_type = T;
-  Vector<T> values;
-};
-template<typename T> constexpr bool is_GeoNodesMultiInput_v = false;
-template<typename T> constexpr bool is_GeoNodesMultiInput_v<GeoNodesMultiInput<T>> = true;
 
 /**
  * Executes a multi-function. If all inputs are single values, the results will also be single

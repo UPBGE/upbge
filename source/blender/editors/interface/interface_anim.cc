@@ -13,12 +13,12 @@
 #include "DNA_anim_types.h"
 #include "DNA_screen_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
 #include "BKE_context.hh"
 #include "BKE_fcurve.hh"
 #include "BKE_fcurve_driver.h"
@@ -128,7 +128,7 @@ static Button *but_anim_decorate_find_attached_button(ButtonDecorator *but)
   Button *but_iter = nullptr;
 
   BLI_assert(button_is_decorator(but));
-  BLI_assert(but->decorated_rnapoin.data && but->decorated_rnaprop);
+  BLI_assert(but->decorated_rnapoin && but->decorated_rnaprop);
   if (but->block->buttons_ptrs.is_empty()) {
     return nullptr;
   }
@@ -151,7 +151,7 @@ static Button *but_anim_decorate_find_attached_button(ButtonDecorator *but)
 
 void button_anim_decorate_update_from_flag(ButtonDecorator *but)
 {
-  if (!but->decorated_rnapoin.data || !but->decorated_rnaprop) {
+  if (!but->decorated_rnapoin || !but->decorated_rnaprop) {
     /* Nothing to do. */
     return;
   }
@@ -165,7 +165,7 @@ void button_anim_decorate_update_from_flag(ButtonDecorator *but)
     return;
   }
 
-  const int flag = but_anim->flag;
+  const int64_t flag = but_anim->flag;
 
   if (flag & BUT_DRIVEN) {
     but->icon = ICON_DECORATE_DRIVER;
@@ -188,11 +188,20 @@ void button_anim_decorate_update_from_flag(ButtonDecorator *but)
     but->toggle_keyframe_on_click = true;
   }
 
-  const int flag_copy = (BUT_DISABLED | BUT_INACTIVE);
+  const int64_t flag_copy = (BUT_DISABLED | BUT_INACTIVE);
   but->flag = (but->flag & ~flag_copy) | (flag & flag_copy);
 }
 
-bool button_anim_expression_get(Button *but, char *str, size_t str_maxncpy)
+bool button_anim_decorate_pushed_state(ButtonDecorator *but)
+{
+  const Button *but_anim = but_anim_decorate_find_attached_button(but);
+  if (but_anim == nullptr) [[unlikely]] {
+    return false;
+  }
+  return (but_anim->flag & BUT_ANIMATED_KEY) != 0;
+}
+
+bool button_anim_expression_get(Button *but, std::optional<MutableCStr> str)
 {
   FCurve *fcu;
   ChannelDriver *driver;
@@ -205,7 +214,7 @@ bool button_anim_expression_get(Button *but, char *str, size_t str_maxncpy)
 
     if (driver && driver->type == DRIVER_TYPE_PYTHON) {
       if (str) {
-        BLI_strncpy_utf8(str, driver->expression, str_maxncpy);
+        STRNCPY_UTF8(*str, driver->expression);
       }
       return true;
     }
@@ -235,7 +244,6 @@ bool button_anim_expression_set(Button *but, const char *str)
 
       /* clear invalid flags which may prevent this from working */
       driver->flag &= ~DRIVER_FLAG_INVALID;
-      fcu->flag &= ~FCURVE_DISABLED;
 
       /* this notifier should update the Graph Editor and trigger depsgraph refresh? */
       WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME, nullptr);
@@ -257,7 +265,7 @@ bool button_anim_expression_create(Button *but, const char *str)
   bool ok = false;
 
   /* button must have RNA-pointer to a numeric-capable property */
-  if (ELEM(nullptr, but->rnapoin.data, but->rnaprop)) {
+  if (!but->rnapoin || !but->rnaprop) {
     if (G.debug & G_DEBUG) {
       printf("ERROR: create expression failed - button has no RNA info attached\n");
     }
@@ -307,7 +315,7 @@ bool button_anim_expression_create(Button *but, const char *str)
       /* updates */
       BKE_driver_invalidate_expression(driver, true, false);
       DEG_relations_tag_update(CTX_data_main(C));
-      WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME, nullptr);
+      WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_ADDED, nullptr);
       ok = true;
     }
   }

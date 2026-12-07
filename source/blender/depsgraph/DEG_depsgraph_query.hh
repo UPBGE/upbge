@@ -12,7 +12,7 @@
 
 #include "BLI_enum_flags.hh"
 #include "BLI_function_ref.hh"
-#include "BLI_iterator.h"
+#include "BLI_iterator.hh"
 #include "BLI_set.hh"
 
 #include "DEG_depsgraph.hh"
@@ -25,7 +25,7 @@
 #include "BKE_duplilist.hh"
 /* UPBGE */
 #include "BKE_object.hh"
-#include "BLI_math_matrix.h"
+#include "BLI_math_matrix_c.hh"
 #include "DNA_layer_types.h"
 /**************/
 #include "BKE_object_types.hh"
@@ -70,6 +70,14 @@ float DEG_get_ctime(const Depsgraph *graph);
 /** Check if given ID type was tagged for update. */
 bool DEG_id_type_updated(const Depsgraph *depsgraph, short id_type);
 bool DEG_id_type_any_updated(const Depsgraph *depsgraph);
+
+/** Check if given ID was updated due to user input. */
+bool DEG_id_is_user_modified(const Depsgraph *graph, const ID *id);
+
+/** Check if given scene component was updated due to user input. */
+bool DEG_scene_component_is_user_modified(const Depsgraph *graph,
+                                          const Scene *scene,
+                                          eDepsSceneComponentType component_type);
 
 /** Check if given ID type is present in the depsgraph */
 bool DEG_id_type_any_exists(const Depsgraph *depsgraph, short id_type);
@@ -179,6 +187,12 @@ template<typename T> bool DEG_is_evaluated(const T *id)
 bool DEG_is_fully_evaluated(const Depsgraph *depsgraph);
 
 /**
+ * Check whether relations need to be rebuilt, in which case the depsgraph may still reference
+ * freed IDs.
+ */
+bool DEG_relations_need_update(const Depsgraph *depsgraph);
+
+/**
  * Check every component of the data-block is evaluated. For example, an object disabled in the
  * viewport is not fully evaluated, even though the copy-on-eval data-block is created.
  */
@@ -255,64 +269,6 @@ struct DEGObjectIterSettings {
       blender::DEG_ITER_OBJECT_FLAG_VISIBLE | blender::DEG_ITER_OBJECT_FLAG_DUPLI
 
 
-// Structure to store temporary BGE objects
-struct BGEObjectData {
-  Object temp_object;                        // Stack-allocated object copy
-  bke::ObjectRuntime temp_runtime;  // Stack-allocated runtime copy
-
-  // Optimized constructor - zero dynamic allocations
-  BGEObjectData(Object *source_ob, float source_mat[4][4])
-      : temp_object(dna::shallow_copy(*source_ob)), temp_runtime(*source_ob->runtime)
-  {
-    // Connect runtime to object
-    temp_object.runtime = &temp_runtime;
-
-    // Configure visibility flags for rendering
-    temp_object.base_flag = BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT |
-                            BASE_ENABLED_AND_VISIBLE_IN_DEFAULT_VIEWPORT | BASE_FROM_DUPLI;
-    temp_object.visibility_flag &= ~OB_HIDE_VIEWPORT;
-
-    // Handle some types which need their data to be "replaced on_shallow_copy"
-    if (temp_object.runtime->geometry_set_eval) {
-      bke::GeometrySet *geom_set = (bke::GeometrySet *)
-                                                temp_object.runtime->geometry_set_eval;
-      ID *data = (ID *)geom_set->get_mesh();
-      if (!data) {
-        data = (ID *)geom_set->get_curves();
-      }
-      if (!data) {
-        data = (ID *)geom_set->get_pointcloud();
-      }
-      if (!data) {
-        data = (ID *)geom_set->get_volume();
-      }
-      if (!data) {
-        data = (ID *)geom_set->get_grease_pencil();
-      }
-
-      if (data) {
-        BKE_object_replace_data_on_shallow_copy(&temp_object, data);
-      }
-    }
-
-    bool is_neg_scale = is_negative_m4(source_mat);
-    SET_FLAG_FROM_TEST(temp_object.transflag, is_neg_scale, OB_NEG_SCALE);
-
-    // Update runtime transformation matrices
-    copy_m4_m4(temp_object.runtime->object_to_world.ptr(), source_mat);
-    invert_m4_m4(temp_object.runtime->world_to_object.ptr(), source_mat);
-  }
-
-  // Prevent copying
-  BGEObjectData(const BGEObjectData &) = delete;
-  BGEObjectData &operator=(const BGEObjectData &) = delete;
-
-  // Allow moving
-  BGEObjectData(BGEObjectData &&) = default;
-  BGEObjectData &operator=(BGEObjectData &&) = default;
-};
-/*********/
-
 struct DEGObjectIterData {
   DEGObjectIterSettings *settings;
   Depsgraph *graph;
@@ -347,12 +303,6 @@ struct DEGObjectIterData {
   size_t id_node_index;
   size_t num_id_nodes;
 
-  /* UPBGE duplis */
-  size_t bge_object_index = 0;
-  // Use unique_ptr to avoid copy issues entirely
-  std::vector<std::unique_ptr<BGEObjectData>> bge_objects;
-  /****************/
-
   /* Copy the current/next data and move the DupliList. */
   void transfer_from(DEGObjectIterData &other);
 };
@@ -366,7 +316,7 @@ void DEG_iterator_objects_end(BLI_Iterator *iter);
     DEGObjectIterData data_ = { \
         (settings_), \
         (settings_)->depsgraph, \
-        (int)(settings_)->flags, \
+        int((settings_)->flags), \
     }; \
 \
     ITER_BEGIN (DEG_iterator_objects_begin, \
@@ -461,7 +411,12 @@ void DEG_iterator_ids_end(BLI_Iterator *iter);
 using DEGForeachIDCallback = FunctionRef<void(ID *id)>;
 using DEGForeachIDComponentCallback =
     FunctionRef<void(ID *id, eDepsObjectComponentType component)>;
-
+/**
+ * Callback function where the return value indicates if traversal should continue into dependents
+ * of the component. See DEG_foreach_dependent_component.
+ */
+using DEGForeachNamedIDComponentCallback =
+    FunctionRef<bool(ID *id, eDepsObjectComponentType component, StringRef component_name)>;
 /**
  * \note Modifies runtime flags in depsgraph nodes,
  * so can not be used in parallel. Keep an eye on that!
@@ -493,43 +448,32 @@ void DEG_foreach_dependent_ID_component(const Depsgraph *depsgraph,
                                         eDepsObjectComponentType source_component_type,
                                         int flags,
                                         DEGForeachIDComponentCallback callback);
+/**
+ * Iterate the dependency graph on a component level starting at a component of the given type and
+ * name in `start_id`.
+ *
+ * \param start_component_name: can be empty. Not all components have a name. For bones this is the
+ * bone name.
+ *
+ * \note The callback determines if iteration should continue into dependent components. If true,
+ * continue iterating. False stops the code from going into that branch.
+ */
+void DEG_foreach_dependent_component(const Depsgraph *depsgraph,
+                                     const ID *start_id,
+                                     eDepsObjectComponentType start_component_type,
+                                     StringRef start_component_name,
+                                     DEGForeachNamedIDComponentCallback callback);
 
 void DEG_foreach_ID(const Depsgraph *depsgraph, DEGForeachIDCallback callback);
 
-
-/* UPBGE stuff */
 /**
- * BGE-specific object iteration is implemented using a dedicated iterator,
- * rather than adding BGE dupli objects directly to Blender's native ob->duplilist.
- *
- * This approach is safer and avoids conflicts because:
- * - BGE dupli objects are managed separately from Blender's internal duplilist,
- *   ensuring that game engine instances do not interfere with Blender's own
- *   duplication and rendering logic.
- * - The native Blender iterators only traverse objects present in ob->duplilist,
- *   so BGE dupli objects will never be processed by Blender's core systems
- *   (render, export, etc.) unless explicitly intended.
- * - Memory management and lifecycle of BGE dupli objects remain under control
- *   of the game engine, preventing issues such as double-free or invalid pointers.
- * - This separation allows both systems to evolve independently and maintain
- *   compatibility, without risk of side effects or unexpected behavior.
- *
- * In summary, using a dedicated iterator for BGE objects guarantees that
- * BGE dupli instances are isolated from Blender's native object iteration,
- * making the integration robust and maintainable.
+ * Checks if the given component type of the given scene depends on time. The given scene is
+ * expected to be an original ID. A component is expected to exist for the given component type,
+ * otherwise, the function will assert.
  */
-// Callback add BGE objects to drawing pass
-using BGEObjectProvider = void (*)(DEGObjectIterData *data);
-
-void add_bge_object(DEGObjectIterData *data, Object *ob, float mat[4][4], float color[4]);
-
-// Register a provider to add BGE objects to drawing pass (called from game engine)
-void DEG_register_bge_object_provider(BGEObjectProvider provider);
-
-// Unregister BGE provider
-void DEG_unregister_bge_object_provider();
-/***************/
-
+bool DEG_scene_component_depends_on_time(const Depsgraph &depsgraph,
+                                         const Scene &scene,
+                                         const eDepsSceneComponentType component_type);
 
 /** \} */
 

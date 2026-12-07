@@ -40,9 +40,10 @@
 #include "GHOST_ISystem.hh"
 #include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
-#include "wm_window.hh"
 #include "WM_api.hh"
 #include "WM_types.hh"
+#include "wm_window.hh"
+#include "../../blender/windowmanager/intern/wm_window_private.hh"
 
 #include "KX_Globals.h"
 
@@ -82,9 +83,11 @@ void GPG_Canvas::BeginDraw()
     GPU_render_begin();
     GPU_render_step(true);
 
-    BKE_image_free_unused_gpu_textures();
     /* See wm_draw_update for "chronology" */
     GPU_context_begin_frame((GPUContext *)win->runtime->gpuctx);
+#ifdef WITH_GHOST_CSD
+    WM_window_csd_clear_alpha(win);
+#endif
   }
 }
 
@@ -179,6 +182,13 @@ void GPG_Canvas::SwapBuffers()
   if (m_window) {
     blender::wmWindow *win = CTX_wm_window(m_context);
     if (!m_useViewportRender) {
+#ifdef WITH_GHOST_CSD
+  /* Rounded corners, run last so the corners are cut away no matter what covered them
+   * (the title bar at the top, editor areas & the status bar at the bottom). */
+  if (WM_window_is_csd(win)) {
+    WM_window_csd_draw_corner_mask(win);
+  }
+#endif
       /* See wm_draw_update for "chronology" */
       GPU_context_end_frame((GPUContext *)win->runtime->gpuctx);
       GPU_render_end();
@@ -229,9 +239,11 @@ void GPG_Canvas::SetFullScreen(bool enable)
 {
   if (enable) {
     m_window->setState(GHOST_kWindowStateFullScreen);
+    CTX_wm_window(m_context)->windowstate = GHOST_kWindowStateFullScreen;
   }
   else {
     m_window->setState(GHOST_kWindowStateNormal);
+    CTX_wm_window(m_context)->windowstate = GHOST_kWindowStateNormal;
   }
 }
 

@@ -27,9 +27,11 @@ class MTLStorageBuf : public StorageBuf {
   friend MTLCircularBuffer;
 
  private:
-  /** Allocation Handle or indirect wrapped instance.
+  /**
+   * Allocation Handle or indirect wrapped instance.
    * MTLStorageBuf can wrap a MTLVertBuf, MTLIndexBuf or MTLUniformBuf for binding as a writeable
-   * resource. */
+   * resource.
+   */
   enum {
     MTL_STORAGE_BUF_TYPE_DEFAULT = 0,
     MTL_STORAGE_BUF_TYPE_UNIFORMBUF = 1,
@@ -51,9 +53,6 @@ class MTLStorageBuf : public StorageBuf {
   /* Whether buffer has contents, if false, no GPU buffer will
    * have yet been allocated. */
   bool has_data_ = false;
-  /** Bind-state tracking. */
-  int bind_slot_ = -1;
-  MTLContext *bound_ctx_ = nullptr;
 
   /** Usage type. */
   GPUUsageType usage_;

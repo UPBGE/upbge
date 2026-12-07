@@ -6,10 +6,10 @@
  * \ingroup edanimation
  */
 
-#include <cstring>
-
+#include "BLI_span.hh"
 #include "MEM_guardedalloc.h"
 
+#include "DNA_action_types.h"
 #include "DNA_anim_types.h"
 #include "DNA_armature_types.h"
 #include "DNA_gpencil_legacy_types.h"
@@ -21,16 +21,17 @@
 #include "DNA_space_types.h"
 #include "DNA_windowmanager_types.h"
 
-#include "BLI_listbase.h"
+#include "BLI_assert.hh"
+#include "BLI_listbase.hh"
 #include "BLI_set.hh"
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
+#include "BKE_annotations.h"
 #include "BKE_context.hh"
 #include "BKE_fcurve.hh"
-#include "BKE_gpencil_legacy.h"
 #include "BKE_grease_pencil.hh"
 #include "BKE_screen.hh"
 #include "BKE_workspace.hh"
@@ -39,11 +40,14 @@
 
 #include "RNA_access.hh"
 #include "RNA_path.hh"
+#include "RNA_prototypes.hh"
 
 #include "SEQ_sequencer.hh"
 #include "SEQ_utils.hh"
 
 #include "ED_anim_api.hh"
+#include "ED_anim_filter.hh"
+#include "ED_anim_filter_iter.hh"
 
 #include "ANIM_action.hh"
 
@@ -81,7 +85,7 @@ void ANIM_list_elem_update(Main *bmain, Scene *scene, bAnimListElem *ale)
   /* update data */
   fcu = static_cast<FCurve *>((ale->datatype == ALE_FCURVE) ? ale->key_data : nullptr);
 
-  if (fcu && fcu->rna_path) {
+  if (fcu && !fcu->rna_path().is_empty()) {
     /* If we have an fcurve, call the update for the property we
      * are editing, this is then expected to do the proper redraws
      * and depsgraph updates. */
@@ -90,7 +94,7 @@ void ANIM_list_elem_update(Main *bmain, Scene *scene, bAnimListElem *ale)
 
     PointerRNA id_ptr = RNA_id_pointer_create(id);
 
-    if (RNA_path_resolve_property(&id_ptr, fcu->rna_path, &ptr, &prop)) {
+    if (RNA_path_resolve_property(&id_ptr, fcu->rna_path_parsed(), &ptr, &prop)) {
       RNA_property_update_main(bmain, scene, &ptr, prop);
     }
   }
@@ -122,7 +126,7 @@ void ANIM_id_update(Main *bmain, ID *id)
  */
 
 /* perform syncing updates for Action Groups */
-static void animchan_sync_group(bAnimContext *ac, bAnimListElem *ale, bActionGroup **active_agrp)
+static void ale_chan_sync_group(bAnimContext *ac, bAnimListElem *ale, bActionGroup **active_agrp)
 {
   bActionGroup *agrp = static_cast<bActionGroup *>(ale->data);
   ID *owner_id = ale->id;
@@ -144,11 +148,11 @@ static void animchan_sync_group(bAnimContext *ac, bAnimListElem *ale, bActionGro
      */
     if (ob->pose) {
       bPoseChannel *pchan = BKE_pose_channel_find_name(ob->pose, agrp->name);
-      bArmature *arm = id_cast<bArmature *>(ob->data);
 
       if (pchan) {
+        Bone *bone = pchan->bone_get(*ob);
         /* if one matches, sync the selection status */
-        if ((pchan->bone) && (pchan->flag & POSE_SELECTED)) {
+        if (bone && (pchan->flag & POSE_SELECTED)) {
           agrp->flag |= AGRP_SELECTED;
         }
         else {
@@ -156,7 +160,8 @@ static void animchan_sync_group(bAnimContext *ac, bAnimListElem *ale, bActionGro
         }
 
         /* also sync active group status */
-        if ((ob == ac->obact) && (pchan->bone == arm->act_bone)) {
+        bArmature *arm = id_cast<bArmature *>(ob->data);
+        if ((ob == ac->obact) && (bone == arm->act_bone)) {
           /* if no previous F-Curve has active flag, then we're the first and only one to get it */
           if (*active_agrp == nullptr) {
             agrp->flag |= AGRP_ACTIVE;
@@ -173,7 +178,7 @@ static void animchan_sync_group(bAnimContext *ac, bAnimListElem *ale, bActionGro
         }
 
         /* sync bone color */
-        action_group_colors_set_from_posebone(agrp, pchan);
+        action_group_colors_set_from_posebone(agrp, {pchan, bone});
       }
     }
   }
@@ -189,7 +194,7 @@ static void animchan_sync_fcurve_scene(bAnimListElem *ale)
 
   /* Only affect if F-Curve involves sequence_editor.strips. */
   char strip_name[sizeof(strip->name)];
-  if (!BLI_str_quoted_substr(fcu->rna_path, "strips_all[", strip_name, sizeof(strip_name))) {
+  if (!BLI_str_quoted_substr(fcu->rna_path().c_str(), "strips_all[", strip_name)) {
     return;
   }
 
@@ -215,7 +220,7 @@ static void animchan_sync_fcurve_scene(bAnimListElem *ale)
 }
 
 /* perform syncing updates for F-Curves */
-static void animchan_sync_fcurve(bAnimListElem *ale)
+static void ale_chan_sync_fcurve(bAnimListElem *ale)
 {
   FCurve *fcu = static_cast<FCurve *>(ale->data);
   ID *owner_id = ale->id;
@@ -223,7 +228,11 @@ static void animchan_sync_fcurve(bAnimListElem *ale)
   /* major priority is selection status, so refer to the checks done in `anim_filter.cc`
    * #skip_fcurve_selected_data() for reference about what's going on here.
    */
-  if (ELEM(nullptr, fcu, fcu->rna_path, owner_id)) {
+  if (ELEM(nullptr, fcu, owner_id)) {
+    return;
+  }
+
+  if (fcu->rna_path().is_empty()) {
     return;
   }
 
@@ -237,7 +246,7 @@ static void animchan_sync_fcurve(bAnimListElem *ale)
 }
 
 /* perform syncing updates for GPencil Layers */
-static void animchan_sync_gplayer(bAnimListElem *ale)
+static void ale_chan_sync_gplayer(bAnimListElem *ale)
 {
   bGPDlayer *gpl = static_cast<bGPDlayer *>(ale->data);
 
@@ -258,10 +267,173 @@ static void animchan_sync_gplayer(bAnimListElem *ale)
   }
 }
 
+/* ----- Same functions as above, but implemented for AnimationChannels ----------- */
+
+/**
+ * Set ActionGroup select/active state based on the PoseBone select/active state.
+ */
+static void animchan_sync_group(const bContext &C,
+                                ed::animfilter::AnimationChannel &channel,
+                                bool &has_set_active_group,
+                                const bool do_pose_bone_selection_sync)
+{
+  using namespace ed::animfilter;
+  BLI_assert(channel.source_is_type(RNA_ActionGroup));
+
+  ID *animated_id = channel.tags().data_of_first_tag<ID>(ChannelTagType::ANIMATED_ID);
+
+  /* Syncing to pose bones is only possible when the animated ID is an Object. */
+  if (!animated_id || animated_id->id_type() != ID_OB) {
+    return;
+  }
+
+  /* Find the pose bone. Since the animation channel system already found it, we just need to get
+   * the tag. */
+  bPoseChannel *pchan = channel.tags().data_of_first_tag<bPoseChannel>(ChannelTagType::BONE);
+  if (!pchan) {
+    return;
+  }
+
+  /* NOTE: this feature will only really work if groups by default contain the F-Curves
+   * for a single bone. It's the old approach that was in use before the new AnimationChannel
+   * system, and should get replaced at some point.
+   */
+  Object *ob = id_cast<Object *>(animated_id);
+  bArmature *arm = id_cast<bArmature *>(ob->data);
+  Bone *bone = pchan->bone_get(*ob);
+  bActionGroup *agrp = channel.source().data_as<bActionGroup>();
+
+  /* Sync bone color. */
+  action_group_colors_set_from_posebone(agrp, {pchan, bone});
+
+  if (do_pose_bone_selection_sync) {
+    /* Don't sync to secondary, as we're already doing the opposite (syncing from the secondary to
+     * the channel). */
+    channel.set_selected(C, pchan->flag & POSE_SELECTED, /*do_sync_to_secondary=*/false);
+
+    /* Sync active group status. */
+    /* If no previous group has active flag, then we're the first and only one to get it. */
+    const bool do_set_active = (bone == arm->act_bone && !has_set_active_group);
+    flag_update(agrp->flag, AGRP_ACTIVE, do_set_active);
+    has_set_active_group |= do_set_active;
+  }
+}
+
+static void animchan_sync_fcurve(ed::animfilter::AnimationChannel &channel)
+{
+  FCurve *fcu = channel.source().data_as<FCurve>();
+  if (fcu->rna_path().is_empty()) {
+    return;
+  }
+
+  /* Find the ID animated by this channel. */
+  ID *animated_id = channel.tags().data_of_first_tag<ID>(
+      ed::animfilter::ChannelTagType::ANIMATED_ID);
+  if (!animated_id) {
+    return;
+  }
+
+  /* This function just deals with selecting F-Curves based on their VSE strip selection state, so
+   * if this is about anything else, bail out. */
+  if (animated_id->id_type() != ID_SCE) {
+    return;
+  }
+
+  /* Only affect if F-Curve involves sequence_editor.strips. */
+  char strip_name[sizeof(Strip::name)];
+  if (!BLI_str_quoted_substr(fcu->rna_path().c_str(), "strips_all[", MutableCStr(strip_name))) {
+    return;
+  }
+
+  /* Check if this strip is selected. */
+  Editing *ed = seq::editing_get(id_cast<Scene *>(animated_id));
+  if (ed == nullptr) {
+    /* The existence of the F-Curve doesn't imply the existence of the sequencer
+     * strip, or even the sequencer itself. */
+    return;
+  }
+  Strip *strip = seq::get_strip_by_name(ed->current_strips(), strip_name, false);
+  if (strip == nullptr) {
+    return;
+  }
+
+  flag_update(fcu->flag, FCURVE_SELECTED, strip->flag & SEQ_SELECT);
+}
+
+static void animchan_sync_annotation_layer(ed::animfilter::AnimationChannel &channel)
+{
+  bGPDlayer *gpl = channel.source().data_as<bGPDlayer>();
+
+  /* Make sure the selection flags agree with the "active" flag.
+   * The selection flags are used in the Dope-sheet only, whereas
+   * the active flag is used everywhere else. Hence, we try to
+   * sync these here so that it all seems to be have as the user
+   * expects - #50184
+   *
+   * Assume that we only really do this when the active status changes.
+   * (NOTE: This may prove annoying if it means selection is always lost)
+   *
+   * This matches legacy behavior and could be improved by moving this away from the anim sync
+   * code, and into the GreasePencil/Annotation code for setting the selection state.
+   */
+  flag_update(gpl->flag, GP_LAYER_SELECT, gpl->flag & GP_LAYER_ACTIVE);
+}
+
+static void animchan_sync_greasepencil_layer(ed::animfilter::AnimationChannel &channel)
+{
+  using namespace blender::bke::greasepencil;
+
+  /* This matches legacy behavior. Can be improved just like `animchan_sync_annotation_layer`. */
+
+  GreasePencil *grease_pencil = id_cast<GreasePencil *>(channel.source().owner_id);
+  Layer *layer = channel.source().data_as<Layer>();
+  layer->set_selected(grease_pencil->is_layer_active(layer));
+}
+
 /* ---------------- */
 
-void ANIM_sync_animchannels_to_data(const bContext *C)
+void ANIM_sync_data_to_animchannels(const bContext *C)
 {
+  using namespace ed::animfilter;
+
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    /* This is a slightly buggy and indirect way of doing selection syncing, but it's implemented
+     * this way to be functionally the same as the non-experimental approach below.
+     *
+     * - This is done in every animation editor, which means it may be done too often.
+     * - It is a very indirect way of doing this, because it is triggered by notifiers & managed by
+     *   flags on the space runtime data.
+     * - The ActionGroup syncing is mostly a workaround for the lack of actual bone groups.
+     */
+
+    ed::animfilter::ChannelArenaMaybeOwner channels = ed::animfilter::get_summary_tree_for_context(
+        *C);
+    if (!channels->root()) {
+      return;
+    }
+
+    const bool do_pose_bone_selection_sync = do_sync_channel_selection_to_secondary(
+        channels->filters);
+
+    bool has_set_active_group = false;
+    foreach_channel(*channels->root(), [&](AnimationChannel &channel) {
+      if (channel.source_is_type(RNA_ActionGroup)) {
+        animchan_sync_group(*C, channel, has_set_active_group, do_pose_bone_selection_sync);
+      }
+      else if (channel.source_is_type(RNA_FCurve)) {
+        animchan_sync_fcurve(channel);
+      }
+      else if (channel.source_is_type(RNA_AnnotationLayer)) {
+        animchan_sync_annotation_layer(channel);
+      }
+      else if (channel.source_is_type(RNA_GreasePencilLayer)) {
+        animchan_sync_greasepencil_layer(channel);
+      }
+    });
+
+    return;
+  }
+
   bAnimContext ac;
   ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
   int filter;
@@ -287,15 +459,15 @@ void ANIM_sync_animchannels_to_data(const bContext *C)
   for (bAnimListElem &ale : anim_data) {
     switch (ale.type) {
       case ANIMTYPE_GROUP:
-        animchan_sync_group(&ac, &ale, &active_agrp);
+        ale_chan_sync_group(&ac, &ale, &active_agrp);
         break;
 
       case ANIMTYPE_FCURVE:
-        animchan_sync_fcurve(&ale);
+        ale_chan_sync_fcurve(&ale);
         break;
 
       case ANIMTYPE_GPLAYER:
-        animchan_sync_gplayer(&ale);
+        ale_chan_sync_gplayer(&ale);
         break;
       case ANIMTYPE_GREASE_PENCIL_LAYER: {
         using namespace blender::bke::greasepencil;
@@ -364,7 +536,7 @@ void ANIM_animdata_update(bAnimContext *ac, ListBaseT<bAnimListElem> *anim_data)
       if (ale.update & ANIM_UPDATE_ORDER) {
         ale.update &= ~ANIM_UPDATE_ORDER;
         if (gpl) {
-          BKE_gpencil_layer_frames_sort(gpl, nullptr);
+          BKE_annotations_layer_frames_sort(gpl, nullptr);
         }
       }
 
@@ -466,14 +638,14 @@ void ANIM_animdata_freelist(ListBaseT<bAnimListElem> *anim_data)
 {
 #ifndef NDEBUG
   bAnimListElem *ale, *ale_next;
-  for (ale = static_cast<bAnimListElem *>(anim_data->first); ale; ale = ale_next) {
+  for (ale = anim_data->first(); ale; ale = ale_next) {
     ale_next = ale->next;
     BLI_assert(ale->update == 0);
     MEM_delete(ale);
   }
-  BLI_listbase_clear(anim_data);
+  anim_data->clear_no_delete();
 #else
-  BLI_freelistN(anim_data);
+  anim_data->free_no_destruct();
 #endif
 }
 

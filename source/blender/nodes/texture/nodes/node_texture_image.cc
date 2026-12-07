@@ -6,8 +6,8 @@
  * \ingroup texnodes
  */
 
-#include "BLI_math_vector.h"
-#include "BLI_threads.h"
+#include "BLI_math_vector_c.hh"
+#include "BLI_threads.hh"
 
 #include "IMB_imbuf.hh"
 
@@ -50,9 +50,9 @@ static void colorfn(float *out, TexParams *p, bNode *node, bNodeStack ** /*in*/,
         return;
       }
 
-      if (!ibuf->float_buffer.data) {
+      if (!ibuf->float_data()) {
         BLI_thread_lock(LOCK_IMAGE);
-        if (!ibuf->float_buffer.data) {
+        if (!ibuf->float_data()) {
           IMB_float_from_byte(ibuf);
         }
         BLI_thread_unlock(LOCK_IMAGE);
@@ -71,7 +71,7 @@ static void colorfn(float *out, TexParams *p, bNode *node, bNodeStack ** /*in*/,
         py -= ibuf->y;
       }
 
-      result = ibuf->float_buffer.data + py * ibuf->x * 4 + px * 4;
+      result = ibuf->float_data() + py * ibuf->x * 4 + px * 4;
       copy_v4_v4(out, result);
 
       BKE_image_release_ibuf(ima, ibuf, nullptr);
@@ -101,14 +101,16 @@ void register_node_type_tex_image()
 {
   static bke::bNodeType ntype;
 
-  tex_node_type_base(&ntype, "TextureNodeImage", TEX_NODE_IMAGE);
+  tex_node_type_base(&ntype, "TextureNodeImage"_ustr, TEX_NODE_IMAGE);
   ntype.ui_name = "Image";
   ntype.enum_name_legacy = "IMAGE";
   ntype.nclass = NODE_CLASS_INPUT;
   bke::node_type_socket_templates(&ntype, nullptr, outputs);
   ntype.initfunc = init;
-  bke::node_type_storage(
-      ntype, "ImageUser", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "ImageUser",
+                         node_free_standard_storage<ImageUser>,
+                         node_copy_standard_storage<ImageUser>);
   ntype.exec_fn = exec;
   ntype.labelfunc = node_image_label;
   ntype.flag |= NODE_PREVIEW;

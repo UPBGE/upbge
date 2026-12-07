@@ -93,7 +93,7 @@ void KX_CullingGate::Register(KX_GameObject *gameobj,
                               const Scene * /*scene*/)
 {
   Object *ob_orig = gameobj->GetBlenderObject();
-  if (!ob_orig || gameobj->IsDupliInstance() ||
+  if (!ob_orig || gameobj->IsUpbgeDupliInstance() ||
       (ob_orig->gameflag & (OB_OVERLAY_COLLECTION | OB_DUPLI_UPBGE)) ||
       (ob_orig->transflag & OB_TRANSFLAG_OVERRIDE_GAME_PRIORITY))
   {
@@ -1231,7 +1231,7 @@ void KX_CullingGate::ApplyAuxView(KX_Camera *cam, const Scene *scene, Depsgraph 
     else if (m_obFlags[i] & OB_FLAG_APPLIED_HIDDEN) {
       /* Possibly skipped by the last main pass: its evaluated transform can
        * be stale. Rigid transforms are pushed directly, no depsgraph. */
-      m_obOwner[i]->TagForTransformUpdateEvaluated(true);
+      m_obOwner[i]->TagForTransformUpdateEvaluated(false, true);
       restore_eval_visibility(depsgraph, m_obOrig[i], ev);
       m_obFlags[i] &= ~OB_FLAG_APPLIED_HIDDEN;
     }
@@ -1246,7 +1246,7 @@ void KX_CullingGate::ApplyAuxView(KX_Camera *cam, const Scene *scene, Depsgraph 
       rec.applied_hidden = 1;
     }
     else if (rec.applied_hidden) {
-      rec.owner->TagForTransformUpdateEvaluated(true);
+      rec.owner->TagForTransformUpdateEvaluated(false, true);
       restore_eval_visibility(depsgraph, rec.ob_orig, rec.ob_eval);
       rec.applied_hidden = 0;
     }
@@ -1262,7 +1262,7 @@ void KX_CullingGate::RestoreAll(Depsgraph *depsgraph)
     if (!(m_state[TABLE_OBJECT][i] & STATE_EVAL)) {
       /* Push the transform the culled object never got. */
       FlushDeferredTags(int(i), TABLE_OBJECT);
-      m_obOwner[i]->TagForTransformUpdate(false, true);
+      m_obOwner[i]->TagForTransformUpdate(false);
     }
     if ((m_obFlags[i] & OB_FLAG_APPLIED_HIDDEN) && m_obEval[i]) {
       restore_eval_visibility(depsgraph, m_obOrig[i], m_obEval[i]);
@@ -1274,7 +1274,7 @@ void KX_CullingGate::RestoreAll(Depsgraph *depsgraph)
     LightRec &rec = m_lights[l];
     if (!(m_state[TABLE_LIGHT][l] & STATE_EVAL)) {
       FlushDeferredTags(int(l), TABLE_LIGHT);
-      rec.owner->TagForTransformUpdate(false, true);
+      rec.owner->TagForTransformUpdate(false);
     }
     if (rec.applied_hidden && rec.ob_eval) {
       restore_eval_visibility(depsgraph, rec.ob_orig, rec.ob_eval);

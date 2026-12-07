@@ -5,9 +5,9 @@
 #include <cstring>
 #include <fmt/format.h>
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BKE_screen.hh"
 #include "BKE_viewer_path.hh"
@@ -129,7 +129,7 @@ static SpaceLink *spreadsheet_duplicate(SpaceLink *sl)
   sspreadsheet_new->runtime = MEM_new<SpaceSpreadsheet_Runtime>(__func__,
                                                                 *sspreadsheet_old->runtime);
 
-  BLI_listbase_clear(&sspreadsheet_new->row_filters);
+  sspreadsheet_new->row_filters.clear_no_delete();
   for (const SpreadsheetRowFilter &src_filter : sspreadsheet_old->row_filters) {
     SpreadsheetRowFilter *new_filter = spreadsheet_row_filter_copy(&src_filter);
     BLI_addtail(&sspreadsheet_new->row_filters, new_filter);
@@ -199,11 +199,11 @@ static void spreadsheet_main_region_init(wmWindowManager *wm, ARegion *region)
 
 ID *get_current_id(const SpaceSpreadsheet *sspreadsheet)
 {
-  if (BLI_listbase_is_empty(&sspreadsheet->geometry_id.viewer_path.path)) {
+  if (sspreadsheet->geometry_id.viewer_path.path.is_empty()) {
     return nullptr;
   }
   ViewerPathElem *root_context = static_cast<ViewerPathElem *>(
-      sspreadsheet->geometry_id.viewer_path.path.first);
+      sspreadsheet->geometry_id.viewer_path.path.first_);
   if (root_context->type != VIEWER_PATH_ELEM_TYPE_ID) {
     return nullptr;
   }
@@ -314,6 +314,7 @@ Object *spreadsheet_get_object_eval(const SpaceSpreadsheet *sspreadsheet,
   }
   Object *object_orig = id_cast<Object *>(used_id);
   if (!ELEM(object_orig->type,
+            OB_EMPTY,
             OB_MESH,
             OB_POINTCLOUD,
             OB_VOLUME,
@@ -510,6 +511,7 @@ static void spreadsheet_main_region_draw(const bContext *C, ARegion *region)
 
   rcti mask;
   ui::view2d_mask_from_win(&region->v2d, &mask);
+  mask.xmin += sspreadsheet->runtime->left_column_width;
   mask.ymax -= sspreadsheet->runtime->top_row_height;
   ED_region_draw_overflow_indication(CTX_wm_area(C), region, &mask);
 
@@ -524,7 +526,7 @@ static void spreadsheet_main_region_listener(const wmRegionListenerParams *param
 {
   ARegion *region = params->region;
   const wmNotifier *wmn = params->notifier;
-  SpaceSpreadsheet *sspreadsheet = static_cast<SpaceSpreadsheet *>(params->area->spacedata.first);
+  SpaceSpreadsheet *sspreadsheet = params->area->spacedata.first_as<SpaceSpreadsheet>();
 
   switch (wmn->category) {
     case NC_SCENE: {
@@ -535,6 +537,12 @@ static void spreadsheet_main_region_listener(const wmRegionListenerParams *param
           ED_region_tag_redraw(region);
           break;
         }
+      }
+      break;
+    }
+    case NC_ID: {
+      if (wmn->action == NA_RENAME) {
+        ED_region_tag_redraw(region);
       }
       break;
     }
@@ -584,7 +592,7 @@ static void spreadsheet_header_region_listener(const wmRegionListenerParams *par
 {
   ARegion *region = params->region;
   const wmNotifier *wmn = params->notifier;
-  SpaceSpreadsheet *sspreadsheet = static_cast<SpaceSpreadsheet *>(params->area->spacedata.first);
+  SpaceSpreadsheet *sspreadsheet = params->area->spacedata.first_as<SpaceSpreadsheet>();
 
   switch (wmn->category) {
     case NC_SCENE: {
@@ -689,6 +697,12 @@ static void spreadsheet_dataset_region_listener(const wmRegionListenerParams *pa
     case NC_TEXTURE:
       ED_region_tag_redraw(region);
       break;
+    case NC_ID: {
+      if (wmn->action == NA_RENAME) {
+        ED_region_tag_redraw(region);
+      }
+      break;
+    }
   }
 
   spreadsheet_header_region_listener(params);
@@ -724,8 +738,8 @@ static void spreadsheet_blend_read_data(BlendDataReader *reader, SpaceLink *sl)
     BLO_read_string(reader, &row_filter.value_string);
   }
 
-  BLO_read_pointer_array(
-      reader, sspreadsheet->num_tables, reinterpret_cast<void **>(&sspreadsheet->tables));
+  BLO_read_pointer_array_and_validate_size(
+      reader, &sspreadsheet->tables, &sspreadsheet->num_tables);
   for (const int i : IndexRange(sspreadsheet->num_tables)) {
     BLO_read_struct(reader, SpreadsheetTable, &sspreadsheet->tables[i]);
     spreadsheet_table_blend_read(reader, sspreadsheet->tables[i]);
@@ -734,9 +748,13 @@ static void spreadsheet_blend_read_data(BlendDataReader *reader, SpaceLink *sl)
   spreadsheet_table_id_blend_read(reader, &sspreadsheet->geometry_id.base);
 }
 
-static void spreadsheet_blend_write(BlendWriter *writer, SpaceLink *sl)
+static void spreadsheet_blend_write(ScreenBlendWriteData &screen_writer, SpaceLink *sl)
 {
-  writer->write_struct_cast<SpaceSpreadsheet>(sl);
+  BlendWriter *writer = screen_writer.writer;
+  writer->write_struct_cast<SpaceSpreadsheet>(
+      sl, [](BlendStructWriter<SpaceSpreadsheet> &struct_writer) {
+        struct_writer.shallow_data.runtime = nullptr;
+      });
   SpaceSpreadsheet *sspreadsheet = reinterpret_cast<SpaceSpreadsheet *>(sl);
 
   for (SpreadsheetRowFilter &row_filter : sspreadsheet->row_filters) {
@@ -754,7 +772,7 @@ static void spreadsheet_blend_write(BlendWriter *writer, SpaceLink *sl)
 
 static void spreadsheet_cursor(wmWindow *win, ScrArea *area, ARegion *region)
 {
-  SpaceSpreadsheet &sspreadsheet = *static_cast<SpaceSpreadsheet *>(area->spacedata.first);
+  SpaceSpreadsheet &sspreadsheet = *area->spacedata.first_as<SpaceSpreadsheet>();
 
   const int2 cursor_re{win->runtime->eventstate->xy[0] - region->winrct.xmin,
                        win->runtime->eventstate->xy[1] - region->winrct.ymin};
@@ -776,6 +794,7 @@ void register_spacetype()
 
   st->spaceid = SPACE_SPREADSHEET;
   STRNCPY_UTF8(st->name, "Spreadsheet");
+  st->struct_size = sizeof(SpaceSpreadsheet);
 
   st->create = spreadsheet_create;
   st->free = spreadsheet_free;
@@ -833,6 +852,7 @@ void register_spacetype()
   /* regions: right panel buttons */
   art = MEM_new_zeroed<ARegionType>("spacetype spreadsheet right region");
   art->regionid = RGN_TYPE_UI;
+  art->flag = ARegionTypeFlag::UsePanelCategoriesSearch;
   art->prefsizex = UI_SIDEBAR_PANEL_WIDTH;
   art->keymapflag = ED_KEYMAP_UI | ED_KEYMAP_FRAMES;
   art->lock = REGION_DRAW_LOCK_ALL;

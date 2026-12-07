@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_math_color.h"
+#include "BLI_math_color_c.hh"
 
 #include "FN_multi_function_builder.hh"
 
@@ -30,7 +30,7 @@ static void node_declare(NodeDeclarationBuilder &b)
 {
   b.is_function_node();
   b.add_input<decl::Color>("Image"_ustr).default_value({1.0f, 1.0f, 1.0f, 1.0f});
-  b.add_output<decl::Float>("Red"_ustr).label_fn([](bNode node) {
+  b.add_output<decl::Float>("Red"_ustr).label_fn([](const bNode &node) {
     switch (node_storage(node).mode) {
       case CMP_NODE_COMBSEP_COLOR_RGB:
       default:
@@ -43,7 +43,7 @@ static void node_declare(NodeDeclarationBuilder &b)
         return IFACE_("Y");
     }
   });
-  b.add_output<decl::Float>("Green"_ustr).label_fn([](bNode node) {
+  b.add_output<decl::Float>("Green"_ustr).label_fn([](const bNode &node) {
     switch (node_storage(node).mode) {
       case CMP_NODE_COMBSEP_COLOR_RGB:
       default:
@@ -57,7 +57,7 @@ static void node_declare(NodeDeclarationBuilder &b)
         return IFACE_("U");
     }
   });
-  b.add_output<decl::Float>("Blue"_ustr).label_fn([](bNode node) {
+  b.add_output<decl::Float>("Blue"_ustr).label_fn([](const bNode &node) {
     switch (node_storage(node).mode) {
       case CMP_NODE_COMBSEP_COLOR_RGB:
       default:
@@ -211,15 +211,17 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeSeparateColor", CMP_NODE_SEPARATE_COLOR);
+  cmp_node_type_base(&ntype, "CompositorNodeSeparateColor"_ustr, CMP_NODE_SEPARATE_COLOR);
   ntype.ui_name = "Separate Color";
   ntype.ui_description = "Split an image into its composite color channels";
   ntype.enum_name_legacy = "SEPARATE_COLOR";
   ntype.nclass = NODE_CLASS_CONVERTER;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeCMPCombSepColor", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeCMPCombSepColor",
+                         node_free_standard_storage<NodeCMPCombSepColor>,
+                         node_copy_standard_storage<NodeCMPCombSepColor>);
   ntype.gpu_fn = node_gpu_material;
   ntype.build_multi_function = node_build_multi_function;
 

@@ -41,8 +41,8 @@
 
 #  include "NOD_composite.hh"
 
-#  include "BLI_listbase.h"
-#  include "BLI_string.h"
+#  include "BLI_listbase.hh"
+#  include "BLI_string.hh"
 
 #  include "DEG_depsgraph_build.hh"
 #  include "DEG_depsgraph_query.hh"
@@ -57,9 +57,9 @@ static PointerRNA rna_ViewLayer_active_layer_collection_get(PointerRNA *ptr)
 {
   const Scene *scene = id_cast<const Scene *>(ptr->owner_id);
   ViewLayer *view_layer = static_cast<ViewLayer *>(ptr->data);
-  /* FIXME Using G_MAIN is very weak here, and may cause random issues when handling data not in
-   * the G_MAIN, though in practice this is _probably_ not a very likely issue for now. */
-  BKE_view_layer_synced_ensure(*G_MAIN, scene, view_layer);
+  if (Main *bmain = ptr->owner_id->owner_bmain_for_write()) {
+    BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
+  }
   LayerCollection *lc = BKE_view_layer_active_collection_get(view_layer);
   return RNA_pointer_create_with_parent(*ptr, RNA_LayerCollection, lc);
 }
@@ -71,9 +71,9 @@ static void rna_ViewLayer_active_layer_collection_set(PointerRNA *ptr,
   const Scene *scene = id_cast<const Scene *>(ptr->owner_id);
   ViewLayer *view_layer = static_cast<ViewLayer *>(ptr->data);
   LayerCollection *lc = static_cast<LayerCollection *>(value.data);
-  /* FIXME Using G_MAIN is very weak here, and may cause random issues when handling data not in
-   * the G_MAIN, though in practice this is _probably_ not a very likely issue for now. */
-  BKE_view_layer_synced_ensure(*G_MAIN, scene, view_layer);
+  if (Main *bmain = ptr->owner_id->owner_bmain_for_write()) {
+    BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
+  }
   const int index = BKE_layer_collection_findindex(view_layer, lc);
   if (index != -1) {
     BKE_layer_collection_activate(view_layer, lc);
@@ -84,9 +84,9 @@ static PointerRNA rna_LayerObjects_active_object_get(PointerRNA *ptr)
 {
   const Scene *scene = id_cast<Scene *>(ptr->owner_id);
   ViewLayer *view_layer = static_cast<ViewLayer *>(ptr->data);
-  /* FIXME Using G_MAIN is very weak here, and may cause random issues when handling data not in
-   * the G_MAIN, though in practice this is _probably_ not a very likely issue for now. */
-  BKE_view_layer_synced_ensure(*G_MAIN, scene, view_layer);
+  if (Main *bmain = ptr->owner_id->owner_bmain_for_write()) {
+    BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
+  }
   return RNA_id_pointer_create(
       reinterpret_cast<ID *>(BKE_view_layer_active_object_get(view_layer)));
 }
@@ -97,11 +97,13 @@ static void rna_LayerObjects_active_object_set(PointerRNA *ptr,
 {
   const Scene *scene = id_cast<Scene *>(ptr->owner_id);
   ViewLayer *view_layer = static_cast<ViewLayer *>(ptr->data);
-  if (value.data) {
+  Main *bmain = ptr->owner_id->owner_bmain_for_write();
+  if (!bmain) {
+    return;
+  }
+  if (value) {
     Object *ob = static_cast<Object *>(value.data);
-    /* FIXME Using G_MAIN is very weak here, and may cause random issues when handling data not in
-     * the G_MAIN, though in practice this is _probably_ not a very likely issue for now. */
-    BKE_view_layer_synced_ensure(*G_MAIN, scene, view_layer);
+    BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
     Base *basact_test = BKE_view_layer_base_find(view_layer, ob);
     if (basact_test != nullptr) {
       view_layer->basact = basact_test;
@@ -119,21 +121,19 @@ static void rna_LayerObjects_active_object_set(PointerRNA *ptr,
   }
 }
 
-size_t rna_ViewLayer_path_buffer_get(const ViewLayer *view_layer,
-                                     char *r_rna_path,
-                                     const size_t rna_path_buffer_size)
+size_t rna_ViewLayer_path_buffer_get(const ViewLayer *view_layer, MutableCStr r_rna_path)
 {
   char name_esc[sizeof(view_layer->name) * 2];
-  BLI_str_escape(name_esc, view_layer->name, sizeof(name_esc));
+  BLI_str_escape(name_esc, view_layer->name);
 
-  return BLI_snprintf_rlen(r_rna_path, rna_path_buffer_size, "view_layers[\"%s\"]", name_esc);
+  return SNPRINTF_RLEN(r_rna_path, "view_layers[\"%s\"]", name_esc);
 }
 
 static std::optional<std::string> rna_ViewLayer_path(const PointerRNA *ptr)
 {
   const ViewLayer *view_layer = static_cast<ViewLayer *>(ptr->data);
   char rna_path[sizeof(view_layer->name) * 3];
-  rna_ViewLayer_path_buffer_get(view_layer, rna_path, sizeof(rna_path));
+  rna_ViewLayer_path_buffer_get(view_layer, rna_path);
   return rna_path;
 }
 
@@ -213,7 +213,7 @@ static PointerRNA rna_ViewLayer_depsgraph_get(PointerRNA *ptr)
     Depsgraph *depsgraph = BKE_scene_get_depsgraph(scene, view_layer);
     return RNA_pointer_create_with_parent(*ptr, RNA_Depsgraph, depsgraph);
   }
-  return PointerRNA_NULL;
+  return {};
 }
 
 static void rna_ViewLayer_remove_aov(ViewLayer *view_layer, ReportList *reports, ViewLayerAOV *aov)
@@ -292,7 +292,9 @@ int rna_LayerCollection_name_length(PointerRNA *ptr)
   return strlen(id->name + 2);
 }
 
-static void rna_LayerCollection_flag_set(PointerRNA *ptr, const bool value, const int flag)
+static void rna_LayerCollection_flag_set(PointerRNA *ptr,
+                                         const bool value,
+                                         const eLayerCollection_Flag flag)
 {
   LayerCollection *layer_collection = static_cast<LayerCollection *>(ptr->data);
   Collection *collection = layer_collection->collection;
@@ -396,10 +398,9 @@ void rna_LayerCollection_children_begin(CollectionPropertyIterator *iter, Pointe
   Scene *scene = id_cast<Scene *>(ptr->owner_id);
   LayerCollection *lc = static_cast<LayerCollection *>(ptr->data);
   ViewLayer *view_layer = BKE_view_layer_find_from_collection(scene, lc);
-  /* FIXME Using G_MAIN is very weak here, and may cause random issues when handling data not in
-   * the G_MAIN, though in practice this is _probably_ not a very likely issue for now. */
-  BKE_view_layer_synced_ensure(*G_MAIN, scene, view_layer);
-
+  if (Main *bmain = ptr->owner_id->owner_bmain_for_write()) {
+    BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
+  }
   rna_iterator_listbase_begin(iter, ptr, &lc->layer_collections, nullptr);
 }
 
@@ -409,10 +410,9 @@ static bool rna_LayerCollection_children_lookupint(PointerRNA *ptr, int key, Poi
   LayerCollection *lc = static_cast<LayerCollection *>(ptr->data);
   /* TODO: replace by using RNA ancestors. */
   ViewLayer *view_layer = BKE_view_layer_find_from_collection(scene, lc);
-  /* FIXME Using G_MAIN is very weak here, and may cause random issues when handling data not in
-   * the G_MAIN, though in practice this is _probably_ not a very likely issue for now. */
-  BKE_view_layer_synced_ensure(*G_MAIN, scene, view_layer);
-
+  if (Main *bmain = ptr->owner_id->owner_bmain_for_write()) {
+    BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
+  }
   LayerCollection *child = static_cast<LayerCollection *>(
       BLI_findlink(&lc->layer_collections, key));
   if (!child) {
@@ -430,10 +430,9 @@ static bool rna_LayerCollection_children_lookupstring(PointerRNA *ptr,
   LayerCollection *lc = static_cast<LayerCollection *>(ptr->data);
   /* TODO: replace by using RNA ancestors. */
   ViewLayer *view_layer = BKE_view_layer_find_from_collection(scene, lc);
-  /* FIXME Using G_MAIN is very weak here, and may cause random issues when handling data not in
-   * the G_MAIN, though in practice this is _probably_ not a very likely issue for now. */
-  BKE_view_layer_synced_ensure(*G_MAIN, scene, view_layer);
-
+  if (Main *bmain = ptr->owner_id->owner_bmain_for_write()) {
+    BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
+  }
   for (LayerCollection &child : lc->layer_collections) {
     if (STREQ(child.collection->id.name + 2, key)) {
       rna_pointer_create_with_ancestors(*ptr, RNA_LayerCollection, &child, *r_ptr);
@@ -649,7 +648,7 @@ void RNA_def_view_layer(BlenderRNA *brna)
 
   prop = RNA_def_property(srna, "layer_collection", PROP_POINTER, PROP_NONE);
   RNA_def_property_struct_type(prop, "LayerCollection");
-  RNA_def_property_pointer_sdna(prop, nullptr, "layer_collections.first");
+  RNA_def_property_pointer_sdna(prop, nullptr, "layer_collections.first_");
   RNA_def_property_flag(prop, PROP_NEVER_NULL);
   RNA_def_property_ui_text(
       prop,

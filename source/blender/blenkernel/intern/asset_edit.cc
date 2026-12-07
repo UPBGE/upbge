@@ -6,12 +6,13 @@
  * \ingroup bke
  */
 
-#include "BLI_assert.h"
-#include "BLI_fileops.h"
-#include "BLI_ghash.h"
+#include "BLI_assert.hh"
+#include "BLI_fileops.hh"
+#include "BLI_ghash.hh"
+#include "BLI_listbase.hh"
 #include "BLI_memory_utils.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "DNA_ID.h"
 #include "DNA_asset_types.h"
@@ -19,7 +20,9 @@
 #include "DNA_userdef_types.h"
 
 #include "AS_asset_library.hh"
+#include "AS_essentials_library.hh"
 
+#include "BKE_asset.hh"
 #include "BKE_asset_edit.hh"
 #include "BKE_blendfile.hh"
 #include "BKE_blendfile_link_append.hh"
@@ -42,6 +45,27 @@
 #include "DEG_depsgraph_build.hh"
 
 namespace blender::bke {
+
+static const char *asset_name_in_library(const ID &id)
+{
+  /* Get the original name from the weak reference, in case the datablock was renamed. */
+  if (ID_IS_LINKED(&id) && id.library_weak_reference) {
+    return id.library_weak_reference->library_id_name + 2;
+  }
+
+  return BKE_id_name(id);
+}
+
+static void asset_name_in_library_set(ID &id, const char *name)
+{
+  BLI_assert(ID_IS_LINKED(&id));
+
+  char id_name[MAX_ID_NAME];
+  STRNCPY(id_name, id.name);
+  STRNCPY(MutableCStr(id_name).drop_front(2), name);
+
+  BKE_main_library_weak_reference_add(&id, id.lib->filepath, id_name);
+}
 
 static ID *asset_link_id(Main &global_main,
                          const ID_Type id_type,
@@ -85,6 +109,9 @@ static ID *asset_link_id(Main &global_main,
     {
       local_asset->lib->runtime->tag |= LIBRARY_ASSET_FILE_WRITABLE;
     }
+
+    /* Keep original name in weak reference, in case this datablock gets renamed. */
+    asset_name_in_library_set(*local_asset, asset_name);
   }
 
   return local_asset;
@@ -93,12 +120,13 @@ static ID *asset_link_id(Main &global_main,
 static std::string asset_root_path_for_save(const bUserAssetLibrary &user_library,
                                             const ID_Type id_type)
 {
-  BLI_assert(user_library.dirpath[0] != '\0');
+  BLI_assert(user_library.resolved_dirpath[0] != '\0');
 
   char libpath[FILE_MAX];
-  STRNCPY(libpath, user_library.dirpath);
+  STRNCPY(libpath, user_library.resolved_dirpath);
   BLI_path_slash_native(libpath);
   BLI_path_normalize(libpath);
+  BLI_path_slash_rstrip(libpath);
 
   /* Capitalize folder name. Ideally this would already available in
    * the type info to work correctly with multiple words. */
@@ -202,7 +230,7 @@ static ID *asset_reload(Main &global_main, ID &id, ReportList *reports)
 {
   BLI_assert(ID_IS_LINKED(&id));
 
-  const std::string name = BKE_id_name(id);
+  const std::string name = asset_name_in_library(id);
   const std::string filepath = id.lib->runtime->filepath_abs;
   const ID_Type id_type = GS(id.name);
 
@@ -229,8 +257,8 @@ static AssetWeakReference asset_weak_reference_for_user_library(
 
   /* BLI_path_rel requires a trailing slash. */
   char user_library_dirpath[FILE_MAX];
-  STRNCPY(user_library_dirpath, user_library.dirpath);
-  BLI_path_slash_ensure(user_library_dirpath, sizeof(user_library_dirpath));
+  STRNCPY(user_library_dirpath, user_library.resolved_dirpath);
+  BLI_path_slash_ensure(user_library_dirpath);
 
   char relative_filepath[FILE_MAX];
   STRNCPY(relative_filepath, filepath);
@@ -243,10 +271,40 @@ static AssetWeakReference asset_weak_reference_for_user_library(
   return weak_ref;
 }
 
+static AssetWeakReference asset_weak_reference_for_online_essentials(const short idcode,
+                                                                     const char *idname,
+                                                                     const char *filepath)
+{
+  BLI_assert(!BLI_path_is_rel(filepath));
+  BLI_assert(BLI_path_is_abs_from_cwd(filepath));
+  BLI_assert(
+      BLI_path_contains(asset_system::online_essentials_cache_directory_path().c_str(), filepath));
+
+  char relative_filepath[FILE_MAX];
+  STRNCPY(relative_filepath, filepath);
+  char online_essentials_path[FILE_MAXDIR];
+  STRNCPY(online_essentials_path, asset_system::online_essentials_cache_directory_path().c_str());
+  BLI_path_slash_ensure(online_essentials_path);
+  BLI_path_rel(relative_filepath, online_essentials_path);
+  const char *asset_blend_path = relative_filepath + 2; /* Strip out // prefix. */
+
+  AssetWeakReference weak_ref;
+  weak_ref.asset_library_type = ASSET_LIBRARY_ONLINE_ESSENTIALS;
+  weak_ref.relative_asset_identifier = BLI_sprintfN(
+      "%s/%s/%s", asset_blend_path, BKE_idtype_idcode_to_name(idcode), idname);
+
+  return weak_ref;
+}
+
 static AssetWeakReference asset_weak_reference_for_essentials(const short idcode,
                                                               const char *idname,
                                                               const char *filepath)
 {
+  BLI_assert(!BLI_path_is_rel(filepath));
+  BLI_assert(BLI_path_is_abs_from_cwd(filepath));
+  BLI_assert(!BLI_path_contains(asset_system::online_essentials_cache_directory_path().c_str(),
+                                filepath));
+
   AssetWeakReference weak_ref;
   weak_ref.asset_library_type = ASSET_LIBRARY_ESSENTIALS;
   weak_ref.relative_asset_identifier = BLI_sprintfN("%s/%s/%s/%s",
@@ -284,7 +342,7 @@ std::optional<std::string> asset_edit_id_save_as(Main &global_main,
   return final_full_asset_filepath;
 }
 
-bool asset_edit_id_save(Main &global_main, const ID &id, ReportList &reports)
+bool asset_edit_id_save(Main &global_main, ID &id, ReportList &reports)
 {
   if (!asset_edit_id_is_writable(id)) {
     return false;
@@ -303,6 +361,99 @@ bool asset_edit_id_save(Main &global_main, const ID &id, ReportList &reports)
     return false;
   }
 
+  const std::optional<AssetWeakReference> old_weak_ref = asset_edit_weak_reference_from_id(id);
+
+  asset_name_in_library_set(id, BKE_id_name(id));
+
+  const std::optional<AssetWeakReference> new_weak_ref = asset_edit_weak_reference_from_id(id);
+
+  /* Update any weak references to the renamed asset. */
+  if (old_weak_ref && new_weak_ref && *old_weak_ref != *new_weak_ref) {
+    BKE_asset_weak_reference_foreach_main(global_main, [&](AssetWeakReference &weak_ref) {
+      if (weak_ref == *old_weak_ref) {
+        weak_ref = *new_weak_ref;
+      }
+    });
+  }
+
+  return true;
+}
+
+bool asset_edit_id_rename(Main &global_main,
+                          ID &id,
+                          const StringRefNull new_name,
+                          const bUserAssetLibrary &user_library,
+                          ReportList &reports)
+{
+  BLI_assert(ID_IS_LINKED(&id));
+
+  /* Check the asset blend file for writability. */
+  if (!asset_edit_id_is_editable(id)) {
+    BKE_report(&reports, RPT_ERROR, "Asset is not from an editable .asset.blend file.");
+    return false;
+  }
+  if (!asset_edit_id_is_writable(id)) {
+    BKE_report(&reports, RPT_ERROR, "Asset is not from a writable .asset.blend file.");
+    return false;
+  }
+
+  const std::optional<AssetWeakReference> old_weak_ref = asset_edit_weak_reference_from_id(id);
+  std::optional<AssetWeakReference> new_weak_ref;
+  const std::string old_name = id.name + 2;
+  const std::string old_filepath = id.lib->runtime->filepath_abs;
+
+  /* Brushes have their own rename logic, so renaming their files has more consequences than for
+   * other assets. For now, just avoid renaming the blend files. This means renaming just the ID,
+   * and then saving it into the library it came from. */
+  /* TODO: is this special case for brushes still needed? The
+   * #BKE_asset_weak_reference_foreach_main() should handle brush references correctly already. */
+  if (id.id_type() == ID_BR) {
+    const IDNewNameResult result = BKE_id_rename(
+        global_main, id, new_name, IDNewNameMode::RenameExistingAlways);
+    if (result.action == IDNewNameResult::Action::UNCHANGED) {
+      BKE_report(&reports, RPT_WARNING, "Asset name was not changed.");
+      return false;
+    }
+
+    if (!asset_edit_id_save(global_main, id, reports)) {
+      return false;
+    }
+
+    new_weak_ref = asset_edit_weak_reference_from_id(id);
+  }
+  else {
+    /* Save the asset under a new name, which also means saving to a new file. */
+    AssetWeakReference weak_ref;
+    const std::optional<std::string> saved_as_filepath = asset_edit_id_save_as(
+        global_main, id, new_name, user_library, weak_ref, reports);
+    if (!saved_as_filepath) {
+      return false;
+    }
+
+    /* Saving was successful, so now delete the old file path. */
+    if (old_filepath != *saved_as_filepath) {
+      const char *error_message = nullptr;
+      if (!BLI_delete_soft(old_filepath.c_str(), &error_message)) {
+        /* In case of error removing the old asset file, report it but do continue. The new,
+         * renamed asset has been written already, and so the work should continue. */
+        BKE_reportf(&reports, RPT_WARNING, "Could not remove old asset file: %s", error_message);
+      }
+    }
+
+    new_weak_ref = weak_ref;
+  }
+
+  /* Update any weak references to the renamed asset. */
+  if (old_weak_ref && new_weak_ref && *old_weak_ref != *new_weak_ref) {
+    BKE_asset_weak_reference_foreach_main(global_main, [&](AssetWeakReference &weak_ref) {
+      if (weak_ref == *old_weak_ref) {
+        weak_ref = *new_weak_ref;
+      }
+    });
+  }
+
+  BKE_reportf(
+      &reports, RPT_INFO, "Asset '%s' was renamed to '%s'.", old_name.c_str(), new_name.c_str());
   return true;
 }
 
@@ -352,18 +503,21 @@ ID *asset_edit_id_from_weak_reference(Main &global_main,
 
   BLI_assert(asset_name != nullptr);
 
-  /* Test if asset has been loaded already. */
-  ID *local_asset = BKE_libblock_find_name_and_library_filepath(
-      &global_main, id_type, asset_name, asset_lib_path);
-  if (local_asset) {
-    return local_asset;
+  /* Is the asset already in the file we have loaded? */
+  if (asset_lib_path == nullptr) {
+    return BKE_libblock_find_name(&global_main, id_type, asset_name, nullptr);
+  }
+
+  /* Find already loaded asset in a library. */
+  if (Library *lib = library::search_filepath_abs(&global_main.libraries, asset_lib_path)) {
+    for (ID &local_asset : *which_libbase(&global_main, id_type)) {
+      if (local_asset.lib == lib && STREQ(asset_name_in_library(local_asset), asset_name)) {
+        return &local_asset;
+      }
+    }
   }
 
   /* Try linking in the required file. */
-  if (asset_lib_path == nullptr) {
-    return nullptr;
-  }
-
   return asset_link_id(global_main, id_type, asset_lib_path, asset_name);
 }
 
@@ -388,13 +542,22 @@ std::optional<AssetWeakReference> asset_edit_weak_reference_from_id(const ID &id
       &U, id.lib->runtime->filepath_abs);
 
   const short idcode = GS(id.name);
+  const char *idname = asset_name_in_library(id);
 
-  if (user_library && user_library->dirpath[0]) {
+  if (user_library && user_library->resolved_dirpath[0]) {
     return asset_weak_reference_for_user_library(
-        *user_library, idcode, id.name + 2, id.lib->runtime->filepath_abs);
+        *user_library, idcode, idname, id.lib->runtime->filepath_abs);
   }
 
-  return asset_weak_reference_for_essentials(idcode, id.name + 2, id.lib->runtime->filepath_abs);
+  const bool is_online_essential = BLI_path_contains(
+      asset_system::online_essentials_cache_directory_path().c_str(),
+      id.lib->runtime->filepath_abs);
+  if (is_online_essential) {
+    return asset_weak_reference_for_online_essentials(
+        idcode, idname, id.lib->runtime->filepath_abs);
+  }
+
+  return asset_weak_reference_for_essentials(idcode, idname, id.lib->runtime->filepath_abs);
 }
 
 bool asset_edit_id_is_editable(const ID &id)

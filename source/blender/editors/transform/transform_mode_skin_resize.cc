@@ -8,8 +8,8 @@
 
 #include <cstdlib>
 
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_task.hh"
 
 #include "BKE_unit.hh"
@@ -79,7 +79,7 @@ static void applySkinResize(TransInfo *t)
 
   size_to_mat3(mat_final, t->values_final);
 
-  headerResize(t, t->values_final, str, sizeof(str));
+  headerResize(t, t->values_final, str);
 
   FOREACH_TRANS_DATA_CONTAINER (t, tc) {
     threading::parallel_for(IndexRange(tc->data_len), 1024, [&](const IndexRange range) {
@@ -140,6 +140,7 @@ TransModeInfo TransMode_skinresize = {
     /*snap_distance_fn*/ nullptr,
     /*snap_apply_fn*/ nullptr,
     /*draw_fn*/ nullptr,
+    /*status_fn*/ nullptr,
 };
 
 }  // namespace blender::ed::transform

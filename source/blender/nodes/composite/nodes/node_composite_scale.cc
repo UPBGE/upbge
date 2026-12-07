@@ -169,10 +169,10 @@ class ScaleOperation : public NodeOperation {
     input.bind_as_texture(shader, "input_tx");
 
     Result &x_scale = get_input("X");
-    x_scale.bind_as_texture(shader, "x_scale_tx");
+    gpu::Texture *x_scale_texture = x_scale.bind_as_texture_or_single_value(shader, "x_scale_tx");
 
     Result &y_scale = get_input("Y");
-    y_scale.bind_as_texture(shader, "y_scale_tx");
+    gpu::Texture *y_scale_texture = y_scale.bind_as_texture_or_single_value(shader, "y_scale_tx");
 
     Result &output = get_result("Image");
     const Domain domain = compute_domain();
@@ -182,8 +182,8 @@ class ScaleOperation : public NodeOperation {
     compute_dispatch_threads_at_least(shader, domain.data_size);
 
     input.unbind_as_texture();
-    x_scale.unbind_as_texture();
-    y_scale.unbind_as_texture();
+    x_scale.unbind_as_texture_or_single_value(x_scale_texture);
+    y_scale.unbind_as_texture_or_single_value(y_scale_texture);
     output.unbind_as_image();
     GPU_shader_unbind();
   }
@@ -235,9 +235,10 @@ class ScaleOperation : public NodeOperation {
         return Interpolation::Nearest;
       case CMP_NODE_INTERPOLATION_BILINEAR:
         return Interpolation::Bilinear;
-      case CMP_NODE_INTERPOLATION_ANISOTROPIC:
       case CMP_NODE_INTERPOLATION_BICUBIC:
         return Interpolation::Bicubic;
+      case CMP_NODE_INTERPOLATION_ANISOTROPIC:
+        return Interpolation::Anisotropic;
     }
 
     return Interpolation::Nearest;
@@ -301,10 +302,13 @@ class ScaleOperation : public NodeOperation {
   /* Scale such that the new size matches the input absolute size. */
   float2 get_scale_absolute()
   {
-    const float2 input_size = float2(get_input("Image").domain().display_size);
-    const float2 absolute_size = float2(get_input("X").get_single_value_default<float>(),
-                                        get_input("Y").get_single_value_default<float>());
-    return absolute_size / input_size;
+    const Result &input = this->get_input("Image");
+    const float2 pixel_size = input.domain().pixel_size;
+    const float2 input_size = float2(input.domain().display_size);
+    const float2 input_scale = math::to_scale(float2x2(input.domain().transformation));
+    const float2 absolute_size = float2(this->get_input("X").get_single_value_default<float>(),
+                                        this->get_input("Y").get_single_value_default<float>());
+    return (absolute_size * pixel_size) / (input_size * input_scale);
   }
 
   /* Scale by the render resolution percentage. */
@@ -331,8 +335,10 @@ class ScaleOperation : public NodeOperation {
    * potentially stretched, hence the name. */
   float2 get_scale_render_size_stretch()
   {
-    const float2 input_size = float2(get_input("Image").domain().display_size);
-    const float2 render_size = float2(context().get_compositing_domain().display_size);
+    const Result &input = this->get_input("Image");
+    const float2 input_size = float2(input.domain().realize_transformation().display_size);
+    const float2 render_size = float2(
+        this->context().get_compositing_domain().realize_transformation().display_size);
     return render_size / input_size;
   }
 
@@ -342,9 +348,7 @@ class ScaleOperation : public NodeOperation {
    * inside that region, hence the name. */
   float2 get_scale_render_size_fit()
   {
-    const float2 input_size = float2(get_input("Image").domain().display_size);
-    const float2 render_size = float2(context().get_compositing_domain().display_size);
-    const float2 scale = render_size / input_size;
+    const float2 scale = this->get_scale_render_size_stretch();
     return float2(math::min(scale.x, scale.y));
   }
 
@@ -354,13 +358,11 @@ class ScaleOperation : public NodeOperation {
    * region, hence the name. */
   float2 get_scale_render_size_crop()
   {
-    const float2 input_size = float2(get_input("Image").domain().display_size);
-    const float2 render_size = float2(context().get_compositing_domain().display_size);
-    const float2 scale = render_size / input_size;
+    const float2 scale = this->get_scale_render_size_stretch();
     return float2(math::max(scale.x, scale.y));
   }
 
-  bool is_variable_size()
+  bool is_variable_size() const
   {
     /* Only relative scaling can be variable. */
     if (get_type() != CMP_NODE_SCALE_RELATIVE) {
@@ -370,7 +372,7 @@ class ScaleOperation : public NodeOperation {
     return !get_input("X").is_single_value() || !get_input("Y").is_single_value();
   }
 
-  CMPNodeScaleMethod get_type()
+  CMPNodeScaleMethod get_type() const
   {
     return CMPNodeScaleMethod(this->get_input("Type").get_single_value_default<MenuValue>().value);
   }
@@ -379,6 +381,11 @@ class ScaleOperation : public NodeOperation {
   {
     return CMPNodeScaleRenderSizeMethod(
         this->get_input("Frame Type").get_single_value_default<MenuValue>().value);
+  }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return this->is_variable_size();
   }
 };
 
@@ -391,15 +398,17 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeScale", CMP_NODE_SCALE);
+  cmp_node_type_base(&ntype, "CompositorNodeScale"_ustr, CMP_NODE_SCALE);
   ntype.ui_name = "Scale";
   ntype.ui_description = "Change the size of the image";
   ntype.enum_name_legacy = "SCALE";
   ntype.nclass = NODE_CLASS_DISTORT;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeScaleData", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeScaleData",
+                         node_free_standard_storage<NodeScaleData>,
+                         node_copy_standard_storage<NodeScaleData>);
   ntype.get_compositor_operation = get_compositor_operation;
 
   bke::node_register_type(ntype);

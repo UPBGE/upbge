@@ -8,8 +8,11 @@
 
 #pragma once
 
-#include "BLI_sys_types.h"
+#include "BLI_sys_types.hh"
 #include "BLI_vector.hh"
+
+#include <optional>
+
 struct CLG_LogRef;
 namespace blender {
 
@@ -18,6 +21,7 @@ struct ID;
 struct Main;
 struct MemFile;
 struct PointerRNA;
+struct PropertyRNA;
 struct Object;
 struct Scene;
 struct UndoStack;
@@ -26,8 +30,9 @@ struct bContext;
 struct wmOperator;
 struct wmOperatorType;
 struct wmWindowManager;
+enum class UndoEncodeHints : int;
 
-/* undo.c */
+/* ed_undo.cc */
 
 /**
  * Run from the main event loop, basic checks that undo is left in a correct state.
@@ -35,9 +40,11 @@ struct wmWindowManager;
 bool ED_undo_is_state_valid(bContext *C);
 void ED_undo_group_begin(bContext *C);
 void ED_undo_group_end(bContext *C);
-void ED_undo_push(bContext *C, const char *str);
+void ED_undo_push(bContext *C, const char *str, UndoEncodeHints hints = UndoEncodeHints(0));
 void ED_undo_push_op(bContext *C, wmOperator *op);
-void ED_undo_grouped_push(bContext *C, const char *str);
+void ED_undo_grouped_push(bContext *C,
+                          const char *str,
+                          UndoEncodeHints hints = UndoEncodeHints(0));
 void ED_undo_grouped_push_op(bContext *C, wmOperator *op);
 void ED_undo_pop_op(bContext *C, wmOperator *op);
 void ED_undo_pop(bContext *C);
@@ -58,26 +65,36 @@ bool ED_undo_operator_repeat(bContext *C, wmOperator *op);
  * Convenience since UI callbacks use this mostly.
  */
 void ED_undo_operator_repeat_cb(bContext *C, void *arg_op, void *arg_unused);
-void ED_undo_operator_repeat_cb_evt(bContext *C, void *arg_op, int arg_unused);
+void ED_undo_operator_repeat_cb_evt(bContext *C, void *arg_op);
 
 /**
  * Name optionally, function used to check for operator redo panel.
  */
 bool ED_undo_is_valid(const bContext *C, const char *undoname);
+/**
+ * Returns true if there are redo steps available.
+ */
+bool ED_undo_has_redo_step(const bContext *C);
 
 bool ED_undo_is_memfile_compatible(const bContext *C);
 
 /* Unfortunate workaround for limits mixing undo systems. */
 
 /**
- * When a property of ID changes, return false.
+ * When a property of an ID changes, return the hints to use for the undo push,
+ * or no value when the change shouldn't push an undo step.
  *
  * This is to avoid changes to a property making undo pushes
  * which are ignored by the undo-system.
  * For example, changing a brush property isn't stored by sculpt-mode undo steps.
+ * Where the undo system can co-exist with global undo, the change is redirected into a
+ * `memfile` step instead of being skipped, see: #UndoEncodeHints::PreMemFileChanges.
  * This workaround is needed until the limitation is removed, see: #61948.
  */
-bool ED_undo_is_legacy_compatible_for_property(bContext *C, ID *id, PointerRNA &ptr);
+std::optional<UndoEncodeHints> ED_undo_is_legacy_compatible_for_property(bContext *C,
+                                                                         ID *id,
+                                                                         const PointerRNA &ptr,
+                                                                         const PropertyRNA &prop);
 
 /**
  * This function addresses the problem of restoring undo steps when multiple windows are used.
@@ -139,7 +156,8 @@ void ED_undosys_type_free();
 
 /* `memfile_undo.cc` */
 
-MemFile *ED_undosys_stack_memfile_get_if_active(UndoStack *ustack);
+bool ED_undosys_autosave_compatible(UndoStack *ustack);
+
 /**
  * If the last undo step is a memfile one, find the first #MemFileChunk matching given ID
  * (using its session UUID), and tag it as "changed in the future".

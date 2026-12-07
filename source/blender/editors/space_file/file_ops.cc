@@ -6,14 +6,14 @@
  * \ingroup spfile
  */
 
-#include "BLI_fileops.h"
-#include "BLI_linklist.h"
-#include "BLI_listbase.h"
-#include "BLI_math_base.h"
+#include "BLI_fileops.hh"
+#include "BLI_linklist.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_base_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_appdir.hh"
 #include "BKE_blendfile.hh"
@@ -25,7 +25,7 @@
 #include "BLT_translation.hh"
 
 #ifdef WIN32
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #endif
 
 #include "ED_fileselect.hh"
@@ -206,12 +206,12 @@ static FileSelect file_select_do(bContext *C, int selected_idx, bool do_diropen)
         else if (file->redirection_path) {
           STRNCPY(params->dir, file->redirection_path);
           BLI_path_abs(params->dir, BKE_main_blendfile_path(bmain));
-          BLI_path_normalize_dir(params->dir, sizeof(params->dir));
+          BLI_path_normalize_dir(params->dir);
         }
         else {
           BLI_path_abs(params->dir, BKE_main_blendfile_path(bmain));
-          BLI_path_normalize_dir(params->dir, sizeof(params->dir));
-          BLI_path_append_dir(params->dir, sizeof(params->dir), file->relpath);
+          BLI_path_normalize_dir(params->dir);
+          BLI_path_append_dir(params->dir, file->relpath);
         }
 
         ED_file_change_dir(C);
@@ -396,7 +396,7 @@ static bool fsmenu_write_file_and_refresh_or_report_error(FSMenu *fsmenu,
   }
 
   char filepath[FILE_MAX];
-  BLI_path_join(filepath, sizeof(filepath), cfgdir->c_str(), BLENDER_BOOKMARK_FILE);
+  BLI_path_join(filepath, cfgdir->c_str(), BLENDER_BOOKMARK_FILE);
   if (!fsmenu_write_file(fsmenu, filepath)) {
     BKE_reportf(reports, RPT_ERROR, "Unable to open or write bookmark file \"%s\"", filepath);
     return false;
@@ -510,9 +510,13 @@ static wmOperatorStatus file_box_select_exec(bContext *C, wmOperator *op)
   rcti rect;
   FileSelect ret;
 
+  if (sfile->files == nullptr || sfile->layout == nullptr) {
+    return OPERATOR_CANCELLED;
+  }
+
   WM_operator_properties_border_to_rcti(op, &rect);
 
-  const eSelectOp sel_op = eSelectOp(RNA_enum_get(op->ptr, "mode"));
+  const eSelectOp sel_op = RNA_enum_get<eSelectOp>(op->ptr, "mode");
   const bool select = (sel_op != SEL_OP_SUB);
   if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
     file_select_deselect_all(sfile, FILE_SEL_SELECTED);
@@ -584,15 +588,14 @@ static wmOperatorStatus file_select_exec(bContext *C, wmOperator *op)
   const bool pass_through = RNA_boolean_get(op->ptr, "pass_through");
   bool wait_to_deselect_others = RNA_boolean_get(op->ptr, "wait_to_deselect_others");
 
-  if (region->regiontype != RGN_TYPE_WINDOW) {
-    return OPERATOR_CANCELLED;
-  }
-
   int mval[2];
   mval[0] = RNA_int_get(op->ptr, "mouse_x");
   mval[1] = RNA_int_get(op->ptr, "mouse_y");
   rect = file_select_mval_to_select_rect(mval);
 
+  if (sfile->files == nullptr || sfile->layout == nullptr) {
+    return OPERATOR_CANCELLED;
+  }
   if (!ED_fileselect_layout_is_inside_pt(sfile->layout, &region->v2d, rect.xmin, rect.ymin)) {
     return OPERATOR_CANCELLED | OPERATOR_PASS_THROUGH;
   }
@@ -667,7 +670,7 @@ void FILE_OT_select(wmOperatorType *ot)
   ot->exec = file_select_exec;
   ot->modal = WM_generic_select_modal;
   /* Operator works for file or asset browsing */
-  ot->poll = ED_operator_file_active;
+  ot->poll = ED_operator_region_file_active;
 
   /* properties */
   WM_operator_properties_generic_select(ot);
@@ -979,6 +982,11 @@ static wmOperatorStatus file_select_all_exec(bContext *C, wmOperator *op)
   SpaceFile *sfile = CTX_wm_space_file(C);
   FileSelectParams *params = ED_fileselect_get_active_params(sfile);
   FileSelection sel;
+
+  if (sfile->files == nullptr || params == nullptr) {
+    return OPERATOR_CANCELLED;
+  }
+
   const int numfiles = filelist_files_ensure(sfile->files);
   int action = RNA_enum_get(op->ptr, "action");
 
@@ -1055,8 +1063,13 @@ void FILE_OT_select_all(wmOperatorType *ot)
 static wmOperatorStatus file_view_selected_exec(bContext *C, wmOperator * /*op*/)
 {
   SpaceFile *sfile = CTX_wm_space_file(C);
-  FileSelection sel = file_current_selection_range_get(sfile->files);
   FileSelectParams *params = ED_fileselect_get_active_params(sfile);
+
+  if (sfile->files == nullptr || params == nullptr) {
+    return OPERATOR_CANCELLED;
+  }
+
+  FileSelection sel = file_current_selection_range_get(sfile->files);
 
   if (sel.first == -1 && sel.last == -1 && params->active_file == -1) {
     /* Nothing was selected. */
@@ -1114,12 +1127,15 @@ static wmOperatorStatus bookmark_select_exec(bContext *C, wmOperator *op)
 
   PropertyRNA *prop = RNA_struct_find_property(op->ptr, "dir");
   FileSelectParams *params = ED_fileselect_get_active_params(sfile);
+  if (params == nullptr) [[unlikely]] {
+    return OPERATOR_CANCELLED;
+  }
   char entry[256];
 
   RNA_property_string_get(op->ptr, prop, entry);
   STRNCPY(params->dir, entry);
   BLI_path_abs(params->dir, BKE_main_blendfile_path(bmain));
-  BLI_path_normalize_dir(params->dir, sizeof(params->dir));
+  BLI_path_normalize_dir(params->dir);
   ED_file_change_dir(C);
 
   WM_event_add_notifier(C, NC_SPACE | ND_SPACE_FILE_LIST, nullptr);
@@ -1158,11 +1174,17 @@ static wmOperatorStatus bookmark_add_exec(bContext *C, wmOperator *op)
   SpaceFile *sfile = CTX_wm_space_file(C);
   FSMenu *fsmenu = ED_fsmenu_get();
   FileSelectParams *params = ED_fileselect_get_active_params(sfile);
+  if (!params) {
+    return OPERATOR_CANCELLED;
+  }
 
   if (params->dir[0] != '\0') {
-
-    fsmenu_insert_entry(
-        fsmenu, FS_CATEGORY_BOOKMARKS, params->dir, nullptr, ICON_FILE_FOLDER, FS_INSERT_SAVE);
+    if (!fsmenu_insert_entry(
+            fsmenu, FS_CATEGORY_BOOKMARKS, params->dir, nullptr, ICON_FILE_FOLDER, FS_INSERT_SAVE))
+    {
+      BKE_reportf(op->reports, RPT_INFO, "Already bookmarked: \"%s\"", params->dir);
+      return OPERATOR_CANCELLED;
+    }
     fsmenu_write_file_and_refresh_or_report_error(fsmenu, area, op->reports);
   }
   return OPERATOR_FINISHED;
@@ -1602,11 +1624,11 @@ void file_sfile_to_operator_ex(
   char dir[FILE_MAX];
 
   STRNCPY(dir, params->dir);
-  BLI_path_slash_ensure(dir, FILE_MAX);
+  BLI_path_slash_ensure(dir);
 
   /* XXX, not real length */
   if (params->file[0]) {
-    BLI_path_join(filepath, FILE_MAX, params->dir, params->file);
+    BLI_path_join(MutableCStr(filepath, FILE_MAX), params->dir, params->file);
   }
   else {
     BLI_strncpy(filepath, dir, FILE_MAX);
@@ -1709,8 +1731,7 @@ void file_operator_to_sfile(Main *bmain, SpaceFile *sfile, wmOperator *op)
   if ((prop = RNA_struct_find_property(op->ptr, "filepath"))) {
     char filepath[FILE_MAX];
     RNA_property_string_get(op->ptr, prop, filepath);
-    BLI_path_split_dir_file(
-        filepath, params->dir, sizeof(params->dir), params->file, sizeof(params->file));
+    BLI_path_split_dir_file(filepath, params->dir, params->file);
   }
   else {
     if ((prop = RNA_struct_find_property(op->ptr, "filename"))) {
@@ -1738,11 +1759,10 @@ void file_sfile_filepath_set(SpaceFile *sfile, const char *filepath)
   }
   else {
     if ((params->flag & FILE_DIRSEL_ONLY) == 0) {
-      BLI_path_split_dir_file(
-          filepath, params->dir, sizeof(params->dir), params->file, sizeof(params->file));
+      BLI_path_split_dir_file(filepath, params->dir, params->file);
     }
     else {
-      BLI_path_split_dir_part(filepath, params->dir, sizeof(params->dir));
+      BLI_path_split_dir_part(filepath, params->dir);
     }
   }
 }
@@ -1750,10 +1770,10 @@ void file_sfile_filepath_set(SpaceFile *sfile, const char *filepath)
 void file_draw_check_ex(bContext *C, ScrArea *area)
 {
   /* May happen when manipulating non-active spaces. */
-  if (UNLIKELY(area->spacetype != SPACE_FILE)) {
+  if (area->spacetype != SPACE_FILE) [[unlikely]] {
     return;
   }
-  SpaceFile *sfile = static_cast<SpaceFile *>(area->spacedata.first);
+  SpaceFile *sfile = area->spacedata.first_as<SpaceFile>();
   wmOperator *op = sfile->op;
   if (op) { /* fail on reload */
     if (op->type->check) {
@@ -1788,7 +1808,7 @@ bool file_draw_check_exists(SpaceFile *sfile)
     const FileSelectParams *params = ED_fileselect_get_active_params(sfile);
     if (params && (params->flag & FILE_CHECK_EXISTING)) {
       char filepath[FILE_MAX];
-      BLI_path_join(filepath, sizeof(filepath), params->dir, params->file);
+      BLI_path_join(filepath, params->dir, params->file);
       if (BLI_is_file(filepath)) {
         return true;
       }
@@ -1863,15 +1883,22 @@ static wmOperatorStatus file_external_operation_exec(bContext *C, wmOperator *op
     return OPERATOR_CANCELLED;
   }
 
+  const FileExternalOperation operation = RNA_enum_get<FileExternalOperation>(op->ptr,
+                                                                              "operation");
+
   char filepath[FILE_MAX_LIBEXTRA];
-  filelist_file_get_full_path(sfile->files, fileentry, filepath);
+  if (!(fileentry->typeflag & FILE_TYPE_DIR) && (operation == FILE_EXTERNAL_OPERATION_FOLDER_OPEN))
+  {
+    const char *root = filelist_dir(sfile->files);
+    STRNCPY(filepath, root);
+  }
+  else {
+    filelist_file_get_full_path(sfile->files, fileentry, filepath);
+  }
 
   WM_cursor_set(CTX_wm_window(C), WM_CURSOR_WAIT);
 
 #ifdef WIN32
-  const FileExternalOperation operation = (FileExternalOperation)RNA_enum_get(op->ptr,
-                                                                              "operation");
-
   if (!(fileentry->typeflag & FILE_TYPE_DIR) &&
       ELEM(operation, FILE_EXTERNAL_OPERATION_FOLDER_OPEN, FILE_EXTERNAL_OPERATION_FOLDER_CMD))
   {
@@ -2094,16 +2121,15 @@ static bool file_execute(bContext *C, SpaceFile *sfile)
 {
   Main *bmain = CTX_data_main(C);
   FileSelectParams *params = ED_fileselect_get_active_params(sfile);
+  if (!params) {
+    return false;
+  }
   FileDirEntry *file = filelist_file(sfile->files, params->active_file);
 
   if (file && file->redirection_path) {
     /* redirection_path is an absolute path that takes precedence
      * over using params->dir + params->file. */
-    BLI_path_split_dir_file(file->redirection_path,
-                            params->dir,
-                            sizeof(params->dir),
-                            params->file,
-                            sizeof(params->file));
+    BLI_path_split_dir_file(file->redirection_path, params->dir, params->file);
     /* Update relpath with redirected filename as well so that the alternative
      * combination of params->dir + relpath remains valid as well. */
     MEM_delete(file->relpath);
@@ -2122,7 +2148,7 @@ static bool file_execute(bContext *C, SpaceFile *sfile)
     else {
       BLI_path_abs(params->dir, BKE_main_blendfile_path(bmain));
       BLI_path_normalize_native(params->dir);
-      BLI_path_append_dir(params->dir, sizeof(params->dir), file->relpath);
+      BLI_path_append_dir(params->dir, file->relpath);
     }
     ED_file_change_dir(C);
   }
@@ -2300,7 +2326,7 @@ static wmOperatorStatus file_parent_exec(bContext *C, wmOperator * /*unused*/)
   if (params) {
     if (BLI_path_parent_dir(params->dir)) {
       BLI_path_abs(params->dir, BKE_main_blendfile_path(bmain));
-      BLI_path_normalize_dir(params->dir, sizeof(params->dir));
+      BLI_path_normalize_dir(params->dir);
       ED_file_change_dir(C);
       if (params->recursion_level > 1) {
         /* Disable `dirtree` recursion when going up in tree. */
@@ -2661,13 +2687,13 @@ static bool new_folder_path(const char *parent,
   int len = 0;
 
   BLI_strncpy(r_dirname, "New Folder", FILE_MAXFILE);
-  BLI_path_join(r_dirpath_full, FILE_MAX, parent, r_dirname);
+  BLI_path_join(MutableCStr(r_dirpath_full, FILE_MAX), parent, r_dirname);
   /* check whether r_dirpath_full with the name already exists, in this case
    * add number to the name. Check length of generated name to avoid
    * crazy case of huge number of folders each named 'New Folder (x)' */
   while (BLI_exists(r_dirpath_full) && (len < FILE_MAXFILE)) {
     len = BLI_snprintf_utf8(r_dirname, FILE_MAXFILE, "New Folder(%d)", i);
-    BLI_path_join(r_dirpath_full, FILE_MAX, parent, r_dirname);
+    BLI_path_join(MutableCStr(r_dirpath_full, FILE_MAX), parent, r_dirname);
     i++;
   }
 
@@ -2840,7 +2866,7 @@ static void file_expand_directory(const Main *bmain, FileSelectParams *params)
     if (const char *home_dir = BLI_dir_home()) {
       char tmpstr[sizeof(params->dir) - 1];
       STRNCPY(tmpstr, params->dir + 1);
-      BLI_path_join(params->dir, sizeof(params->dir), home_dir, tmpstr);
+      BLI_path_join(params->dir, home_dir, tmpstr);
     }
     else {
       do_reset = true;
@@ -2853,7 +2879,7 @@ static void file_expand_directory(const Main *bmain, FileSelectParams *params)
     params->dir[3] = '\0';
   }
   else if (BLI_path_is_unc(params->dir)) {
-    BLI_path_normalize_unc(params->dir, sizeof(params->dir));
+    BLI_path_normalize_unc(params->dir);
   }
 #endif /* WIN32 */
 
@@ -2922,11 +2948,11 @@ static bool can_create_dir_from_user_input(const char dir[FILE_MAX_LIBEXTRA])
   return true;
 }
 
-void file_directory_enter_handle(bContext *C, void * /*arg_unused*/, void *arg_but)
+void file_directory_enter_handle(bContext *C, void * /*arg_unused*/, void * /*arg_but*/)
 {
   SpaceFile *sfile = CTX_wm_space_file(C);
   FileSelectParams *params = ED_fileselect_get_active_params(sfile);
-  if (UNLIKELY(params == nullptr)) {
+  if (params == nullptr) [[unlikely]] {
     return;
   }
 
@@ -2945,12 +2971,11 @@ void file_directory_enter_handle(bContext *C, void * /*arg_unused*/, void *arg_b
     if (BLI_is_file(params->dir)) {
       char dirpath[sizeof(params->dir)];
       STRNCPY(dirpath, params->dir);
-      BLI_path_split_dir_file(
-          dirpath, params->dir, sizeof(params->dir), params->file, sizeof(params->file));
+      BLI_path_split_dir_file(dirpath, params->dir, params->file);
     }
     else if (BKE_blendfile_library_path_explode(params->dir, tdir, &group, &name)) {
       if (group) {
-        BLI_path_append(tdir, sizeof(tdir), group);
+        BLI_path_append(tdir, group);
       }
       STRNCPY(params->dir, tdir);
       if (name) {
@@ -2964,18 +2989,11 @@ void file_directory_enter_handle(bContext *C, void * /*arg_unused*/, void *arg_b
 
   /* #file_expand_directory will have made absolute. */
   BLI_assert(!BLI_path_is_rel(params->dir));
-  BLI_path_normalize_dir(params->dir, sizeof(params->dir));
+  BLI_path_normalize_dir(params->dir);
 
   if (filelist_is_dir(sfile->files, params->dir)) {
-    if (!STREQ(params->dir, filelist_dir(sfile->files))) {
-      /* Keep focus to allow Tab auto-completion. #150689. */
-      blender::ui::Button *but = static_cast<blender::ui::Button *>(arg_but);
-      textbutton_activate_but(C, but);
-      button_clear_selection(but);
-      ED_file_change_dir(C);
-    }
     /* Avoids flickering when nothing's changed. */
-    else if (!STREQ(params->dir, old_dir)) {
+    if (!STREQ(params->dir, old_dir)) {
       /* If directory exists, enter it immediately. */
       ED_file_change_dir(C);
     }
@@ -3019,7 +3037,7 @@ void file_filename_enter_handle(bContext *C, void * /*arg_unused*/, void *arg_bu
 {
   SpaceFile *sfile = CTX_wm_space_file(C);
   FileSelectParams *params = ED_fileselect_get_active_params(sfile);
-  if (UNLIKELY(params == nullptr)) {
+  if (params == nullptr) [[unlikely]] {
     return;
   }
 
@@ -3037,7 +3055,7 @@ void file_filename_enter_handle(bContext *C, void * /*arg_unused*/, void *arg_bu
   BLI_path_make_safe_filename_ex(params->file, allow_tokens);
 
   if (matches) {
-    /* Replace the pattern (or filename that the user typed in,
+    /* Replace the pattern (or filename that the user typed in),
      * with the first selected file of the match. */
     STRNCPY(params->file, matched_file);
 
@@ -3045,12 +3063,12 @@ void file_filename_enter_handle(bContext *C, void * /*arg_unused*/, void *arg_bu
 
     if (matches == 1) {
       char filepath[sizeof(params->dir)];
-      BLI_path_join(filepath, sizeof(params->dir), params->dir, params->file);
+      BLI_path_join(filepath, params->dir, params->file);
 
       /* If directory, open it and empty filename field. */
       if (filelist_is_dir(sfile->files, filepath)) {
         BLI_path_abs(filepath, BKE_main_blendfile_path(bmain));
-        BLI_path_normalize_dir(filepath, sizeof(filepath));
+        BLI_path_normalize_dir(filepath);
         STRNCPY(params->dir, filepath);
         params->file[0] = '\0';
         ED_file_change_dir(C);
@@ -3122,13 +3140,13 @@ static bool file_filenum_poll(bContext *C)
  * Looks for a string of digits within filename (using BLI_path_sequence_decode) and adjusts it by
  * add.
  */
-static void filenum_newname(char *filename, size_t filename_maxncpy, int add)
+static void filenum_newname(MutableCStr filename, int add)
 {
   char head[FILE_MAXFILE], tail[FILE_MAXFILE];
   int pic;
   ushort digits;
 
-  pic = BLI_path_sequence_decode(filename, head, sizeof(head), tail, sizeof(tail), &digits);
+  pic = BLI_path_sequence_decode(filename.data(), head, tail, &digits);
 
   /* are we going from 100 -> 99 or from 10 -> 9 */
   if (add < 0 && digits > 0) {
@@ -3144,7 +3162,7 @@ static void filenum_newname(char *filename, size_t filename_maxncpy, int add)
 
   pic += add;
   pic = std::max(pic, 0);
-  BLI_path_sequence_encode(filename, filename_maxncpy, head, tail, digits, pic);
+  BLI_path_sequence_encode(filename, head, tail, digits, pic);
 }
 
 static wmOperatorStatus file_filenum_exec(bContext *C, wmOperator *op)
@@ -3155,7 +3173,7 @@ static wmOperatorStatus file_filenum_exec(bContext *C, wmOperator *op)
 
   int inc = RNA_int_get(op->ptr, "increment");
   if (params && (inc != 0)) {
-    filenum_newname(params->file, sizeof(params->file), inc);
+    filenum_newname(params->file, inc);
     ED_area_tag_redraw(area);
     file_draw_check(C);
     // WM_event_add_notifier(C, NC_WINDOW, nullptr);
@@ -3348,15 +3366,15 @@ void FILE_OT_delete(wmOperatorType *ot)
 
 static wmOperatorStatus file_start_filter_exec(bContext *C, wmOperator * /*op*/)
 {
-  const ScrArea *area = CTX_wm_area(C);
+  ScrArea *area = CTX_wm_area(C);
   const SpaceFile *sfile = CTX_wm_space_file(C);
   const FileSelectParams *params = ED_fileselect_get_active_params(sfile);
 
   if (area) {
-    for (ARegion &region : area->regionbase) {
-      if (ui::textbutton_activate_rna(C, &region, params, "filter_search")) {
-        break;
-      }
+    int regiontype = sfile->browse_mode == FILE_BROWSE_MODE_FILES ? RGN_TYPE_UI : RGN_TYPE_HEADER;
+    ARegion *region = BKE_region_find_in_listbase_by_type(&area->regionbase, regiontype);
+    if (region) {
+      ED_region_activate_rna_prop(C, area, region, params, "filter_search");
     }
   }
 

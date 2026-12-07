@@ -13,8 +13,8 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BLT_translation.hh"
 
@@ -46,7 +46,7 @@ namespace blender {
 
 /* -------------- */
 
-static void do_nla_region_buttons(bContext *C, void * /*arg*/, int /*event*/)
+static void do_nla_region_buttons(bContext *C, void * /*arg*/)
 {
   // Scene *scene = CTX_data_scene(C);
 #if 0
@@ -239,14 +239,14 @@ static bool nla_animdata_panel_poll(const bContext *C, PanelType * /*pt*/)
 {
   PointerRNA ptr;
   PointerRNA strip_ptr;
-  return (nla_panel_context(C, &ptr, nullptr, &strip_ptr) && (ptr.data != nullptr) &&
+  return (nla_panel_context(C, &ptr, nullptr, &strip_ptr) && ptr &&
           (ptr.owner_id != strip_ptr.owner_id));
 }
 
 static bool nla_strip_panel_poll(const bContext *C, PanelType * /*pt*/)
 {
   PointerRNA ptr;
-  return (nla_panel_context(C, nullptr, nullptr, &ptr) && (ptr.data != nullptr));
+  return (nla_panel_context(C, nullptr, nullptr, &ptr) && ptr);
 }
 
 static bool nla_strip_actclip_panel_poll(const bContext *C, PanelType * /*pt*/)
@@ -256,7 +256,7 @@ static bool nla_strip_actclip_panel_poll(const bContext *C, PanelType * /*pt*/)
   if (!nla_panel_context(C, nullptr, nullptr, &ptr)) {
     return false;
   }
-  if (ptr.data == nullptr) {
+  if (!ptr) {
     return false;
   }
 
@@ -271,7 +271,7 @@ static bool nla_strip_eval_panel_poll(const bContext *C, PanelType * /*pt*/)
   if (!nla_panel_context(C, nullptr, nullptr, &ptr)) {
     return false;
   }
-  if (ptr.data == nullptr) {
+  if (!ptr) {
     return false;
   }
 
@@ -471,7 +471,7 @@ static void nla_panel_actclip(const bContext *C, Panel *panel)
   ui::Block *block = layout.block();
   block_func_handle_set(block, do_nla_region_buttons, nullptr);
   layout.use_property_split_set(true);
-  layout.use_property_decorate_set(true);
+  layout.use_property_decorate_set(false);
 
   /* Strip Properties ------------------------------------- */
   /* action pointer */

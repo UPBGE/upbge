@@ -15,13 +15,13 @@
 #include "DNA_space_types.h"
 #include "DNA_view2d_types.h"
 
-#include "BLI_bitmap.h"
-#include "BLI_listbase.h"
+#include "BLI_bitmap.hh"
+#include "BLI_listbase.hh"
 #include "BLI_span.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_string_ref.hh"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
 #include "BKE_lib_query.hh"
@@ -121,7 +121,7 @@ static void buttons_free(SpaceLink *sl)
     for (ButsTextureUser &user : ct->users.items_mutable()) {
       MEM_delete(&user);
     }
-    BLI_listbase_clear(&ct->users);
+    ct->users.clear_no_delete();
     MEM_delete(ct);
   }
 
@@ -174,17 +174,28 @@ void ED_buttons_visible_tabs_menu(bContext *C, ui::Layout *layout, void * /*arg*
 
   /* These can be reordered freely. */
   constexpr std::array<StringRefNull, BCONTEXT_TOT> filter_items = {
-      "show_properties_tool",        "show_properties_render",
-      "show_properties_output",      "show_properties_view_layer",
-      "show_properties_scene",       "show_properties_world",
-      "show_properties_collection",  "show_properties_object",
-      "show_properties_modifiers",   "show_properties_effects",
-      "show_properties_particles",   "show_properties_physics",
-      "show_properties_constraints", "show_properties_data",
-      "show_properties_bone",        "show_properties_bone_constraints",
+      "show_properties_tool",
+      "show_properties_render",
+      "show_properties_output",
+      "show_properties_scene",
+      "show_properties_view_layer",
+      "show_properties_compositor",
+      "show_properties_world",
+      "show_properties_collection",
+      "show_properties_object",
+      "show_properties_modifiers",
+      "show_properties_effects",
+      "show_properties_particles",
+      "show_properties_physics",
+      "show_properties_constraints",
+      "show_properties_data",
+      "show_properties_bone",
       "show_properties_game",
-      "show_properties_material",    "show_properties_texture",
-      "show_properties_strip",       "show_properties_strip_modifier",
+      "show_properties_bone_constraints",
+      "show_properties_material",
+      "show_properties_texture",
+      "show_properties_strip",
+      "show_properties_strip_modifier",
   };
 
   for (StringRefNull item : filter_items) {
@@ -222,8 +233,9 @@ Vector<eSpaceButtons_Context> ED_buttons_tabs_list(const SpaceProperties *sbuts,
 
   add_tab(BCONTEXT_RENDER);
   add_tab(BCONTEXT_OUTPUT);
-  add_tab(BCONTEXT_VIEW_LAYER);
   add_tab(BCONTEXT_SCENE);
+  add_tab(BCONTEXT_VIEW_LAYER);
+  add_tab(BCONTEXT_COMPOSITOR);
   add_tab(BCONTEXT_WORLD);
 
   add_spacer();
@@ -299,6 +311,8 @@ static const char *buttons_main_region_context_string(const short mainb)
       return "strip";
     case BCONTEXT_STRIP_MODIFIER:
       return "strip_modifier";
+    case BCONTEXT_COMPOSITOR:
+      return "compositor";
     case BCONTEXT_GAME:
       return "game";
   }
@@ -423,7 +437,7 @@ static void property_search_all_tabs(const bContext *C,
   sbuts_copy.texuser = nullptr;
   sbuts_copy.runtime = MEM_new<SpaceProperties_Runtime>(__func__, *sbuts->runtime);
   sbuts_copy.runtime->tab_search_results = nullptr;
-  BLI_listbase_clear(&area_copy.spacedata);
+  area_copy.spacedata.clear_no_delete();
   BLI_addtail(&area_copy.spacedata, &sbuts_copy);
 
   /* Loop through the tabs added to the properties editor. */
@@ -642,7 +656,7 @@ static void buttons_header_region_message_subscribe(const wmRegionMessageSubscri
   wmMsgBus *mbus = params->message_bus;
   ScrArea *area = params->area;
   ARegion *region = params->region;
-  SpaceProperties *sbuts = static_cast<SpaceProperties *>(area->spacedata.first);
+  SpaceProperties *sbuts = area->spacedata.first_as<SpaceProperties>();
 
   wmMsgSubscribeValue msg_sub_value_region_tag_redraw{};
   msg_sub_value_region_tag_redraw.owner = region;
@@ -713,7 +727,7 @@ static void buttons_navigation_bar_region_message_subscribe(
  * showing that button set, to reduce unnecessary drawing. */
 static void buttons_area_redraw(ScrArea *area, short buttons)
 {
-  SpaceProperties *sbuts = static_cast<SpaceProperties *>(area->spacedata.first);
+  SpaceProperties *sbuts = area->spacedata.first_as<SpaceProperties>();
 
   /* if the area's current button set is equal to the one to redraw */
   if (sbuts->mainb == buttons) {
@@ -732,7 +746,7 @@ static void buttons_area_listener(const wmSpaceTypeListenerParams *params)
 {
   ScrArea *area = params->area;
   const wmNotifier *wmn = params->notifier;
-  SpaceProperties *sbuts = static_cast<SpaceProperties *>(area->spacedata.first);
+  SpaceProperties *sbuts = area->spacedata.first_as<SpaceProperties>();
 
   /* context changes */
   switch (wmn->category) {
@@ -761,8 +775,15 @@ static void buttons_area_listener(const wmSpaceTypeListenerParams *params)
           break;
         case ND_RENDER_RESULT:
           break;
+        case ND_NODES:
+          /* For the compositor strip modifier interface. */
+          buttons_area_redraw(area, BCONTEXT_STRIP_MODIFIER);
+          break;
         case ND_SEQUENCER:
           ED_area_tag_redraw(area);
+          break;
+        case ND_COMPO_RESULT:
+          buttons_area_redraw(area, BCONTEXT_COMPOSITOR);
           break;
         case ND_MODE:
         case ND_LAYER:
@@ -864,7 +885,6 @@ static void buttons_area_listener(const wmSpaceTypeListenerParams *params)
     case NC_BRUSH:
       buttons_area_redraw(area, BCONTEXT_TEXTURE);
       buttons_area_redraw(area, BCONTEXT_TOOL);
-      sbuts->preview = 1;
       break;
     case NC_TEXTURE:
     case NC_IMAGE:
@@ -1009,7 +1029,7 @@ static void buttons_id_remap(ScrArea * /*area*/,
     for (ButsTextureUser &user : ct->users.items_mutable()) {
       MEM_delete(&user);
     }
-    BLI_listbase_clear(&ct->users);
+    ct->users.clear_no_delete();
     ct->user = nullptr;
   }
 }
@@ -1041,7 +1061,7 @@ static void buttons_foreach_id(SpaceLink *space_link, LibraryForeachIDData *data
       for (ButsTextureUser &user : ct->users.items_mutable()) {
         MEM_delete(&user);
       }
-      BLI_listbase_clear(&ct->users);
+      ct->users.clear_no_delete();
       ct->user = nullptr;
     }
   }
@@ -1071,9 +1091,15 @@ static void buttons_space_blend_read_after_liblink(BlendLibReader * /*reader*/,
   }
 }
 
-static void buttons_space_blend_write(BlendWriter *writer, SpaceLink *sl)
+static void buttons_space_blend_write(ScreenBlendWriteData &screen_writer, SpaceLink *sl)
 {
-  writer->write_struct_cast<SpaceProperties>(sl);
+  screen_writer.writer->write_struct_cast<SpaceProperties>(
+      sl, [](BlendStructWriter<SpaceProperties> &struct_writer) {
+        SpaceProperties &shallow_sbuts = struct_writer.shallow_data;
+        shallow_sbuts.path = nullptr;
+        shallow_sbuts.texuser = nullptr;
+        shallow_sbuts.runtime = nullptr;
+      });
 }
 
 /** \} */
@@ -1089,6 +1115,7 @@ void ED_spacetype_buttons()
 
   st->spaceid = SPACE_PROPERTIES;
   STRNCPY_UTF8(st->name, "Buttons");
+  st->struct_size = sizeof(SpaceProperties);
 
   st->create = buttons_create;
   st->free = buttons_free;
@@ -1136,11 +1163,13 @@ void ED_spacetype_buttons()
   /* Register the panel types from strip modifiers. The actual panels are built per strip modifier
    * rather than per modifier type. */
   for (int i = 0; i < NUM_STRIP_MODIFIER_TYPES; i++) {
-    const seq::StripModifierTypeInfo *mti = seq::modifier_type_info_get(i);
+    const seq::StripModifierTypeInfo *mti = seq::modifier_type_info_get(eStripModifierType(i));
     if (mti != nullptr && mti->panel_register != nullptr) {
       mti->panel_register(art);
     }
   }
+
+  ui::register_scene_compositor_effects_panel(art);
 
   /* regions: header */
   art = MEM_new_zeroed<ARegionType>("spacetype buttons region");

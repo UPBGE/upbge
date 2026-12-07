@@ -23,8 +23,10 @@
 #include "GHOST_IWindow.hh"
 #include "GHOST_Types.hh"
 
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_array.hh"
+#include "BLI_math_vector_types.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_listBase.h"
 #include "DNA_userdef_types.h"
@@ -36,7 +38,7 @@
 #include "BLF_api.hh"
 
 #ifndef WITH_HEADLESS
-#  include "nanosvgrast.h"
+#  include "IMB_svg.hh"
 #  include "svg_cursors.h"
 #endif
 
@@ -174,15 +176,10 @@ static int wm_cursor_size(const wmWindow *win)
     return std::lround(21.0f * UI_SCALE_FAC);
   }
 
-  if (OS_MAC) {
-    /* MacOS always scales up this type of cursor for high-dpi displays. */
-    return 21;
-  }
-
   /* The DPI as a scale without the UI scale preference. */
   const float system_scale = WM_window_dpi_get_scale(win);
 
-  return std::lround(WM_cursor_preferred_logical_size() * system_scale);
+  return std::lround(WM_cursor_preferred_logical_size(true) * system_scale);
 }
 
 /**
@@ -228,39 +225,34 @@ static uint8_t *cursor_bitmap_from_svg(const char *svg,
   UNUSED_VARS(svg, cursor_size, alloc_fn, r_bitmap_size);
   return nullptr;
 #else
-  /* #nsvgParse alters the source string. */
-  std::string svg_source = svg;
-
-  NSVGimage *image = nsvgParse(svg_source.data(), "px", 96.0f);
-  if (image == nullptr) {
+  std::optional<SVGImage> image = SVGImage::from_memory(svg);
+  if (!image) {
     return nullptr;
   }
-  if (image->width == 0 || image->height == 0) {
-    nsvgDelete(image);
-    return nullptr;
-  }
-  NSVGrasterizer *rast = nsvgCreateRasterizer();
-  if (rast == nullptr) {
-    nsvgDelete(image);
+  const float2 image_size = image->size();
+  if (image_size.x == 0.0f || image_size.y == 0.0f) {
     return nullptr;
   }
 
   const float scale = float(cursor_size) / 1600.0f;
   const size_t dest_size[2] = {
-      std::min(size_t(ceil(image->width * scale)), size_t(cursor_size)),
-      std::min(size_t(ceil(image->height * scale)), size_t(cursor_size)),
+      std::min(size_t(ceil(image_size.x * scale)), size_t(cursor_size)),
+      std::min(size_t(ceil(image_size.y * scale)), size_t(cursor_size)),
   };
 
-  uint8_t *bitmap_rgba = alloc_fn(sizeof(uint8_t[4]) * dest_size[0] * dest_size[1]);
-  if (bitmap_rgba == nullptr) {
+  /* Rasterize into a temporary buffer first: there is no "free" counterpart to `alloc_fn`, so it
+   * must only be allocated once the result is known to be good. */
+  const int64_t buffer_size = int64_t(sizeof(uint8_t[4]) * dest_size[0] * dest_size[1]);
+  Array<uint8_t> render_bmp(buffer_size);
+  if (!image->rasterize(render_bmp, int2(dest_size[0], dest_size[1]), scale, float2(0.0f))) {
     return nullptr;
   }
 
-  nsvgRasterize(
-      rast, image, 0.0f, 0.0f, scale, bitmap_rgba, dest_size[0], dest_size[1], dest_size[0] * 4);
-
-  nsvgDeleteRasterizer(rast);
-  nsvgDelete(image);
+  uint8_t *bitmap_rgba = alloc_fn(size_t(buffer_size));
+  if (bitmap_rgba == nullptr) {
+    return nullptr;
+  }
+  memcpy(bitmap_rgba, render_bmp.data(), size_t(buffer_size));
 
   r_bitmap_size[0] = dest_size[0];
   r_bitmap_size[1] = dest_size[1];
@@ -310,7 +302,7 @@ static bool window_set_custom_cursor_generator(wmWindow *win, const BCursor &cur
     uint8_t *bitmap_rgba = cursor_bitmap_from_svg(
         cursor.svg_source, cursor_size, alloc_fn, bitmap_size);
 
-    if (UNLIKELY(bitmap_rgba == nullptr)) {
+    if (bitmap_rgba == nullptr) [[unlikely]] {
       return nullptr;
     }
 
@@ -355,7 +347,7 @@ static bool window_set_custom_cursor_pixmap(wmWindow *win, const BCursor &cursor
         return MEM_new_array_uninitialized<uint8_t>(size, "wm.cursor");
       },
       bitmap_size);
-  if (UNLIKELY(bitmap_rgba == nullptr)) {
+  if (bitmap_rgba == nullptr) [[unlikely]] {
     return false;
   }
 
@@ -497,8 +489,8 @@ void WM_cursor_modal_restore(wmWindow *win)
 void WM_cursor_wait(bool val)
 {
   if (!G.background) {
-    wmWindowManager *wm = static_cast<wmWindowManager *>(G_MAIN->wm.first);
-    wmWindow *win = static_cast<wmWindow *>(wm ? wm->windows.first : nullptr);
+    wmWindowManager *wm = G_MAIN->wm.first();
+    wmWindow *win = wm ? wm->windows.first() : nullptr;
 
     for (; win; win = win->next) {
       if (val) {
@@ -803,10 +795,10 @@ static uint8_t *cursor_bitmap_from_text(const char *text,
   if (text_to_draw) {
     const float color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     BLF_buffer_col(font_id, color);
-    BLF_buffer(font_id, nullptr, bitmap_rgba, dest_size[0], dest_size[1], nullptr);
+    BLF_buffer(font_id, nullptr, bitmap_rgba, dest_size[0], dest_size[1], 4, nullptr);
     BLF_position(font_id, font_padding, font_padding + font_descender, 0.0f);
     BLF_draw_buffer(font_id, text, text_len);
-    BLF_buffer(font_id, nullptr, nullptr, 0, 0, nullptr);
+    BLF_buffer(font_id, nullptr, nullptr, 0, 0, 4, nullptr);
 
     cursor_bitmap_rgba_flip_y(bitmap_rgba, dest_size);
   }
@@ -843,7 +835,7 @@ static bool wm_cursor_text_generator(wmWindow *win, const char *text, int font_i
                                                    alloc_fn,
                                                    bitmap_size);
 
-    if (UNLIKELY(bitmap_rgba == nullptr)) {
+    if (bitmap_rgba == nullptr) [[unlikely]] {
       return nullptr;
     }
 
@@ -1022,7 +1014,7 @@ void wm_init_cursor_data()
   wm_add_cursor(WM_CURSOR_ZOOM_IN, datatoc_cursor_zoom_in_svg, {0.32f, 0.32f});
   wm_add_cursor(WM_CURSOR_ZOOM_OUT, datatoc_cursor_zoom_out_svg, {0.32f, 0.32f});
   wm_add_cursor(WM_CURSOR_MUTE, datatoc_cursor_mute_svg, {0.59f, 0.59f});
-  wm_add_cursor(WM_CURSOR_PICK_AREA, datatoc_cursor_pick_area_svg, {0.5f, 0.5f});
+  wm_add_cursor(WM_CURSOR_PICK_AREA, datatoc_cursor_pick_area_svg, {0.22f, 0.22f});
   wm_add_cursor(WM_CURSOR_BOTH_HANDLES, datatoc_cursor_both_handles_svg, {0.5f, 0.5f});
   wm_add_cursor(WM_CURSOR_RIGHT_HANDLE, datatoc_cursor_right_handle_svg, {0.5f, 0.5f});
   wm_add_cursor(WM_CURSOR_LEFT_HANDLE, datatoc_cursor_left_handle_svg, {0.5f, 0.5f});

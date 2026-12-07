@@ -9,7 +9,7 @@
 
 #include "draw_displace.hh"
 
-#include "BLI_hash.h"
+#include "BLI_hash_c.hh"
 
 #include "BKE_deform.hh"
 #include "BKE_image.hh"
@@ -57,7 +57,7 @@ struct MeshModifierKey {
 
   struct MeshStaticData {
     std::vector<float> vgroup_weights;       /* per-vertex weight (0.0-1.0) */
-    std::vector<float3> tex_coords; /* per-vertex texture coordinates */
+    std::vector<float4> tex_coords; /* per-vertex texture coordinates */
     int verts_num = 0;
 
     Object *deformed = nullptr;
@@ -219,7 +219,6 @@ delta = (tex_int - u_midlevel) * s;
 }
 
 /* Final assembly function - concatenates both parts */
-/* Final assembly function - concatenates both parts */
 static std::string get_displace_compute_src(bool image_only = false)
 {
   return get_displace_shader_part1(image_only) + get_displace_shader_part2();
@@ -363,7 +362,7 @@ void DisplaceManager::ensure_static_resources(const DisplaceModifierData *dmd,
     /* Use the same MOD_get_texture_coords() function as the CPU modifier
      * to guarantee identical behavior for all mapping modes (LOCAL/GLOBAL/OBJECT/UV) */
     const int verts_num = orig_mesh->verts_num;
-    float(*tex_co)[3] = MEM_new_array_uninitialized<float[3]>(verts_num, "displace_tex_coords");
+    float(*tex_co)[3] = MEM_new_array_zeroed<float[3]>(verts_num, "displace_tex_coords");
 
     MOD_get_texture_coords(
         reinterpret_cast<MappingInfoModifierData *>(const_cast<DisplaceModifierData *>(dmd)),
@@ -376,7 +375,7 @@ void DisplaceManager::ensure_static_resources(const DisplaceModifierData *dmd,
     /* Copy to msd.tex_coords vector */
     msd.tex_coords.resize(verts_num);
     for (int v = 0; v < verts_num; ++v) {
-      msd.tex_coords[v] = float3(tex_co[v]);
+      msd.tex_coords[v] = float4(tex_co[v][0], tex_co[v][1], tex_co[v][2], 1.0f);
     }
 
     MEM_delete(tex_co);
@@ -428,7 +427,6 @@ gpu::StorageBuf *DisplaceManager::dispatch_deform(const DisplaceModifierData *dm
   gpu::StorageBuf *ssbo_texcoords = nullptr;
   gpu::Texture *gpu_texture = nullptr;
 
-  const bool is_uv_mapping = (dmd->texmapping == MOD_DISP_MAP_UV);
   gpu_texture = blender::draw::modifier_gpu_helpers::prepare_gpu_texture_and_texcoords(
       mesh_owner,
       deformed_eval,
@@ -440,8 +438,7 @@ gpu::StorageBuf *DisplaceManager::dispatch_deform(const DisplaceModifierData *dm
       msd.tex_channels,
       msd.tex_metadata_cached,
       key_prefix,
-      &ssbo_texcoords,
-      is_uv_mapping);
+      &ssbo_texcoords);
 
   /* Shader-level flag: indicates a Tex is present (image or procedural).
    * Separate from `has_texture` which historically meant image+coords.

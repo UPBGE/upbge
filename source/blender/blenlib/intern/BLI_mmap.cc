@@ -6,9 +6,9 @@
  * \ingroup bli
  */
 
-#include "BLI_mmap.h"
-#include "BLI_assert.h"
-#include "BLI_fileops.h"
+#include "BLI_mmap.hh"
+#include "BLI_assert.hh"
+#include "BLI_fileops.hh"
 #include "BLI_mutex.hh"
 #include "BLI_string_utils.hh"
 #include "BLI_vector.hh"
@@ -23,7 +23,7 @@
 #  include <sys/mman.h> /* For `mmap`. */
 #  include <unistd.h>   /* For `write`. */
 #else
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #  include <io.h> /* For `_get_osfhandle`. */
 #endif
 
@@ -173,7 +173,7 @@ static VirtualAlloc2Fn mmap_VirtualAlloc2 = nullptr;
 static void print_error(const char *message)
 {
   char buffer[256];
-  size_t length = BLI_string_join(buffer, sizeof(buffer), "BLI_mmap: ", message, "\r\n");
+  size_t length = BLI_string_join(buffer, "BLI_mmap: ", message, "\r\n");
   HANDLE stderr_handle = GetStdHandle(STD_ERROR_HANDLE);
   WriteFile(stderr_handle, buffer, length, nullptr, nullptr);
 }
@@ -276,7 +276,7 @@ static bool ensure_mmap_initialized()
 static void print_error(const char *message)
 {
   char buffer[256];
-  size_t length = BLI_string_join(buffer, sizeof(buffer), "BLI_mmap: ", message, "\n");
+  size_t length = BLI_string_join(buffer, "BLI_mmap: ", message, "\n");
   if (write(STDERR_FILENO, buffer, length) < 0) {
     /* If writing to stderr fails, there is nowhere to write an error about that. */
   }
@@ -377,7 +377,7 @@ BLI_mmap_file *BLI_mmap_open(int fd)
    * blender but it throws off the virtual file-system when blender is running on the
    * render-network. See PR !155823 for details. */
   const size_t length = BLI_file_descriptor_size(fd);
-  if (UNLIKELY(length == size_t(-1))) {
+  if (length == size_t(-1)) [[unlikely]] {
     return nullptr;
   }
 

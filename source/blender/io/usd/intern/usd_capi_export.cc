@@ -6,6 +6,7 @@
 
 #include "IO_subdiv_disabler.hh"
 #include "usd.hh"
+#include "usd_colorspace_utils.hh"
 #include "usd_hierarchy_iterator.hh"
 #include "usd_hook.hh"
 #include "usd_instancing_utils.hh"
@@ -45,13 +46,13 @@
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 
-#include "BLI_fileops.h"
+#include "BLI_fileops.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_types.hh"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_timeit.hh"
 
 #include "ED_util.hh"
@@ -190,6 +191,10 @@ static void ensure_root_prim(pxr::UsdStageRefPtr stage, const USDExportParams &p
     xf_api.SetRotate(pxr::GfVec3f(eul.x().degree(), eul.y().degree(), eul.z().degree()));
   }
 
+  /* Color-space on the root prim. It's also applied on all individual prims that need
+   * it, but perhaps this is useful to signal the overall color-space of the file. */
+  colorspace_apply_to_prim(root_xf.GetPrim());
+
   for (const auto &path : pxr::SdfPath(params.root_prim_path).GetPrefixes()) {
     auto xform = pxr::UsdGeomXform::Define(stage, path);
     /* Tag generated primitives to allow filtering on import. */
@@ -248,8 +253,8 @@ static void process_usdz_textures(const ExportJobData *data, const char *path)
 
   char texture_path[FILE_MAX];
   STRNCPY(texture_path, path);
-  BLI_path_append(texture_path, FILE_MAX, "textures");
-  BLI_path_slash_ensure(texture_path, sizeof(texture_path));
+  BLI_path_append(texture_path, "textures");
+  BLI_path_slash_ensure(texture_path);
 
   direntry *entries;
   uint num_files = BLI_filelist_dir_contents(texture_path, &entries);
@@ -319,18 +324,13 @@ static void process_usdz_textures(const ExportJobData *data, const char *path)
 static bool perform_usdz_conversion(const ExportJobData *data)
 {
   char usdc_temp_dir[FILE_MAX], usdc_file[FILE_MAX];
-  BLI_path_split_dir_file(data->unarchived_filepath,
-                          usdc_temp_dir,
-                          sizeof(usdc_temp_dir),
-                          usdc_file,
-                          sizeof(usdc_file));
+  BLI_path_split_dir_file(data->unarchived_filepath, usdc_temp_dir, usdc_file);
 
   char usdz_file[FILE_MAX];
-  BLI_path_split_file_part(data->usdz_filepath, usdz_file, FILE_MAX);
+  BLI_path_split_file_part(data->usdz_filepath, usdz_file);
 
   char original_working_dir_buff[FILE_MAX];
-  const char *original_working_dir = BLI_current_working_dir(original_working_dir_buff,
-                                                             sizeof(original_working_dir_buff));
+  const char *original_working_dir = BLI_current_working_dir(original_working_dir_buff);
   /* Buffer is expected to be returned by #BLI_current_working_dir, although in theory other
    * returns are possible on some platforms, this is not handled by this code. */
   BLI_assert(original_working_dir == original_working_dir_buff);
@@ -343,7 +343,7 @@ static bool perform_usdz_conversion(const ExportJobData *data)
   BLI_change_working_dir(original_working_dir);
 
   char usdz_temp_full_path[FILE_MAX];
-  BLI_path_join(usdz_temp_full_path, FILE_MAX, usdc_temp_dir, usdz_file);
+  BLI_path_join(usdz_temp_full_path, usdc_temp_dir, usdz_file);
 
   int result = 0;
   if (BLI_exists(data->usdz_filepath)) {
@@ -372,7 +372,7 @@ static bool perform_usdz_conversion(const ExportJobData *data)
 std::string image_cache_file_path()
 {
   char dir_path[FILE_MAX];
-  BLI_path_join(dir_path, sizeof(dir_path), BKE_tempdir_session(), "usd", "image_cache");
+  BLI_path_join(dir_path, BKE_tempdir_session(), "usd", "image_cache");
   return dir_path;
 }
 
@@ -384,7 +384,7 @@ std::string get_image_cache_file(const std::string &file_name, bool mkdir)
   }
 
   char file_path[FILE_MAX];
-  BLI_path_join(file_path, sizeof(file_path), dir_path.c_str(), file_name.c_str());
+  BLI_path_join(file_path, dir_path.c_str(), file_name.c_str());
   return file_path;
 }
 
@@ -399,12 +399,12 @@ std::string cache_image_color(const float color[4])
     return file_path;
   }
 
-  ImBuf *ibuf = IMB_allocImBuf(1, 1, 32, IB_float_data);
+  ImBuf *ibuf = IMB_allocImBuf(1, 1, ImBufFlags::FloatData);
   IMB_rectfill(ibuf, color);
   ibuf->ftype = IMB_FTYPE_OPENEXR;
   ibuf->foptions.flag = R_IMF_EXR_CODEC_RLE;
 
-  if (IMB_save_image(ibuf, file_path.c_str(), IB_float_data)) {
+  if (IMB_save_image(ibuf, file_path.c_str(), ImBufFlags::FloatData)) {
     CLOG_INFO(&LOG, "%s", file_path.c_str());
   }
   else {
@@ -518,7 +518,7 @@ pxr::UsdStageRefPtr export_to_stage(const USDExportParams &params,
   /* If we want to set the subdiv scheme, then we need to the export the mesh
    * without the subdiv modifier applied. */
   if (ELEM(params.export_subdiv, SubdivExportMode::Match, SubdivExportMode::Ignore)) {
-    mod_disabler.disable_modifiers();
+    mod_disabler.disable_modifiers(true);
     BKE_scene_graph_update_tagged(depsgraph, bmain);
   }
 
@@ -534,6 +534,7 @@ pxr::UsdStageRefPtr export_to_stage(const USDExportParams &params,
   /* Set up the stage for animated data. */
   if (params.export_animation) {
     usd_stage->SetTimeCodesPerSecond(scene->frames_per_second());
+    usd_stage->SetFramesPerSecond(scene->frames_per_second());
     usd_stage->SetStartTimeCode(scene->r.sfra);
     usd_stage->SetEndTimeCode(scene->r.efra);
   }
@@ -569,6 +570,7 @@ pxr::UsdStageRefPtr export_to_stage(const USDExportParams &params,
   if (params.export_animation) {
     /* Writing the animated frames is not 100% of the work, here it's assumed to be 75% of it. */
     float progress_per_frame = 0.75f / std::max(1, (scene->r.efra - scene->r.sfra + 1));
+    int exported_frame_count = 0;
 
     for (float frame = scene->r.sfra; frame <= scene->r.efra; frame++) {
       if (G.is_break || worker_status->stop) {
@@ -582,6 +584,13 @@ pxr::UsdStageRefPtr export_to_stage(const USDExportParams &params,
 
       iter.set_export_frame(frame);
       iter.iterate_and_write();
+
+      /* Check if we need to perform an incremental save. A value of 0 will never trigger. */
+      exported_frame_count++;
+      if (exported_frame_count == params.incremental_frames) {
+        usd_stage->GetRootLayer()->Save();
+        exported_frame_count = 0;
+      }
 
       worker_status->progress += progress_per_frame;
       worker_status->do_update = true;
@@ -721,10 +730,10 @@ static void export_endjob_usdz_cleanup(const ExportJobData *data)
   }
 
   char dir[FILE_MAX];
-  BLI_path_split_dir_part(data->unarchived_filepath, dir, FILE_MAX);
+  BLI_path_split_dir_part(data->unarchived_filepath, dir);
 
   char usdc_temp_dir[FILE_MAX];
-  BLI_path_join(usdc_temp_dir, FILE_MAX, BKE_tempdir_session(), "USDZ", SEP_STR);
+  BLI_path_join(usdc_temp_dir, BKE_tempdir_session(), "USDZ", SEP_STR);
 
   BLI_assert_msg(BLI_strcasecmp(dir, usdc_temp_dir) == 0,
                  "USD Export: Attempting to delete directory that doesn't match the expected "
@@ -774,11 +783,11 @@ static void create_temp_path_for_usdz_export(const char *filepath, io::usd::Expo
   STRNCPY(usdc_file, BLI_path_basename(filepath));
 
   if (BLI_path_extension_check(usdc_file, ".usdz")) {
-    BLI_path_extension_replace(usdc_file, sizeof(usdc_file), ".usdc");
+    BLI_path_extension_replace(usdc_file, ".usdc");
   }
 
   char usdc_temp_filepath[FILE_MAX];
-  BLI_path_join(usdc_temp_filepath, FILE_MAX, BKE_tempdir_session(), "USDZ", usdc_file);
+  BLI_path_join(usdc_temp_filepath, BKE_tempdir_session(), "USDZ", usdc_file);
 
   STRNCPY(job->unarchived_filepath, usdc_temp_filepath);
   STRNCPY(job->usdz_filepath, filepath);

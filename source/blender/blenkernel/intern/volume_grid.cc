@@ -2,25 +2,36 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup bke
+ */
+
+#include "BKE_attribute_legacy_convert.hh"
+#include "BKE_customdata.hh"
+
 #include "BKE_volume_grid.hh"
+#include "BKE_volume_grid_fields.hh"
 #include "BKE_volume_grid_process.hh"
 #include "BKE_volume_openvdb.hh"
 
 #include "BLI_index_mask.hh"
 #include "BLI_memory_counter.hh"
+#include "BLI_resource_scope.hh"
 #include "BLI_task.hh"
+
+#include "FN_field_evaluation.hh"
 
 #ifdef WITH_OPENVDB
 #  include <openvdb/Grid.h>
 #  include <openvdb/tools/Prune.h>
-#  include <openvdb/tools/ValueTransformer.h>
+#  include <openvdb/tree/LeafManager.h>
 #endif
 
 namespace blender::bke::volume_grid {
 
 #ifdef WITH_OPENVDB
 
-VolumeGridData::VolumeGridData()
+VolumeGridData::VolumeGridData(PrivateTag /*tag*/)
 {
   tree_access_token_ = std::make_shared<AccessToken>(*this);
 }
@@ -64,7 +75,11 @@ VolumeGridData::VolumeGridData(std::function<LazyLoadedGrid()> lazy_load_grid,
   tree_access_token_ = std::make_shared<AccessToken>(*this);
 }
 
-VolumeGridData::~VolumeGridData() = default;
+VolumeGridData::~VolumeGridData()
+{
+  /* When destructed the grid data should not have any active access tokens. */
+  BLI_assert(tree_access_token_.use_count() == 1);
+}
 
 void VolumeGridData::delete_self()
 {
@@ -195,6 +210,15 @@ bool VolumeGridData::is_loaded() const
   return tree_loaded_ && transform_loaded_ && meta_data_loaded_;
 }
 
+const CPPType *VolumeGridData::cpp_type() const
+{
+  const VolumeGridType grid_type = this->grid_type();
+  const CPPType *cpp_type = nullptr;
+  BKE_volume_grid_type_to_blender_value_type(grid_type,
+                                             [&]<typename T>() { cpp_type = &CPPType::get<T>(); });
+  return cpp_type;
+}
+
 void VolumeGridData::count_memory(MemoryCounter &memory) const
 {
   std::lock_guard lock{mutex_};
@@ -292,9 +316,7 @@ GVolumeGrid VolumeGridData::copy() const
 {
   std::lock_guard lock{mutex_};
   this->ensure_grid_loaded();
-  /* Can't use #MEM_new because the default constructor is private. */
-  VolumeGridData *new_copy = new (MEM_new_uninitialized(sizeof(VolumeGridData), __func__))
-      VolumeGridData();
+  VolumeGridData *new_copy = MEM_new<VolumeGridData>(__func__, PrivateTag());
   /* Makes a deep copy of the meta-data but shares the tree. */
   new_copy->grid_ = grid_->copyGrid();
   new_copy->tree_sharing_info_ = tree_sharing_info_;
@@ -778,6 +800,130 @@ void set_tile_values(openvdb::GridBase &grid_base,
   });
 }
 
+void set_leaf_values_off(openvdb::GridBase &grid_base,
+                         const openvdb::Coord &probe_coord,
+                         const Span<bool> selection,
+                         const bool set_background)
+{
+  to_typed_grid(grid_base, [&](auto &grid) {
+    using GridType = std::decay_t<decltype(grid)>;
+    using TreeType = typename GridType::TreeType;
+    using ValueType = typename TreeType::ValueType;
+    using LeafNodeType = typename TreeType::LeafNodeType;
+    using NodeMaskType = typename LeafNodeType::NodeMaskType;
+    using Buffer = typename LeafNodeType::Buffer;
+
+    BLI_assert(selection.size() <= LeafNodeType::SIZE);
+
+    TreeType &tree = grid.tree();
+    LeafNodeType *leaf_node = tree.probeLeaf(probe_coord);
+    BLI_assert(leaf_node);
+    NodeMaskType &mask = leaf_node->getValueMask();
+
+    for (const int i : selection.index_range()) {
+      if (selection[i]) {
+        mask.setOff(i);
+      }
+    }
+    if (set_background) {
+      Buffer &buffer = leaf_node->buffer();
+      const ValueType &background = grid.background();
+
+      for (const int i : selection.index_range()) {
+        if (selection[i]) {
+          buffer.setValue(i, background);
+        }
+      }
+    }
+  });
+}
+
+void set_grid_values_off(openvdb::GridBase &grid_base,
+                         const Span<bool> selection,
+                         const Span<openvdb::Coord> voxels,
+                         const bool set_background)
+{
+  to_typed_grid(grid_base, [&](auto &grid) {
+    using GridType = std::decay_t<decltype(grid)>;
+    using ValueType = typename GridType::ValueType;
+
+    auto accessor = grid.getUnsafeAccessor();
+    if (set_background) {
+      const ValueType &background = grid.background();
+      for (const int i : selection.index_range()) {
+        if (selection[i]) {
+          accessor.setValueOff(voxels[i], background);
+        }
+      }
+    }
+    else {
+      for (const int i : selection.index_range()) {
+        if (selection[i]) {
+          accessor.setValueOff(voxels[i]);
+        }
+      }
+    }
+  });
+}
+
+template<bool set_background>
+void set_tile_values_off(openvdb::GridBase &grid_base,
+                         const Span<bool> selection,
+                         const Span<openvdb::CoordBBox> tiles)
+{
+  to_typed_grid(grid_base, [&](auto &grid) {
+    using GridType = typename std::decay_t<decltype(grid)>;
+    using TreeType = typename GridType::TreeType;
+    using ValueType = typename GridType::ValueType;
+
+    auto &tree = grid.tree();
+    const ValueType &background = grid.background();
+    const auto set_tile_value_off = [&](auto &node, const openvdb::Coord &coord_in_tile) {
+      const openvdb::Index n = node.coordToOffset(coord_in_tile);
+      if constexpr (set_background) {
+        node.setValueOffUnsafe(n, background);
+      }
+      else {
+        node.setValueOffUnsafe(n);
+      }
+    };
+
+    for (const int i : selection.index_range()) {
+      if (!selection[i]) {
+        continue;
+      }
+
+      const openvdb::CoordBBox tile = tiles[i];
+      const openvdb::Coord coord_in_tile = tile.min();
+      using InternalNode1 = typename TreeType::RootNodeType::ChildNodeType;
+      using InternalNode2 = typename InternalNode1::ChildNodeType;
+      /* Find the internal node that contains the tile and update the value in there. */
+      if (auto *node = tree.template probeNode<InternalNode2>(coord_in_tile)) {
+        set_tile_value_off(*node, coord_in_tile);
+      }
+      else if (auto *node = tree.template probeNode<InternalNode1>(coord_in_tile)) {
+        set_tile_value_off(*node, coord_in_tile);
+      }
+      else {
+        BLI_assert_unreachable();
+      }
+    }
+  });
+}
+
+void set_tile_values_off(openvdb::GridBase &grid_base,
+                         const Span<bool> selection,
+                         const Span<openvdb::CoordBBox> tiles,
+                         bool set_background)
+{
+  if (set_background) {
+    set_tile_values_off<true>(grid_base, selection, tiles);
+  }
+  else {
+    set_tile_values_off<false>(grid_base, selection, tiles);
+  }
+}
+
 void set_mask_leaf_buffer_from_bools(openvdb::BoolGrid &grid,
                                      const Span<bool> values,
                                      const IndexMask &index_mask,
@@ -813,9 +959,21 @@ void set_inactive_values(openvdb::GridBase &grid_base, const GPointer value)
     BLI_assert(value.type()->size == sizeof(ValueType));
     const ValueType &new_value = *static_cast<const ValueType *>(value.get());
 
-    openvdb::tools::foreach(tree.beginValueOff(), [&](const typename GridT::ValueOffIter &iter) {
-      iter.setValue(new_value);
+    using TreeT = typename GridT::TreeType;
+    /* Thread over whole leaf nodes: bool leaves store values as bits in shared words, so writing
+     * neighboring voxels from different threads would race. */
+    openvdb::tree::LeafManager<TreeT> leaf_manager(tree);
+    leaf_manager.foreach([&](typename TreeT::LeafNodeType &leaf, size_t /*index*/) {
+      for (auto iter = leaf.beginValueOff(); iter; ++iter) {
+        iter.setValue(new_value);
+      }
     });
+    /* Inactive tiles in internal and root nodes. */
+    auto tile_iter = tree.beginValueOff();
+    tile_iter.setMaxDepth(tile_iter.getLeafDepth() - 1);
+    for (; tile_iter; ++tile_iter) {
+      tile_iter.setValue(new_value);
+    }
   });
 }
 
@@ -865,6 +1023,186 @@ void sample_tree_indices(const VolumeGridType grid_type,
                              r_values.typed<T>());
     }
   });
+}
+
+std::optional<VolumeGridType> cpp_type_to_grid_type(const CPPType &cpp_type)
+{
+  const std::optional<eCustomDataType> cd_type = bke::cpp_type_to_custom_data_type(cpp_type);
+  if (!cd_type) {
+    return std::nullopt;
+  }
+  return bke::custom_data_type_to_volume_grid_type(*cd_type);
+}
+
+BLI_NOINLINE static void process_leaf_node(const Span<fn::GField> fields,
+                                           const openvdb::math::Transform &transform,
+                                           const LeafNodeMask &leaf_node_mask,
+                                           const openvdb::CoordBBox &leaf_bbox,
+                                           const GetVoxelsFn get_voxels_fn,
+                                           const Span<openvdb::GridBase::Ptr> output_grids)
+{
+  AlignedBuffer<8192, 8> allocation_buffer;
+  ResourceScope scope(allocation_buffer);
+
+  const IndexMask index_mask = IndexMask::from_predicate(
+      IndexRange(LeafNodeMask::SIZE),
+      scope.allocator(),
+      [&](const int64_t i) { return leaf_node_mask.isOn(i); },
+      exec_mode::serial);
+
+  const openvdb::Coord any_voxel_in_leaf = leaf_bbox.min();
+  MutableSpan<openvdb::Coord> voxels = scope.allocator().allocate_array<openvdb::Coord>(
+      index_mask.min_array_size());
+  get_voxels_fn(voxels);
+
+  bke::VoxelFieldContext field_context{transform, voxels};
+  fn::FieldEvaluator evaluator{field_context, &index_mask};
+
+  Array<MutableSpan<bool>> boolean_outputs(fields.size());
+  for (const int i : fields.index_range()) {
+    const CPPType &type = fields[i].cpp_type();
+    to_typed_grid(*output_grids[i], [&](auto &grid) {
+      using GridT = typename std::decay_t<decltype(grid)>;
+      using ValueT = typename GridT::ValueType;
+
+      auto &tree = grid.tree();
+      auto *leaf_node = tree.probeLeaf(any_voxel_in_leaf);
+      /* Should have been added before. */
+      BLI_assert(leaf_node);
+
+      /* Boolean grids are special because they encode the values as bitmask. */
+      if constexpr (std::is_same_v<ValueT, bool>) {
+        boolean_outputs[i] = scope.allocator().allocate_array<bool>(index_mask.min_array_size());
+        evaluator.add_with_destination(fields[i], boolean_outputs[i]);
+      }
+      else {
+        /* Write directly into the buffer of the output leaf node. */
+        ValueT *buffer = leaf_node->buffer().data();
+        evaluator.add_with_destination(fields[i], GMutableSpan(type, buffer, LeafNodeMask::SIZE));
+      }
+    });
+  }
+
+  evaluator.evaluate();
+
+  for (const int i : fields.index_range()) {
+    if (!boolean_outputs[i].is_empty()) {
+      set_mask_leaf_buffer_from_bools(static_cast<openvdb::BoolGrid &>(*output_grids[i]),
+                                      boolean_outputs[i],
+                                      index_mask,
+                                      voxels);
+    }
+  }
+}
+
+BLI_NOINLINE static void process_voxels(const Span<fn::GField> fields,
+                                        const openvdb::math::Transform &transform,
+                                        const Span<openvdb::Coord> voxels,
+                                        const Span<openvdb::GridBase::Ptr> output_grids)
+{
+  const int64_t voxels_num = voxels.size();
+  AlignedBuffer<8192, 8> allocation_buffer;
+  ResourceScope scope(allocation_buffer);
+
+  bke::VoxelFieldContext field_context{transform, voxels};
+  fn::FieldEvaluator evaluator{field_context, voxels_num};
+
+  Array<GMutableSpan> output_values(output_grids.size());
+  for (const int i : fields.index_range()) {
+    const CPPType &type = fields[i].cpp_type();
+    output_values[i] = {type, scope.allocator().allocate_array(type, voxels_num), voxels_num};
+    evaluator.add_with_destination(fields[i], output_values[i]);
+  }
+  evaluator.evaluate();
+
+  for (const int i : fields.index_range()) {
+    set_grid_values(*output_grids[i], output_values[i], voxels);
+  }
+}
+
+BLI_NOINLINE static void process_tiles(const Span<fn::GField> fields,
+                                       const openvdb::math::Transform &transform,
+                                       const Span<openvdb::CoordBBox> tiles,
+                                       const Span<openvdb::GridBase::Ptr> output_grids)
+{
+  const int64_t tiles_num = tiles.size();
+  AlignedBuffer<8192, 8> allocation_buffer;
+  ResourceScope scope(allocation_buffer);
+
+  bke::TilesFieldContext field_context{transform, tiles};
+  fn::FieldEvaluator evaluator{field_context, tiles_num};
+
+  Array<GMutableSpan> output_values(output_grids.size());
+  for (const int i : fields.index_range()) {
+    const CPPType &type = fields[i].cpp_type();
+    output_values[i] = {type, scope.allocator().allocate_array(type, tiles_num), tiles_num};
+    evaluator.add_with_destination(fields[i], output_values[i]);
+  }
+  evaluator.evaluate();
+
+  for (const int i : fields.index_range()) {
+    set_tile_values(*output_grids[i], output_values[i], tiles);
+  }
+}
+
+BLI_NOINLINE static void process_background(const Span<fn::GField> fields,
+                                            const openvdb::math::Transform &transform,
+                                            const Span<openvdb::GridBase::Ptr> output_grids)
+{
+  AlignedBuffer<256, 8> allocation_buffer;
+  ResourceScope scope(allocation_buffer);
+
+  static const openvdb::CoordBBox background_space = openvdb::CoordBBox::inf();
+  bke::TilesFieldContext field_context(transform, Span<openvdb::CoordBBox>(&background_space, 1));
+  fn::FieldEvaluator evaluator(field_context, 1);
+
+  Array<GMutablePointer> output_values(output_grids.size());
+  for (const int i : fields.index_range()) {
+    const CPPType &type = fields[i].cpp_type();
+    output_values[i] = {type, scope.allocator().allocate(type)};
+    evaluator.add_with_destination(fields[i], GMutableSpan{type, output_values[i].get(), 1});
+  }
+  evaluator.evaluate();
+
+  for (const int i : fields.index_range()) {
+    set_grid_background(*output_grids[i], output_values[i]);
+  }
+}
+
+void evaluate_fields_to_grid(const openvdb::MaskTree &mask_tree,
+                             const openvdb::math::Transform &transform,
+                             const Span<fn::GField> fields,
+                             MutableSpan<bke::GVolumeGrid> r_output_grids)
+{
+  BLI_assert(r_output_grids.size() == fields.size());
+
+  Vector<openvdb::GridBase::Ptr> output_grids(fields.size());
+  for (const int i : fields.index_range()) {
+    const std::optional<VolumeGridType> grid_type = cpp_type_to_grid_type(fields[i].cpp_type());
+    BLI_assert(grid_type);
+    output_grids[i] = create_grid_with_topology(mask_tree, transform, *grid_type);
+  }
+
+  parallel_grid_topology_tasks(
+      mask_tree,
+      [&](const LeafNodeMask &leaf_node_mask,
+          const openvdb::CoordBBox &leaf_bbox,
+          const GetVoxelsFn get_voxels_fn) {
+        process_leaf_node(
+            fields, transform, leaf_node_mask, leaf_bbox, get_voxels_fn, output_grids);
+      },
+      [&](const Span<openvdb::Coord> voxels) {
+        process_voxels(fields, transform, voxels, output_grids);
+      },
+      [&](const Span<openvdb::CoordBBox> tiles) {
+        process_tiles(fields, transform, tiles, output_grids);
+      });
+
+  process_background(fields, transform, output_grids);
+
+  for (const int i : fields.index_range()) {
+    r_output_grids[i] = bke::GVolumeGrid(std::move(output_grids[i]));
+  }
 }
 
 #endif /* WITH_OPENVDB */

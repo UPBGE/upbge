@@ -12,11 +12,11 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
-#include "BLI_rect.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_rect.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -26,6 +26,8 @@
 #include "BKE_screen.hh"
 
 #include "BLF_api.hh"
+
+#include "DNA_camera_types.h"
 
 #include "IMB_imbuf_types.hh"
 #include "IMB_metadata.hh"
@@ -52,7 +54,7 @@ namespace blender {
  * The generic slider is supposed to be called during modal operations. It calculates a factor
  * value based on mouse position and draws a visual representation. In order to use it, you need to
  * store a reference to a #tSlider in your operator which you get by calling #ED_slider_create.
- * Then you need to update it during modal operations by calling #ED_slider_modal", which will
+ * Then you need to update it during modal operations by calling #ED_slider_modal, which will
  * update #tSlider.factor for you to use. To remove drawing and free the memory, call
  * #ED_slider_destroy.
  * \{ */
@@ -283,10 +285,10 @@ static void slider_draw(const bContext * /*C*/, ARegion *region, void *arg)
   uint8_t color_bg[4];
 
   /* Get theme colors. */
-  ui::theme::get_color_4ubv(TH_HEADER_TEXT_HI, color_handle);
-  ui::theme::get_color_4ubv(TH_HEADER_TEXT, color_text);
-  ui::theme::get_color_4ubv(TH_HEADER_TEXT, color_line);
-  ui::theme::get_color_4ubv(TH_HEADER_TEXT, color_overshoot);
+  ui::theme::get_color_4ubv(TH_TEXT_HI, color_handle);
+  ui::theme::get_color_4ubv(TH_TEXT, color_text);
+  ui::theme::get_color_4ubv(TH_TEXT, color_line);
+  ui::theme::get_color_4ubv(TH_TEXT, color_overshoot);
   ui::theme::get_color_4ubv(TH_HEADER, color_bg);
 
   color_overshoot[0] = color_overshoot[0] * 0.8;
@@ -520,9 +522,7 @@ bool ED_slider_modal(tSlider *slider, const wmEvent *event)
   return event_handled;
 }
 
-void ED_slider_status_string_get(const tSlider *slider,
-                                 char *status_string,
-                                 const size_t size_of_status_string)
+void ED_slider_status_string_get(const tSlider *slider, MutableCStr status_string)
 {
   /* 50 characters is enough to fit the individual setting strings. Extend if message is longer. */
   char overshoot_str[50];
@@ -560,12 +560,7 @@ void ED_slider_status_string_get(const tSlider *slider,
     increments_str[0] = '\0';
   }
 
-  BLI_snprintf_utf8(status_string,
-                    size_of_status_string,
-                    "%s | %s%s",
-                    overshoot_str,
-                    precision_str,
-                    increments_str);
+  SNPRINTF_UTF8(status_string, "%s | %s%s", overshoot_str, precision_str, increments_str);
 }
 
 void ED_slider_status_get(const tSlider *slider, WorkspaceStatus &status)
@@ -574,7 +569,7 @@ void ED_slider_status_get(const tSlider *slider, WorkspaceStatus &status)
     status.item_bool(IFACE_("Overshoot"), slider->overshoot, ICON_EVENT_E);
   }
   else {
-    status.item(IFACE_("Overshoot Disabled"), ICON_INFO);
+    status.item(IFACE_("Overshoot Disabled"), ICON_STATUS_INFO);
   }
 
   status.item_bool(IFACE_("Precision"), slider->precision, ICON_EVENT_SHIFT);
@@ -717,8 +712,9 @@ static const char *meta_data_list[] = {
 
 BLI_INLINE bool metadata_is_valid(const ImBuf *ibuf, char *r_str, short index, int offset)
 {
-  return (IMB_metadata_get_field(
-              ibuf->metadata, meta_data_list[index], r_str + offset, MAX_METADATA_STR - offset) &&
+  return (IMB_metadata_get_field(ibuf->metadata(),
+                                 meta_data_list[index],
+                                 MutableCStr(r_str + offset, MAX_METADATA_STR - offset)) &&
           r_str[0]);
 }
 
@@ -730,7 +726,7 @@ BLI_INLINE bool metadata_is_custom_drawable(const char *field)
   if (STREQ(field, "BlenderMultiChannel")) {
     return false;
   }
-  /* Is almost always has value "scanlineimage", also useless to be seen
+  /* It almost always has the value `"scanlineimage"`, also useless to be seen
    * all the time. */
   if (STREQ(field, "type")) {
     return false;
@@ -947,14 +943,12 @@ static void text_info_row(const char *text,
   BLF_disable(font_id, BLF_SHADOW);
 }
 
-void ED_region_image_overlay_info_text_draw(const int render_size_x,
-                                            const int render_size_y,
-
-                                            const int viewer_size_x,
-                                            const int viewer_size_y,
-
-                                            const int draw_offset_x,
-                                            const int draw_offset_y)
+void ED_region_overlay_info_text_draw(const int render_size_x,
+                                      const int render_size_y,
+                                      const int viewer_size_x,
+                                      const int viewer_size_y,
+                                      const int draw_offset_x,
+                                      const int draw_offset_y)
 {
   BLF_set_default();
   const int font_id = BLF_default();
@@ -1040,7 +1034,7 @@ void ED_region_image_metadata_draw(
 {
   const uiStyle *style = ui::style_get_dpi();
 
-  if (!ibuf->metadata) {
+  if (!ibuf->metadata()) {
     return;
   }
 
@@ -1106,6 +1100,154 @@ void ED_region_image_metadata_draw(
 
   GPU_matrix_pop();
 }
+
+/* -------------------------------------------------------------------- */
+/** \name Composition Guides
+ * \{ */
+
+#define M_GOLDEN_RATIO_CONJUGATE 0.618033988749895f
+
+static void drawviewborder_grid3(uint shdr_pos, rctf rect, float fac)
+{
+  float x3, y3, x4, y4;
+
+  x3 = rect.xmin + fac * (rect.xmax - rect.xmin);
+  y3 = rect.ymin + fac * (rect.ymax - rect.ymin);
+  x4 = rect.xmin + (1.0f - fac) * (rect.xmax - rect.xmin);
+  y4 = rect.ymin + (1.0f - fac) * (rect.ymax - rect.ymin);
+
+  immBegin(GPU_PRIM_LINES, 8);
+
+  immVertex2f(shdr_pos, rect.xmin, y3);
+  immVertex2f(shdr_pos, rect.xmax, y3);
+
+  immVertex2f(shdr_pos, rect.xmin, y4);
+  immVertex2f(shdr_pos, rect.xmax, y4);
+
+  immVertex2f(shdr_pos, x3, rect.ymin);
+  immVertex2f(shdr_pos, x3, rect.ymax);
+
+  immVertex2f(shdr_pos, x4, rect.ymin);
+  immVertex2f(shdr_pos, x4, rect.ymax);
+
+  immEnd();
+}
+
+/** harmonious triangle */
+static void drawviewborder_triangle(uint shdr_pos, rctf rect, const bool golden, const char dir)
+{
+  float ofs;
+  float w = rect.xmax - rect.xmin;
+  float h = rect.ymax - rect.ymin;
+
+  immBegin(GPU_PRIM_LINES, 6);
+
+  if (w > h) {
+    if (golden) {
+      ofs = w * (1.0f - M_GOLDEN_RATIO_CONJUGATE);
+    }
+    else {
+      ofs = h * (h / w);
+    }
+    if (dir == 'B') {
+      std::swap(rect.ymin, rect.ymax);
+    }
+
+    immVertex2f(shdr_pos, rect.xmin, rect.ymin);
+    immVertex2f(shdr_pos, rect.xmax, rect.ymax);
+
+    immVertex2f(shdr_pos, rect.xmax, rect.ymin);
+    immVertex2f(shdr_pos, rect.xmin + (w - ofs), rect.ymax);
+
+    immVertex2f(shdr_pos, rect.xmin, rect.ymax);
+    immVertex2f(shdr_pos, rect.xmin + ofs, rect.ymin);
+  }
+  else {
+    if (golden) {
+      ofs = h * (1.0f - M_GOLDEN_RATIO_CONJUGATE);
+    }
+    else {
+      ofs = w * (w / h);
+    }
+    if (dir == 'B') {
+      std::swap(rect.xmin, rect.xmax);
+    }
+
+    immVertex2f(shdr_pos, rect.xmin, rect.ymin);
+    immVertex2f(shdr_pos, rect.xmax, rect.ymax);
+
+    immVertex2f(shdr_pos, rect.xmax, rect.ymin);
+    immVertex2f(shdr_pos, rect.xmin, rect.ymin + ofs);
+
+    immVertex2f(shdr_pos, rect.xmin, rect.ymax);
+    immVertex2f(shdr_pos, rect.xmax, rect.ymin + (h - ofs));
+  }
+
+  immEnd();
+}
+
+void ED_draw_composition_guides(uint shdr_pos,
+                                eCompositionGuideFlags flag,
+                                const rctf *rect,
+                                const float color[4])
+{
+  immUniformColor4fv(color);
+
+  if (flag & COMPOSITION_GUIDES_CENTER) {
+    float xmid, ymid;
+
+    xmid = rect->xmin + 0.5f * (rect->xmax - rect->xmin);
+    ymid = rect->ymin + 0.5f * (rect->ymax - rect->ymin);
+
+    immBegin(GPU_PRIM_LINES, 4);
+
+    immVertex2f(shdr_pos, rect->xmin, ymid);
+    immVertex2f(shdr_pos, rect->xmax, ymid);
+
+    immVertex2f(shdr_pos, xmid, rect->ymin);
+    immVertex2f(shdr_pos, xmid, rect->ymax);
+
+    immEnd();
+  }
+
+  if (flag & COMPOSITION_GUIDES_CENTER_DIAG) {
+    immBegin(GPU_PRIM_LINES, 4);
+
+    immVertex2f(shdr_pos, rect->xmin, rect->ymin);
+    immVertex2f(shdr_pos, rect->xmax, rect->ymax);
+
+    immVertex2f(shdr_pos, rect->xmin, rect->ymax);
+    immVertex2f(shdr_pos, rect->xmax, rect->ymin);
+
+    immEnd();
+  }
+
+  if (flag & COMPOSITION_GUIDES_THIRDS) {
+    drawviewborder_grid3(shdr_pos, *rect, 1.0f / 3.0f);
+  }
+
+  if (flag & COMPOSITION_GUIDES_GOLDEN) {
+    drawviewborder_grid3(shdr_pos, *rect, 1.0f - M_GOLDEN_RATIO_CONJUGATE);
+  }
+
+  if (flag & COMPOSITION_GUIDES_GOLDEN_TRI_A) {
+    drawviewborder_triangle(shdr_pos, *rect, false, 'A');
+  }
+
+  if (flag & COMPOSITION_GUIDES_GOLDEN_TRI_B) {
+    drawviewborder_triangle(shdr_pos, *rect, false, 'B');
+  }
+
+  if (flag & COMPOSITION_GUIDES_HARMONY_TRI_A) {
+    drawviewborder_triangle(shdr_pos, *rect, true, 'A');
+  }
+
+  if (flag & COMPOSITION_GUIDES_HARMONY_TRI_B) {
+    drawviewborder_triangle(shdr_pos, *rect, true, 'B');
+  }
+}
+
+/** \} */
 
 #undef MAX_METADATA_STR
 

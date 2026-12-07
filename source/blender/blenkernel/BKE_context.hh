@@ -58,6 +58,7 @@ struct SpaceLink;
 struct SpaceNla;
 struct SpaceNode;
 struct SpaceOutliner;
+struct SpaceProject;
 struct SpaceProperties;
 struct SpaceSeq;
 struct SpaceSpreadsheet;
@@ -239,6 +240,7 @@ SpaceUserPref *CTX_wm_space_userpref(const bContext *C);
 SpaceClip *CTX_wm_space_clip(const bContext *C);
 SpaceTopBar *CTX_wm_space_topbar(const bContext *C);
 SpaceSpreadsheet *CTX_wm_space_spreadsheet(const bContext *C);
+SpaceProject *CTX_wm_space_project(const bContext *C);
 
 void CTX_wm_manager_set(bContext *C, wmWindowManager *wm);
 void CTX_wm_window_set(bContext *C, wmWindow *win);
@@ -275,6 +277,7 @@ const char *CTX_wm_operator_poll_msg_get(bContext *C, bool *r_free);
  * will show.
  */
 void CTX_wm_operator_poll_msg_set(bContext *C, const char *msg);
+void CTX_wm_operator_poll_msg_set(bContext *C, StringRef msg);
 void CTX_wm_operator_poll_msg_set_dynamic(bContext *C, const bContextPollMsgDyn_Params *params);
 void CTX_wm_operator_poll_msg_clear(bContext *C);
 
@@ -403,6 +406,13 @@ enum eContextObjectMode CTX_data_mode_enum_ex(const Object *obedit,
                                               eObjectMode object_mode);
 enum eContextObjectMode CTX_data_mode_enum(const bContext *C);
 
+/**
+ * Explicitly indicate if the UI context is allowed to be accessed for returning context data.
+ *
+ * The default is to permit and allow UI context data to be used during data retrieval.
+ */
+void CTX_data_ui_context_access_deny(bContext *C, bool deny);
+
 void CTX_data_main_set(bContext *C, Main *bmain);
 void CTX_data_scene_set(bContext *C, Scene *scene);
 
@@ -445,6 +455,7 @@ bool CTX_data_visible_bones(const bContext *C, Vector<PointerRNA> *list);
 bool CTX_data_editable_bones(const bContext *C, Vector<PointerRNA> *list);
 
 bPoseChannel *CTX_data_active_pose_bone(const bContext *C);
+PointerRNA CTX_data_active_pose_bone_ptr(const bContext *C);
 bool CTX_data_selected_pose_bones(const bContext *C, Vector<PointerRNA> *list);
 bool CTX_data_selected_pose_bones_from_active_object(const bContext *C, Vector<PointerRNA> *list);
 bool CTX_data_visible_pose_bones(const bContext *C, Vector<PointerRNA> *list);

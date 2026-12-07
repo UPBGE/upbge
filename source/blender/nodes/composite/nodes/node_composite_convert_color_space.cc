@@ -2,8 +2,6 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_string_utf8.h"
-
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 
@@ -33,17 +31,14 @@ static void node_declare(NodeDeclarationBuilder &b)
 static void node_init(bNodeTree * /*ntree*/, bNode *node)
 {
   NodeConvertColorSpace *ncs = MEM_new<NodeConvertColorSpace>("node colorspace");
-  STRNCPY_UTF8(ncs->from_color_space, "scene_linear");
-  STRNCPY_UTF8(ncs->to_color_space, "scene_linear");
+  IMB_colormanagement_colorspace_name_set(
+      ncs->from_color_space, ncs->from_interop_id, "scene_linear");
+  IMB_colormanagement_colorspace_name_set(ncs->to_color_space, ncs->to_interop_id, "scene_linear");
   node->storage = ncs;
 }
 
 static void node_draw_buttons(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 {
-#ifndef WITH_OPENCOLORIO
-  layout.label(RPT_("Disabled, built without OpenColorIO"), ICON_ERROR);
-#endif
-
   layout.prop_with_menu(ptr,
                         "from_color_space",
                         ui::ITEM_R_SPLIT_EMPTY_NAME,
@@ -66,6 +61,8 @@ class ConvertColorSpaceOperation : public NodeOperation {
 
   void execute() override
   {
+    BLI_SCOPED_DEFER([&]() { this->populate_meta_data(); });
+
     const Result &input_image = this->get_input("Image");
     if (this->is_identity()) {
       Result &output_image = this->get_result("Image");
@@ -74,15 +71,16 @@ class ConvertColorSpaceOperation : public NodeOperation {
     }
 
     if (input_image.is_single_value()) {
-      execute_single();
+      this->execute_single();
       return;
     }
+
     if (this->context().use_gpu()) {
-      execute_gpu();
+      this->execute_gpu();
+      return;
     }
-    else {
-      execute_cpu();
-    }
+
+    this->execute_cpu();
   }
 
   void execute_gpu()
@@ -104,6 +102,8 @@ class ConvertColorSpaceOperation : public NodeOperation {
       output_image.share_data(input_image);
       return;
     }
+
+    GPU_shader_uniform_1b(shader, "premultiply_output", false);
 
     input_image.bind_as_texture(shader, ocio_shader.input_sampler_name());
 
@@ -135,7 +135,7 @@ class ConvertColorSpaceOperation : public NodeOperation {
       output_image.store_pixel(texel, input_image.load_pixel<Color>(texel));
     });
 
-    color_processor.apply(static_cast<float *>(output_image.cpu_data().data()),
+    color_processor.apply(static_cast<float *>(output_image.cpu_data_for_write().data()),
                           domain.data_size.x,
                           domain.data_size.y,
                           input_image.channels_count(),
@@ -159,7 +159,15 @@ class ConvertColorSpaceOperation : public NodeOperation {
     output_image.set_single_value(color);
   }
 
-  bool is_identity()
+  void populate_meta_data()
+  {
+    Result &output_image = this->get_result("Image");
+    if (IMB_colormanagement_space_name_is_data(node_storage(this->node()).to_color_space)) {
+      output_image.meta_data.is_non_color_data = true;
+    }
+  }
+
+  bool is_identity() const
   {
     const char *source = node_storage(node()).from_color_space;
     const char *target = node_storage(node()).to_color_space;
@@ -175,6 +183,12 @@ class ConvertColorSpaceOperation : public NodeOperation {
 
     return false;
   }
+
+  bool uses_asynchronous_execution() const override
+  {
+    const Result &input_image = this->get_input("Image");
+    return !this->is_identity() && !input_image.is_single_value();
+  }
 };
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
@@ -186,19 +200,21 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeConvertColorSpace", CMP_NODE_CONVERT_COLOR_SPACE);
+  cmp_node_type_base(&ntype, "CompositorNodeConvertColorSpace"_ustr, CMP_NODE_CONVERT_COLOR_SPACE);
   ntype.ui_name = "Convert Colorspace";
   ntype.ui_description = "Convert between color spaces";
   ntype.enum_name_legacy = "CONVERT_COLORSPACE";
   ntype.nclass = NODE_CLASS_CONVERTER;
   ntype.declare = node_declare;
   ntype.draw_buttons = node_draw_buttons;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Middle);
+  ntype.default_width = bke::NodeWidth::_160;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeConvertColorSpace", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeConvertColorSpace",
+                         node_free_standard_storage<NodeConvertColorSpace>,
+                         node_copy_standard_storage<NodeConvertColorSpace>);
   ntype.get_compositor_operation = get_compositor_operation;
-  bke::node_type_size(ntype, 160, 150, NODE_DEFAULT_MAX_WIDTH);
+  ntype.default_width = bke::NodeWidth::_160;
 
   bke::node_register_type(ntype);
 }

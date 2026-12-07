@@ -12,9 +12,9 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -29,6 +29,7 @@
 #include "DNA_world_types.h"
 
 #include "BKE_action.hh"
+#include "BKE_compositor.hh"
 #include "BKE_context.hh"
 #include "BKE_layer.hh"
 #include "BKE_linestyle.h"
@@ -283,6 +284,13 @@ static bool buttons_context_path_data(ButsContextPath *path, int type)
     Object *ob = static_cast<Object *>(path->ptr[path->len - 1].data);
 
     if (ob && ELEM(type, -1, ob->type)) {
+      if (ob->type == OB_EMPTY && ob->empty_drawtype != OB_EMPTY_IMAGE) {
+        if (ID *id = ob->data; id && GS(id->name) == ID_IM) {
+          path->ptr[path->len] = {};
+          path->len++;
+          return true;
+        }
+      }
       path->ptr[path->len] = RNA_id_pointer_create(ob->data);
       path->len++;
 
@@ -300,6 +308,7 @@ static bool buttons_context_path_modifier(ButsContextPath *path)
     Object *ob = static_cast<Object *>(path->ptr[path->len - 1].data);
 
     if (ELEM(ob->type,
+             OB_EMPTY,
              OB_MESH,
              OB_CURVES_LEGACY,
              OB_FONT,
@@ -573,6 +582,29 @@ static bool buttons_context_path_strip_modifier(Scene *sequencer_scene, ButsCont
   return false;
 }
 
+static bool buttons_context_path_compositor(ButsContextPath *path)
+{
+  PointerRNA *ptr = &path->ptr[path->len - 1];
+
+  /* If we already have a pinned effect, we're done. */
+  if (RNA_struct_is_a(ptr->type, RNA_SceneCompositorEffect)) {
+    return true;
+  }
+
+  if (buttons_context_path_scene(path)) {
+    Scene *scene = ptr->data_as<Scene>();
+    SceneCompositorEffect *effect = bke::compositor::get_active_effect(*scene);
+    if (effect) {
+      path->ptr[path->len] = RNA_pointer_create_discrete(
+          &scene->id, RNA_SceneCompositorEffect, effect);
+      path->len++;
+    }
+    return true;
+  }
+
+  return false;
+}
+
 #ifdef WITH_FREESTYLE
 static bool buttons_context_linestyle_pinnable(const bContext *C, ViewLayer *view_layer)
 {
@@ -639,7 +671,8 @@ static bool buttons_context_path(
               BCONTEXT_VIEW_LAYER,
               BCONTEXT_WORLD,
               BCONTEXT_STRIP,
-              BCONTEXT_STRIP_MODIFIER))
+              BCONTEXT_STRIP_MODIFIER,
+              BCONTEXT_COMPOSITOR))
     {
       path->ptr[path->len] = RNA_pointer_create_discrete(nullptr, RNA_ViewLayer, view_layer);
       path->len++;
@@ -715,6 +748,9 @@ static bool buttons_context_path(
     case BCONTEXT_STRIP_MODIFIER:
       found = buttons_context_path_strip_modifier(sequencer_scene, path);
       break;
+    case BCONTEXT_COMPOSITOR:
+      found = buttons_context_path_compositor(path);
+      break;
     default:
       found = false;
       break;
@@ -742,7 +778,7 @@ static bool buttons_shading_context(const bContext *C, int mainb)
   return false;
 }
 
-static int buttons_shading_new_context(const bContext *C, int flag)
+static eSpaceButtons_Context buttons_shading_new_context(const bContext *C, int flag)
 {
   wmWindow *window = CTX_wm_window(C);
   const Main *bmain = CTX_data_main(C);
@@ -790,7 +826,7 @@ void buttons_context_compute(const bContext *C, SpaceProperties *sbuts)
       if (i == BCONTEXT_DATA) {
         PointerRNA *ptr = &path->ptr[path->len - 1];
 
-        if (ptr->type) {
+        if (ptr->has_type()) {
           if (RNA_struct_is_a(ptr->type, RNA_Light)) {
             sbuts->dataicon = ICON_OUTLINER_DATA_LIGHT;
           }
@@ -822,7 +858,7 @@ void buttons_context_compute(const bContext *C, SpaceProperties *sbuts)
     else {
       for (int i = 0; i < BCONTEXT_TOT; i++) {
         if (flag & (1 << i)) {
-          sbuts->mainb = i;
+          sbuts->mainb = eSpaceButtons_Context(i);
           break;
         }
       }
@@ -873,7 +909,7 @@ bool ED_buttons_should_sync_with_outliner(const bContext *C,
 void ED_buttons_set_context(const bContext *C,
                             SpaceProperties *sbuts,
                             PointerRNA *ptr,
-                            const int context)
+                            const eSpaceButtons_Context context)
 {
   ButsContextPath path;
   if (buttons_context_path(C, sbuts, &path, context, 0) && is_pointer_in_path(&path, ptr)) {
@@ -1070,7 +1106,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
       return CTX_RESULT_NO_DATA;
     }
 
-    if (ct->user && ct->user->ptr.data) {
+    if (ct->user && ct->user->ptr) {
       ButsTextureUser *user = ct->user;
       CTX_data_pointer_set_ptr(result, &user->ptr);
     }
@@ -1084,7 +1120,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
       return CTX_RESULT_NO_DATA;
     }
 
-    if (ct->user && ct->user->ptr.data) {
+    if (ct->user && ct->user->ptr) {
       ButsTextureUser *user = ct->user;
       CTX_data_pointer_set(result, nullptr, RNA_Property, user->prop);
     }
@@ -1159,7 +1195,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
     /* only available when pinned */
     PointerRNA *ptr = get_pointer_type(path, RNA_ParticleSettings);
 
-    if (ptr && ptr->data) {
+    if (ptr && *ptr) {
       CTX_data_pointer_set_ptr(result, ptr);
       return CTX_RESULT_OK;
     }
@@ -1167,7 +1203,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
     /* get settings from active particle system instead */
     ptr = get_pointer_type(path, RNA_ParticleSystem);
 
-    if (ptr && ptr->data) {
+    if (ptr && *ptr) {
       ParticleSettings *part = (static_cast<ParticleSystem *>(ptr->data))->part;
       CTX_data_pointer_set(result, ptr->owner_id, RNA_ParticleSettings, part);
       return CTX_RESULT_OK;
@@ -1179,7 +1215,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
   if (CTX_data_equals(member, "cloth")) {
     PointerRNA *ptr = get_pointer_type(path, RNA_Object);
 
-    if (ptr && ptr->data) {
+    if (ptr && *ptr) {
       Object *ob = static_cast<Object *>(ptr->data);
       ModifierData *md = BKE_modifiers_findby_type(ob, eModifierType_Cloth);
       CTX_data_pointer_set(result, &ob->id, RNA_ClothModifier, md);
@@ -1190,7 +1226,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
   if (CTX_data_equals(member, "soft_body")) {
     PointerRNA *ptr = get_pointer_type(path, RNA_Object);
 
-    if (ptr && ptr->data) {
+    if (ptr && *ptr) {
       Object *ob = static_cast<Object *>(ptr->data);
       ModifierData *md = BKE_modifiers_findby_type(ob, eModifierType_Softbody);
       CTX_data_pointer_set(result, &ob->id, RNA_SoftBodyModifier, md);
@@ -1202,7 +1238,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
   if (CTX_data_equals(member, "fluid")) {
     PointerRNA *ptr = get_pointer_type(path, RNA_Object);
 
-    if (ptr && ptr->data) {
+    if (ptr && *ptr) {
       Object *ob = static_cast<Object *>(ptr->data);
       ModifierData *md = BKE_modifiers_findby_type(ob, eModifierType_Fluid);
       CTX_data_pointer_set(result, &ob->id, RNA_FluidModifier, md);
@@ -1213,7 +1249,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
   if (CTX_data_equals(member, "collision")) {
     PointerRNA *ptr = get_pointer_type(path, RNA_Object);
 
-    if (ptr && ptr->data) {
+    if (ptr && *ptr) {
       Object *ob = static_cast<Object *>(ptr->data);
       ModifierData *md = BKE_modifiers_findby_type(ob, eModifierType_Collision);
       CTX_data_pointer_set(result, &ob->id, RNA_CollisionModifier, md);
@@ -1228,7 +1264,7 @@ int /*eContextResult*/ buttons_context(const bContext *C,
   if (CTX_data_equals(member, "dynamic_paint")) {
     PointerRNA *ptr = get_pointer_type(path, RNA_Object);
 
-    if (ptr && ptr->data) {
+    if (ptr && *ptr) {
       Object *ob = static_cast<Object *>(ptr->data);
       ModifierData *md = BKE_modifiers_findby_type(ob, eModifierType_DynamicPaint);
       CTX_data_pointer_set(result, &ob->id, RNA_DynamicPaintModifier, md);
@@ -1291,7 +1327,8 @@ static void buttons_panel_context_draw(const bContext *C, Panel *panel)
               BCONTEXT_VIEW_LAYER,
               BCONTEXT_WORLD,
               BCONTEXT_STRIP,
-              BCONTEXT_STRIP_MODIFIER) &&
+              BCONTEXT_STRIP_MODIFIER,
+              BCONTEXT_COMPOSITOR) &&
         ptr->type == RNA_Scene)
     {
       continue;
@@ -1307,7 +1344,7 @@ static void buttons_panel_context_draw(const bContext *C, Panel *panel)
       continue;
     }
 
-    if (ptr->data == nullptr) {
+    if (!*ptr) {
       continue;
     }
 
@@ -1319,7 +1356,7 @@ static void buttons_panel_context_draw(const bContext *C, Panel *panel)
     /* Add icon and name. */
     int icon = RNA_struct_ui_icon(ptr->type);
     char namebuf[128];
-    char *name = RNA_struct_name_get_alloc(ptr, namebuf, sizeof(namebuf), nullptr);
+    char *name = RNA_struct_name_get_alloc(ptr, namebuf, nullptr);
 
     if (name) {
       uiItemLDrag(&row, ptr, name, icon);
@@ -1369,7 +1406,7 @@ ID *buttons_context_id_path(const bContext *C)
 
     /* Pin particle settings instead of system, since only settings are an ID-block. */
     if (sbuts->mainb == BCONTEXT_PARTICLE && sbuts->flag & SB_PIN_CONTEXT) {
-      if (ptr->type == RNA_ParticleSystem && ptr->data) {
+      if (ptr->type == RNA_ParticleSystem && *ptr) {
         ParticleSystem *psys = static_cast<ParticleSystem *>(ptr->data);
         return &psys->part->id;
       }
@@ -1377,7 +1414,7 @@ ID *buttons_context_id_path(const bContext *C)
 
     /* There is no valid image ID panel, Image Empty objects need this workaround. */
     if (sbuts->mainb == BCONTEXT_DATA && sbuts->flag & SB_PIN_CONTEXT) {
-      if (ptr->type == RNA_Image && ptr->data) {
+      if (ptr->type == RNA_Image && *ptr) {
         continue;
       }
     }

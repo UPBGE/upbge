@@ -8,14 +8,17 @@
 
 #include <cstring>
 
+#include <fmt/format.h>
+
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
+#include "BKE_blender_project.hh"
 #include "BKE_context.hh"
 #include "BKE_screen.hh"
 #include "BKE_undo_system.hh"
@@ -188,6 +191,51 @@ static void topbar_header_region_message_subscribe(const wmRegionMessageSubscrib
       mbus, &workspace->id, workspace, WorkSpace, tools, &msg_sub_value_region_tag_redraw);
 }
 
+static void recent_files_menu_label(ui::Layout &layout, const StringRef text)
+{
+  /* Label without icon space, fully aligned to the left. */
+  ui::Block *block = layout.block();
+  ui::block_layout_set_current(block, &layout);
+  ui::Button *but = ui::uiDefBut(
+      block, ui::ButtonType::Label, text, 0, 0, 200, UI_UNIT_Y, nullptr, 0.0, 0.0, "");
+  ui::button_drawflag_enable(but, ui::BUT_TEXT_LEFT);
+}
+
+static int recent_files_menu_list(const bContext *C, ui::Layout &layout, const int rows)
+{
+  const std::optional<std::string> project_name = BKE_blender_project_read_callback(
+      CTX_data_main(C), [](const bke::BlenderProject *project) -> std::optional<std::string> {
+        if (project == nullptr) {
+          return std::nullopt;
+        }
+        return std::string(project->get_name());
+      });
+  if (!project_name) {
+    return template_recent_files(&layout, rows);
+  }
+
+  /* Project and other recent files separately. Project and other labels
+   * are added afterwards, so we can hide them if they are empty. */
+  ui::Layout &project_title = layout.column(false);
+  const int found_project = template_recent_files(&layout, rows, ui::RecentFilesFilter::Project);
+  ui::Layout &other_title = layout.column(false);
+  const int found_other = template_recent_files(&layout, rows, ui::RecentFilesFilter::Other);
+
+  if (found_project) {
+    recent_files_menu_label(project_title,
+                            fmt::format(fmt::runtime(IFACE_("Project: {}")), *project_name));
+  }
+  if (found_other) {
+    if (found_project) {
+      other_title.separator();
+    }
+    recent_files_menu_label(other_title,
+                            found_project ? IFACE_("Other Recent Files") : IFACE_("Recent Files"));
+  }
+
+  return found_project + found_other;
+}
+
 static void recent_files_menu_draw(const bContext *C, Menu *menu)
 {
   ui::Layout &layout = *menu->layout;
@@ -198,7 +246,7 @@ static void recent_files_menu_draw(const bContext *C, Menu *menu)
   }
   else {
     const int limit = std::min<int>(U.recent_files, 20);
-    if (template_recent_files(&layout, limit) != 0) {
+    if (recent_files_menu_list(C, layout, limit) != 0) {
       layout.separator();
       PointerRNA search_props = layout.op(
           "WM_OT_search_single_menu", IFACE_("More..."), ICON_VIEWZOOM);
@@ -220,6 +268,7 @@ static void recent_files_menu_register()
   STRNCPY_UTF8(mt->label, N_("Open Recent"));
   STRNCPY_UTF8(mt->translation_context, BLT_I18NCONTEXT_DEFAULT_BPYRNA);
   mt->draw = recent_files_menu_draw;
+  mt->flag = MenuTypeFlag::KeepOrder;
   WM_menutype_add(mt);
 }
 
@@ -249,9 +298,7 @@ static void undo_history_draw_menu(const bContext *C, Menu *menu)
 
   /* Reverse the order so the most recent state is first in the menu. */
   int i = undo_step_count_all - 1;
-  for (UndoStep *us = static_cast<UndoStep *>(wm->runtime->undo_stack->steps.last); us;
-       us = us->prev, i--)
-  {
+  for (UndoStep *us = wm->runtime->undo_stack->steps.last(); us; us = us->prev, i--) {
     if (us->skip) {
       continue;
     }
@@ -281,9 +328,9 @@ static void undo_history_menu_register()
   WM_menutype_add(mt);
 }
 
-static void topbar_space_blend_write(BlendWriter *writer, SpaceLink *sl)
+static void topbar_space_blend_write(ScreenBlendWriteData &screen_writer, SpaceLink *sl)
 {
-  writer->write_struct_cast<SpaceTopBar>(sl);
+  screen_writer.writer->write_struct_cast<SpaceTopBar>(sl);
 }
 
 void ED_spacetype_topbar()
@@ -293,6 +340,7 @@ void ED_spacetype_topbar()
 
   st->spaceid = SPACE_TOPBAR;
   STRNCPY_UTF8(st->name, "Top Bar");
+  st->struct_size = sizeof(SpaceTopBar);
 
   st->create = topbar_create;
   st->free = topbar_free;

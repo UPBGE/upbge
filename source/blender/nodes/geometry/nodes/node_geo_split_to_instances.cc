@@ -30,13 +30,16 @@ static void node_declare(NodeDeclarationBuilder &b)
                        GeometryComponent::Type::Curve,
                        GeometryComponent::Type::Instance})
       .description("Geometry to split into instances");
-  b.add_input<decl::Bool>("Selection"_ustr).default_value(true).field_on_all().hide_value();
-  b.add_input<decl::Int>("Group ID"_ustr).field_on_all().hide_value();
+  b.add_input<decl::Bool>("Selection"_ustr)
+      .default_value(true)
+      .evaluated_geometry_field()
+      .hide_value();
+  b.add_input<decl::Int>("Group ID"_ustr).evaluated_geometry_field().hide_value();
   b.add_output<decl::Geometry>("Instances"_ustr)
-      .propagate_all()
+      .propagate_all_geometry()
       .description("All geometry groups as separate instances");
   b.add_output<decl::Int>("Group ID"_ustr)
-      .field_on_all()
+      .anonymous_attribute_output()
       .description("The group ID of each group instance");
 }
 
@@ -60,7 +63,7 @@ struct SplitGroups {
   std::optional<bke::GeometryFieldContext> field_context;
   std::optional<FieldEvaluator> field_evaluator;
 
-  VectorSet<int> group_ids;
+  Array<int> group_ids;
 
   IndexMaskMemory memory;
   Vector<IndexMask> group_masks;
@@ -91,8 +94,12 @@ struct SplitGroups {
     return true;
   }
 
-  r_groups.group_masks = IndexMask::from_group_ids(
-      selection, field_evaluator.get_evaluated<int>(0), r_groups.memory, r_groups.group_ids);
+  const VArray<int> group_ids = field_evaluator.get_evaluated<int>(0);
+  r_groups.group_masks = IndexMask::from_group_ids(selection, group_ids, r_groups.memory);
+  r_groups.group_ids.reinitialize(r_groups.group_masks.size());
+  for (const int group : r_groups.group_masks.index_range()) {
+    r_groups.group_ids[group] = group_ids[r_groups.group_masks[group].first()];
+  }
 
   ensure_group_geometries(geometry_by_group_id, r_groups.group_ids);
   return false;
@@ -172,7 +179,7 @@ static void split_pointcloud_groups(const PointCloudComponent &component,
       const IndexMask &mask = split_groups.group_masks[group_index];
       const int group_id = split_groups.group_ids[group_index];
 
-      PointCloud *group_pointcloud = BKE_pointcloud_new_nomain(mask.size());
+      PointCloud *group_pointcloud = BKE_pointcloud_new_nomain(src_pointcloud.type, mask.size());
 
       const AttributeAccessor src_attributes = src_pointcloud.attributes();
       MutableAttributeAccessor dst_attributes = group_pointcloud->attributes_for_write();
@@ -313,13 +320,15 @@ static void node_geo_exec(GeoNodeExecParams params)
   std::optional<std::string> dst_group_id_attribute_id =
       params.get_output_anonymous_attribute_id_if_needed("Group ID"_ustr);
   if (dst_group_id_attribute_id) {
-    SpanAttributeWriter<int> dst_group_id =
-        dst_instances->attributes_for_write().lookup_or_add_for_write_span<int>(
-            *dst_group_id_attribute_id, AttrDomain::Instance);
-    std::copy(geometry_by_group_id.keys().begin(),
-              geometry_by_group_id.keys().end(),
-              dst_group_id.span.begin());
-    dst_group_id.finish();
+    if (SpanAttributeWriter<int> dst_group_id =
+            dst_instances->attributes_for_write().lookup_or_add_for_write_span<int>(
+                *dst_group_id_attribute_id, AttrDomain::Instance))
+    {
+      std::copy(geometry_by_group_id.keys().begin(),
+                geometry_by_group_id.keys().end(),
+                dst_group_id.span.begin());
+      dst_group_id.finish();
+    }
   }
 
   dst_instances->transforms_for_write().fill(float4x4::identity());
@@ -353,7 +362,7 @@ static void node_rna(StructRNA *srna)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeSplitToInstances", GEO_NODE_SPLIT_TO_INSTANCES);
+  geo_node_type_base(&ntype, "GeometryNodeSplitToInstances"_ustr, GEO_NODE_SPLIT_TO_INSTANCES);
   ntype.ui_name = "Split to Instances";
   ntype.ui_description = "Create separate geometries containing the elements from the same group";
   ntype.enum_name_legacy = "Split to Instances";

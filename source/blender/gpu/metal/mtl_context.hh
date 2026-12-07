@@ -50,6 +50,7 @@ class MTLContext;
 class MTLCommandBufferManager;
 class MTLUniformBuf;
 class MTLStorageBuf;
+class MTLTopLevelAS;
 
 /* Caching of resource bindings for active MTLRenderCommandEncoder.
  * In Metal, resource bindings are local to the MTLCommandEncoder,
@@ -243,39 +244,39 @@ struct MTLContextTextureUtils {
    * use a compute shader to write to depth, so we must instead render to a depth target.
    * These processes use vertex/fragment shaders to render texture data from an intermediate
    * source, in order to prime the depth buffer. */
-  Map<DepthTextureUpdateRoutineSpecialisation, gpu::Shader *> depth_2d_update_shaders;
+  Map<DepthTextureUpdateRoutineSpecialization, gpu::Shader *> depth_2d_update_shaders;
   gpu::Shader *fullscreen_blit_shader = nullptr;
 
   /* Texture Read/Update routines */
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>> texture_1d_read_compute_psos;
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>> texture_1d_read_compute_psos;
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>>
       texture_1d_array_read_compute_psos;
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>> texture_2d_read_compute_psos;
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>> texture_2d_read_compute_psos;
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>>
       texture_2d_array_read_compute_psos;
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>> texture_3d_read_compute_psos;
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>> texture_3d_read_compute_psos;
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>>
       texture_cube_read_compute_psos;
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>>
       texture_cube_array_read_compute_psos;
-  Map<TextureReadRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureReadRoutineSpecialization, id<MTLComputePipelineState>>
       texture_buffer_read_compute_psos;
 
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_1d_update_compute_psos;
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_1d_array_update_compute_psos;
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_2d_update_compute_psos;
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_2d_array_update_compute_psos;
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_3d_update_compute_psos;
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_cube_update_compute_psos;
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_cube_array_update_compute_psos;
-  Map<TextureUpdateRoutineSpecialisation, id<MTLComputePipelineState>>
+  Map<TextureUpdateRoutineSpecialization, id<MTLComputePipelineState>>
       texture_buffer_update_compute_psos;
 
   template<typename T> void free_cached_pso_map(Map<T, id<MTLComputePipelineState>> &map)
@@ -372,6 +373,11 @@ struct MTLStorageBufferBinding {
   MTLStorageBuf *ssbo = nullptr;
 };
 
+struct MTLAccelerationStructureBinding {
+  bool bound = false;
+  MTLTopLevelAS *tlas = nullptr;
+};
+
 struct MTLContextGlobalShaderPipelineState {
   /* Whether the pipeline state has been modified since application.
    * `dirty_flags` is a bitmask of the types of state which have been updated.
@@ -389,6 +395,8 @@ struct MTLContextGlobalShaderPipelineState {
   std::array<MTLUniformBufferBinding, MTL_MAX_UBO> ubo_bindings = {};
   /* Storage buffer. */
   std::array<MTLStorageBufferBinding, MTL_MAX_SSBO> ssbo_bindings = {};
+  /* Acceleration structure (single slot). */
+  std::array<MTLAccelerationStructureBinding, 1> acceleration_structure_bindings = {};
   /* Context Texture bindings. */
   std::array<MTLTextureBinding, MTL_MAX_SAMPLER_SLOTS> texture_bindings = {};
   std::array<MTLSamplerBinding, MTL_MAX_SAMPLER_SLOTS> sampler_bindings = {};
@@ -468,18 +476,23 @@ class MTLCommandBufferManager {
   id<MTLCommandBuffer> active_command_buffer_ = nil;
   id<MTLCommandBuffer> last_submitted_command_buffer_ = nil;
   volatile std::atomic<int> num_active_cmd_bufs = 0;
+  /* Safe free list referenced by the active command buffer from its creation until it has
+   * completed, so that buffers freed while it is encoded aren't reused before it is executed. */
+  MTLSafeFreeList *active_safe_free_list_ = nullptr;
 
   /* Active MTLCommandEncoders. */
   enum {
     MTL_NO_COMMAND_ENCODER = 0,
     MTL_RENDER_COMMAND_ENCODER = 1,
     MTL_BLIT_COMMAND_ENCODER = 2,
-    MTL_COMPUTE_COMMAND_ENCODER = 3
+    MTL_COMPUTE_COMMAND_ENCODER = 3,
+    MTL_ACCELERATION_STRUCTURE_COMMAND_ENCODER = 4
   } active_command_encoder_type_ = MTL_NO_COMMAND_ENCODER;
 
   id<MTLRenderCommandEncoder> active_render_command_encoder_ = nil;
   id<MTLBlitCommandEncoder> active_blit_command_encoder_ = nil;
   id<MTLComputeCommandEncoder> active_compute_command_encoder_ = nil;
+  id<MTLAccelerationStructureCommandEncoder> active_acceleration_structure_command_encoder_ = nil;
 
   /* State associated with active RenderCommandEncoder. */
   MTLRenderPassState render_pass_state_;
@@ -548,6 +561,7 @@ class MTLCommandBufferManager {
                                                                   bool *r_new_pass);
   id<MTLBlitCommandEncoder> ensure_begin_blit_encoder();
   id<MTLComputeCommandEncoder> ensure_begin_compute_encoder();
+  id<MTLAccelerationStructureCommandEncoder> ensure_begin_acceleration_structure_encoder();
 
   /* Workload Synchronization. */
   bool insert_memory_barrier(GPUBarrier barrier_bits,
@@ -678,7 +692,7 @@ class MTLContext : public Context {
 
   /* Null buffers for empty/uninitialized bindings.
    * Null attribute buffer follows default attribute format of OpenGL Backend. */
-  id<MTLBuffer> null_buffer_;           /* All zero's. */
+  id<MTLBuffer> null_buffer_;           /* All zeros. */
   id<MTLBuffer> null_attribute_buffer_; /* Value float4(0.0,0.0,0.0,1.0). */
 
   /** Dummy Resources */

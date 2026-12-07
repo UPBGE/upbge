@@ -29,6 +29,7 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   b.add_input<decl::Int>("Size"_ustr)
       .default_value(0)
+      .subtype(PROP_PIXEL)
       .min(0)
       .description("The size of the inpaint in pixels");
 }
@@ -127,13 +128,14 @@ class InpaintOperation : public NodeOperation {
     parallel_for(domain.data_size, [&](const int2 texel) {
       /* Identify if any of the 8 neighbors around the center pixel are transparent. */
       bool has_transparent_neighbors = false;
+      constexpr float alpha_threshold = 1.0f - 1e-3f;
       for (int j = -1; j <= 1; j++) {
         for (int i = -1; i <= 1; i++) {
           int2 offset = int2(i, j);
 
           /* Exempt the center pixel. */
           if (offset != int2(0)) {
-            if (input.load_pixel_extended<Color>(texel + offset).a < 1.0f) {
+            if (input.load_pixel_extended<Color>(texel + offset).a < alpha_threshold) {
               has_transparent_neighbors = true;
               break;
             }
@@ -142,7 +144,7 @@ class InpaintOperation : public NodeOperation {
       }
 
       /* The pixels at the boundary are those that are opaque and have transparent neighbors. */
-      bool is_opaque = input.load_pixel<Color>(texel).a == 1.0f;
+      bool is_opaque = input.load_pixel<Color>(texel).a >= alpha_threshold;
       bool is_boundary_pixel = is_opaque && has_transparent_neighbors;
 
       /* Encode the boundary information in the format expected by the jump flooding algorithm. */
@@ -227,7 +229,8 @@ class InpaintOperation : public NodeOperation {
       float4 color = float4(input.load_pixel<Color>(texel));
 
       /* An opaque pixel, not part of the inpainting region. */
-      if (color.w == 1.0f) {
+      constexpr float alpha_threshold = 1.0f - 1e-3f;
+      if (color.w >= alpha_threshold) {
         filled_region.store_pixel(texel, Color(color));
         smoothing_radius_image.store_pixel(texel, 0.0f);
         distance_to_boundary_image.store_pixel(texel, 0.0f);
@@ -315,7 +318,8 @@ class InpaintOperation : public NodeOperation {
       float4 color = float4(input.load_pixel<Color>(texel));
 
       /* An opaque pixel, not part of the inpainting region, write the original color. */
-      if (color.w == 1.0f) {
+      constexpr float alpha_threshold = 1.0f - 1e-3f;
+      if (color.w >= alpha_threshold) {
         output.store_pixel(texel, Color(color));
         return;
       }
@@ -340,7 +344,9 @@ class InpaintOperation : public NodeOperation {
 
   int get_max_distance()
   {
-    return math::max(0, this->get_input("Size").get_single_value_default<int>());
+    const float pixel_size = math::average(this->get_input("Image").domain().pixel_size);
+    const int size = this->get_input("Size").get_single_value_default<int>();
+    return math::max(0, int(size * pixel_size));
   }
 };
 
@@ -353,7 +359,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeInpaint", CMP_NODE_INPAINT);
+  cmp_node_type_base(&ntype, "CompositorNodeInpaint"_ustr, CMP_NODE_INPAINT);
   ntype.ui_name = "Inpaint";
   ntype.ui_description = "Extend borders of an image into transparent or masked regions";
   ntype.enum_name_legacy = "INPAINT";

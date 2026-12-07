@@ -18,19 +18,24 @@
 #include "DNA_curve_types.h"
 
 #include "BLI_math_base.hh"
+#include "BLI_math_color_c.hh"
+#include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_rect.h"
-#include "BLI_string_utf8.h"
-#include "BLI_task.h"
-#include "BLI_utildefines.h"
+#include "BLI_rect.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_task_c.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_colortools.hh"
 #include "BKE_curve.hh"
 #include "BKE_fcurve.hh"
+#include "BKE_idprop.hh"
 
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf_types.hh"
+
+#include "OCIO_scope.hh"
 
 #include "BLO_read_write.hh"
 
@@ -46,7 +51,7 @@ void BKE_curvemapping_set_defaults(CurveMapping *cumap,
                                    float miny,
                                    float maxx,
                                    float maxy,
-                                   short default_handle_type)
+                                   eBezTriple_Handle default_handle_type)
 {
   int a;
   float clipminx, clipminy, clipmaxx, clipmaxy;
@@ -74,16 +79,19 @@ void BKE_curvemapping_set_defaults(CurveMapping *cumap,
     else if (default_handle_type == HD_AUTO_ANIM) {
       cumap->cm[a].default_handle_type = CUMA_HANDLE_AUTO_ANIM;
     }
+    else {
+      cumap->cm[a].default_handle_type = {};
+    }
 
     cumap->cm[a].totpoint = 2;
     cumap->cm[a].curve = MEM_new_array<CurveMapPoint>(2, "curve points");
 
     cumap->cm[a].curve[0].x = minx;
     cumap->cm[a].curve[0].y = miny;
-    cumap->cm[a].curve[0].flag |= default_handle_type;
+    cumap->cm[a].curve[0].flag |= cumap->cm[a].default_handle_type;
     cumap->cm[a].curve[1].x = maxx;
     cumap->cm[a].curve[1].y = maxy;
-    cumap->cm[a].curve[1].flag |= default_handle_type;
+    cumap->cm[a].curve[1].flag |= cumap->cm[a].default_handle_type;
   }
 
   cumap->changed_timestamp = 0;
@@ -516,7 +524,7 @@ void BKE_curvemap_reset(CurveMap *cuma, const rctf *clipr, int preset, CurveMapS
   }
 }
 
-void BKE_curvemap_activate_nearest_point(struct CurveMap *cuma, const int i_last)
+void BKE_curvemap_activate_nearest_point(CurveMap *cuma, const int i_last)
 {
   CurveMapPoint *pts = cuma->curve;
   for (int i = 1;; i++) {
@@ -893,6 +901,12 @@ static void curvemap_make_table(const CurveMapping *cumap, CurveMap *cuma)
   cuma->ext_in[1] = bezt[0].vec[0][1] - bezt[0].vec[1][1];
   float ext_in_range = sqrtf(cuma->ext_in[0] * cuma->ext_in[0] +
                              cuma->ext_in[1] * cuma->ext_in[1]);
+  /* Zero length handle, extrapolate horizontally. */
+  if (ext_in_range == 0.0f) {
+    cuma->ext_in[0] = -1.0f;
+    cuma->ext_in[1] = 0.0f;
+    ext_in_range = 1.0f;
+  }
   cuma->ext_in[0] /= ext_in_range;
   cuma->ext_in[1] /= ext_in_range;
 
@@ -901,6 +915,11 @@ static void curvemap_make_table(const CurveMapping *cumap, CurveMap *cuma)
   cuma->ext_out[1] = bezt[out_a].vec[1][1] - bezt[out_a].vec[2][1];
   float ext_out_range = sqrtf(cuma->ext_out[0] * cuma->ext_out[0] +
                               cuma->ext_out[1] * cuma->ext_out[1]);
+  if (ext_out_range == 0.0f) {
+    cuma->ext_out[0] = -1.0f;
+    cuma->ext_out[1] = 0.0f;
+    ext_out_range = 1.0f;
+  }
   cuma->ext_out[0] /= ext_out_range;
   cuma->ext_out[1] /= ext_out_range;
 
@@ -908,7 +927,7 @@ static void curvemap_make_table(const CurveMapping *cumap, CurveMap *cuma)
   MEM_delete(bezt);
 
   float range = CM_TABLEDIV * table_range;
-  cuma->range = 1.0f / range;
+  cuma->range = (range != 0.0f) ? 1.0f / range : 0.0f;
 
   /* now make a table with CM_TABLE equal x distances */
   float *firstpoint = allpoints;
@@ -1289,6 +1308,31 @@ void BKE_curvemapping_evaluate_premulRGBF_ex(const CurveMapping *cumap,
   }
 }
 
+void BKE_curvemapping_evaluateRGBF_ex(const CurveMapping *cumap,
+                                      float vecout[3],
+                                      const float vecin[3],
+                                      const float black[3],
+                                      const float bwmul[3])
+{
+  const float r = (vecin[0] - black[0]) * bwmul[0];
+  const float g = (vecin[1] - black[1]) * bwmul[1];
+  const float b = (vecin[2] - black[2]) * bwmul[2];
+  const float balanced_color[3] = {r, g, b};
+
+  switch (cumap->tone) {
+    default:
+    case CURVE_TONE_STANDARD: {
+      BKE_curvemapping_evaluateRGBF(cumap, vecout, balanced_color);
+      break;
+    }
+    case CURVE_TONE_FILMLIKE: {
+      const float3 output = evaluate_film_like(cumap, balanced_color);
+      copy_v3_v3(vecout, output);
+      break;
+    }
+  }
+}
+
 void BKE_curvemapping_evaluate_premulRGBF(const CurveMapping *cumap,
                                           float vecout[3],
                                           const float vecin[3])
@@ -1422,10 +1466,10 @@ bool BKE_curvemapping_is_map_identity(const CurveMapping *curve_mapping, int ind
   if (curve_map->totpoint != 2) {
     return false;
   }
-  if (curve_map->curve[0].x != 0 || curve_map->curve[0].y != 0) {
+  if (curve_map->curve[0].x != 0.0f || curve_map->curve[0].y != 0.0f) {
     return false;
   }
-  if (curve_map->curve[1].x != 0 || curve_map->curve[1].y != 0) {
+  if (curve_map->curve[1].x != 1.0f || curve_map->curve[1].y != 1.0f) {
     return false;
   }
   return true;
@@ -1500,7 +1544,23 @@ int BKE_curvemapping_num_channels(const CurveMapping *cumap)
 
 void BKE_curvemapping_blend_write(BlendWriter *writer, const CurveMapping *cumap)
 {
-  writer->write_struct(cumap);
+  writer->write_struct(cumap, [writer](BlendStructWriter<CurveMapping> &struct_writer) {
+    CurveMapping &shallow_cumap = struct_writer.shallow_data;
+    if (!writer->is_undo()) {
+      shallow_cumap.changed_timestamp = 0;
+    }
+    for (const int i : IndexRange(CM_TOT)) {
+      shallow_cumap.cm[i].range = 0;
+      shallow_cumap.cm[i].mintable = 0;
+      shallow_cumap.cm[i].maxtable = 0;
+      zero_v2(shallow_cumap.cm[i].ext_in);
+      zero_v2(shallow_cumap.cm[i].ext_out);
+      shallow_cumap.cm[i].table = nullptr;
+      shallow_cumap.cm[i].premultable = nullptr;
+      zero_v2(shallow_cumap.cm[i].premul_ext_in);
+      zero_v2(shallow_cumap.cm[i].premul_ext_out);
+    }
+  });
   BKE_curvemapping_curves_blend_write(writer, cumap);
 }
 
@@ -1517,7 +1577,7 @@ void BKE_curvemapping_blend_read(BlendDataReader *reader, CurveMapping *cumap)
   cumap->flag &= ~CUMA_PREMULLED;
 
   for (int a = 0; a < CM_TOT; a++) {
-    BLO_read_struct_array(reader, CurveMapPoint, cumap->cm[a].totpoint, &cumap->cm[a].curve);
+    BLO_read_array_and_validate_size(reader, &cumap->cm[a].curve, &cumap->cm[a].totpoint);
     cumap->cm[a].table = nullptr;
     cumap->cm[a].premultable = nullptr;
   }
@@ -1537,45 +1597,62 @@ BLI_INLINE int get_bin_float(float f)
   return bin;
 }
 
-static void save_sample_line(
-    Scopes *scopes, const int idx, const float fx, const float rgb[3], const float ycc[3])
+static void save_sample_line(Scopes *scopes,
+                             ColormanageProcessor *cm_processor_colors,
+                             const float3x3 &yuv_matrix,
+                             const int idx,
+                             const float fx,
+                             const float position_rgb[3],
+                             const float position_ycc[3],
+                             const float color_rgb[3])
 {
-  float yuv[3];
-
-  /* Vector-scope. */
-  rgb_to_yuv(rgb[0], rgb[1], rgb[2], &yuv[0], &yuv[1], &yuv[2], BLI_YUV_ITU_BT709);
-  scopes->vecscope[idx + 0] = yuv[1] * SCOPES_VEC_U_SCALE;
-  scopes->vecscope[idx + 1] = yuv[2] * SCOPES_VEC_V_SCALE;
+  const float3 clamped = float3(std::min(position_rgb[0], 1.0f),
+                                std::min(position_rgb[1], 1.0f),
+                                std::min(position_rgb[2], 1.0f));
+  const float3 yuv = yuv_matrix * clamped;
+  scopes->vecscope[idx + 0] = yuv.y;
+  scopes->vecscope[idx + 1] = yuv.z;
 
   int color_idx = (idx / 2) * 3;
-  scopes->vecscope_rgb[color_idx + 0] = rgb[0];
-  scopes->vecscope_rgb[color_idx + 1] = rgb[1];
-  scopes->vecscope_rgb[color_idx + 2] = rgb[2];
+  float hsv[3];
+  rgb_to_hsv(color_rgb[0], color_rgb[1], color_rgb[2], &hsv[0], &hsv[1], &hsv[2]);
+  hsv[1] *= 0.5f;
+  hsv[2] = 1.0f;
+  hsv_to_rgb(hsv[0],
+             hsv[1],
+             hsv[2],
+             &scopes->vecscope_rgb[color_idx + 0],
+             &scopes->vecscope_rgb[color_idx + 1],
+             &scopes->vecscope_rgb[color_idx + 2]);
 
-  /* Waveform. */
+  /* Compute color in frame-buffer color-space. */
+  if (cm_processor_colors) {
+    cm_processor_colors->apply_v3(&scopes->vecscope_rgb[color_idx + 0]);
+  }
+
   switch (scopes->wavefrm_mode) {
     case SCOPES_WAVEFRM_RGB:
     case SCOPES_WAVEFRM_RGB_PARADE:
       scopes->waveform_1[idx + 0] = fx;
-      scopes->waveform_1[idx + 1] = rgb[0];
+      scopes->waveform_1[idx + 1] = std::min(position_rgb[0], 1.0f);
       scopes->waveform_2[idx + 0] = fx;
-      scopes->waveform_2[idx + 1] = rgb[1];
+      scopes->waveform_2[idx + 1] = std::min(position_rgb[1], 1.0f);
       scopes->waveform_3[idx + 0] = fx;
-      scopes->waveform_3[idx + 1] = rgb[2];
+      scopes->waveform_3[idx + 1] = std::min(position_rgb[2], 1.0f);
       break;
     case SCOPES_WAVEFRM_LUMA:
       scopes->waveform_1[idx + 0] = fx;
-      scopes->waveform_1[idx + 1] = ycc[0];
+      scopes->waveform_1[idx + 1] = std::min(position_ycc[0], 1.0f);
       break;
     case SCOPES_WAVEFRM_YCC_JPEG:
     case SCOPES_WAVEFRM_YCC_709:
     case SCOPES_WAVEFRM_YCC_601:
       scopes->waveform_1[idx + 0] = fx;
-      scopes->waveform_1[idx + 1] = ycc[0];
+      scopes->waveform_1[idx + 1] = std::min(position_ycc[0], 1.0f);
       scopes->waveform_2[idx + 0] = fx;
-      scopes->waveform_2[idx + 1] = ycc[1];
+      scopes->waveform_2[idx + 1] = std::min(position_ycc[1], 1.0f);
       scopes->waveform_3[idx + 0] = fx;
-      scopes->waveform_3[idx + 1] = ycc[2];
+      scopes->waveform_3[idx + 1] = std::min(position_ycc[2], 1.0f);
       break;
   }
 }
@@ -1586,8 +1663,6 @@ void BKE_histogram_update_sample_line(Histogram *hist,
                                       const ColorManagedDisplaySettings *display_settings)
 {
   int i, x, y;
-  const float *fp;
-  uchar *cp;
 
   int x1 = roundf(hist->co[0][0] * ibuf->x);
   int x2 = roundf(hist->co[1][0] * ibuf->x);
@@ -1601,12 +1676,13 @@ void BKE_histogram_update_sample_line(Histogram *hist,
   hist->xmax = 1.0f;
   // hist->ymax = 1.0f; /* now do this on the operator _only_ */
 
-  if (ibuf->byte_buffer.data == nullptr && ibuf->float_buffer.data == nullptr) {
+  if (ibuf->byte_data() == nullptr && ibuf->float_data() == nullptr) {
     return;
   }
 
-  if (ibuf->float_buffer.data) {
-    cm_processor = ColormanageProcessor::display_processor_new(view_settings, display_settings);
+  if (ibuf->float_data()) {
+    cm_processor = ColormanageProcessor::display_processor_new(
+        view_settings, display_settings, DISPLAY_SPACE_SCOPE);
   }
 
   for (i = 0; i < 256; i++) {
@@ -1618,9 +1694,9 @@ void BKE_histogram_update_sample_line(Histogram *hist,
           0.0f;
     }
     else {
-      if (ibuf->float_buffer.data) {
+      if (float *fp = ibuf->float_data_for_write()) {
         float rgba[4];
-        fp = (ibuf->float_buffer.data + (ibuf->channels) * (y * ibuf->x + x));
+        fp = (fp + (ibuf->channels) * (y * ibuf->x + x));
 
         switch (ibuf->channels) {
           case 4:
@@ -1650,8 +1726,8 @@ void BKE_histogram_update_sample_line(Histogram *hist,
         hist->data_b[i] = rgba[2];
         hist->data_a[i] = rgba[3];
       }
-      else if (ibuf->byte_buffer.data) {
-        cp = ibuf->byte_buffer.data + 4 * (y * ibuf->x + x);
+      else if (uchar *cp = ibuf->byte_data_for_write()) {
+        cp = cp + 4 * (y * ibuf->x + x);
         hist->data_luma[i] = float(IMB_colormanagement_get_luminance_byte(cp)) / 255.0f;
         hist->data_r[i] = float(cp[0]) / 255.0f;
         hist->data_g[i] = float(cp[1]) / 255.0f;
@@ -1662,12 +1738,19 @@ void BKE_histogram_update_sample_line(Histogram *hist,
   }
 }
 
-/* if view_settings, it also applies this to byte buffers */
 struct ScopesUpdateData {
   Scopes *scopes;
   const ImBuf *ibuf;
-  ColormanageProcessor *cm_processor;
-  const uchar *display_buffer;
+  /** Processor for scope positions (scope space). */
+  ColormanageProcessor *cm_processor_positions;
+  /** Processor for scope display colors (frame-buffer color space). */
+  ColormanageProcessor *cm_processor_colors;
+  /** Luminance coefficients matching the scope display gamut. */
+  float3 luma_coefficients;
+  /** RGB to YCbCr matrix for the vector-scope. */
+  float3x3 yuv_matrix;
+  const float *float_data;
+  const uchar *byte_data;
   int ycc_mode;
 };
 
@@ -1688,8 +1771,8 @@ static void scopes_update_cb(void *__restrict userdata,
 
   Scopes *scopes = data->scopes;
   const ImBuf *ibuf = data->ibuf;
-  ColormanageProcessor *cm_processor = data->cm_processor;
-  const uchar *display_buffer = data->display_buffer;
+  ColormanageProcessor *cm_processor_positions = data->cm_processor_positions;
+  ColormanageProcessor *cm_processor_colors = data->cm_processor_colors;
   const int ycc_mode = data->ycc_mode;
 
   ScopesUpdateDataChunk *data_chunk = static_cast<ScopesUpdateDataChunk *>(tls->userdata_chunk);
@@ -1707,27 +1790,25 @@ static void scopes_update_cb(void *__restrict userdata,
   const int savedlines = y / rows_per_sample_line;
   const bool do_sample_line = (savedlines < scopes->sample_lines) &&
                               (y % rows_per_sample_line) == 0;
-  const bool is_float = (ibuf->float_buffer.data != nullptr);
+  const int channels = (data->float_data) ? ibuf->channels : 4;
 
-  if (is_float) {
-    rf = ibuf->float_buffer.data + size_t(y) * ibuf->x * ibuf->channels;
+  if (data->float_data) {
+    rf = data->float_data + size_t(y) * ibuf->x * channels;
   }
   else {
-    rc = display_buffer + size_t(y) * ibuf->x * ibuf->channels;
+    rc = data->byte_data + size_t(y) * ibuf->x * channels;
   }
 
   for (int x = 0; x < ibuf->x; x++) {
-    float rgba[4], ycc[3], luma;
+    float rgba[4], luma;
 
-    if (is_float) {
+    if (data->float_data) {
       switch (ibuf->channels) {
         case 4:
           copy_v4_v4(rgba, rf);
-          cm_processor->apply_v4(rgba);
           break;
         case 3:
           copy_v3_v3(rgba, rf);
-          cm_processor->apply_v3(rgba);
           rgba[3] = 1.0f;
           break;
         case 2:
@@ -1741,41 +1822,60 @@ static void scopes_update_cb(void *__restrict userdata,
         default:
           BLI_assert_unreachable();
       }
+      rf += channels;
     }
     else {
-      for (int c = 4; c--;) {
-        rgba[c] = rc[c] * INV_255;
-      }
+      rgba_uchar_to_float(rgba, rc);
+      rc += channels;
+    }
+
+    /* Compute position in scope colorspace. */
+    float position_rgba[4];
+    copy_v4_v4(position_rgba, rgba);
+    if (cm_processor_positions) {
+      cm_processor_positions->apply_v4(position_rgba);
     }
 
     /* we still need luma for histogram */
-    luma = IMB_colormanagement_get_luminance(rgba);
+    luma = math::dot(data->luma_coefficients, float3(position_rgba));
 
     /* check for min max */
+    float position_ycc[3];
     if (ycc_mode == -1) {
-      minmax_v3v3_v3(min, max, rgba);
+      minmax_v3v3_v3(min, max, position_rgba);
     }
     else {
-      rgb_to_ycc(rgba[0], rgba[1], rgba[2], &ycc[0], &ycc[1], &ycc[2], ycc_mode);
-      mul_v3_fl(ycc, INV_255);
-      minmax_v3v3_v3(min, max, ycc);
+      rgb_to_ycc(position_rgba[0],
+                 position_rgba[1],
+                 position_rgba[2],
+                 &position_ycc[0],
+                 &position_ycc[1],
+                 &position_ycc[2],
+                 ycc_mode);
+      mul_v3_fl(position_ycc, INV_255);
+      minmax_v3v3_v3(min, max, position_ycc);
     }
     /* Increment count for histogram. */
     bin_lum[get_bin_float(luma)]++;
-    bin_r[get_bin_float(rgba[0])]++;
-    bin_g[get_bin_float(rgba[1])]++;
-    bin_b[get_bin_float(rgba[2])]++;
-    bin_a[get_bin_float(rgba[3])]++;
+    bin_r[get_bin_float(position_rgba[0])]++;
+    bin_g[get_bin_float(position_rgba[1])]++;
+    bin_b[get_bin_float(position_rgba[2])]++;
+    bin_a[get_bin_float(position_rgba[3])]++;
 
     /* save sample if needed */
     if (do_sample_line) {
       const float fx = float(x) / float(ibuf->x);
       const int idx = 2 * (ibuf->x * savedlines + x);
-      save_sample_line(scopes, idx, fx, rgba, ycc);
-    }
 
-    rf += ibuf->channels;
-    rc += ibuf->channels;
+      save_sample_line(scopes,
+                       cm_processor_colors,
+                       data->yuv_matrix,
+                       idx,
+                       fx,
+                       position_rgba,
+                       position_ycc,
+                       rgba);
+    }
   }
 }
 
@@ -1822,12 +1922,11 @@ void BKE_scopes_update(Scopes *scopes,
   int a;
   uint nl, na, nr, ng, nb;
   double divl, diva, divr, divg, divb;
-  const uchar *display_buffer = nullptr;
   int ycc_mode = -1;
-  void *cache_handle = nullptr;
-  std::optional<ColormanageProcessor> cm_processor;
+  std::optional<ColormanageProcessor> cm_processor_positions;
+  std::optional<ColormanageProcessor> cm_processor_colors;
 
-  if (ibuf->byte_buffer.data == nullptr && ibuf->float_buffer.data == nullptr) {
+  if (!ibuf->byte_data() && !ibuf->float_data()) {
     return;
   }
 
@@ -1908,25 +2007,25 @@ void BKE_scopes_update(Scopes *scopes,
   scopes->vecscope_rgb = MEM_new_array_zeroed<float>(3 * size_t(scopes->waveform_tot),
                                                      "vectorscope color channel");
 
-  if (ibuf->float_buffer.data) {
-    cm_processor = ColormanageProcessor::display_processor_new(view_settings, display_settings);
-  }
-  else {
-    display_buffer = const_cast<const uchar *>(
-        IMB_display_buffer_acquire(ibuf, view_settings, display_settings, &cache_handle));
-  }
+  cm_processor_positions = ColormanageProcessor::display_processor_for_imbuf(
+      ibuf, view_settings, display_settings, DISPLAY_SPACE_SCOPE);
+  cm_processor_colors = ColormanageProcessor::display_processor_for_imbuf(
+      ibuf, view_settings, display_settings, DISPLAY_SPACE_DRAW);
+
+  const ocio::ScopeInfo scope_info = IMB_colormanagement_get_scope_info(display_settings,
+                                                                        view_settings);
 
   /* Keep number of threads in sync with the merge parts below. */
   ScopesUpdateData data{};
   data.scopes = scopes;
   data.ibuf = ibuf;
-  if (cm_processor) {
-    data.cm_processor = &cm_processor.value();
-  }
-  else {
-    data.cm_processor = nullptr;
-  }
-  data.display_buffer = display_buffer;
+  data.cm_processor_positions = (cm_processor_positions) ? &cm_processor_positions.value() :
+                                                           nullptr;
+  data.cm_processor_colors = (cm_processor_colors) ? &cm_processor_colors.value() : nullptr;
+  data.luma_coefficients = scope_info.luma_coefficients;
+  data.yuv_matrix = scope_info.yuv_matrix;
+  data.float_data = ibuf->float_data();
+  data.byte_data = ibuf->byte_data();
   data.ycc_mode = ycc_mode;
 
   ScopesUpdateDataChunk data_chunk = {{0}};
@@ -1961,10 +2060,6 @@ void BKE_scopes_update(Scopes *scopes,
     scopes->hist.data_g[a] = data_chunk.bin_g[a] * divg;
     scopes->hist.data_b[a] = data_chunk.bin_b[a] * divb;
     scopes->hist.data_a[a] = data_chunk.bin_a[a] * diva;
-  }
-
-  if (cache_handle) {
-    IMB_display_buffer_release(cache_handle);
   }
 
   scopes->ok = 1;
@@ -2028,7 +2123,7 @@ void BKE_color_managed_view_settings_init(ColorManagedViewSettings *view_setting
   STRNCPY_UTF8(view_settings->view_transform, view_transform);
   STRNCPY_UTF8(view_settings->look, "None");
 
-  view_settings->flag = 0;
+  view_settings->flag = eColorManageView_Flag{};
   view_settings->gamma = 1.0f;
   view_settings->exposure = 0.0f;
   view_settings->temperature = 6500.0f;
@@ -2094,6 +2189,7 @@ void BKE_color_managed_colorspace_settings_init(
     ColorManagedColorspaceSettings *colorspace_settings)
 {
   STRNCPY_UTF8(colorspace_settings->name, "");
+  STRNCPY_UTF8(colorspace_settings->interop_id, "");
 }
 
 void BKE_color_managed_colorspace_settings_copy(
@@ -2101,12 +2197,110 @@ void BKE_color_managed_colorspace_settings_copy(
     const ColorManagedColorspaceSettings *settings)
 {
   STRNCPY_UTF8(colorspace_settings->name, settings->name);
+  STRNCPY_UTF8(colorspace_settings->interop_id, settings->interop_id);
 }
 
 bool BKE_color_managed_colorspace_settings_equals(const ColorManagedColorspaceSettings *settings1,
                                                   const ColorManagedColorspaceSettings *settings2)
 {
   return STREQ(settings1->name, settings2->name);
+}
+
+bool BKE_curvemapping_equals(const CurveMapping *a_ptr, const CurveMapping *b_ptr)
+{
+  const CurveMapping &a = *a_ptr;
+  const CurveMapping &b = *b_ptr;
+  /* CUMA_PREMULLED is ignored because it's a runtime flag. */
+  if ((a.flag & ~CUMA_PREMULLED) != (b.flag & ~CUMA_PREMULLED) || a.tone != b.tone ||
+      a.preset != b.preset)
+  {
+    return false;
+  }
+  if (a.clipr.xmin != b.clipr.xmin || a.clipr.xmax != b.clipr.xmax ||
+      a.clipr.ymin != b.clipr.ymin || a.clipr.ymax != b.clipr.ymax)
+  {
+    return false;
+  }
+  if (float3(a.black) != float3(b.black)) {
+    return false;
+  }
+  if (float3(a.white) != float3(b.white)) {
+    return false;
+  }
+
+  /* Other flags are runtime-flags and ignored here. */
+  const eCurveMapPoint_Flag point_flag_mask = CUMA_HANDLE_VECTOR | CUMA_HANDLE_AUTO_ANIM;
+  for (const int curve_i : IndexRange(CM_TOT)) {
+    const CurveMap &a_curve = a.cm[curve_i];
+    const CurveMap &b_curve = b.cm[curve_i];
+    if (a_curve.totpoint != b_curve.totpoint) {
+      return false;
+    }
+    if (a_curve.default_handle_type != b_curve.default_handle_type) {
+      return false;
+    }
+    for (const int point_i : IndexRange(a_curve.totpoint)) {
+      const CurveMapPoint &a_point = a_curve.curve[point_i];
+      const CurveMapPoint &b_point = b_curve.curve[point_i];
+      if (a_point.x != b_point.x || a_point.y != b_point.y ||
+          (a_point.flag & point_flag_mask) != (b_point.flag & point_flag_mask))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static void *idp_struct_curvemapping_create()
+{
+  return BKE_curvemapping_add(4, 0.0f, 0.0f, 1.0f, 1.0f);
+}
+
+static void *idp_struct_curvemapping_copy(const void *src, const int /*flag*/)
+{
+  return BKE_curvemapping_copy(static_cast<const CurveMapping *>(src));
+}
+
+static void idp_struct_curvemapping_free(void *data)
+{
+  BKE_curvemapping_free(static_cast<CurveMapping *>(data));
+}
+
+static void idp_struct_curvemapping_blend_write(BlendWriter *writer, const void *data)
+{
+  BKE_curvemapping_blend_write(writer, static_cast<const CurveMapping *>(data));
+}
+
+static void idp_struct_curvemapping_blend_read(BlendDataReader *reader, void **data_p)
+{
+  CurveMapping **cm = reinterpret_cast<CurveMapping **>(data_p);
+  BLO_read_struct(reader, CurveMapping, cm);
+  if (*cm) {
+    BKE_curvemapping_blend_read(reader, *cm);
+  }
+}
+
+static bool idp_struct_curvemapping_equals(const void *a, const void *b)
+{
+  return BKE_curvemapping_equals(static_cast<const CurveMapping *>(a),
+                                 static_cast<const CurveMapping *>(b));
+}
+
+static const IDPropertyStructTypeInfo idp_struct_type_curvemapping = {
+    .idp_type = IDP_CURVE_MAPPING,
+    .rna_identifier = "CurveMapping",
+    .create_default = idp_struct_curvemapping_create,
+    .copy = idp_struct_curvemapping_copy,
+    .free = idp_struct_curvemapping_free,
+    .blend_write = idp_struct_curvemapping_blend_write,
+    .blend_read = idp_struct_curvemapping_blend_read,
+    .equals = idp_struct_curvemapping_equals,
+};
+
+void BKE_curvemapping_idproperty_type_register()
+{
+  IDP_struct_type_register(idp_struct_type_curvemapping);
 }
 
 }  // namespace blender

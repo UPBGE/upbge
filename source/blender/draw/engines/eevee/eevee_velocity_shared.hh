@@ -2,7 +2,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/**
+/** \file
+ * \ingroup eevee
+ *
  * Shared code between host and client code-bases.
  */
 
@@ -16,24 +18,24 @@ namespace blender::eevee {
 
 #define VELOCITY_INVALID 512.0
 
-enum [[host_shared]] eVelocityStep : uint32_t {
+enum eVelocityStep : uint32_t {
   STEP_PREVIOUS,
   STEP_NEXT,
   STEP_CURRENT,
 };
 
-struct [[host_shared]] VelocityObjectIndex {
+struct VelocityObjectIndex {
   /** Offset inside #VelocityObjectBuf for each time-step. Indexed using eVelocityStep. */
   packed_int3 ofs;
   /** Temporary index to copy this to the #VelocityIndexBuf. */
-  uint resource_id;
+  uint resource_index;
 
 #ifndef GPU_SHADER
-  VelocityObjectIndex() : ofs(-1, -1, -1), resource_id(-1) {};
+  VelocityObjectIndex() : ofs(-1, -1, -1), resource_index(-1) {};
 #endif
 };
 
-struct [[host_shared]] VelocityGeometryIndex {
+struct VelocityGeometryIndex {
   /** Offset inside #VelocityGeometryBuf for each time-step. Indexed using eVelocityStep. */
   packed_int3 ofs;
   /** If true, compute deformation motion blur. */
@@ -51,7 +53,7 @@ struct [[host_shared]] VelocityGeometryIndex {
 #endif
 };
 
-struct [[host_shared]] VelocityIndex {
+struct VelocityIndex {
   struct VelocityObjectIndex obj;
   struct VelocityGeometryIndex geo;
 };

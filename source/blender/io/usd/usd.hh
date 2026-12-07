@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <string>
+
 #include "../common/IO_orientation.hh"
 
 #include "DEG_depsgraph.hh"
@@ -113,7 +115,6 @@ enum class SceneUnits {
 };
 
 struct USDExportParams {
-  bool export_animation = false;
   bool selected_objects_only = false;
 
   bool export_meshes = true;
@@ -140,6 +141,9 @@ struct USDExportParams {
   bool export_custom_properties = true;
   bool author_blender_name = true;
   bool allow_unicode = true;
+
+  bool export_animation = false;
+  int incremental_frames = 0;
 
   SubdivExportMode export_subdiv = SubdivExportMode::Match;
   enum eEvaluationMode evaluation_mode = DAG_EVAL_VIEWPORT;
@@ -173,8 +177,10 @@ struct USDExportParams {
   SceneUnits convert_scene_units = SceneUnits::Meters;
   float custom_meters_per_unit = 1.0f;
 
-  /** Communication structure between the wmJob management code and the worker code. Currently used
-   * to generate safely reports from the worker thread. */
+  /**
+   * Communication structure between the wmJob management code and the worker code. Currently used
+   * to generate safely reports from the worker thread.
+   */
   wmJobWorkerStatus *worker_status = nullptr;
 };
 
@@ -183,7 +189,7 @@ struct USDImportParams {
   float light_intensity_scale;
   bool apply_unit_conversion_scale;
 
-  char mesh_read_flag;
+  MeshSeqCacheModifierReadFlag mesh_read_flag;
   bool set_frame_range;
   bool is_sequence;
   int sequence_len;

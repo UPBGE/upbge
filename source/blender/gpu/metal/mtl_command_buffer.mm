@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup gpu
+ */
+
 #include "DNA_userdef_types.h"
 
 #include "GPU_debug.hh"
@@ -20,6 +24,8 @@
 using namespace blender::gpu;
 
 namespace blender::gpu {
+
+static CLG_LogRef LOG = {"gpu.metal"};
 
 /* Counter for active command buffers. */
 volatile std::atomic<int> MTLCommandBufferManager::num_active_cmd_bufs_in_system = 0;
@@ -63,7 +69,7 @@ id<MTLCommandBuffer> MTLCommandBufferManager::ensure_begin()
       BLI_assert(context_.queue != nil);
       active_command_buffer_ = [context_.queue commandBufferWithDescriptor:desc];
 
-      std::string group_name = "CmdBuf: " + GPU_debug_get_groups_names({0, 1});
+      std::string group_name = "CmdBuf: " + GPU_debug_get_groups_names(IndexRange(0, 1));
       [active_command_buffer_ setLabel:@(group_name.c_str())];
       [desc release];
     }
@@ -73,6 +79,7 @@ id<MTLCommandBuffer> MTLCommandBufferManager::ensure_begin()
 
     [active_command_buffer_ retain];
     context_.main_command_buffer.inc_active_command_buffer_count();
+    active_safe_free_list_ = MTLContext::get_global_memory_manager()->acquire_current_safe_list();
 
     /* Ensure we begin new Scratch Buffer if we are on a new frame. */
     MTLScratchBufferManager &mem = context_.memory_manager;
@@ -114,14 +121,14 @@ bool MTLCommandBufferManager::submit(bool wait)
 
   /*** Submit Command Buffer. ***/
   /* Command buffer lifetime tracking. */
-  /* Increment current MTLSafeFreeList reference counter to flag MTLBuffers freed within
-   * the current command buffer lifetime as used.
+  /* The MTLSafeFreeList referenced since the command buffer was created flags MTLBuffers freed
+   * within the command buffer lifetime as used. Lists are released in order, so this also covers
+   * buffers freed into later lists.
    * This ensures that in-use resources are not prematurely de-referenced and returned to the
    * available buffer pool while they are in-use by the GPU. */
-  MTLSafeFreeList *cmd_free_buffer_list =
-      MTLContext::get_global_memory_manager()->get_current_safe_list();
+  MTLSafeFreeList *cmd_free_buffer_list = active_safe_free_list_;
   BLI_assert(cmd_free_buffer_list);
-  cmd_free_buffer_list->increment_reference();
+  active_safe_free_list_ = nullptr;
 
   id<MTLCommandBuffer> cmd_buffer_ref = active_command_buffer_;
   [cmd_buffer_ref retain];
@@ -165,7 +172,7 @@ bool MTLCommandBufferManager::submit(bool wait)
 
       NSError *error = [active_command_buffer_ error];
       if (error != nil) {
-        NSLog(@"%@", error);
+        CLOG_ERROR(&LOG, "Command buffer error: %s", [[error localizedDescription] UTF8String]);
         BLI_assert(false);
       }
     }
@@ -273,6 +280,12 @@ bool MTLCommandBufferManager::end_active_command_encoder(bool retain_framebuffer
       [active_compute_command_encoder_ endEncoding];
       [active_compute_command_encoder_ release];
       active_compute_command_encoder_ = nil;
+      break;
+    case MTL_ACCELERATION_STRUCTURE_COMMAND_ENCODER:
+      BLI_assert(active_acceleration_structure_command_encoder_ != nil);
+      [active_acceleration_structure_command_encoder_ endEncoding];
+      [active_acceleration_structure_command_encoder_ release];
+      active_acceleration_structure_command_encoder_ = nil;
       break;
     default: {
       BLI_assert(false && "Invalid command encoder type");
@@ -434,6 +447,43 @@ id<MTLComputeCommandEncoder> MTLCommandBufferManager::ensure_begin_compute_encod
   }
   BLI_assert(active_compute_command_encoder_ != nil);
   return active_compute_command_encoder_;
+}
+
+id<MTLAccelerationStructureCommandEncoder> MTLCommandBufferManager::
+    ensure_begin_acceleration_structure_encoder()
+{
+  /* Ensure active command buffer. */
+  id<MTLCommandBuffer> cmd_buf = this->ensure_begin();
+  BLI_assert(cmd_buf);
+
+  /* Ensure no existing command encoder of a different type is active. */
+  if (active_command_encoder_type_ != MTL_ACCELERATION_STRUCTURE_COMMAND_ENCODER) {
+    this->end_active_command_encoder();
+  }
+
+  /* Begin new Acceleration Structure Encoder. */
+  if (active_acceleration_structure_command_encoder_ == nil) {
+    active_acceleration_structure_command_encoder_ = [cmd_buf accelerationStructureCommandEncoder];
+    BLI_assert(active_acceleration_structure_command_encoder_ != nil);
+    [active_acceleration_structure_command_encoder_ retain];
+    active_command_encoder_type_ = MTL_ACCELERATION_STRUCTURE_COMMAND_ENCODER;
+
+    /* Add debug label. */
+    if (G.debug & G_DEBUG_GPU) {
+      std::string debug_name = GPU_debug_get_groups_names({1, 1});
+      [active_acceleration_structure_command_encoder_ setLabel:@(debug_name.c_str())];
+    }
+
+    /* Unroll pending debug groups. */
+    if (G.debug & G_DEBUG_GPU) {
+      unfold_pending_debug_groups();
+    }
+
+    /* Update command buffer encoder heuristics. */
+    this->register_encoder_counters();
+  }
+  BLI_assert(active_acceleration_structure_command_encoder_ != nil);
+  return active_acceleration_structure_command_encoder_;
 }
 
 /** \} */
@@ -651,7 +701,8 @@ bool MTLCommandBufferManager::insert_memory_barrier(GPUBarrier barrier_bits,
     /* Issue barrier based on encoder. */
     switch (active_command_encoder_type_) {
       case MTL_NO_COMMAND_ENCODER:
-      case MTL_BLIT_COMMAND_ENCODER: {
+      case MTL_BLIT_COMMAND_ENCODER:
+      case MTL_ACCELERATION_STRUCTURE_COMMAND_ENCODER: {
         /* No barrier to be inserted. */
         return false;
       }
@@ -894,6 +945,15 @@ void MTLComputeCommandEncoder::set_sampler(id<MTLSamplerState> sampler_state, in
 {
   [enc setSamplerState:sampler_state atIndex:index];
 }
+void MTLComputeCommandEncoder::set_acceleration_structure(id<MTLAccelerationStructure> accel,
+                                                          int index)
+{
+  [enc setAccelerationStructure:accel atBufferIndex:index];
+}
+void MTLComputeCommandEncoder::use_resource(id<MTLResource> resource, MTLResourceUsage usage)
+{
+  [enc useResource:resource usage:usage];
+}
 
 void MTLVertexCommandEncoder::set_buffer_offset(size_t offset, int index)
 {
@@ -915,6 +975,15 @@ void MTLVertexCommandEncoder::set_sampler(id<MTLSamplerState> sampler_state, int
 {
   [enc setVertexSamplerState:sampler_state atIndex:index];
 }
+void MTLVertexCommandEncoder::set_acceleration_structure(id<MTLAccelerationStructure> accel,
+                                                         int index)
+{
+  [enc setVertexAccelerationStructure:accel atBufferIndex:index];
+}
+void MTLVertexCommandEncoder::use_resource(id<MTLResource> resource, MTLResourceUsage usage)
+{
+  [enc useResource:resource usage:usage stages:MTLRenderStageVertex];
+}
 
 void MTLFragmentCommandEncoder::set_buffer_offset(size_t offset, int index)
 {
@@ -935,6 +1004,15 @@ void MTLFragmentCommandEncoder::set_texture(id<MTLTexture> tex, int index)
 void MTLFragmentCommandEncoder::set_sampler(id<MTLSamplerState> sampler_state, int index)
 {
   [enc setFragmentSamplerState:sampler_state atIndex:index];
+}
+void MTLFragmentCommandEncoder::set_acceleration_structure(id<MTLAccelerationStructure> accel,
+                                                           int index)
+{
+  [enc setFragmentAccelerationStructure:accel atBufferIndex:index];
+}
+void MTLFragmentCommandEncoder::use_resource(id<MTLResource> resource, MTLResourceUsage usage)
+{
+  [enc useResource:resource usage:usage stages:MTLRenderStageFragment];
 }
 
 }  // namespace blender::gpu

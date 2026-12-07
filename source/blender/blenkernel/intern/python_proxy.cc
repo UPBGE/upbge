@@ -20,12 +20,12 @@
  * ***** END GPL LICENSE BLOCK *****
  */
 
-#include "BLI_fileops.h"
+#include "BLI_fileops.hh"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_string_utils.hh"
 #include "DNA_property_types.h" /* For MAX_PROPSTRING */
 #include "DNA_python_proxy_types.h"
@@ -248,8 +248,10 @@ static PythonProxyProperty *copy_property(PythonProxyProperty *pprop)
   ppropn = (PythonProxyProperty *)MEM_dupalloc(pprop);
 
   BLI_duplicatelist(&ppropn->enumval, &pprop->enumval);
-  for (LinkData *link = (LinkData *)ppropn->enumval.first; link; link = link->next) {
-    link->data = MEM_dupalloc_void(link->data);
+  for (LinkData *link = ppropn->enumval.first(); link; link = link->next) {
+    char *data = MEM_new_array_uninitialized<char>(MAX_PROPSTRING, __func__);
+    memcpy(data, link->data, MAX_PROPSTRING);
+    link->data = data;
   }
 
   return ppropn;
@@ -257,18 +259,18 @@ static PythonProxyProperty *copy_property(PythonProxyProperty *pprop)
 
 static void free_property(PythonProxyProperty *pprop)
 {
-  for (LinkData *link = (LinkData *)pprop->enumval.first; link; link = link->next) {
+  for (LinkData *link = pprop->enumval.first(); link; link = link->next) {
     MEM_delete_void(link->data);
   }
   BLI_freelistN(&pprop->enumval);
   MEM_delete(pprop);
 }
 
-static void free_properties(ListBase *lb)
+static void free_properties(ListBaseT<PythonProxyProperty> *lb)
 {
   PythonProxyProperty *pprop;
 
-  while ((pprop = (PythonProxyProperty *)lb->first)) {
+  while ((pprop = lb->first())) {
     BLI_remlink(lb, pprop);
     free_property(pprop);
   }
@@ -278,8 +280,8 @@ static void free_properties(ListBase *lb)
 static void create_properties(PythonProxy *pp, PyObject *cls)
 {
   PyObject *args_dict, *pyitems;
-  ListBase properties;
-  memset(&properties, 0, sizeof(ListBase));
+  ListBaseT<PythonProxyProperty> properties;
+  memset(&properties, 0, sizeof(ListBaseT<PythonProxyProperty>));
 
   args_dict = PyObject_GetAttrString(cls, "args");
 
@@ -421,7 +423,7 @@ static void create_properties(PythonProxy *pp, PyObject *cls)
     }
 
     bool found = false;
-    for (PythonProxyProperty *propit = (PythonProxyProperty *)pp->properties.first; propit; propit = propit->next) {
+    for (PythonProxyProperty *propit = pp->properties.first(); propit; propit = propit->next) {
       if ((strcmp(propit->name, pprop->name) == 0) && propit->type == pprop->type) {
         /* We never reuse a enum property because we don't know if one of the
          * enum value was modified and it easier to just copy the current item
@@ -434,7 +436,7 @@ static void create_properties(PythonProxy *pp, PyObject *cls)
            */
           char *str = (char *)((LinkData *)BLI_findlink(&propit->enumval, propit->itemval))->data;
           int j = 0;
-          for (LinkData *link = (LinkData *)pprop->enumval.first; link; link = link->next) {
+          for (LinkData *link = pprop->enumval.first(); link; link = link->next) {
             if (strcmp((const char *)link->data, str) == 0) {
               pprop->itemval = j;
             }
@@ -463,7 +465,7 @@ static void create_properties(PythonProxy *pp, PyObject *cls)
   }
 
   // Free properties no used in the new component.
-  for (PythonProxyProperty *propit = (PythonProxyProperty *)pp->properties.first; propit;) {
+  for (PythonProxyProperty *propit = pp->properties.first(); propit;) {
     PythonProxyProperty *prop = propit;
     propit = propit->next;
     free_property(prop);
@@ -496,7 +498,7 @@ static bool load_class(PythonProxy *pp,
     Py_XDECREF(item); \
     PyDict_DelItemString(sys_modules, "bge"); \
     PyDict_DelItemString(sys_modules, "bge.types"); \
-    BLI_path_split_dir_part(maggie->filepath, path, sizeof(path)); \
+    BLI_path_split_dir_part(maggie->filepath, path); \
     pypath = PyC_UnicodeFromBytes(path); \
     index = PySequence_Index(sys_path, pypath); \
     /* Safely remove the value by finding their index. */ \
@@ -504,8 +506,8 @@ static bool load_class(PythonProxy *pp,
       PySequence_DelItem(sys_path, index); \
     } \
     Py_DECREF(pypath); \
-    for (Library *lib = (Library *)maggie->libraries.first; lib; lib = (Library *)lib->id.next) { \
-      BLI_path_split_dir_part(lib->filepath, path, sizeof(path)); \
+    for (Library *lib = maggie->libraries.first(); lib; lib = (Library *)lib->id.next) { \
+      BLI_path_split_dir_part(lib->filepath, path); \
       pypath = PyC_UnicodeFromBytes(path); \
       index = PySequence_Index(sys_path, pypath); \
       /* Safely remove the value by finding their index. */ \
@@ -531,14 +533,14 @@ static bool load_class(PythonProxy *pp,
   sys_path = PySys_GetObject("path");
   /* Add to sys.path the path to all the used library to follow game engine sys.path management.
    * These path are remove later in FINISH. */
-  for (Library *lib = (Library *)maggie->libraries.first; lib; lib = (Library *)lib->id.next) {
-    BLI_path_split_dir_part(lib->filepath, path, sizeof(path));
+  for (Library *lib = maggie->libraries.first(); lib; lib = (Library *)lib->id.next) {
+    BLI_path_split_dir_part(lib->filepath, path);
     pypath = PyC_UnicodeFromBytes(path);
     PyList_Insert(sys_path, 0, pypath);
     Py_DECREF(pypath);
   }
   /* Add default path */
-  BLI_path_split_dir_part(maggie->filepath, path, sizeof(path));
+  BLI_path_split_dir_part(maggie->filepath, path);
   pypath = PyC_UnicodeFromBytes(path);
   PyList_Insert(sys_path, 0, pypath);
   Py_DECREF(pypath);
@@ -690,8 +692,6 @@ static PythonProxy *BKE_python_class_create_file(char *import,
   char *modulename;
   char filename[FILE_MAX];
   char respath[FILE_MAX];
-  size_t filesize = 0;
-  unsigned char *orgfilecontent;
   char *filecontent;
   Main *maggie = CTX_data_main(context);
   struct Text *text;
@@ -713,25 +713,32 @@ static PythonProxy *BKE_python_class_create_file(char *import,
   }
 
   strcpy(filename, modulename);
-  BLI_path_extension_ensure(filename, FILE_MAX, ".py");
+  BLI_path_extension_ensure(MutableCStr(filename, FILE_MAX), ".py");
 
   if (BLI_findstring(&maggie->texts, filename, offsetof(ID, name) + 2)) {
     BKE_reportf(reports, RPT_ERROR_INVALID_INPUT, "File %s already exists.", filename);
     return nullptr;
   }
 
-  text = BKE_text_add(maggie, filename);
-
   const std::optional<std::string> template_path = BKE_appdir_folder_id(BLENDER_SYSTEM_SCRIPTS,
                                                                         template_dir);
+  if (!template_path) {
+    BKE_reportf(reports, RPT_ERROR_INVALID_INPUT, "Could not find template directory %s.", template_dir);
+    return nullptr;
+  }
   BLI_strncpy(respath, template_path->c_str(), sizeof(respath));
-  BLI_path_append(respath, sizeof(respath), template_name);
+  BLI_path_append(respath, template_name);
 
-  orgfilecontent = (unsigned char *)BLI_file_read_text_as_mem(respath, 0, &filesize);
-  orgfilecontent[filesize] = '\0';
+  std::optional<Vector<char>> orgfilecontent = BLI_file_read_text_as_mem(respath, 1);
+  if (!orgfilecontent) {
+    BKE_reportf(reports, RPT_ERROR_INVALID_INPUT, "Could not read template file %s.", respath);
+    return nullptr;
+  }
+  orgfilecontent->append('\0');
 
-  filecontent = BLI_string_replaceN((char *)orgfilecontent, "%Name%", classname);
+  filecontent = BLI_string_replaceN(orgfilecontent->data(), "%Name%", classname);
 
+  text = BKE_text_add(maggie, filename);
   BKE_text_write(text, filecontent, strlen(filecontent));
 
   MEM_delete(filecontent);
@@ -823,7 +830,7 @@ PythonProxy *BKE_python_proxy_copy(PythonProxy *pp)
   proxyn = (PythonProxy *)MEM_dupalloc(pp);
 
   BLI_listbase_clear(&proxyn->properties);
-  pprop = (PythonProxyProperty *)pp->properties.first;
+  pprop = pp->properties.first();
   while (pprop) {
     ppropn = copy_property(pprop);
     BLI_addtail(&proxyn->properties, ppropn);
@@ -838,13 +845,13 @@ PythonProxy *BKE_python_proxy_copy(PythonProxy *pp)
 #endif /* WITH_PYTHON */
 }
 
-void BKE_python_proxy_copy_list(ListBase *lbn, const ListBase *lbo)
+void BKE_python_proxy_copy_list(ListBaseT<PythonProxy> *lbn, const ListBaseT<PythonProxy> *lbo)
 {
 #ifdef WITH_PYTHON
   PythonProxy *proxy, *proxyn;
 
-  lbn->first = lbn->last = nullptr;
-  proxy = (PythonProxy *)lbo->first;
+  lbn->first_ = lbn->last_ = nullptr;
+  proxy = lbo->first();
   while (proxy) {
     proxyn = BKE_python_proxy_copy(proxy);
     BLI_addtail(lbn, proxyn);
@@ -867,12 +874,12 @@ void BKE_python_proxy_free(PythonProxy *pp)
 #endif /* WITH_PYTHON */
 }
 
-void BKE_python_proxy_free_list(ListBase *lb)
+void BKE_python_proxy_free_list(ListBaseT<PythonProxy> *lb)
 {
 #ifdef WITH_PYTHON
   PythonProxy *pp;
 
-  while ((pp = (PythonProxy *)lb->first)) {
+  while ((pp = lb->first())) {
     BLI_remlink(lb, pp);
     BKE_python_proxy_free(pp);
   }
@@ -884,7 +891,7 @@ void BKE_python_proxy_free_list(ListBase *lb)
 void *BKE_python_proxy_argument_dict_new(PythonProxy *pp)
 {
 #ifdef WITH_PYTHON
-  PythonProxyProperty *pprop = (PythonProxyProperty *)pp->properties.first;
+  PythonProxyProperty *pprop = pp->properties.first();
   PyObject *args = PyDict_New();
 
   while (pprop) {
@@ -965,10 +972,10 @@ void *BKE_python_proxy_argument_dict_new(PythonProxy *pp)
 void BKE_python_proxy_id_loop(PythonProxy *pp, BKEPyProxyIDFunc func, void *userdata)
 {
 #ifdef WITH_PYTHON
-  ListBase *properties = &pp->properties;
+  ListBaseT<PythonProxyProperty> *properties = &pp->properties;
   PythonProxyProperty *prop;
 
-  for (prop = (PythonProxyProperty *)properties->first; prop; prop = prop->next) {
+  for (prop = properties->first(); prop; prop = prop->next) {
 #define PT_DEF(name, lower, upper) func(pp, (ID **)&prop->lower, userdata, IDWALK_CB_USER);
     POINTER_TYPES
 #undef PT_DEF
@@ -981,12 +988,12 @@ void BKE_python_proxy_id_loop(PythonProxy *pp, BKEPyProxyIDFunc func, void *user
 #endif /* WITH_PYTHON */
 }
 
-void BKE_python_proxies_id_loop(ListBase *list, BKEPyProxyIDFunc func, void *userdata)
+void BKE_python_proxies_id_loop(ListBaseT<PythonProxy> *list, BKEPyProxyIDFunc func, void *userdata)
 {
 #ifdef WITH_PYTHON
   PythonProxy *pp;
 
-  for (pp = (PythonProxy *)list->first; pp; pp = pp->next) {
+  for (pp = list->first(); pp; pp = pp->next) {
     BKE_python_proxy_id_loop(pp, func, userdata);
   }
 #else

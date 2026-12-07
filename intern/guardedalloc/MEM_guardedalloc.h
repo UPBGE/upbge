@@ -47,8 +47,8 @@
 #define __MEM_GUARDEDALLOC_H__
 
 /* Needed for uintptr_t and attributes, exception, don't use BLI anywhere else in `MEM_*` */
-#include "../../source/blender/blenlib/BLI_compiler_attrs.h"
-#include "../../source/blender/blenlib/BLI_sys_types.h"
+#include "../../source/blender/blenlib/BLI_compiler_attrs.hh"
+#include "../../source/blender/blenlib/BLI_sys_types.hh"
 
 #include <cstring>
 
@@ -89,34 +89,6 @@ void MEM_delete_void(void *vmemh);
  */
 extern short (*MEM_testN)(void *vmemh);
 #endif
-
-/**
- * Duplicates a block of memory, and returns a pointer to the
- * newly allocated block.
- * NULL-safe; will return NULL when receiving a NULL pointer.
- *
- * Use this version only for void pointers. */
-void *MEM_dupalloc_void(const void *vmemh) /* ATTR_MALLOC */ ATTR_WARN_UNUSED_RESULT;
-
-/**
- * Reallocates a block of memory, and returns pointer to the newly
- * allocated block, the old one is freed. this is not as optimized
- * as a system realloc but just makes a new allocation and copies
- * over from existing memory. */
-extern void *(*MEM_realloc_uninitialized_id)(
-    void *vmemh, size_t len, const char *str) /* ATTR_MALLOC */ ATTR_WARN_UNUSED_RESULT
-    ATTR_ALLOC_SIZE(2);
-
-/**
- * A variant of realloc which zeros new bytes
- */
-extern void *(*MEM_realloc_zeroed_id)(void *vmemh,
-                                      size_t len,
-                                      const char *str) /* ATTR_MALLOC */ ATTR_WARN_UNUSED_RESULT
-    ATTR_ALLOC_SIZE(2);
-
-#define MEM_realloc_uninitialized(vmemh, len) MEM_realloc_uninitialized_id(vmemh, len, __func__)
-#define MEM_realloc_zeroed(vmemh, len) MEM_realloc_zeroed_id(vmemh, len, __func__)
 
 /**
  * Allocate a block of memory of size len, with tag name str. The
@@ -190,7 +162,7 @@ extern void *(*MEM_new_array_zeroed_aligned)(
  *
  * These functions allow to control the behavior of the guarded allocator, and to retrieve (debug)
  * information about allocated memory.
- */
+ * \{ */
 
 /**
  * Print a list of the names and sizes of all allocated memory
@@ -641,7 +613,7 @@ template<typename T> inline T *MEM_dupalloc(const T *other)
 
   static_assert(!std::is_void_v<T>);
 
-  return static_cast<T *>(MEM_dupalloc_void(other));
+  return static_cast<T *>(mem_guarded::internal::mem_dupallocN(other));
 }
 
 template<typename T> inline void MEM_delete_void(T *ptr)

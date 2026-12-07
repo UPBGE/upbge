@@ -8,8 +8,8 @@
 
 #include "BKE_global.hh"
 
-#include "BLI_math_base.h"
-#include "BLI_math_bits.h"
+#include "BLI_math_base_c.hh"
+#include "BLI_math_bits.hh"
 
 #include "GPU_capabilities.hh"
 
@@ -28,6 +28,7 @@ namespace blender::gpu {
 GLStateManager::GLStateManager()
 {
   /* Set other states that never change. */
+  glEnable(GL_PROGRAM_POINT_SIZE);
   glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
   glEnable(GL_MULTISAMPLE);
 
@@ -96,9 +97,7 @@ void GLStateManager::set_state(const GPUState &state)
   if (changed.culling_test != 0) {
     set_backface_culling(GPUFaceCullTest(state.culling_test));
   }
-  if (changed.logic_op_xor != 0) {
-    set_logic_op(state.logic_op_xor);
-  }
+
   if (changed.invert_facing != 0) {
     set_facing(state.invert_facing);
   }
@@ -133,17 +132,6 @@ void GLStateManager::set_state(const GPUState &state)
 void GLStateManager::set_mutable_state(const GPUStateMutable &state)
 {
   GPUStateMutable changed = state ^ current_mutable_;
-
-  /* TODO: remove, should be uniform. */
-  if (float_as_uint(changed.point_size) != 0) {
-    if (state.point_size > 0.0f) {
-      glEnable(GL_PROGRAM_POINT_SIZE);
-    }
-    else {
-      glDisable(GL_PROGRAM_POINT_SIZE);
-      glPointSize(fabsf(state.point_size));
-    }
-  }
 
   if (float_as_uint(changed.line_width) != 0) {
     /* TODO: remove, should use wide line shader. */
@@ -273,17 +261,6 @@ void GLStateManager::set_clip_distances(const int new_dist_len, const int old_di
   }
   for (int i = new_dist_len; i < old_dist_len; i++) {
     glDisable(GL_CLIP_DISTANCE0 + i);
-  }
-}
-
-void GLStateManager::set_logic_op(const bool enable)
-{
-  if (enable) {
-    glEnable(GL_COLOR_LOGIC_OP);
-    glLogicOp(GL_XOR);
-  }
-  else {
-    glDisable(GL_COLOR_LOGIC_OP);
   }
 }
 

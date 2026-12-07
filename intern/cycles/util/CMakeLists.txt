@@ -29,6 +29,7 @@ set(SRC
   string.cpp
   system.cpp
   task.cpp
+  task_limiter.cpp
   thread.cpp
   time.cpp
   transform.cpp
@@ -38,17 +39,13 @@ set(SRC
 
 set(LIB
   PUBLIC bf::dependencies::openimageio
-  PRIVATE bf::dependencies::jpeg
   PUBLIC bf::dependencies::optional::tbb
   PUBLIC bf::dependencies::optional::embree
   PUBLIC bf::dependencies::optional::openpgl
   PUBLIC bf::dependencies::optional::openvdb
-  PRIVATE bf::dependencies::optional::opencolorio
+  PRIVATE bf::dependencies::opencolorio
   PRIVATE bf::dependencies::zstd
-  PRIVATE bf::dependencies::optional::openexr
-  # Used by OpenImageIO headers, which fallback to a bundled version. But we
-  # need to use the same version as Blender to avoid symbol conflicts.
-  PRIVATE bf::dependencies::fmt
+  PRIVATE bf::dependencies::openexr
 )
 
 set(SRC_HEADERS
@@ -94,6 +91,9 @@ set(SRC_HEADERS
   math_int4.h
   math_int8.h
   math_dual.h
+  math_float3x3.h
+  math_quaternion.h
+  math_spherical_harmonics.h
   md5.h
   murmurhash.h
   nanovdb.h
@@ -119,6 +119,7 @@ set(SRC_HEADERS
   string.h
   system.h
   task.h
+  task_limiter.h
   tbb.h
   thread.h
   time.h
@@ -129,6 +130,7 @@ set(SRC_HEADERS
   types_float3.h
   types_float4.h
   types_float8.h
+  types_gpu_compressed.h
   types_image.h
   types_int2.h
   types_int3.h
@@ -136,6 +138,7 @@ set(SRC_HEADERS
   types_int8.h
   types_normal.h
   types_spectrum.h
+  types_spherical_harmonics.h
   types_rgbe.h
   types_uchar2.h
   types_uchar3.h
@@ -145,6 +148,8 @@ set(SRC_HEADERS
   types_uint4.h
   types_ushort4.h
   types_dual.h
+  types_float3x3.h
+  types_quaternion.h
   unique_ptr.h
   unique_ptr_vector.h
   vector.h
@@ -165,7 +170,7 @@ if(WITH_OPENVDB AND MSVC_CLANG)
   set_source_files_properties(openvdb.cpp PROPERTIES COMPILE_FLAGS -fno-delayed-template-parsing)
 endif()
 
-if(WITH_OPENCOLORIO AND WIN32 AND NOT USD_OVERRIDE_OPENCOLORIO)
+if(WIN32 AND NOT USD_OVERRIDE_OPENCOLORIO)
   add_definitions(-DOpenColorIO_SKIP_IMPORTS)
 endif()
 

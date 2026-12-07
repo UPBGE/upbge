@@ -10,8 +10,8 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_linklist_stack.h"
-#include "BLI_math_vector.h"
+#include "BLI_linklist_stack.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "bmesh.hh"
 
@@ -159,7 +159,7 @@ static int recalc_face_normals_find_index(BMesh *bm,
               float loop_dir_dot;
               /* Highly unlikely the furthest loop is also the concave part of an ngon,
                * but it can be contrived with _very_ non-planar faces - so better check. */
-              if (UNLIKELY(dot_v3v3(loop_dir, l_iter->f->no) < 0.0f)) {
+              if (dot_v3v3(loop_dir, l_iter->f->no) < 0.0f) [[unlikely]] {
                 negate_v3(loop_dir);
               }
               loop_dir_dot = dot_v3v3(dir, loop_dir);
@@ -260,15 +260,9 @@ void bmo_recalc_face_normals_exec(BMesh *bm, BMOperator *op)
   int *groups_array = MEM_new_array_uninitialized<int>(bm->totface, __func__);
   BMFace **faces_grp = MEM_new_array_uninitialized<BMFace *>(bm->totface, __func__);
 
-  int (*group_index)[2];
-  const int group_tot = BM_mesh_calc_face_groups(bm,
-                                                 groups_array,
-                                                 &group_index,
-                                                 bmo_recalc_normal_loop_filter_cb,
-                                                 nullptr,
-                                                 nullptr,
-                                                 0,
-                                                 BM_EDGE);
+  const Vector<int2> group_index = BM_mesh_calc_face_groups(
+      bm, groups_array, bmo_recalc_normal_loop_filter_cb, nullptr, nullptr, 0, BM_EDGE);
+  const int group_tot = int(group_index.size());
   int i;
 
   BMO_slot_buffer_flag_enable(bm, op->slots_in, "faces", BM_FACE, FACE_FLAG);
@@ -297,7 +291,6 @@ void bmo_recalc_face_normals_exec(BMesh *bm, BMOperator *op)
   MEM_delete(faces_grp);
 
   MEM_delete(groups_array);
-  MEM_delete(group_index);
 }
 
 }  // namespace blender

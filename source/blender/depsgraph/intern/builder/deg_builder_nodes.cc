@@ -16,9 +16,9 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_span.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "DNA_action_types.h"
 #include "DNA_anim_types.h"
@@ -51,7 +51,7 @@
 
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
 #include "BKE_armature.hh"
 #include "BKE_bake_geometry_nodes_modifier.hh"
 #include "BKE_cachefile.hh"
@@ -59,8 +59,8 @@
 #include "BKE_constraint.h"
 #include "BKE_curve.hh"
 #include "BKE_fcurve_driver.h"
-#include "BKE_gpencil_modifier_legacy.h"
 #include "BKE_grease_pencil.hh"
+#include "BKE_grease_pencil_modifiers.h"
 #include "BKE_idprop.hh"
 #include "BKE_image.hh"
 #include "BKE_key.hh"
@@ -146,7 +146,7 @@ IDNode *DepsgraphNodeBuilder::add_id_node(ID *id)
 {
   BLI_assert(id->session_uid != MAIN_ID_SESSION_UID_UNSET);
 
-  const ID_Type id_type = GS(id->name);
+  const ID_Type id_type = id->id_type();
   IDNode *id_node = nullptr;
   ID *id_cow = nullptr;
   IDComponentsMask previously_visible_components_mask = 0;
@@ -464,7 +464,7 @@ static int foreach_id_cow_detect_need_for_update_callback(LibraryIDLinkCallbackD
   if (id == nullptr) {
     return IDWALK_RET_NOP;
   }
-  if (!ID_TYPE_USE_COPY_ON_EVAL(GS(id->name))) {
+  if (!ID_TYPE_USE_COPY_ON_EVAL(id->id_type())) {
     /* No need to go further if the id never had an evaluated copy in the depsgraph. This function
      * is only concerned with keeping the mapping between original and evaluated IDs intact. */
     return IDWALK_RET_NOP;
@@ -564,7 +564,7 @@ void DepsgraphNodeBuilder::build_id(ID *id, const bool force_be_visible)
     return;
   }
 
-  const ID_Type id_type = GS(id->name);
+  const ID_Type id_type = id->id_type();
   switch (id_type) {
     case ID_AC:
       build_action(id_cast<bAction *>(id));
@@ -804,19 +804,19 @@ void DepsgraphNodeBuilder::build_object(int base_index,
   /* Modifiers. */
   build_object_modifiers(object);
   /* Grease Pencil Modifiers. */
-  if (object->greasepencil_modifiers.first != nullptr) {
+  if (object->greasepencil_modifiers.first() != nullptr) {
     BuilderWalkUserData data;
     data.builder = this;
-    BKE_gpencil_modifiers_foreach_ID_link(object, modifier_walk, &data);
+    BKE_grease_pencil_modifiers_foreach_ID_link(object, modifier_walk, &data);
   }
   /* Shader FX. */
-  if (object->shader_fx.first != nullptr) {
+  if (object->shader_fx.first() != nullptr) {
     BuilderWalkUserData data;
     data.builder = this;
     BKE_shaderfx_foreach_ID_link(object, modifier_walk, &data);
   }
   /* Constraints. */
-  if (object->constraints.first != nullptr) {
+  if (object->constraints.first() != nullptr) {
     BuilderWalkUserData data;
     data.builder = this;
     BKE_constraints_id_loop(&object->constraints, constraint_walk, IDWALK_NOP, &data);
@@ -835,7 +835,7 @@ void DepsgraphNodeBuilder::build_object(int base_index,
    * pose for proxy. */
   build_animdata(&object->id);
   /* Particle systems. */
-  if (object->particlesystem.first != nullptr) {
+  if (object->particlesystem.first() != nullptr) {
     build_particle_systems(object, is_visible);
   }
   /* Force field Texture. */
@@ -924,7 +924,7 @@ void DepsgraphNodeBuilder::build_object_instance_collection(Object *object, bool
 
 void DepsgraphNodeBuilder::build_object_modifiers(Object *object)
 {
-  if (BLI_listbase_is_empty(&object->modifiers)) {
+  if (object->modifiers.is_empty()) {
     return;
   }
 
@@ -985,11 +985,14 @@ void DepsgraphNodeBuilder::build_object_modifiers(Object *object)
 
 void DepsgraphNodeBuilder::build_object_data(Object *object)
 {
-  if (object->data == nullptr) {
+  if (object->type != OB_EMPTY && object->data == nullptr) {
     return;
   }
   /* type-specific data. */
   switch (object->type) {
+    case OB_EMPTY:
+      build_empty_object(object);
+      break;
     case OB_MESH:
     case OB_CURVES_LEGACY:
     case OB_FONT:
@@ -1098,7 +1101,7 @@ void DepsgraphNodeBuilder::build_object_transform(Object *object)
         [ob_cow](blender::Depsgraph *depsgraph) { BKE_object_eval_parent(depsgraph, ob_cow); });
   }
   /* Object constraints. */
-  if (object->constraints.first != nullptr) {
+  if (object->constraints.first() != nullptr) {
     build_object_constraints(object);
   }
   /* Rest of transformation update. */
@@ -1237,6 +1240,12 @@ void DepsgraphNodeBuilder::build_object_shading(Object *object)
 
 void DepsgraphNodeBuilder::build_animdata(ID *id)
 {
+  /* A Scene's animation can be reached through multiple Scene strips or view layers. */
+  if (id->id_type() == ID_SCE && built_map_.check_is_built_and_tag(id, BuilderMap::TAG_ANIMATION))
+  {
+    return;
+  }
+
   /* Special handling for animated images/sequences. */
   build_animation_images(id);
   /* Regular animation. */
@@ -1250,7 +1259,7 @@ void DepsgraphNodeBuilder::build_animdata(ID *id)
   /* Make sure ID node exists. */
   (void)add_id_node(id);
   ID *id_cow = get_cow_id(id);
-  if (adt->action != nullptr || !BLI_listbase_is_empty(&adt->nla_tracks)) {
+  if (adt->action != nullptr || !adt->nla_tracks.is_empty()) {
     OperationNode *operation_node;
     /* Explicit entry operation. */
     operation_node = add_operation_node(id, NodeType::ANIMATION, OperationCode::ANIMATION_ENTRY);
@@ -1282,7 +1291,7 @@ void DepsgraphNodeBuilder::build_animdata_nlastrip_targets(ListBaseT<NlaStrip> *
     if (strip.act != nullptr) {
       build_action(strip.act);
     }
-    else if (strip.strips.first != nullptr) {
+    else if (strip.strips.first() != nullptr) {
       build_animdata_nlastrip_targets(&strip.strips);
     }
   }
@@ -1293,7 +1302,7 @@ void DepsgraphNodeBuilder::build_animation_images(ID *id)
   /* GPU materials might use an animated image. However, these materials have no been built yet so
    * we have to check if they might be created during evaluation. */
   bool has_image_animation = false;
-  if (ELEM(GS(id->name), ID_MA, ID_WO)) {
+  if (ELEM(id->id_type(), ID_MA, ID_WO)) {
     bNodeTree *ntree = *bke::node_tree_ptr_from_id(id);
     if (ntree != nullptr && ntree->runtime->runtime_flag & NTREE_RUNTIME_FLAG_HAS_IMAGE_ANIMATION)
     {
@@ -1323,6 +1332,11 @@ void DepsgraphNodeBuilder::build_action(bAction *action)
 
   build_idproperties(action->id.properties);
   build_idproperties(action->id.system_properties);
+
+  for (TimeMarker &marker : action->markers) {
+    build_idproperties(marker.prop);
+  }
+
   add_operation_node(&action->id, NodeType::ANIMATION, OperationCode::ANIMATION_EVAL);
 }
 
@@ -1334,7 +1348,7 @@ void DepsgraphNodeBuilder::build_animdata_drivers(ID *id, AnimData *adt)
 
   for (const auto [driver_index, fcu] : adt->drivers.enumerate()) {
     build_driver(id, &fcu, driver_index);
-    needs_unshare = needs_unshare || data_path_maybe_shared(*id, fcu.rna_path);
+    needs_unshare = needs_unshare || data_path_maybe_shared(*id, fcu.rna_path());
   }
 
   if (!needs_unshare) {
@@ -1366,7 +1380,7 @@ void DepsgraphNodeBuilder::build_driver(ID *id, FCurve *fcurve, int driver_index
       [id_cow, driver_index, fcurve](blender::Depsgraph *depsgraph) {
         BKE_animsys_eval_driver(depsgraph, id_cow, driver_index, fcurve);
       },
-      fcurve->rna_path ? fcurve->rna_path : "",
+      fcurve->rna_path().c_str(),
       fcurve->array_index);
   build_driver_variables(id, fcurve);
 }
@@ -1375,7 +1389,7 @@ void DepsgraphNodeBuilder::build_driver_variables(ID *id, FCurve *fcurve)
 {
   PointerRNA id_ptr = RNA_id_pointer_create(id);
 
-  build_driver_id_property(id_ptr, fcurve->rna_path);
+  build_driver_id_property(id_ptr, fcurve->rna_path().c_str());
 
   DriverTargetContext driver_target_context;
   driver_target_context.scene = graph_->scene;
@@ -1471,7 +1485,7 @@ void DepsgraphNodeBuilder::build_parameters(ID *id)
   op_node->set_as_entry();
   /* Generic evaluation node. */
 
-  if (ID_TYPE_SUPPORTS_PARAMS_WITHOUT_COW(GS(id->name))) {
+  if (ID_TYPE_SUPPORTS_PARAMS_WITHOUT_COW(id->id_type())) {
     ID *id_cow = get_cow_id(id);
     add_operation_node(id,
                        NodeType::PARAMETERS,
@@ -1537,7 +1551,8 @@ void DepsgraphNodeBuilder::build_rigidbody(Scene *scene)
    *    and/or not affected by the sim for instance).
    *
    * 3) "Pull Results" - grab the specific transforms applied for a specific
-   *    object - performed as part of object's transform-stack building. */
+   *    object - performed as part of object's transform-stack building.
+   */
 
   /* Create nodes --------------------------------------------------------- */
 
@@ -1609,8 +1624,7 @@ void DepsgraphNodeBuilder::build_rigidbody(Scene *scene)
 
 void DepsgraphNodeBuilder::build_particle_systems(Object *object, bool is_object_visible)
 {
-  /**
-   * Particle Systems Nodes
+  /* Particle Systems Nodes
    * ======================
    *
    * There are two types of nodes associated with representing
@@ -1661,6 +1675,8 @@ void DepsgraphNodeBuilder::build_particle_systems(Object *object, bool is_object
         if (part->instance_collection != nullptr) {
           build_collection(nullptr, part->instance_collection);
         }
+        break;
+      default:
         break;
     }
   }
@@ -1722,6 +1738,39 @@ void DepsgraphNodeBuilder::build_shapekeys(Key *key)
   }
 }
 
+void DepsgraphNodeBuilder::build_empty_object(Object *object)
+{
+  OperationNode *op_node;
+  Scene *scene_cow = get_cow_datablock(scene_);
+  Object *object_cow = get_cow_datablock(object);
+
+  const bool has_modifiers = !BLI_listbase_is_empty(&object->modifiers);
+  if (!has_modifiers) {
+    if (deg_eval_copy_is_expanded(&object_cow->id)) {
+      /* The empty might have had modifiers previously, so it might still have cached evaluated
+       * geometry. Usually this would be freed by #BKE_object_eval_uber_data during the next
+       * evaluation. However, since the geometry evaluation is fully skipped, we need to free the
+       * data here already. */
+      BKE_object_free_derived_caches(object_cow);
+    }
+    return;
+  }
+  /* Entry operation, takes care of initialization, and some other
+   * relations which needs to be run prior actual geometry evaluation. */
+  op_node = add_operation_node(&object->id, NodeType::GEOMETRY, OperationCode::GEOMETRY_EVAL_INIT);
+  op_node->set_as_entry();
+  /* Geometry evaluation. */
+  /* The empty object type doesn't contain any original geometry, but it can have a geometry nodes
+   * modifier that creates geometry dynamically. */
+  op_node = add_operation_node(&object->id,
+                               NodeType::GEOMETRY,
+                               OperationCode::GEOMETRY_EVAL,
+                               [scene_cow, object_cow](blender::Depsgraph *depsgraph) {
+                                 BKE_object_eval_uber_data(depsgraph, scene_cow, object_cow);
+                               });
+  op_node->set_as_exit();
+}
+
 /* ObData Geometry Evaluation */
 /* XXX: what happens if the datablock is shared! */
 void DepsgraphNodeBuilder::build_object_data_geometry(Object *object)
@@ -1777,7 +1826,7 @@ void DepsgraphNodeBuilder::build_object_data_geometry_datablock(ID *obdata)
   }
   /* Nodes for result of obdata's evaluation, and geometry
    * evaluation on object. */
-  const ID_Type id_type = GS(obdata->name);
+  const ID_Type id_type = obdata->id_type();
   switch (id_type) {
     case ID_ME: {
       op_node = add_operation_node(obdata,
@@ -2044,7 +2093,7 @@ void DepsgraphNodeBuilder::build_nodetree(bNodeTree *ntree)
     if (id == nullptr) {
       continue;
     }
-    ID_Type id_type = GS(id->name);
+    ID_Type id_type = id->id_type();
     if (id_type == ID_MA) {
       build_material(id_cast<Material *>(id));
     }
@@ -2348,11 +2397,16 @@ static bool strip_node_build_cb(Strip *strip, void *user_data)
     nb->build_scene_parameters(strip->scene);
   }
   if (strip->type == STRIP_TYPE_SCENE && strip->scene != nullptr) {
-    if (strip->flag & SEQ_SCENE_STRIPS) {
+    BLI_assert(strip->scene_view_layer_name != nullptr);
+    if ((strip->flag & SEQ_SCENE_STRIPS) && strip->scene->ed != nullptr) {
+      nb->build_animdata(&strip->scene->id);
       nb->build_scene_sequencer(strip->scene);
     }
-    ViewLayer *sequence_view_layer = BKE_view_layer_default_render(strip->scene);
-    nb->build_scene_speakers(strip->scene, sequence_view_layer);
+    ViewLayer *strip_view_layer = BKE_view_layer_find(strip->scene, strip->scene_view_layer_name);
+    if (strip_view_layer == nullptr) {
+      strip_view_layer = BKE_view_layer_default_render(strip->scene);
+    }
+    nb->build_scene_speakers(strip->scene, strip_view_layer);
   }
 
   if (strip->type == STRIP_TYPE_COMPOSITOR && strip->effectdata) {
@@ -2399,6 +2453,7 @@ void DepsgraphNodeBuilder::build_scene_sequencer(Scene *scene)
 
 void DepsgraphNodeBuilder::build_scene_audio(Scene *scene)
 {
+  build_scene_audio_cache(scene);
   if (built_map_.check_is_built_and_tag(scene, BuilderMap::TAG_SCENE_AUDIO)) {
     return;
   }
@@ -2407,7 +2462,9 @@ void DepsgraphNodeBuilder::build_scene_audio(Scene *scene)
       &scene->id, NodeType::AUDIO, OperationCode::AUDIO_ENTRY);
   audio_entry_node->set_as_entry();
 
-  add_operation_node(&scene->id, NodeType::AUDIO, OperationCode::SOUND_EVAL);
+  OperationNode *sound_eval_node = add_operation_node(
+      &scene->id, NodeType::AUDIO, OperationCode::SOUND_EVAL);
+  sound_eval_node->set_as_exit();
 
   Scene *scene_cow = get_cow_datablock(scene);
   add_operation_node(&scene->id,
@@ -2416,6 +2473,24 @@ void DepsgraphNodeBuilder::build_scene_audio(Scene *scene)
                      [scene_cow](blender::Depsgraph *depsgraph) {
                        BKE_scene_update_tag_audio_volume(depsgraph, scene_cow);
                      });
+}
+
+void DepsgraphNodeBuilder::build_scene_audio_cache(Scene *scene)
+{
+  if (built_map_.check_is_built_and_tag(scene, BuilderMap::TAG_SCENE_AUDIO_CACHE)) {
+    return;
+  }
+
+  Scene *scene_cow = get_cow_datablock(scene);
+  OperationNode *operation = add_operation_node(&scene->id,
+                                                NodeType::CACHE,
+                                                OperationCode::AUDIO_CACHE_INVALIDATE,
+                                                [scene_cow](blender::Depsgraph * /*depsgraph*/) {
+                                                  BKE_sound_invalidate_scene_audio_animation_cache(
+                                                      scene_cow);
+                                                });
+  /* A relation rebuild can change the cache dependency closure. */
+  operation->tag_update(graph_, DEG_UPDATE_SOURCE_RELATIONS);
 }
 
 void DepsgraphNodeBuilder::build_scene_speakers(Scene *scene, ViewLayer *view_layer)
@@ -2443,7 +2518,7 @@ void DepsgraphNodeBuilder::modifier_walk(void *user_data,
   if (id == nullptr) {
     return;
   }
-  switch (GS(id->name)) {
+  switch (id->id_type()) {
     case ID_OB:
       data->builder->build_object(-1, id_cast<Object *>(id), DEG_ID_LINKED_INDIRECTLY, false);
       break;
@@ -2463,7 +2538,7 @@ void DepsgraphNodeBuilder::constraint_walk(bConstraint * /*con*/,
   if (id == nullptr) {
     return;
   }
-  switch (GS(id->name)) {
+  switch (id->id_type()) {
     case ID_OB:
       data->builder->build_object(-1, id_cast<Object *>(id), DEG_ID_LINKED_INDIRECTLY, false);
       break;

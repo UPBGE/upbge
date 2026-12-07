@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup gpu
+ */
+
 #include "gl_compilation_subprocess.hh"
 
 #if BLI_SUBPROCESS_SUPPORT
@@ -10,8 +14,8 @@
 #  include "BLI_fileops.hh"
 #  include "BLI_hash.hh"
 #  include "BLI_path_utils.hh"
-#  include "BLI_string.h"
-#  include "BLI_threads.h"
+#  include "BLI_string.hh"
+#  include "BLI_threads.hh"
 #  include "CLG_log.h"
 #  include "GHOST_IContext.hh"
 #  include "GHOST_ISystem.hh"
@@ -24,10 +28,10 @@
 #  ifndef _WIN32
 #    include <unistd.h>
 #  else
-#    include "BLI_winstuff.h"
+#    include "BLI_winstuff.hh"
 #  endif
 
-/* Include after `BLI_winstuff.h` to avoid APIENTRY redefinition. */
+/* Include after `BLI_winstuff.hh` to avoid APIENTRY redefinition. */
 #  include <epoxy/gl.h>
 
 namespace blender {
@@ -138,7 +142,7 @@ static bool validate_binary(void *binary)
 std::string GL_shader_cache_dir_get()
 {
   static char tmp_dir_buffer[1024];
-  BKE_appdir_folder_caches(tmp_dir_buffer, sizeof(tmp_dir_buffer));
+  BKE_appdir_folder_caches(tmp_dir_buffer);
 
   std::string cache_dir = std::string(tmp_dir_buffer) + "gl-shader-cache" + SEP_STR;
   BLI_dir_create_recursive(cache_dir.c_str());

@@ -40,9 +40,9 @@
 #include "BKE_main.hh"
 #include "BKE_mesh.hh"
 #include "BKE_scene.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_mesh_types.h"
 #include "DNA_meshdata_types.h"
@@ -70,9 +70,9 @@ void BL_ArmatureObject::GameBlendPose(blender::bPose *dst, blender::bPose *src, 
     dstweight = 1.0f;
   }
 
-  blender::bPoseChannel *schan = (blender::bPoseChannel *)src->chanbase.first;
-  for (blender::bPoseChannel *dchan = (blender::bPoseChannel *)dst->chanbase.first; dchan;
-       dchan = (blender::bPoseChannel *)dchan->next, schan = (blender::bPoseChannel *)schan->next)
+  blender::bPoseChannel *schan = src->chanbase.first();
+  for (blender::bPoseChannel *dchan = dst->chanbase.first(); dchan;
+       dchan = dchan->next, schan = schan->next)
   {
     // always blend on all channels since we don't know which one has been set
     /* quat interpolation done separate */
@@ -108,8 +108,8 @@ void BL_ArmatureObject::GameBlendPose(blender::bPose *dst, blender::bPose *src, 
         dchan->eul[i] = (dchan->eul[i] * dstweight) + (schan->eul[i] * srcweight);
       }
     }
-    for (blender::bConstraint *dcon = (blender::bConstraint *)dchan->constraints.first,
-                     *scon = (blender::bConstraint *)schan->constraints.first;
+    for (blender::bConstraint *dcon = dchan->constraints.first(),
+                     *scon = schan->constraints.first();
          dcon && scon;
          dcon = dcon->next, scon = scon->next)
     {
@@ -187,13 +187,13 @@ void BL_ArmatureObject::RemapParentChildren()
     if (!child_ob) {
       continue;
     }
-    for (ModifierData *md = (ModifierData *)child_ob->modifiers.first; md; md = md->next) {
+    for (ModifierData *md = child_ob->modifiers.first(); md; md = md->next) {
       if (md->type == eModifierType_Armature) {
         ArmatureModifierData *amd = (ArmatureModifierData *)md;
         if (amd && amd->object == m_previousArmature) {
           amd->object = m_objArma;
-          bool is_using_gpu_deform = amd->deform_method & ARM_DEFORM_METHOD_GPU && !m_is_dupli_instance &&
-                                     !child->IsDupliInstance();
+          bool is_using_gpu_deform = amd->deform_method & ARM_DEFORM_METHOD_GPU && !m_isUpbgeDupliInstance &&
+                                     !child->IsUpbgeDupliInstance();
           if (child->IsReplica() && is_using_gpu_deform) {
             if (m_replicaMeshes.find(child_ob) == m_replicaMeshes.end()) {
               blender::bContext *C = KX_GetActiveEngine()->GetContext();
@@ -230,9 +230,9 @@ void BL_ArmatureObject::LoadConstraints(BL_SceneConverter *converter)
   // get the persistent pose structure
 
   // and locate the constraint
-  for (blender::bPoseChannel *pchan = (blender::bPoseChannel *)m_objArma->pose->chanbase.first; pchan;
+  for (blender::bPoseChannel *pchan = m_objArma->pose->chanbase.first(); pchan;
        pchan = pchan->next) {
-    for (blender::bConstraint *pcon = (blender::bConstraint *)pchan->constraints.first; pcon; pcon = pcon->next) {
+    for (blender::bConstraint *pcon = pchan->constraints.first(); pcon; pcon = pcon->next) {
       if (pcon->flag & CONSTRAINT_DISABLE) {
         continue;
       }
@@ -257,8 +257,8 @@ void BL_ArmatureObject::LoadConstraints(BL_SceneConverter *converter)
           if (cti && cti->get_constraint_targets) {
             ListBaseT <bConstraintTarget> listb = {nullptr, nullptr};
             cti->get_constraint_targets(pcon, &listb);
-            if (listb.first) {
-              bConstraintTarget *target = (bConstraintTarget *)listb.first;
+            if (listb.first()) {
+              bConstraintTarget *target = listb.first();
               if (target->tar && target->tar != m_objArma) {
                 // only remember external objects, self target is handled automatically
                 gametarget = converter->FindGameObject(target->tar);
@@ -280,6 +280,8 @@ void BL_ArmatureObject::LoadConstraints(BL_SceneConverter *converter)
               this, pchan, pcon, gametarget, gamesubtarget);
           m_controlledConstraints->Add(constraint);
         }
+        default:
+          break;
       }
     }
   }
@@ -320,8 +322,8 @@ BL_ArmatureConstraint *BL_ArmatureObject::GetConstraint(int index)
 void BL_ArmatureObject::LoadChannels()
 {
   m_poseChannels = new EXP_ListValue<BL_ArmatureChannel>();
-  for (blender::bPoseChannel *pchan = (blender::bPoseChannel *)m_objArma->pose->chanbase.first; pchan;
-       pchan = (blender::bPoseChannel *)pchan->next) {
+  for (blender::bPoseChannel *pchan = m_objArma->pose->chanbase.first(); pchan;
+       pchan = pchan->next) {
     BL_ArmatureChannel *channel = new BL_ArmatureChannel(this, pchan);
     m_poseChannels->Add(channel);
   }
@@ -425,21 +427,20 @@ static void compute_bendy_bones_matrices(blender::Object *armOb)
   /* ============================================================
    * UPDATE BENDY BONES SEGMENTS CACHE FOR BGE
    * ============================================================
-   * When flush_to_original is false, BKE_pose_where_is() is not called,
-   * so bendy bones segments are not updated. We need to do it manually.
-   * in GPU skinning mode as depsgraph is not tagged.
+   * When depsgraph is not tagged, it's needed to do it manually.
    */
   if (armOb->pose) {
     for (blender::bPoseChannel &pchan : armOb->pose->chanbase) {
       /* Only update bendy bones (segments > 1) */
-      if (pchan.bone && pchan.bone->segments > 1) {
-        BKE_pchan_bbone_segments_cache_compute(&pchan);
+      Bone *bone = pchan.bone_get(*armOb);
+      if (bone != nullptr && bone->segments > 1) {
+        BKE_pchan_bbone_segments_cache_compute({&pchan, bone}, *(bArmature *)(armOb->data));
       }
     }
   }
 }
 
-void BL_ArmatureObject::ApplyAction(blender::bAction *action, const blender::AnimationEvalContext &evalCtx)
+void BL_ArmatureObject::ApplyAction(blender::bAction *action, const blender::AnimationEvalContext &evalCtx, bool gpu_skinning)
 {
   if (!m_objArma || !action) {
     return;
@@ -447,7 +448,10 @@ void BL_ArmatureObject::ApplyAction(blender::bAction *action, const blender::Ani
   blender::PointerRNA ptrrna = RNA_id_pointer_create(&m_objArma->id);
   const blender::animrig::slot_handle_t slot_handle = blender::animrig::first_slot_handle(*action);
   animsys_evaluate_action(&ptrrna, action, slot_handle, &evalCtx, false);
-  compute_bendy_bones_matrices(m_objArma);
+  if (gpu_skinning) {
+    // Partial support of bbones.
+    compute_bendy_bones_matrices(m_objArma);
+  }
 }
 
 void BL_ArmatureObject::BlendInPose(blender::bPose *blend_pose, float weight, short mode)
@@ -532,7 +536,7 @@ void BL_ArmatureObject::DrawDebug(RAS_DebugDraw &debugDraw)
   const MT_Matrix3x3 &rot = NodeGetWorldOrientation();
   const MT_Vector3 &pos = NodeGetWorldPosition();
 
-  for (blender::bPoseChannel *pchan = (blender::bPoseChannel *)m_objArma->pose->chanbase.first; pchan;
+  for (blender::bPoseChannel *pchan = m_objArma->pose->chanbase.first(); pchan;
        pchan = pchan->next)
   {
     MT_Vector3 head = rot * (MT_Vector3(pchan->pose_head) * scale) + pos;
@@ -552,6 +556,11 @@ float BL_ArmatureObject::GetBoneLength(blender::Bone *bone) const
 // PYTHON
 PyObject *BL_ArmatureObject::game_object_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
+  /* Legacy subclassing: if an existing object is passed as argument, delegate to py_base_new. */
+  if (PyTuple_GET_SIZE(args) > 0) {
+    return py_base_new(type, args, kwds);
+  }
+
   BL_ArmatureObject *obj = new BL_ArmatureObject();
 
   PyObject *proxy = py_base_new(type, PyTuple_Pack(1, obj->GetProxy()), kwds);

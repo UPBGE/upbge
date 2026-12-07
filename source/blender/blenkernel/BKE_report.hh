@@ -10,7 +10,7 @@
 
 #include <cstdio>
 
-#include "BLI_compiler_attrs.h"
+#include "BLI_compiler_attrs.hh"
 #include "BLI_enum_flags.hh"
 #include "BLI_mutex.hh"
 
@@ -31,7 +31,7 @@ struct wmTimer;
  * printed to the console then.
  */
 
-/** Keep in sync with 'rna_enum_wm_report_items' in `wm_rna.c`. */
+/** Keep in sync with 'rna_enum_wm_report_items' in `rna_wm.cc`. */
 enum eReportType : uint16_t {
   RPT_DEBUG = (1 << 0),
   RPT_INFO = (1 << 1),
@@ -71,6 +71,8 @@ struct Report {
   int len;
   const char *typestr;
   const char *message;
+  /** Unique per-session identifier, assigned at creation. */
+  int session_uid;
 };
 
 struct ReportList {
@@ -136,7 +138,7 @@ void BKE_report_print_level_set(ReportList *reports, eReportType level);
 eReportType BKE_report_store_level(ReportList *reports);
 void BKE_report_store_level_set(ReportList *reports, eReportType level);
 
-char *BKE_reports_string(ReportList *reports, eReportType level);
+[[nodiscard]] char *BKE_reports_string(ReportList *reports, eReportType level) ATTR_MALLOC;
 
 /**
  * \return true when reports of this type will print to the `stdout`.

@@ -6,12 +6,12 @@
  * \ingroup animrig
  */
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -19,10 +19,13 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
+#include "BKE_global.hh"
 #include "BKE_idprop.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_override.hh"
+
+#include "RNA_path.hh"
 
 #include "ANIM_armature_iter.hh"
 #include "ANIM_bone_collections.hh"
@@ -30,6 +33,7 @@
 
 #include "intern/bone_collections_internal.hh"
 
+#include <algorithm>
 #include <cstring>
 
 namespace blender {
@@ -71,7 +75,7 @@ BoneCollection *ANIM_bonecoll_new(const char *name)
 
 void ANIM_bonecoll_free(BoneCollection *bcoll, const bool do_id_user_count)
 {
-  BLI_assert_msg(BLI_listbase_is_empty(&bcoll->bones),
+  BLI_assert_msg(bcoll->bones.is_empty(),
                  "bone collection still has bones assigned to it, will cause dangling pointers in "
                  "bone runtime data");
   if (bcoll->prop) {
@@ -87,7 +91,8 @@ void ANIM_bonecoll_free(BoneCollection *bcoll, const bool do_id_user_count)
  * Construct the mapping from the bones to this collection.
  *
  * This assumes that the bones do not have such a pointer yet, i.e. calling this
- * twice for the same bone collection will cause duplicate pointers. */
+ * twice for the same bone collection will cause duplicate pointers.
+ */
 static void add_reverse_pointers(BoneCollection *bcoll)
 {
   for (BoneCollectionMember &member : bcoll->bones) {
@@ -117,7 +122,7 @@ void ANIM_armature_runtime_free(bArmature *armature)
 {
   /* Free the bone-to-its-collections mapping. */
   ANIM_armature_foreach_bone(&armature->bonebase,
-                             [&](Bone *bone) { BLI_freelistN(&bone->runtime.collections); });
+                             [&](Bone *bone) { bone->runtime.collections.free_no_destruct(); });
 }
 
 /**
@@ -138,11 +143,7 @@ static void bonecoll_ensure_name_unique(bArmature *armature, BoneCollection *bco
     return false;
   };
 
-  BLI_uniquename_cb(bonecoll_name_is_duplicate,
-                    DATA_(bonecoll_default_name),
-                    '.',
-                    bcoll->name,
-                    sizeof(bcoll->name));
+  BLI_uniquename_cb(bonecoll_name_is_duplicate, DATA_(bonecoll_default_name), '.', bcoll->name);
 }
 
 /**
@@ -156,10 +157,11 @@ static void bonecoll_insert_at_index(bArmature *armature, BoneCollection *bcoll,
 {
   BLI_assert(index <= armature->collection_array_num);
 
-  armature->collection_array = reinterpret_cast<BoneCollection **>(
-      MEM_realloc_uninitialized_id(armature->collection_array,
-                                   sizeof(BoneCollection *) * (armature->collection_array_num + 1),
-                                   __func__));
+  BoneCollection **collection_array = MEM_new_array_uninitialized<BoneCollection *>(
+      armature->collection_array_num + 1, __func__);
+  std::copy_n(armature->collection_array, armature->collection_array_num, collection_array);
+  MEM_delete(armature->collection_array);
+  armature->collection_array = collection_array;
 
   /* To keep the memory consistent, insert the new element at the end of the
    * now-grown array, then rotate it into place. */
@@ -169,9 +171,9 @@ static void bonecoll_insert_at_index(bArmature *armature, BoneCollection *bcoll,
   const int rotate_count = armature->collection_array_num - index - 1;
   animrig::internal::bonecolls_rotate_block(armature, index, rotate_count, +1);
 
-  if (armature->runtime.active_collection_index >= index) {
+  if (armature->runtime->active_collection_index >= index) {
     ANIM_armature_bonecoll_active_index_set(armature,
-                                            armature->runtime.active_collection_index + 1);
+                                            armature->runtime->active_collection_index + 1);
   }
 }
 
@@ -232,7 +234,7 @@ BoneCollection *ANIM_armature_bonecoll_new(bArmature *armature,
   }
 
   /* Restore the active bone collection pointer, as its index might have changed. */
-  ANIM_armature_bonecoll_active_set(armature, armature->runtime.active_collection);
+  ANIM_armature_bonecoll_active_set(armature, armature->runtime->active_collection);
 
   return bcoll;
 }
@@ -391,8 +393,8 @@ BoneCollection *ANIM_armature_bonecoll_insert_copy_after(bArmature *armature_dst
 
 static void armature_bonecoll_active_clear(bArmature *armature)
 {
-  armature->runtime.active_collection_index = -1;
-  armature->runtime.active_collection = nullptr;
+  armature->runtime->active_collection_index = -1;
+  armature->runtime->active_collection = nullptr;
   armature->active_collection_name[0] = '\0';
 }
 
@@ -411,8 +413,8 @@ void ANIM_armature_bonecoll_active_set(bArmature *armature, BoneCollection *bcol
   }
 
   STRNCPY(armature->active_collection_name, bcoll->name);
-  armature->runtime.active_collection_index = index;
-  armature->runtime.active_collection = bcoll;
+  armature->runtime->active_collection_index = index;
+  armature->runtime->active_collection = bcoll;
 }
 
 void ANIM_armature_bonecoll_active_index_set(bArmature *armature, const int bone_collection_index)
@@ -425,8 +427,8 @@ void ANIM_armature_bonecoll_active_index_set(bArmature *armature, const int bone
   BoneCollection *bcoll = armature->collection_array[bone_collection_index];
 
   STRNCPY(armature->active_collection_name, bcoll->name);
-  armature->runtime.active_collection_index = bone_collection_index;
-  armature->runtime.active_collection = bcoll;
+  armature->runtime->active_collection_index = bone_collection_index;
+  armature->runtime->active_collection = bcoll;
 }
 
 void ANIM_armature_bonecoll_active_name_set(bArmature *armature, const char *name)
@@ -446,8 +448,8 @@ void ANIM_armature_bonecoll_active_runtime_refresh(bArmature *armature)
   int index = 0;
   for (BoneCollection *bcoll : armature->collections_span()) {
     if (bcoll->name == active_name) {
-      armature->runtime.active_collection_index = index;
-      armature->runtime.active_collection = bcoll;
+      armature->runtime->active_collection_index = index;
+      armature->runtime->active_collection = bcoll;
       return;
     }
     index++;
@@ -585,7 +587,10 @@ bool ANIM_armature_bonecoll_move(bArmature *armature, BoneCollection *bcoll, con
   return true;
 }
 
-void ANIM_armature_bonecoll_name_set(bArmature *armature, BoneCollection *bcoll, const char *name)
+void ANIM_armature_bonecoll_name_set(Main &bmain,
+                                     bArmature *armature,
+                                     BoneCollection *bcoll,
+                                     const char *name)
 {
   char old_name[sizeof(bcoll->name)];
 
@@ -602,10 +607,25 @@ void ANIM_armature_bonecoll_name_set(bArmature *armature, BoneCollection *bcoll,
 
   bonecoll_ensure_name_unique(armature, bcoll);
 
+  if (armature->runtime->active_collection == bcoll) {
+    STRNCPY(armature->active_collection_name, bcoll->name);
+  }
+
   /* Bone collections can be reached via .collections (4.0+) and .collections_all (4.1+).
    * Animation data from 4.0 should have been versioned to only use `.collections_all`. */
-  BKE_animdata_fix_paths_rename_all(&armature->id, "collections", old_name, bcoll->name);
-  BKE_animdata_fix_paths_rename_all(&armature->id, "collections_all", old_name, bcoll->name);
+  const DriverMap driver_map = BKE_animdata_build_driver_target_map(bmain);
+  BKE_animdata_fix_paths(armature->id,
+                         "collections",
+                         RNA_path_name_to_infix(old_name),
+                         RNA_path_name_to_infix(bcoll->name),
+                         /*verify_paths=*/true,
+                         driver_map);
+  BKE_animdata_fix_paths(armature->id,
+                         "collections_all",
+                         RNA_path_name_to_infix(old_name),
+                         RNA_path_name_to_infix(bcoll->name),
+                         /*verify_paths=*/true,
+                         driver_map);
 }
 
 void ANIM_armature_bonecoll_remove_from_index(bArmature *armature, int index)
@@ -615,7 +635,7 @@ void ANIM_armature_bonecoll_remove_from_index(bArmature *armature, int index)
   BoneCollection *bcoll = armature->collection_array[index];
 
   /* Get the active bone collection index before the armature is manipulated. */
-  const int active_collection_index = armature->runtime.active_collection_index;
+  const int active_collection_index = armature->runtime->active_collection_index;
 
   /* The parent needs updating, so better to find it before this bone collection is removed. */
   int parent_bcoll_index = armature_bonecoll_find_parent_index(armature, index);
@@ -993,7 +1013,7 @@ void ANIM_armature_bonecoll_reconstruct(bArmature *armature)
 {
   /* Remove all the old collection memberships. */
   for (BoneCollection *bcoll : armature->collections_span()) {
-    BLI_freelistN(&bcoll->bones);
+    bcoll->bones.free_no_destruct();
   }
 
   /* For all bones, restore their collection memberships. */
@@ -1009,7 +1029,7 @@ static bool any_bone_collection_visible(const bArmature *armature,
 {
   /* Special case: Hide bone when solo is active and it doesn't belong to any collection, see:
    * #137090. */
-  if (BLI_listbase_is_empty(collection_refs) && !(armature->flag & ARM_BCOLL_SOLO_ACTIVE)) {
+  if (collection_refs->is_empty() && !(armature->flag & ARM_BCOLL_SOLO_ACTIVE)) {
     return true;
   }
 
@@ -1050,12 +1070,12 @@ void ANIM_armature_bonecoll_hide_all(bArmature *armature)
 
 void ANIM_armature_bonecoll_assign_active(const bArmature *armature, EditBone *ebone)
 {
-  if (armature->runtime.active_collection == nullptr) {
+  if (armature->runtime->active_collection == nullptr) {
     /* No active collection, do not assign to any. */
     return;
   }
 
-  ANIM_armature_bonecoll_assign_editbone(armature->runtime.active_collection, ebone);
+  ANIM_armature_bonecoll_assign_editbone(armature->runtime->active_collection, ebone);
 }
 
 static bool bcoll_list_contains(const ListBaseT<BoneCollectionReference> *collection_refs,
@@ -1095,8 +1115,7 @@ void ANIM_armature_bonecoll_show_from_bone(bArmature *armature, const Bone *bone
    *
    * Since bones without collection are considered visible,
    * bone->runtime.collections.first is certainly a valid pointer. */
-  BoneCollectionReference *ref = static_cast<BoneCollectionReference *>(
-      bone->runtime.collections.first);
+  BoneCollectionReference *ref = bone->runtime.collections.first();
   ref->bcoll->flags |= BONE_COLLECTION_VISIBLE;
 }
 
@@ -1110,14 +1129,13 @@ void ANIM_armature_bonecoll_show_from_ebone(bArmature *armature, const EditBone 
    *
    * Since bones without collection are considered visible,
    * ebone->bone_collections.first is certainly a valid pointer. */
-  BoneCollectionReference *ref = static_cast<BoneCollectionReference *>(
-      ebone->bone_collections.first);
+  BoneCollectionReference *ref = ebone->bone_collections.first();
   ref->bcoll->flags |= BONE_COLLECTION_VISIBLE;
 }
 
 void ANIM_armature_bonecoll_show_from_pchan(bArmature *armature, const bPoseChannel *pchan)
 {
-  ANIM_armature_bonecoll_show_from_bone(armature, pchan->bone);
+  ANIM_armature_bonecoll_show_from_bone(armature, pchan->bone_get(*armature));
 }
 
 /* ********* */
@@ -1201,7 +1219,7 @@ int armature_bonecoll_child_number_set(bArmature *armature,
   parent_bcoll->child_index = old_parent_child_index;
 
   /* Make sure that if this was the active bone collection, its index also changes. */
-  if (armature->runtime.active_collection_index == bcoll_index) {
+  if (armature->runtime->active_collection_index == bcoll_index) {
     ANIM_armature_bonecoll_active_index_set(armature, to_index);
   }
 
@@ -1418,7 +1436,7 @@ Map<BoneCollection *, BoneCollection *> ANIM_bonecoll_array_copy_no_membership(
     BoneCollection *bcoll_dst = MEM_dupalloc(bcoll_src);
 
     /* This will be rebuilt from the edit bones, so we don't need to copy it. */
-    BLI_listbase_clear(&bcoll_dst->bones);
+    bcoll_dst->bones.clear_no_delete();
 
     if (bcoll_src->prop) {
       bcoll_dst->prop = IDP_CopyProperty_ex(bcoll_src->prop,
@@ -1456,7 +1474,7 @@ void ANIM_bonecoll_array_free(BoneCollection ***bcoll_array,
      * However, during undo this is also used to free the BoneCollection
      * list on the Armature itself before copying over the undo BoneCollection
      * list, in which case this of Bone pointers may not be empty. */
-    BLI_freelistN(&bcoll->bones);
+    bcoll->bones.free_no_destruct();
 
     MEM_delete(bcoll);
   }
@@ -1473,7 +1491,7 @@ void bonecolls_rotate_block(bArmature *armature,
                             const int count,
                             const int direction)
 {
-  BLI_assert_msg(direction == 1 || direction == -1, "`direction` must be either -1 or +1");
+  BLI_assert_msg(ELEM(direction, 1, -1), "`direction` must be either -1 or +1");
 
   if (count == 0) {
     return;
@@ -1516,12 +1534,12 @@ void bonecolls_rotate_block(bArmature *armature,
   }
 
   /* Make sure the active bone collection index is moved as well. */
-  const int active_index = armature->runtime.active_collection_index;
+  const int active_index = armature->runtime->active_collection_index;
   if (active_index == move_from_index) {
-    armature->runtime.active_collection_index = move_to_index;
+    armature->runtime->active_collection_index = move_to_index;
   }
   else if (start_index <= active_index && active_index < start_index + count) {
-    armature->runtime.active_collection_index += direction;
+    armature->runtime->active_collection_index += direction;
   }
 }
 

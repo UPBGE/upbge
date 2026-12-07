@@ -8,7 +8,9 @@
 
 #pragma once
 
+#include "DRW_render.hh"
 #include "GPU_batch.hh"
+#include "GPU_ray_tracing.hh"
 
 namespace blender {
 
@@ -27,13 +29,13 @@ namespace blender {
     (flag |= DRW_ibo_requested(ibo) ? (value) : 0)
 #endif
 
-inline gpu::Batch *DRW_batch_request(gpu::Batch **batch)
+inline draw::Batch *DRW_batch_request(draw::Batch **mesh)
 {
   /* XXX TODO(fclem): We are writing to batch cache here. Need to make this thread safe. */
-  if (*batch == nullptr) {
-    *batch = GPU_batch_calloc();
+  if (*mesh == nullptr) {
+    *mesh = MEM_new<draw::Batch>(__func__, GPU_batch_calloc());
   }
-  return *batch;
+  return *mesh;
 }
 
 inline bool DRW_batch_requested(gpu::Batch *batch, GPUPrimType prim_type)
@@ -83,6 +85,13 @@ inline void DRW_vbo_request(gpu::Batch *batch, gpu::VertBuf **vbo)
 inline bool DRW_vbo_requested(gpu::VertBuf *vbo)
 {
   return (vbo != nullptr && (GPU_vertbuf_get_status(vbo) & GPU_VERTBUF_INIT) == 0);
+}
+
+inline void DRW_blas_request(gpu::BottomLevelAS **blas)
+{
+  if (*blas == nullptr) {
+    *blas = GPU_ray_tracing_blas_alloc(__func__);
+  }
 }
 
 }  // namespace blender

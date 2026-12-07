@@ -13,6 +13,7 @@
 #include "MEM_guardedalloc.h"
 
 #include "bmesh.hh"
+#include "bmesh_iterators_parallel.hh"
 #include "intern/bmesh_structure.hh"
 
 namespace blender {
@@ -130,7 +131,7 @@ void *BM_iter_as_arrayN(BMesh *bm,
                         const char itype,
                         void *data,
                         int *r_len,
-                        /* optional args to avoid an alloc (normally stack array) */
+                        /* Optional args to avoid an allocation (normally stack array). */
                         void **stack_array,
                         int stack_array_size)
 {
@@ -165,46 +166,6 @@ void *BM_iter_as_arrayN(BMesh *bm,
     while ((ele = static_cast<BMElem *>(BM_iter_step(&iter)))) {
       array[i++] = ele;
     }
-    return array;
-  }
-
-  *r_len = 0;
-  return nullptr;
-}
-
-void *BMO_iter_as_arrayN(BMOpSlot slot_args[BMO_OP_MAX_SLOTS],
-                         const char *slot_name,
-                         const char restrictmask,
-                         int *r_len,
-                         /* optional args to avoid an alloc (normally stack array) */
-                         void **stack_array,
-                         int stack_array_size)
-{
-  BMOIter iter;
-  BMElem *ele;
-  const int slot_len = BMO_slot_buffer_len(slot_args, slot_name);
-
-  BLI_assert(stack_array_size == 0 || (stack_array_size && stack_array));
-
-  if ((ele = static_cast<BMElem *>(BMO_iter_new(&iter, slot_args, slot_name, restrictmask))) &&
-      slot_len > 0)
-  {
-    BMElem **array = slot_len > stack_array_size ?
-                         MEM_new_array_uninitialized<BMElem *>(slot_len, __func__) :
-                         reinterpret_cast<BMElem **>(stack_array);
-    int i = 0;
-
-    do {
-      array[i++] = ele;
-    } while ((ele = static_cast<BMElem *>(BMO_iter_step(&iter))));
-    BLI_assert(i <= slot_len);
-
-    if (i != slot_len) {
-      if (reinterpret_cast<void **>(array) != stack_array) {
-        array = static_cast<BMElem **>(MEM_realloc_uninitialized(array, sizeof(ele) * i));
-      }
-    }
-    *r_len = i;
     return array;
   }
 
@@ -656,6 +617,29 @@ void *bmiter__loop_of_face_step(BMIter__loop_of_face *iter)
   }
 
   return l_curr;
+}
+
+void BM_iter_parallel(BMesh *bm,
+                      const char itype,
+                      TaskParallelMempoolFunc func,
+                      void *userdata,
+                      const TaskParallelSettings *settings)
+{
+  switch (BMIterType(itype)) {
+    case BM_VERTS_OF_MESH:
+      BLI_task_parallel_mempool(bm->vpool, userdata, func, settings);
+      break;
+    case BM_EDGES_OF_MESH:
+      BLI_task_parallel_mempool(bm->epool, userdata, func, settings);
+      break;
+    case BM_FACES_OF_MESH:
+      BLI_task_parallel_mempool(bm->fpool, userdata, func, settings);
+      break;
+    default:
+      /* Should never happen. */
+      BLI_assert_unreachable();
+      break;
+  }
 }
 
 }  // namespace blender

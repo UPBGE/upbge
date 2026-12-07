@@ -21,10 +21,11 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_ghash.h"
-#include "BLI_listbase.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_ghash.hh"
+#include "BLI_listbase.hh"
+#include "BLI_resource_scope.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -38,6 +39,8 @@
 #include "BKE_report.hh"
 #include "BKE_screen.hh"
 #include "BKE_workspace.hh"
+
+#include "PRF_profile.hh"
 
 #include "WM_api.hh"
 #include "WM_keymap.hh"
@@ -118,19 +121,43 @@ static void window_manager_blend_write(BlendWriter *writer, ID *id, const void *
 
   wm->runtime = nullptr;
 
-  writer->write_id_struct(id_address, wm);
+  writer->write_id_struct(id_address, wm, [](BlendStructWriter<wmWindowManager> &struct_writer) {
+    wmWindowManager &shallow_wm = struct_writer.shallow_data;
+    shallow_wm.init_flag = {};
+    shallow_wm.op_undo_depth = 0;
+    shallow_wm.outliner_sync_select_dirty = {};
+    shallow_wm.extensions_updates = {};
+    shallow_wm.extensions_blocked = 0;
+    shallow_wm.autosave_scheduled = 0;
+  });
   BKE_id_blend_write(writer, &wm->id);
   write_wm_xr_data(writer, &wm->xr);
+
+  /* Shared by the global area maps of all windows, so that allocated pointers stay unique within
+   * the window-manager ID. */
+  ResourceScope scope;
 
   for (wmWindow &win : wm->windows) {
     /* Update deprecated screen member (for so loading in 2.7x uses the correct screen). */
     win.screen = BKE_workspace_active_screen_get(win.workspace_hook);
 
-    writer->write_struct(&win);
+    writer->write_struct(&win, [](BlendStructWriter<wmWindow> &struct_writer) {
+      wmWindow &shallow_win = struct_writer.shallow_data;
+      shallow_win.active = 0;
+      shallow_win.grabcursor = 0;
+      shallow_win.addmousemove = 0;
+      shallow_win.event_queue_check_click = 0;
+      shallow_win.event_queue_check_drag = 0;
+      shallow_win.event_queue_check_drag_handled = 0;
+      shallow_win.event_queue_consecutive_gesture_type = 0;
+      shallow_win.event_queue_consecutive_gesture_xy[0] = 0;
+      shallow_win.event_queue_consecutive_gesture_xy[1] = 0;
+      shallow_win.event_queue_consecutive_gesture_data = nullptr;
+    });
     writer->write_struct(win.workspace_hook);
     writer->write_struct(win.stereo3d_format);
 
-    BKE_screen_area_map_blend_write(writer, &win.global_areas);
+    BKE_screen_area_map_blend_write(writer, scope, &win.global_areas);
 
     /* Data is written, clear deprecated data again. */
     win.screen = nullptr;
@@ -167,7 +194,9 @@ static void window_manager_blend_read_data(BlendDataReader *reader, ID *id)
       win.workspace_hook->temp_layout_store = nullptr;
     }
 
-    BKE_screen_area_map_blend_read_data(reader, &win.global_areas);
+    if (!BKE_screen_area_map_blend_read_data(reader, &win.global_areas)) {
+      BLO_read_data_invalidate(reader, "Corrupt .blend file, failed to read window areas.");
+    }
 
     win.active = 0;
 
@@ -185,7 +214,7 @@ static void window_manager_blend_read_data(BlendDataReader *reader, ID *id)
 
     /* Multi-view always falls back to anaglyph at file opening
      * otherwise quad-buffer saved files can break Blender. */
-    if (win.stereo3d_format) {
+    if (win.stereo3d_format && win.stereo3d_format->display_mode == S3D_DISPLAY_PAGEFLIP) {
       win.stereo3d_format->display_mode = S3D_DISPLAY_ANAGLYPH;
     }
     win.runtime = MEM_new<bke::WindowRuntime>(__func__);
@@ -195,7 +224,7 @@ static void window_manager_blend_read_data(BlendDataReader *reader, ID *id)
 
   wm->xr.runtime = nullptr;
 
-  wm->init_flag = 0;
+  wm->init_flag = eWM_InitFlag{};
   wm->op_undo_depth = 0;
   wm->extensions_updates = WM_EXTENSIONS_UPDATE_UNSET;
   wm->extensions_blocked = 0;
@@ -231,12 +260,15 @@ IDTypeInfo IDType_ID_WM = {
     .init_data = nullptr,
     .copy_data = nullptr,
     .free_data = window_manager_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = window_manager_foreach_id,
     .foreach_cache = nullptr,
     .foreach_path = nullptr,
     .foreach_working_space_color = nullptr,
+    .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = window_manager_blend_write,
     .blend_read_data = window_manager_blend_read_data,
@@ -273,9 +305,9 @@ void WM_operator_free(wmOperator *op)
     MEM_delete(op->reports);
   }
 
-  if (op->macro.first) {
+  if (op->macro.first()) {
     wmOperator *opm, *opmnext;
-    for (opm = static_cast<wmOperator *>(op->macro.first); opm; opm = opmnext) {
+    for (opm = op->macro.first(); opm; opm = opmnext) {
       opmnext = opm->next;
       WM_operator_free(opm);
     }
@@ -309,7 +341,7 @@ void WM_operator_type_set(wmOperator *op, wmOperatorType *ot)
 
     WM_operator_properties_default(&ptr, false);
 
-    if (ptr.data) {
+    if (ptr) {
       IDP_SyncGroupTypes(op->properties, static_cast<const IDProperty *>(ptr.data), true);
     }
 
@@ -379,7 +411,7 @@ void WM_operator_handlers_clear(wmWindowManager *wm, const Set<wmOperatorType *>
     for (ScrArea &area : screen->areabase) {
       switch (area.spacetype) {
         case SPACE_FILE: {
-          SpaceFile *sfile = static_cast<SpaceFile *>(area.spacedata.first);
+          SpaceFile *sfile = area.spacedata.first_as<SpaceFile>();
           if (sfile->op && types.contains(sfile->op->type)) {
             /* Freed as part of the handler. */
             sfile->op = nullptr;
@@ -472,11 +504,11 @@ void WM_check(bContext *C)
 
   /* WM context. */
   if (wm == nullptr) {
-    wm = static_cast<wmWindowManager *>(bmain->wm.first);
+    wm = bmain->wm.first();
     CTX_wm_manager_set(C, wm);
   }
 
-  if (wm == nullptr || BLI_listbase_is_empty(&wm->windows)) {
+  if (wm == nullptr || wm->windows.is_empty()) {
     return;
   }
 
@@ -491,6 +523,9 @@ void WM_check(bContext *C)
       WM_keyconfig_init(C);
       WM_file_autosave_init(wm);
     }
+
+    /* Initialize GPU backend for GHOST before opening windows. */
+    WM_init_gpu_backend();
 
     /* Case: no open windows at all, for old file reads. */
     wm_window_ghostwindows_ensure(wm);
@@ -510,11 +545,11 @@ void wm_clear_default_size(bContext *C)
 
   /* WM context. */
   if (wm == nullptr) {
-    wm = static_cast<wmWindowManager *>(CTX_data_main(C)->wm.first);
+    wm = CTX_data_main(C)->wm.first();
     CTX_wm_manager_set(C, wm);
   }
 
-  if (wm == nullptr || BLI_listbase_is_empty(&wm->windows)) {
+  if (wm == nullptr || wm->windows.is_empty()) {
     return;
   }
 
@@ -575,8 +610,11 @@ void wm_close_and_free(bContext *C, wmWindowManager *wm)
   wm_xr_data_free(wm);
 
   while (wmWindow *win = static_cast<wmWindow *>(BLI_pophead(&wm->windows))) {
-    /* Prevent draw clear to use screen. */
-    BKE_workspace_active_set(win->workspace_hook, nullptr);
+    /* Prevent draw clear to use screen. `workspace_hook` may be null for a window that was not
+     * completely read from an invalid file. */
+    if (win->workspace_hook != nullptr) {
+      BKE_workspace_active_set(win->workspace_hook, nullptr);
+    }
     wm_window_free(C, wm, win);
   }
 
@@ -595,6 +633,7 @@ void wm_close_and_free(bContext *C, wmWindowManager *wm)
 
 void WM_main(bContext *C)
 {
+  PRF_scope(ProfileCategory::Core);
   /* Single refresh before handling events.
    * This ensures we don't run operators before the depsgraph has been evaluated. */
   wm_event_do_refresh_wm_and_depsgraph(C);
@@ -612,6 +651,8 @@ void WM_main(bContext *C)
 
     /* Execute cached changes draw. */
     wm_draw_update(C);
+
+    PRF_frame_mark;
   }
 }
 

@@ -19,7 +19,7 @@
 #include "DNA_property_types.h"
 #include "DNA_python_proxy_types.h"
 
-#include "BLI_math_rotation.h"
+#include "BLI_math_rotation_c.hh"
 
 #include "BLT_translation.hh"
 
@@ -36,6 +36,9 @@
 
 #include "WM_api.hh"
 #include "WM_types.hh"
+
+#include "ANIM_action.hh"
+#include "ANIM_action_iterators.hh"
 
 namespace blender {
 
@@ -216,7 +219,7 @@ const EnumPropertyItem rna_enum_metaelem_type_items[] = {
     {MB_TUBE, "CAPSULE", ICON_META_CAPSULE, "Capsule", ""},
     {MB_PLANE, "PLANE", ICON_META_PLANE, "Plane", ""},
     /* NOTE: typo at original definition! */
-    {MB_ELIPSOID, "ELLIPSOID", ICON_META_ELLIPSOID, "Ellipsoid", ""},
+    {MB_ELLIPSOID, "ELLIPSOID", ICON_META_ELLIPSOID, "Ellipsoid", ""},
     {MB_CUBE, "CUBE", ICON_META_CUBE, "Cube", ""},
     {0, nullptr, 0, nullptr, nullptr},
 };
@@ -291,6 +294,16 @@ const EnumPropertyItem rna_enum_object_axis_items[] = {
     {0, nullptr, 0, nullptr, nullptr},
 };
 
+const EnumPropertyItem rna_enum_object_axis_flip_items[] = {
+    {OB_POSX, "POS_X", 0, "-X to +X", ""},
+    {OB_POSY, "POS_Y", 0, "-Y to +Y", ""},
+    {OB_POSZ, "POS_Z", 0, "-Z to +Z", ""},
+    {OB_NEGX, "NEG_X", 0, "+X to -X", ""},
+    {OB_NEGY, "NEG_Y", 0, "+Y to -Y", ""},
+    {OB_NEGZ, "NEG_Z", 0, "+Z to -Z", ""},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
 }  // namespace blender
 
 #ifdef RNA_RUNTIME
@@ -300,8 +313,8 @@ const EnumPropertyItem rna_enum_object_axis_items[] = {
 #  include <fmt/format.h>
 
 #  include "BLI_bounds.hh"
-#  include "BLI_listbase.h"
-#  include "BLI_string.h"
+#  include "BLI_listbase.hh"
+#  include "BLI_string.hh"
 
 #  include "DNA_ID.h"
 #  include "DNA_constraint_types.h"
@@ -312,8 +325,8 @@ const EnumPropertyItem rna_enum_object_axis_items[] = {
 #  include "DNA_material_types.h"
 #  include "DNA_node_types.h"
 
-#  include "BLI_math_matrix.h"
-#  include "BLI_math_vector.h"
+#  include "BLI_math_matrix_c.hh"
+#  include "BLI_math_vector_c.hh"
 
 #  include "BKE_armature.hh"
 #  include "BKE_brush.hh"
@@ -344,6 +357,8 @@ const EnumPropertyItem rna_enum_object_axis_items[] = {
 #  include "DEG_depsgraph.hh"
 #  include "DEG_depsgraph_build.hh"
 
+#  include "ED_anim_api.hh"
+#  include "ED_anim_transformable.hh"
 #  include "ED_curve.hh"
 #  include "ED_lattice.hh"
 #  include "ED_mesh.hh"
@@ -479,7 +494,7 @@ static void rna_Object_active_shape_update(Main *bmain, Scene * /*scene*/, Point
     switch (ob->type) {
       case OB_MESH: {
         Mesh *mesh = id_cast<Mesh *>(ob->data);
-        BMEditMesh *em = mesh->runtime->edit_mesh.get();
+        EditMesh *em = mesh->runtime->edit_mesh.get();
         int select_mode = em->selectmode;
         EDBM_mesh_load(bmain, ob);
         EDBM_mesh_make(ob, select_mode, true);
@@ -487,7 +502,7 @@ static void rna_Object_active_shape_update(Main *bmain, Scene * /*scene*/, Point
 
         DEG_id_tag_update(&mesh->id, 0);
 
-        BKE_editmesh_looptris_and_normals_calc(em);
+        BKE_editmesh_looptris_and_normals_calc(em, BKE_editmesh_bmesh_ensure(mesh));
         break;
       }
       case OB_CURVES_LEGACY:
@@ -499,6 +514,8 @@ static void rna_Object_active_shape_update(Main *bmain, Scene * /*scene*/, Point
         BKE_editlattice_load(ob);
         BKE_editlattice_make(ob);
         break;
+      default:
+        break;
     }
   }
 
@@ -508,9 +525,12 @@ static void rna_Object_active_shape_update(Main *bmain, Scene * /*scene*/, Point
 
 static void rna_Object_dependency_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
 {
+  Object *ob = id_cast<Object *>(ptr->owner_id);
   DEG_id_tag_update(ptr->owner_id, ID_RECALC_TRANSFORM);
   DEG_relations_tag_update(bmain);
   WM_main_add_notifier(NC_OBJECT | ND_PARENT, ptr->owner_id);
+
+  BKE_collection_object_parented_sort_index_reset(*bmain, *ob);
 }
 
 void rna_Object_data_update(Main *bmain, Scene *scene, PointerRNA *ptr)
@@ -563,7 +583,7 @@ static void rna_Object_data_set(PointerRNA *ptr, PointerRNA value, ReportList *r
     }
   }
   else if (ob->type == OB_MESH) {
-    BKE_mesh_assign_object(G_MAIN, ob, reinterpret_cast<Mesh *>(id));
+    BKE_mesh_assign_object(ob->id.owner_bmain_for_write(), ob, reinterpret_cast<Mesh *>(id));
   }
   else {
     if (ob->data) {
@@ -575,13 +595,13 @@ static void rna_Object_data_set(PointerRNA *ptr, PointerRNA value, ReportList *r
     id_us_plus(id);
 
     ob->data = id;
-    BKE_object_materials_sync_length(G_MAIN, ob, id);
+    BKE_object_materials_sync_length(ob->id.owner_bmain_for_write(), ob, id);
 
     if (GS(id->name) == ID_CU_LEGACY) {
       BKE_curve_type_test(ob, true);
     }
     else if (ob->type == OB_ARMATURE) {
-      BKE_pose_rebuild(G_MAIN, ob, id_cast<bArmature *>(ob->data), true);
+      BKE_pose_rebuild(ob->id.owner_bmain_for_write(), ob, id_cast<bArmature *>(ob->data), true);
     }
   }
 }
@@ -676,7 +696,9 @@ static bool rna_Object_parent_override_apply(Main *bmain,
   else {
     ob->parent = parent_src;
   }
-  RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  if (bmain) {
+    RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  }
   return true;
 }
 
@@ -686,11 +708,11 @@ static void rna_Object_parent_type_set(PointerRNA *ptr, int value)
 
   /* Skip if type did not change (otherwise we loose parent inverse in
    * ed::object::parent_set). */
-  if (ob->partype == value) {
+  if (ob->partype == eObject_Partype(value)) {
     return;
   }
 
-  ed::object::parent_set(ob, ob->parent, value, ob->parsubstr);
+  ed::object::parent_set(ob, ob->parent, eObject_Partype(value), ob->parsubstr);
 }
 
 static bool rna_Object_parent_type_override_apply(Main *bmain,
@@ -721,8 +743,10 @@ static bool rna_Object_parent_type_override_apply(Main *bmain,
     return false;
   }
 
-  ob->partype = parent_type_src;
-  RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  ob->partype = eObject_Partype(parent_type_src);
+  if (bmain) {
+    RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  }
   return true;
 }
 
@@ -838,7 +862,9 @@ static bool rna_Object_parent_bone_override_apply(Main *bmain,
   }
 
   STRNCPY(ob->parsubstr, parent_bone_src);
-  RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  if (bmain) {
+    RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  }
   return true;
 }
 
@@ -872,9 +898,9 @@ static void rna_Object_dup_collection_set(PointerRNA *ptr,
 
   /* Must not let this be set if the object belongs in this group already,
    * thus causing a cycle/infinite-recursion leading to crashes on load #25298. */
-  if (BKE_collection_has_object_recursive(grp, ob) == 0) {
+  if (BKE_collection_has_object_recursive_instanced(grp, ob) == 0) {
     if (ob->type == OB_EMPTY) {
-      id_us_min(&ob->instance_collection->id);
+      id_us_min(id_cast<ID *>(ob->instance_collection));
       ob->instance_collection = grp;
       id_us_plus(&ob->instance_collection->id);
     }
@@ -883,11 +909,10 @@ static void rna_Object_dup_collection_set(PointerRNA *ptr,
     }
   }
   else {
-    BKE_report(
-        nullptr,
-        RPT_ERROR,
-        "Cannot set instance-collection as object belongs in collection being instanced, thus "
-        "causing a cycle");
+    BKE_report(nullptr,
+               RPT_ERROR,
+               "Cannot set instance-collection as object belongs (directly or indirectly) in "
+               "collection being instanced, thus causing a dependency cycle");
   }
 }
 
@@ -938,7 +963,7 @@ static PointerRNA rna_Object_active_vertex_group_get(PointerRNA *ptr)
 {
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   if (!BKE_object_supports_vertex_groups(ob)) {
-    return PointerRNA_NULL;
+    return {};
   }
 
   const ListBaseT<bDeformGroup> *defbase = BKE_object_defgroup_list(ob);
@@ -1002,7 +1027,7 @@ static void rna_Object_active_vertex_group_index_range(
     return;
   }
   const ListBaseT<bDeformGroup> *defbase = BKE_object_defgroup_list(ob);
-  *max = max_ii(0, BLI_listbase_count(defbase) - 1);
+  *max = max_ii(0, defbase->count() - 1);
 }
 
 void rna_object_vgroup_name_index_get(PointerRNA *ptr, char *value, int index)
@@ -1047,10 +1072,7 @@ void rna_object_vgroup_name_index_set(PointerRNA *ptr, const char *value, short 
   *index = BKE_object_defgroup_name_index(ob, value) + 1;
 }
 
-void rna_object_vgroup_name_set(PointerRNA *ptr,
-                                const char *value,
-                                char *result,
-                                int result_maxncpy)
+void rna_object_vgroup_name_set(PointerRNA *ptr, const char *value, MutableCStr result)
 {
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   if (!BKE_object_supports_vertex_groups(ob)) {
@@ -1061,17 +1083,14 @@ void rna_object_vgroup_name_set(PointerRNA *ptr,
   bDeformGroup *dg = BKE_object_defgroup_find_name(ob, value);
   if (dg) {
     /* No need for BLI_strncpy_utf8, since this matches an existing group. */
-    BLI_strncpy(result, value, result_maxncpy);
+    STRNCPY(result, value);
     return;
   }
 
   result[0] = '\0';
 }
 
-void rna_object_uvlayer_name_set(PointerRNA *ptr,
-                                 const char *value,
-                                 char *result,
-                                 int result_maxncpy)
+void rna_object_uvlayer_name_set(PointerRNA *ptr, const char *value, MutableCStr result)
 {
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   Mesh *mesh;
@@ -1080,7 +1099,7 @@ void rna_object_uvlayer_name_set(PointerRNA *ptr,
     mesh = id_cast<Mesh *>(ob->data);
 
     if (mesh->uv_map_names().contains(value)) {
-      BLI_strncpy(result, value, result_maxncpy);
+      STRNCPY(result, value);
       return;
     }
   }
@@ -1088,10 +1107,7 @@ void rna_object_uvlayer_name_set(PointerRNA *ptr,
   result[0] = '\0';
 }
 
-void rna_object_vcollayer_name_set(PointerRNA *ptr,
-                                   const char *value,
-                                   char *result,
-                                   int result_maxncpy)
+void rna_object_vcollayer_name_set(PointerRNA *ptr, const char *value, MutableCStr result)
 {
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   Mesh *mesh;
@@ -1105,7 +1121,7 @@ void rna_object_vcollayer_name_set(PointerRNA *ptr,
       layer = &mesh->fdata_legacy.layers[a];
 
       if (layer->type == CD_MCOL && STREQ(layer->name, value)) {
-        BLI_strncpy(result, value, result_maxncpy);
+        STRNCPY(result, value);
         return;
       }
     }
@@ -1161,17 +1177,20 @@ static void rna_Object_active_material_set(PointerRNA *ptr,
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
 
   DEG_id_tag_update(static_cast<ID *>(value.data), 0);
-  BLI_assert(BKE_id_is_in_global_main(&ob->id));
-  BLI_assert(BKE_id_is_in_global_main(static_cast<ID *>(value.data)));
-  BKE_object_material_assign(
-      G_MAIN, ob, static_cast<Material *>(value.data), ob->actcol, BKE_MAT_ASSIGN_EXISTING);
+  BKE_object_material_assign(ob->id.owner_bmain_for_write(),
+                             ob,
+                             static_cast<Material *>(value.data),
+                             ob->actcol,
+                             BKE_MAT_ASSIGN_EXISTING);
 }
 
 static int rna_Object_active_material_editable(const PointerRNA *ptr, const char ** /*r_info*/)
 {
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
+  if (!ob->id.owner_bmain()) {
+    return false;
+  }
   bool is_editable;
-
   if ((ob->matbits == nullptr) || (ob->actcol == 0) || ob->matbits[ob->actcol - 1]) {
     is_editable = ID_IS_EDITABLE(ob);
   }
@@ -1187,7 +1206,7 @@ static void rna_Object_active_particle_system_index_range(
 {
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   *min = 0;
-  *max = max_ii(0, BLI_listbase_count(&ob->particlesystem) - 1);
+  *max = max_ii(0, ob->particlesystem.count() - 1);
 }
 
 static int rna_Object_active_particle_system_index_get(PointerRNA *ptr)
@@ -1241,11 +1260,28 @@ static void rna_Object_rotation_mode_set(PointerRNA *ptr, int value)
   Object *ob = static_cast<Object *>(ptr->data);
 
   /* use API Method for conversions... */
-  BKE_rotMode_change_values(
-      ob->quat, ob->rot, ob->rotAxis, &ob->rotAngle, ob->rotmode, short(value));
+  BKE_rotMode_change_values(ob->quat,
+                            ob->rot,
+                            ob->rotAxis,
+                            &ob->rotAngle,
+                            eRotationModes(ob->rotmode),
+                            eRotationModes(value));
 
   /* finally, set the new rotation type */
   ob->rotmode = clamp_i(value, ROT_MODE_MIN, ROT_MODE_MAX);
+}
+
+static void rna_Object_convert_rotation_mode(Object *ob,
+                                             bContext *C,
+                                             const short rotation_mode,
+                                             const bool bake)
+{
+  if (rotation_mode < ROT_MODE_MIN || rotation_mode > ROT_MODE_MAX) {
+    return;
+  }
+
+  ed::AnimTransformable transformable(*ob);
+  convert_to_rotation_mode(*C, transformable, eRotationModes(rotation_mode), bake);
 }
 
 static void rna_Object_dimensions_get(PointerRNA *ptr, float *value)
@@ -1356,6 +1392,9 @@ static int rna_MaterialSlot_material_editable(const PointerRNA *ptr, const char 
 {
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   const int index = rna_MaterialSlot_index(ptr);
+  if (!ob->id.owner_bmain()) {
+    return false;
+  }
   bool is_editable;
 
   if ((ob->matbits == nullptr) || ob->matbits[index]) {
@@ -1390,10 +1429,11 @@ static void rna_MaterialSlot_material_set(PointerRNA *ptr,
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
   int index = rna_MaterialSlot_index(ptr);
 
-  BLI_assert(BKE_id_is_in_global_main(&ob->id));
-  BLI_assert(BKE_id_is_in_global_main(static_cast<ID *>(value.data)));
-  BKE_object_material_assign(
-      G_MAIN, ob, static_cast<Material *>(value.data), index + 1, BKE_MAT_ASSIGN_EXISTING);
+  BKE_object_material_assign(ob->id.owner_bmain_for_write(),
+                             ob,
+                             static_cast<Material *>(value.data),
+                             index + 1,
+                             BKE_MAT_ASSIGN_EXISTING);
 }
 
 static bool rna_MaterialSlot_material_poll(PointerRNA *ptr, PointerRNA value)
@@ -1720,7 +1760,7 @@ static void rna_GameObjectSettings_used_state_get(PointerRNA *ptr, bool *values)
   bController *cont;
 
   memset(values, 0, sizeof(bool) * OB_MAX_STATES);
-  for (cont = (bController *)ob->controllers.first; cont; cont = cont->next) {
+  for (cont = ob->controllers.first(); cont; cont = cont->next) {
     int i;
 
     for (i = 0; i < OB_MAX_STATES; i++) {
@@ -1824,7 +1864,7 @@ static bool rna_GameObjectSettings_components_override_apply(
   if (proxy_src == nullptr && opop->subitem_local_index >= 0) {
     proxy_src = (PythonProxy *)BLI_findlink(&ob_src->components, opop->subitem_local_index);
   }
-  proxy_src = proxy_src ? (PythonProxy *)proxy_src->next : (PythonProxy *)ob_src->components.first;
+  proxy_src = proxy_src ? (PythonProxy *)proxy_src->next : ob_src->components.first();
 
   BLI_assert(proxy_src != nullptr);
 
@@ -1844,7 +1884,7 @@ static void rna_Object_active_shape_key_index_range(
 
   *min = 0;
   if (key) {
-    *max = BLI_listbase_count(&key->block) - 1;
+    *max = key->block.count() - 1;
     if (*max < 0) {
       *max = 0;
     }
@@ -1875,7 +1915,7 @@ static PointerRNA rna_Object_active_shape_key_get(PointerRNA *ptr)
   KeyBlock *kb;
 
   if (key == nullptr) {
-    return PointerRNA_NULL;
+    return {};
   }
 
   kb = static_cast<KeyBlock *>(BLI_findlink(&key->block, ob->shapenr - 1));
@@ -1895,7 +1935,7 @@ static PointerRNA rna_Object_collision_get(PointerRNA *ptr)
   Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
 
   if (ob->type != OB_MESH) {
-    return PointerRNA_NULL;
+    return {};
   }
 
   return RNA_pointer_create_with_parent(*ptr, RNA_CollisionSettings, ob->pd);
@@ -1916,9 +1956,12 @@ static void rna_Object_active_constraint_set(PointerRNA *ptr,
   BKE_constraints_active_set(&ob->constraints, static_cast<bConstraint *>(value.data));
 }
 
-static bConstraint *rna_Object_constraints_new(Object *object, Main *bmain, int type)
+static bConstraint *rna_Object_constraints_new(Object *object,
+                                               Main *bmain,
+                                               int type,
+                                               const char *name)
 {
-  bConstraint *new_con = BKE_constraint_add_for_object(object, nullptr, type);
+  bConstraint *new_con = BKE_constraint_add_for_object(object, name, eBConstraint_Types(type));
 
   ed::object::constraint_tag_update(bmain, object, new_con);
   WM_main_add_notifier(NC_OBJECT | ND_CONSTRAINT | NA_ADDED, object);
@@ -1950,6 +1993,23 @@ static void rna_Object_constraints_remove(Object *object,
   ed::object::constraint_update(bmain, object);
   ed::object::constraint_active_set(object, nullptr);
   WM_main_add_notifier(NC_OBJECT | ND_CONSTRAINT | NA_REMOVED, object);
+}
+
+static void rna_Object_constraints_remove_constraints(Object *object,
+                                                      Main *bmain,
+                                                      ReportList *reports,
+                                                      const int *indices_ptr,
+                                                      const int indices_num)
+{
+  ListBaseT<bConstraint> *constraints = &object->constraints;
+
+  if (!indices_ptr || indices_num == 0) {
+    ed::object::constraint_remove_all(bmain, object, constraints);
+    return;
+  }
+
+  Span<int> indices(indices_ptr, indices_num);
+  ed::object::constraint_remove(bmain, object, constraints, reports, indices);
 }
 
 static void rna_Object_constraints_clear(Object *object, Main *bmain)
@@ -2033,7 +2093,9 @@ bool rna_Object_constraints_override_apply(Main *bmain,
   BKE_constraint_unique_name(con_dst, &ob_dst->constraints);
 
   //  printf("%s: We inserted a constraint...\n", __func__);
-  RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  if (bmain) {
+    RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  }
   return true;
 }
 
@@ -2099,7 +2161,7 @@ static void rna_Object_active_modifier_set(PointerRNA *ptr, PointerRNA value, Re
 
   WM_main_add_notifier(NC_OBJECT | ND_MODIFIER, ob);
 
-  if (RNA_pointer_is_null(&value)) {
+  if (!value) {
     BKE_object_modifier_set_active(ob, nullptr);
     return;
   }
@@ -2158,10 +2220,12 @@ bool rna_Object_modifiers_override_apply(Main *bmain,
      * `rna_CollisionSettings_dependency_update` does add the `eModifierType_Collision` singleton
      * modifier).
      *
+     * It can also happen if trying to add a ParticleSystem modifier without a Main currently.
+     *
      * Try to handle this by finding already existing one here. */
-    const ModifierTypeInfo *mti = BKE_modifier_get_info(ModifierType(mod_src->type));
+    const ModifierTypeInfo *mti = BKE_modifier_get_info(mod_src->type);
     if (mti->flags & eModifierTypeFlag_Single) {
-      mod_dst = BKE_modifiers_findby_type(ob_dst, ModifierType(mod_src->type));
+      mod_dst = BKE_modifiers_findby_type(ob_dst, mod_src->type);
     }
 
     if (mod_dst == nullptr) {
@@ -2192,7 +2256,9 @@ bool rna_Object_modifiers_override_apply(Main *bmain,
   BLI_insertlinkafter(&ob_dst->modifiers, mod_anchor, mod_dst);
 
   //  printf("%s: We inserted a modifier '%s'...\n", __func__, mod_dst->name);
-  RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  if (bmain) {
+    RNA_property_update_main(bmain, nullptr, ptr_dst, prop_dst);
+  }
   return true;
 }
 
@@ -2601,10 +2667,11 @@ bool rna_Object_light_linking_override_apply(Main *bmain,
      * handle them here. */
   }
 
-  DEG_id_tag_update(&ob_dst->id, ID_RECALC_SHADING);
-
-  DEG_relations_tag_update(bmain);
-  WM_main_add_notifier(NC_OBJECT | ND_DRAW, &ob_dst->id);
+  if (bmain) {
+    DEG_id_tag_update_ex(bmain, &ob_dst->id, ID_RECALC_SHADING);
+    DEG_relations_tag_update(bmain);
+    WM_main_add_notifier(bmain, NC_OBJECT | ND_DRAW, &ob_dst->id);
+  }
   return true;
 }
 
@@ -3315,8 +3382,15 @@ static void rna_def_object_constraints(BlenderRNA *brna, PropertyRNA *cprop)
   parm = RNA_def_enum(
       func, "type", rna_enum_constraint_type_items, 1, "", "Constraint type to add");
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  RNA_def_string(func,
+                 "name",
+                 nullptr,
+                 0,
+                 "",
+                 "Name of the new constraint. If empty, the name of the constraint type is used");
   /* return type */
   parm = RNA_def_pointer(func, "constraint", "Constraint", "", "New constraint");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_Object_constraints_remove");
@@ -3326,6 +3400,23 @@ static void rna_def_object_constraints(BlenderRNA *brna, PropertyRNA *cprop)
   parm = RNA_def_pointer(func, "constraint", "Constraint", "", "Removed constraint");
   RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED | PARM_RNAPTR);
   RNA_def_parameter_clear_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
+
+  func = RNA_def_function(srna, "remove_constraints", "rna_Object_constraints_remove_constraints");
+  RNA_def_function_ui_description(func,
+                                  "Remove multiple constraints from this object specified by "
+                                  "indices. If no indices are provided, remove all constraints.");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_REPORTS);
+  parm = RNA_def_int_array(func,
+                           "indices",
+                           1,
+                           nullptr,
+                           INT_MIN,
+                           INT_MAX,
+                           "Indices",
+                           "The indices of the constraints to remove",
+                           0,
+                           INT_MAX);
+  RNA_def_parameter_flags(parm, PROP_DYNAMIC, ParameterFlag(0));
 
   func = RNA_def_function(srna, "clear", "rna_Object_constraints_clear");
   RNA_def_function_flag(func, FUNC_USE_MAIN);
@@ -3353,6 +3444,7 @@ static void rna_def_object_constraints(BlenderRNA *brna, PropertyRNA *cprop)
   RNA_def_parameter_clear_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
   /* return type */
   parm = RNA_def_pointer(func, "new_constraint", "Constraint", "", "New constraint");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 }
 
@@ -3552,6 +3644,7 @@ static void rna_def_object_vertex_groups(BlenderRNA *brna, PropertyRNA *cprop)
   RNA_def_function_ui_description(func, "Add vertex group to object");
   RNA_def_string(func, "name", "Group", 0, "", "Vertex group name"); /* optional */
   parm = RNA_def_pointer(func, "group", "VertexGroup", "", "New vertex group");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_Object_vgroup_remove");
@@ -3632,6 +3725,8 @@ static void rna_def_object_lineart(BlenderRNA *brna)
   RNA_def_struct_sdna(srna, "ObjectLineArt");
   RNA_def_struct_path_func(srna, "rna_ObjectLineArt_path");
 
+  RNA_define_lib_overridable(true);
+
   prop = RNA_def_property(srna, "usage", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, prop_feature_line_usage_items);
   RNA_def_property_ui_text(prop, "Usage", "How to use this object in Line Art calculation");
@@ -3664,6 +3759,8 @@ static void rna_def_object_lineart(BlenderRNA *brna)
                            "The intersection line will be included into the object with the "
                            "higher intersection priority value");
   RNA_def_property_update(prop, NC_GPENCIL | ND_SHADING, "rna_object_lineart_update");
+
+  RNA_define_lib_overridable(false);
 }
 
 static void rna_def_object_lodlevel(BlenderRNA *brna)
@@ -3786,6 +3883,7 @@ static void rna_def_object_visibility(StructRNA *srna)
   prop = RNA_def_property(srna, "visible_camera", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "visibility_flag", OB_HIDE_CAMERA);
   RNA_def_property_ui_text(prop, "Camera Visibility", "Object visibility to camera rays");
+  RNA_def_property_ui_icon(prop, ICON_INDIRECT_ONLY_OFF, 1);
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Object_internal_update_draw");
 
   prop = RNA_def_property(srna, "visible_diffuse", PROP_BOOLEAN, PROP_NONE);
@@ -3823,6 +3921,7 @@ static void rna_def_object_visibility(StructRNA *srna)
       "Holdout",
       "Render objects as a holdout or matte, creating a hole in the image with zero alpha, to "
       "fill out in compositing with real footage or another render");
+  RNA_def_property_ui_icon(prop, ICON_HOLDOUT_OFF, 1);
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Object_hide_update");
 
   prop = RNA_def_property(srna, "is_shadow_catcher", PROP_BOOLEAN, PROP_NONE);
@@ -3833,6 +3932,14 @@ static void rna_def_object_visibility(StructRNA *srna)
       "Only render shadows and reflections on this object, for compositing renders into real "
       "footage. Objects with this setting are considered to already exist in the footage, "
       "objects without it are synthetic objects being composited into it.");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Object_internal_update_draw");
+
+  prop = RNA_def_property(srna, "visible_raycast", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "visibility_flag", OB_HIDE_RAYCAST);
+  RNA_def_property_ui_text(
+      prop,
+      "Raycast Visibility",
+      "Object visibility to raycast rays. Implicitly false for Blended materials in EEVEE.");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Object_internal_update_draw");
 }
 
@@ -3886,6 +3993,7 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_struct_type(prop, "ID");
   RNA_def_property_pointer_funcs(
       prop, "rna_Object_data_get", "rna_Object_data_set", "rna_Object_data_typef", nullptr);
+  RNA_def_property_editable_func(prop, "rna_ID_owner_editable_if_in_bmain");
   RNA_def_property_flag(prop, PROP_EDITABLE | PROP_NEVER_UNLINK);
   RNA_def_property_ui_text(prop, "Data", "Object data");
   RNA_def_property_update(prop, 0, "rna_Object_data_update");
@@ -3948,6 +4056,13 @@ static void rna_def_object(BlenderRNA *brna)
   RNA_def_property_ui_text(
       prop, "Parent Bone", "Name of parent bone in case of a bone parenting relation");
   RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Object_dependency_update");
+
+  prop = RNA_def_property(srna, "parent_bone_head_tail_factor", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_float_sdna(prop, nullptr, "parent_bone_head_tail_factor");
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_range(prop, 0.0, 1.0, 1, 2);
+  RNA_def_property_ui_text(prop, "Parent Bone Head/Tail", "Position along the length of bone");
+  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Object_internal_update");
 
   prop = RNA_def_property(srna, "use_parent_final_indices", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "transflag", OB_PARENT_USE_FINAL_INDICES);
@@ -4090,6 +4205,24 @@ static void rna_def_object(BlenderRNA *brna)
       /* This description is shared by other "rotation_mode" properties. */
       "The kind of rotation to apply, values from other rotation modes are not used");
   RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+
+  FunctionRNA *func = RNA_def_function(
+      srna, "convert_rotation_mode", "rna_Object_convert_rotation_mode");
+  RNA_def_function_ui_description(
+      func, "Changes the rotation mode and converts all animation to match that new mode");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT);
+  PropertyRNA *parm = RNA_def_enum(func,
+                                   "rotation_mode",
+                                   rna_enum_object_rotation_mode_items,
+                                   ROT_MODE_XYZ,
+                                   "Rotation Mode",
+                                   "The rotation mode to change to");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_boolean(func,
+                         "bake",
+                         false,
+                         "Bake",
+                         "Insert a key on every frame to ensure interpolation is preserved");
 
   prop = RNA_def_property(srna, "scale", PROP_FLOAT, PROP_XYZ);
   RNA_def_property_flag(prop, PROP_PROPORTIONAL);

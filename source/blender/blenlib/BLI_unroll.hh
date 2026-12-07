@@ -11,9 +11,12 @@
 #include <cstdlib>
 #include <utility>
 
+#include "BLI_compiler_compat.hh"
+
 namespace blender {
 
-template<class Fn, size_t... I> void unroll_impl(Fn fn, std::index_sequence<I...> /*indices*/)
+template<class Fn, size_t... I>
+BLI_INLINE constexpr void unroll_impl(Fn fn, std::index_sequence<I...> /*indices*/)
 {
   (fn(I), ...);
 }
@@ -23,7 +26,7 @@ template<class Fn, size_t... I> void unroll_impl(Fn fn, std::index_sequence<I...
  * operations and makes the code generation more explicit and predictable. Unrolling should always
  * be worth it because the vector size is expected to be small.
  */
-template<int N, class Fn> void unroll(Fn fn)
+template<int N, class Fn> BLI_INLINE constexpr void unroll(Fn fn)
 {
   unroll_impl(fn, std::make_index_sequence<N>());
 }

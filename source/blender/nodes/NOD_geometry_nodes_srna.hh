@@ -2,14 +2,19 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #pragma once
 
-#include "BLI_resource_scope.hh"
-
-#include "RNA_types.hh"
+#include "NOD_nodes_srna.hh"
 
 namespace blender {
 
+struct Main;
+struct PointerRNA;
+struct Scene;
 struct StructRNA;
 struct bNodeTree;
 
@@ -30,18 +35,7 @@ extern const EnumPropertyItem geometry_nodes_input_type_items_value[];
 extern const EnumPropertyItem geometry_nodes_input_type_items_value_or_attribute[];
 extern const EnumPropertyItem geometry_nodes_input_type_items_value_or_attribute_or_layer[];
 
-/**
- * Contains a runtime registration of RNA types generated based on the node group's interface for
- * a particular context. These RNA types are not registered in the global list, but owned by the
- * node group so that RNA access to interface properties works as long as the node group exists.
- */
-struct GeneratedTreeSrnaData {
-  ResourceScope scope;
-  StructRNA *properties_struct;
-  BlenderRNA *generated_rna;
-  GeneratedTreeSrnaData();
-  ~GeneratedTreeSrnaData();
-};
+void geometry_nodes_property_update(Main *bmain, Scene *scene, PointerRNA *ptr);
 
 std::shared_ptr<GeneratedTreeSrnaData> create_geometry_nodes_rna_for_modifier(
     const bNodeTree &tree);

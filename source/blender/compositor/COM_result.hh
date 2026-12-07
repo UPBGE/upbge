@@ -9,24 +9,29 @@
 #include <string>
 #include <variant>
 
-#include "BLI_assert.h"
+#include "BLI_assert.hh"
 #include "BLI_color_types.hh"
-#include "BLI_compiler_compat.h"
+#include "BLI_compiler_compat.hh"
 #include "BLI_cpp_type.hh"
 #include "BLI_generic_pointer.hh"
 #include "BLI_generic_span.hh"
+#include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_math_interp.hh"
 #include "BLI_math_matrix_types.hh"
-#include "BLI_math_vector.h"
+#include "BLI_math_quaternion_types.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_memory_utils.hh"
+#include "BLI_string_ref.hh"
 
 #include "GPU_shader.hh"
 #include "GPU_texture.hh"
 
+#include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_menu_value.hh"
 
+#include "COM_closure.hh"
 #include "COM_domain.hh"
 #include "COM_meta_data.hh"
 
@@ -54,9 +59,11 @@ enum class ResultType : uint8_t {
   Int,
   Int2,
   Int3,
+  Int4,
   Bool,
   Float4x4,
   Menu,
+  Quaternion,
 
   /* Single value only types. See Result::is_single_value_only_type. */
   String,
@@ -66,6 +73,8 @@ enum class ResultType : uint8_t {
   Scene,
   Text,
   Mask,
+  Bundle,
+  Closure,
 };
 
 /* The precision of the data. CPU data is always stored using full precision at the moment. */
@@ -76,10 +85,12 @@ enum class ResultPrecision : uint8_t {
 
 /* The type of storage used to hold the result data. */
 enum class ResultStorageType : uint8_t {
-  /* Stored as a gpu::Texture on the GPU. */
-  GPU,
-  /* Stored as a buffer on the CPU and wrapped in a GMutableSpan. */
-  CPU,
+  /* Stored as a single value in an #std::variant of all types. */
+  SingleValue,
+  /* Stored as an image in a #gpu::Texture on the GPU. */
+  GPUImage,
+  /* Stored as an image in a buffer on the CPU. */
+  CPUImage,
 };
 
 using Color = ColorSceneLinear4f<eAlpha::Premultiplied>;
@@ -89,11 +100,9 @@ using Color = ColorSceneLinear4f<eAlpha::Premultiplied>;
  *
  * A result represents the computed value of an output of an operation. A result can either
  * represent an image or a single value. A result is typed, and can be of types like color, vector,
- * or float. Single value results are stored in 1x1 textures to make them easily accessible in
- * shaders. But the same value is also stored in the value union member of the result for any
- * host-side processing. The GPU texture of the result can either be allocated from the texture
- * pool of the context referenced by the result or it can be allocated directly from the GPU
- * module, see the allocation method for more information.
+ * or float. The image of a result can be stored on a GPU texture or a CPU buffer.The GPU texture
+ * can either be allocated from the texture pool of the context referenced by the result or it can
+ * be allocated directly from the GPU module, see the allocation method for more information.
  *
  * Results are reference counted and their data are released once their reference count reaches
  * zero. After constructing a result, the set_reference_count method is called to declare the
@@ -105,15 +114,10 @@ using Color = ColorSceneLinear4f<eAlpha::Premultiplied>;
  * space. This area is called the Domain of the result, see the discussion in COM_domain.hh for
  * more information.
  *
- * Allocated data of results can be shared by multiple results, this is achieved by tracking an
- * extra reference count for data data_reference_count_, which is heap allocated along with the
- * data, and shared by all results that share the same data. This reference count is incremented
- * every time the data is shared by a call to the share_data method, and decremented during
- * freeing, where the data is only freed if the reference count is 1, that is, no longer shared.
- *
- * A result can wrap external data that is not allocated nor managed by the result. This is set up
- * by a call to the wrap_external method. In that case, when the reference count eventually reach
- * zero, the data will not be freed.
+ * The result data can be shared by multiple results or shared with some external entity outside of
+ * the compositor. This is achieved by managing the data in an ImplicitSharingInfo, which is heap
+ * allocated and shared by all results that share the same data. See the sharing_info_ and the
+ * share_data method for more information.
  *
  * A result may store resources that are computed and cached in case they are needed by multiple
  * operations. Those are called Derived Resources and can be accessed using the derived_resources
@@ -128,36 +132,36 @@ class Result {
   /* The precision of the result's data. Only relevant for GPU textures. CPU buffers and single
    * values are always stored using full precision. */
   ResultPrecision precision_ = ResultPrecision::Half;
-  /* If true, the result is a single value, otherwise, the result is an image. */
-  bool is_single_value_ = false;
   /* The type of storage used to hold the data. Used to correctly interpret the data union. */
-  ResultStorageType storage_type_ = ResultStorageType::GPU;
-  /* Stores the result's pixel data, either stored in a GPU texture or a buffer that is wrapped in
-   * a GMutableSpan on CPU. This will represent a 1x1 image if the result is a single value, the
-   * value of which will be identical to that of the value member. See class description for more
-   * information. */
+  ResultStorageType storage_type_ = ResultStorageType::SingleValue;
+  /* Stores a reference to the result's pixel data managed by the sharing info, either stored in a
+   * GPU texture or a buffer that is wrapped in a GSpan on CPU. */
   union {
-    /* This will be a 2D texture for most types, but can be a 2D texture array for large types like
-     * float4x4 where each column will be stored in a layer. */
-    gpu::Texture *gpu_texture_ = nullptr;
-    GMutableSpan cpu_data_;
+    /* A reference to the result's image data managed by the sharing info. This will be a 2D
+     * texture for most types, but can be a 2D texture array for large types like float4x4 where
+     * each column will be stored in a layer. */
+    gpu::Texture *gpu_texture_;
+    /* A reference to the result's image data managed by the sharing info. */
+    GSpan cpu_data_;
   };
+  /* Implicit sharing info manages the result's data, allowing it to be shared between multiple
+   * results and eventually freeing it when it is no longer needed. It is heap allocated during
+   * data allocation, it gains new users through calls to share_data, and its users get removed
+   * and its data potentially deleted in the free method. Notice that implicit sharing in Blender
+   * allows copying shared data to make it mutable, this is not allowed in the compositor, and it
+   * does not implement a copy-on-write mechanism, so copying needs to be done explicitly. The
+   * result may contain data with a nullptr sharing info, this is a special case where the data is
+   * considered external and needn't be managed/freed by the result. */
+  ImplicitSharingPtr<> sharing_info_ = nullptr;
   /* The number of users that currently needs this result. Operations initializes this by calling
    * the set_reference_count method before evaluation. Once each operation that needs the result no
    * longer needs it, the release method is called and the reference count is decremented, until it
    * reaches zero, where the result's data is then released. */
   int reference_count_ = 1;
-  /* Allocated result data can be shared by multiple results by calling the share_data method. This
-   * member stores the number of results that share the data. This is heap allocated and have the
-   * same lifetime as allocated data, that's because this reference count is shared by all results
-   * that share the same data. Unlike the result's reference count, the data is freed if the count
-   * becomes 1, that is, data is no longer shared with some other result. */
-  int *data_reference_count_ = nullptr;
-  /* If the result is a single value, this member stores the value of the result, the value of
-   * which will be identical to that stored in the data_ member. The active variant member depends
-   * on the type of the result. This member is uninitialized and should not be used if the result
-   * is not a single value. */
-  std::variant<float,
+  /* The single value stored in the result. This will be std::monostate if not a single value or
+   * not yet allocated. */
+  std::variant<std::monostate,
+               float,
                float2,
                float3,
                float4,
@@ -165,28 +169,24 @@ class Result {
                int32_t,
                int2,
                int3,
+               int4,
                bool,
                float4x4,
                nodes::MenuValue,
+               math::Quaternion,
                std::string,
                Object *,
                Image *,
                VFont *,
                Scene *,
                Text *,
-               Mask *>
-      single_value_ = 0.0f;
+               Mask *,
+               nodes::BundlePtr,
+               ClosurePtr>
+      single_value_ = std::monostate{};
   /* The domain of the result. This only matters if the result was not a single value. See the
    * discussion in COM_domain.hh for more information. */
   Domain domain_ = Domain::identity();
-  /* If true, then the result wraps external data that is not allocated nor managed by the result.
-   * This is set up by a call to the wrap_external method. In that case, when the reference count
-   * eventually reach zero, the data will not be freed. */
-  bool is_external_ = false;
-  /* If true, the GPU texture that holds the data was allocated from the texture pool of the
-   * context and should be released back into the pool instead of being freed. For CPU storage,
-   * this is irrelevant. */
-  bool is_from_pool_ = false;
   /* Stores resources that are derived from this result. Lazily allocated if needed. See the class
    * description for more information. */
   DerivedResources *derived_resources_ = nullptr;
@@ -244,7 +244,7 @@ class Result {
 
   /* Returns the appropriate texture format based on the result's type and precision. This is
    * identical to the gpu_texture_format static method. This will match the format of the allocated
-   * texture, with one exception. Results of type Float3 or Int3 that wrap external textures might
+   * texture, with one exception. Results of type Float3 or Int3 that share external textures might
    * hold a 3-component texture as opposed to a 4-component one, which would have been created by
    * uploading data from CPU. */
   gpu::TextureFormat get_gpu_texture_format() const;
@@ -255,15 +255,22 @@ class Result {
   /* Declare the result to be a texture result, allocate a texture of an appropriate type with
    * the size of the given domain, and set the domain of the result to the given domain.
    *
-   * See the allocate_data method for more information on the from_pool and storage_type
-   * parameters. */
+   * The data is allocated on the CPU or GPU depending on the given storage_type. A nullopt may be
+   * passed to storage_type, in which case, the data will be allocated on the device of the
+   * result's context as specified by context.use_gpu().
+   *
+   * If from_pool is true, GPU textures will be allocated from the texture pool of the context,
+   * otherwise, a new texture will be allocated. Pooling should not be used for persistent results
+   * that might span more than one evaluation, like cached resources. While pooling should be used
+   * for most other cases where the result will be allocated then later released in the same
+   * evaluation. Some types do not support pooling, since they require array textures which are not
+   * supported by the texture pool. */
   void allocate_texture(const Domain domain,
                         const bool from_pool = true,
                         const std::optional<ResultStorageType> storage_type = std::nullopt);
 
-  /* Declare the result to be a single value result, allocate a texture of an appropriate type with
-   * size 1x1 from the texture pool, and set the domain to be an identity domain. The value is zero
-   * initialized. See class description for more information. */
+  /* Declare the result to be a single value result, allocate a value for it, and zero the
+   * initialize the value. */
   void allocate_single_value();
 
   /* Allocate a single value result whose value is zero. This is called for results whose value
@@ -282,8 +289,17 @@ class Result {
 
   /* Bind the GPU texture of the result to the texture image unit with the given name in the
    * currently bound given shader. This also inserts a memory barrier for texture fetches to ensure
-   * any prior writes to the texture are reflected before reading from it. */
+   * any prior writes to the texture are reflected before reading from it. The unbind_as_texture
+   * method should be used to unbind the texture. */
   void bind_as_texture(gpu::Shader *shader, const char *texture_name) const;
+
+  /* Identical to bind_as_texture but can be used in case the result could be a single value, in
+   * which case, a temporary 1x1 texture carrying the single value will be bound and returned. The
+   * shader should then use extended boundary to fetch the pixels to be able to retrieve the same
+   * value for all pixels. The unbind_as_texture_or_single_value method should be used to unbind
+   * the texture, passing the returned temporary texture. */
+  gpu::Texture *bind_as_texture_or_single_value(gpu::Shader *shader,
+                                                const char *texture_name) const;
 
   /* Bind the GPU texture of the result to the image unit with the given name in the currently
    * bound given shader. If read is true, a memory barrier will be inserted for image reads to
@@ -293,42 +309,32 @@ class Result {
   /* Unbind the GPU texture which was previously bound using bind_as_texture. */
   void unbind_as_texture() const;
 
+  /* Unbind the GPU texture which was previously bound using bind_as_texture_or_single_value given
+   * its return value as the argument. This will additionally release the temporary 1x1 as well,
+   * not just unbind it. */
+  void unbind_as_texture_or_single_value(gpu::Texture *single_value_texture) const;
+
   /* Unbind the GPU texture which was previously bound using bind_as_image. */
   void unbind_as_image() const;
 
-  /* Share the data of the given source result. For a source that wraps external results, this just
-   * shallow copies the data since it can be transparency shared. Otherwise, the data is also
-   * shallow copied and the data_reference_count_ is incremented to denote sharing. The source data
-   * is expect to be allocated and have the same type and precision as this result. */
+  /* Share the data of the given source result. This is done by simply adding a new user to the
+   * sharing info of the result. The source data is expect to be allocated and have the same type
+   * and precision as this result. */
   void share_data(const Result &source);
 
-  /* Steal the allocated data from the given source result and assign it to this result, then
-   * remove any references to the data from the source result. It is assumed that:
-   *
-   *   - Both results are of the same type.
-   *   - This result is not allocated but the source result is allocated.
-   *
-   * This is most useful in multi-step compositor operations where some steps can be optional, in
-   * that case, intermediate results can be temporary results that can eventually be stolen by the
-   * actual output of the operation. See the uses of the method for a practical example of use. */
-  void steal_data(Result &source);
+  /* Share the data of a GPU texture that is managed by the given implicit sharing info. If no
+   * implicit sharing info is provided, the texture is assumed to be external, has a lifetime that
+   * covers the entire evaluation of the compositor, and will thus not be freed. The domain will be
+   * set to have the data and display size as the texture size. The given texture should have a
+   * format that is compatible with the result. */
+  void share_data(gpu::Texture *texture, ImplicitSharingPtr<> sharing_info = nullptr);
 
-  /* Similar to the Result variant of steal_data, but steals from a raw data buffer. The buffer is
-   * assumed to be allocated using Blender's guarded allocator. */
-  void steal_data(void *data, const Domain &domain);
-
-  /* Set up the result to wrap an external GPU texture that is not allocated nor managed by the
-   * result. The is_external_ member will be set to true, the domain will be set to have the same
-   * size as the texture, and the texture will be set to the given texture. See the is_external_
-   * member for more information. The given texture should have the same format as the result and
-   * is assumed to have a lifetime that covers the evaluation of the compositor. */
-  void wrap_external(gpu::Texture *texture);
-
-  /* Identical to GPU variant of wrap_external but wraps a CPU buffer instead. */
-  void wrap_external(void *data, int2 size);
-
-  /* Identical to GPU variant of wrap_external but wraps whatever the given result has instead. */
-  void wrap_external(const Result &result);
+  /* Share the data of a GPU buffer that is managed by the given implicit sharing info. If no
+   * implicit sharing info is provided, the buffer is assumed to be external, has a lifetime that
+   * covers the entire evaluation of the compositor, and will thus not be freed. The domain will be
+   * set to have the data and display size as the given size. The given buffer should have a format
+   * that is compatible with the result. */
+  void share_data(const void *data, int2 size, ImplicitSharingPtr<> sharing_info = nullptr);
 
   /* Sets the transformation of the domain of the result to the given transformation. */
   void set_transformation(const float3x3 &transformation);
@@ -346,23 +352,20 @@ class Result {
    * after constructing the result to declare the number of operations that needs it. */
   void set_reference_count(int count);
 
-  /* Increment the reference count of the result by the given count. */
-  void increment_reference_count(int count = 1);
-
   /* Decrement the reference count of the result by the given count. */
   void decrement_reference_count(int count = 1);
 
   /* Decrement the reference count of the result and free its data if it reaches zero. */
   void release();
 
-  /* Frees the result data. If the result is not allocated, wraps external data, or shares data
-   * with some other result, then this does nothing. */
+  /* Remove a user from the result's data and frees the data if there are no more owners. If the
+   * result is not allocated, this will do nothing. */
   void free();
 
   /* Returns true if this result should be computed and false otherwise. The result should be
    * computed if its reference count is not zero, that is, its result is used by at least one
    * operation. */
-  bool should_compute();
+  bool should_compute() const;
 
   /* Returns a reference to the derived resources of the result, which is allocated if it was not
    * allocated already. */
@@ -379,9 +382,6 @@ class Result {
 
   /* Sets the precision of the result. */
   void set_precision(ResultPrecision precision);
-
-  /* Returns true if the result is a single value and false of it is an image. */
-  bool is_single_value() const;
 
   /* Returns true if the result is allocated. */
   bool is_allocated() const;
@@ -402,7 +402,12 @@ class Result {
   gpu::Texture *gpu_texture() const;
 
   GSpan cpu_data() const;
-  GMutableSpan cpu_data();
+  GMutableSpan cpu_data_for_write();
+
+  const ImplicitSharingPtr<> &sharing_info() const;
+
+  /* Returns true if the result is a single value and false of it is an image. */
+  bool is_single_value() const;
 
   /* It is important to call update_single_value_data after adjusting the single value. See that
    * method for more information. */
@@ -422,12 +427,6 @@ class Result {
    * pixel in the image to that value. See the class description for more information. Assumes
    * the result stores a value of the given template type. */
   template<typename T> void set_single_value(const T &value);
-
-  /* Updates the single pixel in the image to the current single value in the result. This is
-   * called implicitly in the set_single_value method, but calling this explicitly is useful when
-   * the single value was adjusted through its data pointer returned by the single_value method.
-   * See the class description for more information. */
-  void update_single_value_data();
 
   /* Loads the pixel at the given texel coordinates. Assumes the result stores a value of the given
    * template type. If the CouldBeSingleValue template argument is true and the result is a single
@@ -478,26 +477,12 @@ class Result {
   T sample_bilinear_extended(const float2 &coordinates) const;
 
  private:
-  /* Allocates the image data for the given size.
-   *
-   * The data is allocated on the CPU or GPU depending on the given storage_type. A nullopt may be
-   * passed to storage_type, in which case, the data will be allocated on the device of the
-   * result's context as specified by context.use_gpu().
-   *
-   * If from_pool is true, GPU textures will be allocated from the texture pool of the context,
-   * otherwise, a new texture will be allocated. Pooling should not be used for persistent results
-   * that might span more than one evaluation, like cached resources. While pooling should be used
-   * for most other cases where the result will be allocated then later released in the same
-   * evaluation. Some types do not support pooling, since they require array textures which are not
-   * supported by the texture pool. */
-  void allocate_data(const int2 size,
-                     const bool from_pool = true,
-                     const std::optional<ResultStorageType> storage_type = std::nullopt);
-
   /* Same as get_pixel_index but can be used when the type of the result is not known at compile
    * time. */
   int64_t get_pixel_index(const int2 &texel) const;
 };
+
+StringRefNull to_string(const ResultPrecision &precision);
 
 /* -------------------------------------------------------------------- */
 /* Inline Methods.
@@ -515,24 +500,36 @@ BLI_INLINE_METHOD const Domain &Result::domain() const
 
 BLI_INLINE_METHOD gpu::Texture *Result::gpu_texture() const
 {
-  BLI_assert(storage_type_ == ResultStorageType::GPU);
+  BLI_assert(storage_type_ == ResultStorageType::GPUImage);
   return gpu_texture_;
 }
 
 BLI_INLINE_METHOD GSpan Result::cpu_data() const
 {
-  BLI_assert(storage_type_ == ResultStorageType::CPU);
+  BLI_assert(storage_type_ == ResultStorageType::CPUImage);
   return cpu_data_;
 }
 
-BLI_INLINE_METHOD GMutableSpan Result::cpu_data()
+BLI_INLINE_METHOD const ImplicitSharingPtr<> &Result::sharing_info() const
 {
-  BLI_assert(storage_type_ == ResultStorageType::CPU);
-  return cpu_data_;
+  return sharing_info_;
+}
+
+BLI_INLINE_METHOD bool Result::is_single_value() const
+{
+  return storage_type_ == ResultStorageType::SingleValue;
+}
+
+BLI_INLINE_METHOD GMutableSpan Result::cpu_data_for_write()
+{
+  BLI_assert(storage_type_ == ResultStorageType::CPUImage);
+  BLI_assert(sharing_info_ && sharing_info_->is_mutable());
+  return GMutableSpan(cpu_data_.type(), const_cast<void *>(cpu_data_.data()), cpu_data_.size());
 }
 
 template<typename T> BLI_INLINE_METHOD const T &Result::get_single_value() const
 {
+  BLI_assert(this->is_allocated());
   BLI_assert(this->is_single_value());
 
   return std::get<T>(single_value_);
@@ -552,14 +549,13 @@ template<typename T> BLI_INLINE_METHOD void Result::set_single_value(const T &va
   BLI_assert(this->is_single_value());
 
   single_value_ = value;
-  this->update_single_value_data();
 }
 
 template<typename T, bool CouldBeSingleValue>
 BLI_INLINE_METHOD T Result::load_pixel(const int2 &texel) const
 {
   if constexpr (CouldBeSingleValue) {
-    if (is_single_value_) {
+    if (this->is_single_value()) {
       return this->get_single_value<T>();
     }
   }
@@ -590,7 +586,7 @@ BLI_INLINE_METHOD T Result::load_pixel(const int2 &texel,
                                        const Extension &extension_mode_y) const
 {
   if constexpr (CouldBeSingleValue) {
-    if (is_single_value_) {
+    if (this->is_single_value()) {
       return this->get_single_value<T>();
     }
   }
@@ -612,7 +608,7 @@ template<typename T, bool CouldBeSingleValue>
 BLI_INLINE_METHOD T Result::load_pixel_extended(const int2 &texel) const
 {
   if constexpr (CouldBeSingleValue) {
-    if (is_single_value_) {
+    if (this->is_single_value()) {
       return this->get_single_value<T>();
     }
   }
@@ -628,7 +624,7 @@ template<typename T, bool CouldBeSingleValue>
 BLI_INLINE_METHOD T Result::load_pixel_fallback(const int2 &texel, const T &fallback) const
 {
   if constexpr (CouldBeSingleValue) {
-    if (is_single_value_) {
+    if (this->is_single_value()) {
       return this->get_single_value<T>();
     }
   }
@@ -654,7 +650,7 @@ BLI_INLINE_METHOD T Result::load_pixel_zero(const int2 &texel) const
 template<typename T>
 BLI_INLINE_METHOD void Result::store_pixel(const int2 &texel, const T &pixel_value)
 {
-  this->cpu_data().typed<T>()[this->get_pixel_index(texel)] = pixel_value;
+  this->cpu_data_for_write().typed<T>()[this->get_pixel_index(texel)] = pixel_value;
 }
 
 struct EWASamplingData {
@@ -682,7 +678,7 @@ BLI_INLINE_METHOD T Result::sample(const float2 &coordinates,
                                    std::optional<float2x2> jacobian) const
 {
   if constexpr (CouldBeSingleValue) {
-    if (is_single_value_) {
+    if (this->is_single_value()) {
       return this->get_single_value<T>();
     }
   }
@@ -690,8 +686,10 @@ BLI_INLINE_METHOD T Result::sample(const float2 &coordinates,
   const int2 size = domain_.data_size;
   const float2 texel_coordinates = coordinates * float2(size);
 
-  if constexpr (is_same_any_v<T, float, float2, float3, float4, Color>) {
-    T pixel_value = T(0);
+  const math::InterpWrapMode wrap_mode_x = map_extension_mode_to_wrap_mode(extension_mode_x);
+  const math::InterpWrapMode wrap_mode_y = map_extension_mode_to_wrap_mode(extension_mode_y);
+  if constexpr (is_same_any_v<T, float, float2, float3, float4, Color, math::Quaternion>) {
+    T pixel_value;
     const float *buffer = static_cast<const float *>(this->cpu_data().data());
     float *output = nullptr;
     if constexpr (std::is_same_v<T, float>) {
@@ -701,8 +699,6 @@ BLI_INLINE_METHOD T Result::sample(const float2 &coordinates,
       output = pixel_value;
     }
 
-    const math::InterpWrapMode wrap_mode_x = map_extension_mode_to_wrap_mode(extension_mode_x);
-    const math::InterpWrapMode wrap_mode_y = map_extension_mode_to_wrap_mode(extension_mode_y);
     switch (interpolation) {
       case Interpolation::Nearest:
         math::interpolate_nearest_wrapmode_fl(buffer,
@@ -739,28 +735,46 @@ BLI_INLINE_METHOD T Result::sample(const float2 &coordinates,
         break;
       case Interpolation::Anisotropic:
         BLI_assert(type_ == ResultType::Color);
-        const float2 x_gradient = jacobian.has_value() ? jacobian.value()[0] :
-                                                         float2(1.0f / size.x, 0.0f);
-        const float2 y_gradient = jacobian.has_value() ? jacobian.value()[1] :
-                                                         float2(0.0f, 1.0f / size.y);
-        EWASamplingData sampling_data = EWASamplingData{*this, extension_mode_x, extension_mode_y};
-        BLI_ewa_filter(size.x,
-                       size.y,
-                       false,
-                       true,
-                       coordinates,
-                       x_gradient,
-                       y_gradient,
-                       sample_ewa_read_callback,
-                       &sampling_data,
-                       output);
+        if (jacobian.has_value()) {
+          EWASamplingData sampling_data = EWASamplingData{
+              *this, extension_mode_x, extension_mode_y};
+          BLI_ewa_filter(size.x,
+                         size.y,
+                         false,
+                         true,
+                         coordinates,
+                         jacobian.value()[0],
+                         jacobian.value()[1],
+                         sample_ewa_read_callback,
+                         &sampling_data,
+                         output,
+                         extension_mode_x == Extension::Clip &&
+                             extension_mode_y == Extension::Clip);
+        }
+        else {
+          math::interpolate_bilinear_wrapmode_fl(buffer,
+                                                 output,
+                                                 size.x,
+                                                 size.y,
+                                                 sizeof(T) / sizeof(float),
+                                                 texel_coordinates.x - 0.5f,
+                                                 texel_coordinates.y - 0.5f,
+                                                 wrap_mode_x,
+                                                 wrap_mode_y);
+        }
         break;
     }
 
     return pixel_value;
   }
   else {
-    return this->load_pixel<T>(int2(texel_coordinates), extension_mode_x, extension_mode_y);
+    const int wrapped_x = wrap_coord(texel_coordinates.x, size.x, wrap_mode_x);
+    const int wrapped_y = wrap_coord(texel_coordinates.y, size.y, wrap_mode_y);
+    /* The wrap_coord function returns -1 if a zero should be returned. */
+    if (wrapped_x < 0 || wrapped_y < 0) {
+      return T{};
+    }
+    return this->load_pixel<T>(int2(wrapped_x, wrapped_y));
   }
 }
 
@@ -780,7 +794,7 @@ BLI_INLINE_METHOD T Result::sample_bilinear_extended(const float2 &coordinates) 
 
 BLI_INLINE_METHOD int64_t Result::get_pixel_index(const int2 &texel) const
 {
-  BLI_assert(!is_single_value_);
+  BLI_assert(!is_single_value());
   BLI_assert(this->is_allocated());
   BLI_assert(texel.x >= 0 && texel.y >= 0 && texel.x < domain_.data_size.x &&
              texel.y < domain_.data_size.y);

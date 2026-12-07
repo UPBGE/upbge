@@ -6,8 +6,8 @@
  * \ingroup draw
  */
 
-#include "BLI_rand.h"
-#include "BLI_smaa_textures.h"
+#include "BLI_rand_c.hh"
+#include "BLI_smaa_textures.hh"
 
 #include "DNA_scene_types.h"
 #include "DRW_render.hh"
@@ -54,8 +54,8 @@ void Instance::antialiasing_init()
 
   {
     eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT;
-    this->smaa_edge_tx.acquire(size, gpu::TextureFormat::UNORM_8_8, usage);
-    this->smaa_weight_tx.acquire(size, gpu::TextureFormat::UNORM_8_8_8_8, usage);
+    this->smaa_edge_tx.acquire_2d(size, gpu::TextureFormat::UNORM_8_8, usage);
+    this->smaa_weight_tx.acquire_2d(size, gpu::TextureFormat::UNORM_8_8_8_8, usage);
 
     this->smaa_edge_fb.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(this->smaa_edge_tx));
     this->smaa_weight_fb.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(this->smaa_weight_tx));
@@ -100,6 +100,7 @@ void Instance::antialiasing_init()
     pass.bind_texture("blend_tx", &this->smaa_weight_tx);
     pass.bind_texture("color_tx", &this->color_tx);
     pass.bind_texture("reveal_tx", &this->reveal_tx);
+    pass.push_constant("clipping_rect", clipping_rect);
     pass.push_constant("do_anti_aliasing", true);
     pass.push_constant("only_alpha", this->draw_wireframe);
     pass.push_constant("viewport_metrics", metrics);

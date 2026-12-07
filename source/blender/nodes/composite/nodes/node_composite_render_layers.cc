@@ -2,12 +2,12 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_assert.h"
-#include "BLI_listbase.h"
+#include "BLI_assert.hh"
+#include "BLI_listbase.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_memory_utils.hh"
 #include "BLI_set.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_string_ref.hh"
 
 #include "DNA_layer_types.h"
@@ -41,12 +41,15 @@
 
 namespace blender::nodes::node_composite_render_layer_cc {
 
-static void node_init(const bContext *context, PointerRNA *node_pointer)
+static void node_init(bNodeTree * /*node_tree*/, bNode *node)
 {
-  Scene *scene = CTX_data_scene(context);
-  bNode *node = node_pointer->data_as<bNode>();
   node->flag |= NODE_PREVIEW;
+}
 
+static void node_init_api(const bContext *C, PointerRNA *node_ptr)
+{
+  Scene *scene = CTX_data_scene(C);
+  bNode *node = node_ptr->data_as<bNode>();
   node->id = &scene->id;
   id_us_plus(node->id);
 }
@@ -69,7 +72,7 @@ static BaseSocketDeclarationBuilder &declare_existing_output(NodeDeclarationBuil
         .dimensions(dimensions)
         .structure_type(StructureType::Dynamic);
   }
-  return b.add_output(eNodeSocketDatatype(output->type), output->identifier_ustr())
+  return b.add_output(output->type, output->identifier_ustr())
       .structure_type(StructureType::Dynamic);
 }
 
@@ -243,7 +246,7 @@ static void node_extra_info(NodeExtraInfoParams &parameters)
     NodeExtraInfoRow row;
     row.text = RPT_("Node Unsupported");
     row.tooltip = TIP_("The Render Layers node is only supported for scene compositing");
-    row.icon = ICON_ERROR;
+    row.icon = ICON_STATUS_ERROR;
     parameters.rows.append(std::move(row));
   }
 
@@ -276,7 +279,7 @@ static void node_extra_info(NodeExtraInfoParams &parameters)
   NodeExtraInfoRow row;
   row.text = RPT_("Passes Not Supported");
   row.tooltip = TIP_("Render passes in the Viewport compositor are only supported in EEVEE");
-  row.icon = ICON_ERROR;
+  row.icon = ICON_STATUS_ERROR;
   parameters.rows.append(std::move(row));
 }
 
@@ -311,7 +314,7 @@ class RenderLayerOperation : public NodeOperation {
       Result pass = this->context().get_pass(scene, view_layer, output->identifier);
       result.set_type(pass.type());
       result.set_precision(pass.precision());
-      result.steal_data(pass);
+      result.share_data(pass);
       pass.release();
     }
   }
@@ -325,6 +328,16 @@ class RenderLayerOperation : public NodeOperation {
   {
     return reinterpret_cast<const Scene *>(this->node().id);
   }
+
+  bool uses_asynchronous_execution() const override
+  {
+    const bNodeSocket *alpha_output = this->node().output_by_identifier("Alpha"_ustr);
+    if (!alpha_output || !is_socket_available(alpha_output)) {
+      return false;
+    }
+    const Result &result = this->get_result(alpha_output->identifier);
+    return result.should_compute();
+  }
 };
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
@@ -336,18 +349,19 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeRLayers", CMP_NODE_R_LAYERS);
+  cmp_node_type_base(&ntype, "CompositorNodeRLayers"_ustr, CMP_NODE_R_LAYERS);
   ntype.ui_name = "Render Layers";
   ntype.ui_description = "Input render passes from a scene render";
   ntype.enum_name_legacy = "R_LAYERS";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.flag |= NODE_PREVIEW;
-  ntype.initfunc_api = node_init;
+  ntype.initfunc = node_init;
+  ntype.initfunc_api = node_init_api;
   ntype.declare = node_declare;
   ntype.draw_buttons = node_draw_buttons;
   ntype.get_compositor_operation = get_compositor_operation;
   ntype.get_extra_info = node_extra_info;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Large);
+  ntype.default_width = bke::NodeWidth::_240;
 
   bke::node_register_type(ntype);
 }

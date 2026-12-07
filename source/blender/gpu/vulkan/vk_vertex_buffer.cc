@@ -8,6 +8,12 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BKE_global.hh"
+
+#include "gpu_capabilities_private.hh"
+#include "gpu_validation.hh"
+
+#include "render_graph/nodes/vk_copy_buffer_node.hh"
 #include "vk_data_conversion.hh"
 #include "vk_shader.hh"
 #include "vk_shader_interface.hh"
@@ -136,9 +142,13 @@ void VKVertexBuffer::ensure_buffer_view()
   buffer_view_info.format = to_vk_format();
   buffer_view_info.range = buffer_.size_in_bytes();
 
-  const VKDevice &device = VKBackend::get().device;
-  vkCreateBufferView(device.vk_handle(), &buffer_view_info, nullptr, &vk_buffer_view_);
+  VKDevice &device = VKBackend::get().device;
+  device.functions.vkCreateBufferView(
+      device.vk_handle(), &buffer_view_info, nullptr, &vk_buffer_view_);
   debug::object_label(vk_buffer_view_, "VertexBufferView");
+
+  BLI_assert(buffer_.resource().resource_handle != 0);
+  device.resources.register_view(buffer_.resource().resource_handle, vk_buffer_view_);
 }
 
 void VKVertexBuffer::wrap_handle(uint64_t /*handle*/)
@@ -161,9 +171,65 @@ void VKVertexBuffer::update_sub(uint start_offset, uint data_size_in_bytes, cons
     VKContext &context = *VKContext::get();
     VKStagingBuffer staging_buffer(
         buffer_, VKStagingBuffer::Direction::HostToDevice, start_offset, data_size_in_bytes);
-    memcpy(staging_buffer.host_buffer_get().mapped_memory_get(), data, data_size_in_bytes);
+    VKBuffer &host_buffer = staging_buffer.host_buffer_get();
+    if (!host_buffer.is_mapped()) {
+      CLOG_ERROR(&LOG,
+                 "Unable to update vertex buffer via a staging buffer as the staging buffer could "
+                 "not be allocated. The previous contents of the updated range are kept.");
+      return;
+    }
+    host_buffer.update_sub_immediately(0, data_size_in_bytes, data);
     staging_buffer.copy_to_device(context);
   }
+}
+
+void VKVertexBuffer::copy_sub(VertBuf &source_buf, Span<VertBufCopyRange> ranges)
+{
+  VKVertexBuffer &source_vertex_buffer = unwrap(source_buf);
+#ifndef NDEBUG
+  for (const VertBufCopyRange &range : ranges) {
+    BLI_assert(format.stride == source_buf.format.stride);
+    BLI_assert_msg(size_t(range.source_first_vertex) + range.vertex_len <= source_buf.vertex_len,
+                   "Copy source range exceeds the source vertex buffer bounds");
+    BLI_assert_msg(size_t(range.dest_first_vertex) + range.vertex_len <= this->vertex_len,
+                   "Copy destination range exceeds the vertex buffer bounds");
+  }
+  BLI_assert_msg(buffer_.is_allocated(), "GPU_vertbuf_use() not called on this buffer");
+  BLI_assert_msg(source_vertex_buffer.buffer_.is_allocated(),
+                 "GPU_vertbuf_use() not called on the source buffer");
+#endif
+  /* Allocating huge buffers can fail, in that case we skip copying data. */
+  if (!buffer_.is_allocated() || !source_vertex_buffer.buffer_.is_allocated()) {
+    return;
+  }
+  if (G.debug & G_DEBUG_GPU) {
+    gpu_vertbuf_validate_non_overlapping_copy_ranges(*this, source_buf, ranges);
+  }
+
+  Vector<VkBufferCopy> regions;
+  regions.reserve(ranges.size());
+  for (const VertBufCopyRange &range : ranges) {
+    const VkDeviceSize copy_size = VkDeviceSize(range.vertex_len) * format.stride;
+    if (copy_size == 0) {
+      continue;
+    }
+    regions.append(VkBufferCopy{.srcOffset = VkDeviceSize(range.source_first_vertex) *
+                                             source_vertex_buffer.format.stride,
+                                .dstOffset = VkDeviceSize(range.dest_first_vertex) * format.stride,
+                                .size = copy_size});
+  }
+  if (regions.is_empty()) {
+    return;
+  }
+
+  VKContext &context = *VKContext::get();
+  render_graph::VKRenderGraph &render_graph = context.render_graph();
+  render_graph::VKNodeData<render_graph::VKCopyBufferNode> node =
+      render_graph.alloc_node<render_graph::VKCopyBufferNode>();
+  node.data.src_buffer = source_vertex_buffer.buffer_.resource();
+  node.data.dst_buffer = buffer_.resource();
+  node.data.regions = std::move(regions);
+  node.finalize(render_graph, node.data);
 }
 
 void VKVertexBuffer::read(void *data) const
@@ -208,23 +274,8 @@ void VKVertexBuffer::acquire_data()
   data_ = MEM_new_array_uninitialized<uchar>(this->size_alloc_get(), __func__);
 }
 
-void VKVertexBuffer::resize_data()
-{
-  if (usage_ == GPU_USAGE_DEVICE_ONLY) {
-    return;
-  }
-
-  data_ = static_cast<uchar *>(
-      MEM_realloc_uninitialized(data_, sizeof(uchar) * this->size_alloc_get()));
-}
-
 void VKVertexBuffer::release_data()
 {
-  if (vk_buffer_view_ != VK_NULL_HANDLE) {
-    VKDiscardPool::discard_pool_get().discard_buffer_view(vk_buffer_view_);
-    vk_buffer_view_ = VK_NULL_HANDLE;
-  }
-
   MEM_SAFE_DELETE(data_);
 }
 
@@ -291,6 +342,10 @@ void VKVertexBuffer::allocate()
                                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                        VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
                                        VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (GCaps.ray_query_support) {
+    vk_buffer_usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+                       VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+  }
 
   VmaMemoryUsage vma_usage = VMA_MEMORY_USAGE_AUTO;
   VmaAllocationCreateFlags alloc_flags = VmaAllocationCreateFlags(0);
@@ -300,8 +355,13 @@ void VKVertexBuffer::allocate()
     alloc_flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
   }
 
-  buffer_.create(size_alloc_get(), vk_buffer_usage, vma_usage, alloc_flags, 0.8f);
-  debug::object_label(buffer_.vk_handle(), "VertexBuffer");
+  buffer_.create(size_alloc_get(),
+                 vk_buffer_usage,
+                 vma_usage,
+                 alloc_flags,
+                 0.8f,
+                 false,
+                 "VertexBuffer");
 }
 
 }  // namespace gpu

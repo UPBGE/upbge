@@ -5,8 +5,7 @@
 #include "BLI_array_utils.hh"
 
 #include "BKE_curves.hh"
-#include "BKE_idtype.hh"
-#include "BKE_lib_id.hh"
+#include "BKE_gtest_base.hh"
 
 #include "GEO_interpolate_curves.hh"
 
@@ -14,7 +13,7 @@
 
 namespace blender::bke::tests {
 
-class GreasePencilInterpolate : public testing::Test {
+class GreasePencilInterpolate : public BlenderGTestBase {
  public:
   enum class TestCurveShape {
     Zero,
@@ -75,7 +74,7 @@ class GreasePencilInterpolate : public testing::Test {
 
     /* Attribute storing original indices to test point remapping. */
     SpanAttributeWriter<int> test_indices_writer =
-        curves.attributes_for_write().lookup_or_add_for_write_span<int>(
+        curves.attributes_for_write().ensure_for_write_span<int>(
             "test_index", bke::AttrDomain::Point, bke::AttributeInitConstruct());
     array_utils::fill_index_range(test_indices_writer.span);
     test_indices_writer.finish();

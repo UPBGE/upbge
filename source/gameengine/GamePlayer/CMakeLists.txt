@@ -110,6 +110,10 @@ if(WITH_TBB)
   )
 endif()
 
+if(WITH_GHOST_CSD)
+  add_definitions(-DWITH_GHOST_CSD)
+endif()
+
 if(WITH_PYTHON)
   list(APPEND INC_SYS
     ${PYTHON_INCLUDE_DIRS}
@@ -122,6 +126,13 @@ endif(WITH_INPUT_NDOF)
 
 if(WITH_CODEC_FFMPEG)
   add_definitions(-DWITH_FFMPEG)
+endif()
+
+if(WITH_CYCLES)
+  add_definitions(-DWITH_CYCLES)
+  list(APPEND INC
+    ../../../intern/cycles/blender
+  )
 endif()
 
 if(WITH_INTERNATIONAL)
@@ -140,6 +151,13 @@ if(WITH_GAMEENGINE_BPPLAYER)
     ../../../intern/spindle
   )
   add_definitions(-DWITH_GAMEENGINE_BPPLAYER)
+endif()
+
+if(WITH_GAMEENGINE_BINARYCRYPT)
+  list(APPEND LIB
+    PRIVATE bf::intern::binarycrypt
+  )
+  add_definitions(-DWITH_GAMEENGINE_BINARYCRYPT)
 endif()
 
 if(WITH_VULKAN_METAL)

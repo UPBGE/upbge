@@ -41,7 +41,7 @@
 #endif
 
 /* This little block needed for linking to Blender... */
-#include "BLI_math_rotation.h"
+#include "BLI_math_rotation_c.hh"
 #include "BKE_context.hh"
 #include "BKE_text.h"
 #include "DNA_scene_types.h"
@@ -106,12 +106,12 @@ void BL_ConvertActuators(const char *maggiename,
   int uniqueint = 0;
   int actcount = 0;
   int executePriority = 0;
-  blender::bActuator *bact = (blender::bActuator *)blenderobject->actuators.first;
+  blender::bActuator *bact = blenderobject->actuators.first();
   while (bact) {
     actcount++;
     bact = bact->next;
   }
-  bact = (blender::bActuator *)blenderobject->actuators.first;
+  bact = blenderobject->actuators.first();
   while (bact) {
     std::string uniquename = bact->name;
     std::string objectname = gameobj->GetName();

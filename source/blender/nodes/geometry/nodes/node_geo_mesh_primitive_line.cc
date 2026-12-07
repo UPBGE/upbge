@@ -44,7 +44,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "In offset mode, the distance between each socket on each axis. In end points mode, the "
           "position of the final vertex")
-      .label_fn([](bNode node) {
+      .label_fn([](const bNode &node) {
         return (node_storage(node).mode == GEO_NODE_MESH_LINE_MODE_END_POINTS) ?
                    IFACE_("End Location") :
                    IFACE_("Offset");
@@ -75,7 +75,7 @@ static void node_init(bNodeTree * /*tree*/, bNode *node)
 
 static void node_update(bNodeTree *ntree, bNode *node)
 {
-  bNodeSocket *count_socket = static_cast<bNodeSocket *>(node->inputs.first);
+  bNodeSocket *count_socket = node->inputs.first();
   bNodeSocket *resolution_socket = count_socket->next;
 
   const NodeGeometryMeshLine &storage = node_storage(*node);
@@ -100,31 +100,29 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
     search_link_ops_for_declarations(params, declaration.outputs);
     return;
   }
-  if (params.node_tree().typeinfo->validate_link(eNodeSocketDatatype(params.other_socket().type),
-                                                 SOCK_FLOAT))
-  {
+  if (params.node_tree().typeinfo->validate_link(params.other_socket().type, SOCK_FLOAT)) {
     params.add_item(IFACE_("Count"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("GeometryNodeMeshLine");
+      bNode &node = params.add_node("GeometryNodeMeshLine"_ustr);
       node_storage(node).mode = GEO_NODE_MESH_LINE_MODE_OFFSET;
       params.connect_available_socket(node, "Count"_ustr);
     });
     params.add_item(IFACE_("Resolution"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("GeometryNodeMeshLine");
+      bNode &node = params.add_node("GeometryNodeMeshLine"_ustr);
       node_storage(node).mode = GEO_NODE_MESH_LINE_MODE_OFFSET;
       node_storage(node).count_mode = GEO_NODE_MESH_LINE_COUNT_RESOLUTION;
       params.connect_available_socket(node, "Resolution"_ustr);
     });
     params.add_item(IFACE_("Start Location"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("GeometryNodeMeshLine");
+      bNode &node = params.add_node("GeometryNodeMeshLine"_ustr);
       params.connect_available_socket(node, "Start Location"_ustr);
     });
     params.add_item(IFACE_("Offset"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("GeometryNodeMeshLine");
+      bNode &node = params.add_node("GeometryNodeMeshLine"_ustr);
       params.connect_available_socket(node, "Offset"_ustr);
     });
     /* The last socket is reused in end points mode. */
     params.add_item(IFACE_("End Location"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("GeometryNodeMeshLine");
+      bNode &node = params.add_node("GeometryNodeMeshLine"_ustr);
       node_storage(node).mode = GEO_NODE_MESH_LINE_MODE_END_POINTS;
       params.connect_available_socket(node, "Offset"_ustr);
     });
@@ -227,15 +225,17 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeMeshLine", GEO_NODE_MESH_PRIMITIVE_LINE);
+  geo_node_type_base(&ntype, "GeometryNodeMeshLine"_ustr, GEO_NODE_MESH_PRIMITIVE_LINE);
   ntype.ui_name = "Mesh Line";
   ntype.ui_description = "Generate vertices in a line and connect them with edges";
   ntype.enum_name_legacy = "MESH_PRIMITIVE_LINE";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeGeometryMeshLine", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryMeshLine",
+                         node_free_standard_storage<NodeGeometryMeshLine>,
+                         node_copy_standard_storage<NodeGeometryMeshLine>);
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;
   ntype.updatefunc = node_update;

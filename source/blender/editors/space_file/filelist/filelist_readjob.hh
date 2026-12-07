@@ -17,6 +17,7 @@
 
 #include "AS_remote_library.hh"
 
+#include "BLI_compiler_attrs.hh"
 #include "BLI_map.hh"
 #include "BLI_mutex.hh"
 
@@ -88,7 +89,7 @@ struct FileListReadJob {
 
   Map<std::string, std::unique_ptr<RemoteLibraryRequest>> remote_library_requests;
 
-  std::optional<std::function<void(const asset_system::AssetRepresentation &)>> on_asset_added =
+  std::optional<std::function<void(asset_system::AssetRepresentation &)>> on_asset_added =
       std::nullopt;
 
   /** Shallow copy of #filelist for thread-safe access.
@@ -104,7 +105,8 @@ struct FileListReadJob {
   FileList *tmp_filelist = nullptr;
 };
 
-char *current_relpath_append(const FileListReadJob *job_params, const char *filename);
+[[nodiscard]] char *current_relpath_append(const FileListReadJob *job_params,
+                                           const char *filename) ATTR_MALLOC;
 
 bool filelist_checkdir_return_always_valid(const FileList * /*filelist*/,
                                            char /*dirpath*/[1024 + 258 /*FILE_MAX_LIBEXTRA*/],
@@ -150,7 +152,8 @@ void filelist_readjob_main_assets_add_items(FileListReadJob *job_params,
 
 void filelist_readjob_load_asset_library_data(FileListReadJob *job_params, bool *do_update);
 
-void remote_asset_library_request(FileListReadJob *job_params, bUserAssetLibrary &library);
+void remote_asset_library_request(FileListReadJob *job_params,
+                                  const asset_system::RemoteLibraryDefinitionRef &library);
 void remote_asset_library_load(FileListReadJob *job_params,
                                RemoteLibraryRequest &request,
                                bool *stop,

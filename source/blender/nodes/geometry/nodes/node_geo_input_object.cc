@@ -38,6 +38,11 @@ class InputObjectOperation : public NodeOperation {
     result.allocate_single_value();
     result.set_single_value(object);
   }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
+  }
 };
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
@@ -49,7 +54,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_cmp_node_type_base(&ntype, "GeometryNodeInputObject", GEO_NODE_INPUT_OBJECT);
+  geo_cmp_node_type_base(&ntype, "GeometryNodeInputObject"_ustr, GEO_NODE_INPUT_OBJECT);
   ntype.ui_name = "Object";
   ntype.ui_description = "Output a single object";
   ntype.enum_name_legacy = "INPUT_OBJECT";

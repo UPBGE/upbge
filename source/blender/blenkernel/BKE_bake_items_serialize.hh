@@ -10,10 +10,12 @@
 
 #include "BLI_fileops.hh"
 #include "BLI_function_ref.hh"
+#include "BLI_implicit_sharing.hh"
 #include "BLI_mutex.hh"
 #include "BLI_serialize.hh"
+#include "BLI_vector.hh"
 
-#include "BKE_bake_items.hh"
+#include "BKE_bake_values.hh"
 
 namespace blender::bke::bake {
 
@@ -191,6 +193,10 @@ class DiskBlobWriter : public BlobWriter {
   int64_t current_offset_ = 0;
   /** Used to generate file names for bake data that is stored in independent files. */
   int independent_file_count_ = 0;
+  /** Names of all files that have been created. */
+  Vector<std::string> file_names_;
+  /** Once something could not be written, all further writes are skipped. */
+  bool has_error_ = false;
 
  public:
   DiskBlobWriter(std::string blob_dir, std::string base_name);
@@ -199,6 +205,16 @@ class DiskBlobWriter : public BlobWriter {
 
   BlobSlice write_as_stream(StringRef file_extension,
                             FunctionRef<void(std::ostream &)> fn) override;
+
+  /**
+   * Close all files. Some errors are only detected at this point, so this has to be called before
+   * any slice returned by this writer is used.
+   * \return True if all data has been written. Otherwise the returned slices must not be used.
+   */
+  [[nodiscard]] bool finish();
+
+  /** Remove all files that have been created by this writer. #finish has to be called before. */
+  void remove_files();
 };
 
 /**
@@ -244,13 +260,13 @@ class MemoryBlobReader : public BlobReader {
   [[nodiscard]] bool read(const BlobSlice &slice, void *r_data) const override;
 };
 
-void serialize_bake(const BakeState &bake_state,
+void serialize_bake(const BakeValues &bake_values,
                     BlobWriter &blob_writer,
                     BlobWriteSharing &blob_sharing,
                     std::ostream &r_stream);
 
-std::optional<BakeState> deserialize_bake(std::istream &stream,
-                                          const BlobReader &blob_reader,
-                                          const BlobReadSharing &blob_sharing);
+std::optional<BakeValues> deserialize_bake(std::istream &stream,
+                                           const BlobReader &blob_reader,
+                                           const BlobReadSharing &blob_sharing);
 
 }  // namespace blender::bke::bake

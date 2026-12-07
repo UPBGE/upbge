@@ -11,7 +11,7 @@
 #include "BLI_function_ref.hh"
 #include "BLI_listbase_wrapper.hh"
 #include "BLI_map.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -31,11 +31,11 @@
 namespace blender::ed::outliner {
 
 class OverrideRNAPathTreeBuilder {
-  SpaceOutliner &space_outliner_;
+  AbstractTreeDisplay &tree_display_;
   Map<std::string, TreeElement *> path_te_map;
 
  public:
-  OverrideRNAPathTreeBuilder(SpaceOutliner &space_outliner);
+  OverrideRNAPathTreeBuilder(AbstractTreeDisplay &tree_display);
   void build_path(TreeElement &parent, TreeElementOverridesData &override_data, short &index);
 
  private:
@@ -144,13 +144,13 @@ static void iterate_properties_to_display(ID &id,
 
 void TreeElementOverridesBase::expand(SpaceOutliner &space_outliner) const
 {
-  BLI_assert(id.override_library != nullptr);
+  BLI_assert(ID_IS_OVERRIDE_LIBRARY_REAL(&id));
 
   const bool show_system_overrides = (SUPPORT_FILTER_OUTLINER(&space_outliner) &&
                                       (space_outliner.filter & SO_FILTER_SHOW_SYSTEM_OVERRIDES) !=
                                           0);
 
-  OverrideRNAPathTreeBuilder path_builder(space_outliner);
+  OverrideRNAPathTreeBuilder path_builder(*display_);
   short index = 0;
 
   iterate_properties_to_display(id, show_system_overrides, [&](TreeElementOverridesData &data) {
@@ -166,6 +166,16 @@ void TreeElementOverridesBase::expand(SpaceOutliner &space_outliner) const
  * Represents an RNA property that was overridden.
  *
  * \{ */
+
+ID *TreeElementOverridesProperty::owner_id(TreeElementOverridesData &override_data)
+{
+  return &override_data.id;
+}
+
+ID *TreeElementOverridesPropertyOperation::owner_id(TreeElementOverridesData &override_data)
+{
+  return &override_data.id;
+}
 
 TreeElementOverridesProperty::TreeElementOverridesProperty(TreeElement &legacy_te,
                                                            TreeElementOverridesData &override_data)
@@ -190,6 +200,13 @@ StringRefNull TreeElementOverridesProperty::get_warning() const
   }
 
   return {};
+}
+
+IDOverrideLibraryProperty *TreeElementOverridesProperty::get_override_property_from_id(
+    ID &id) const
+{
+  BLI_assert(ID_IS_OVERRIDE_LIBRARY_REAL(&id));
+  return BKE_lib_override_library_property_find(id.override_library, this->rna_path.c_str());
 }
 
 /** \} */
@@ -218,7 +235,7 @@ TreeElementOverridesPropertyOperation::TreeElementOverridesPropertyOperation(
   operation_->next = operation_->prev = nullptr;
 
   if (std::optional<PointerRNA> col_item_ptr = get_collection_ptr()) {
-    const char *dyn_name = RNA_struct_name_get_alloc(&*col_item_ptr, nullptr, 0, nullptr);
+    const char *dyn_name = RNA_struct_name_get_alloc(&*col_item_ptr, std::nullopt, nullptr);
     if (dyn_name) {
       legacy_te.name = dyn_name;
       legacy_te.flag |= TE_FREE_NAME;
@@ -231,7 +248,10 @@ TreeElementOverridesPropertyOperation::TreeElementOverridesPropertyOperation(
 
 StringRefNull TreeElementOverridesPropertyOperation::get_override_operation_label() const
 {
-  switch (operation_->operation) {
+  if (operation_->label) {
+    return operation_->label;
+  }
+  switch (eID_OverrideLib_Op(operation_->operation)) {
     case LIBOVERRIDE_OP_INSERT_AFTER:
     case LIBOVERRIDE_OP_INSERT_BEFORE:
       return RPT_("Added through override");
@@ -248,10 +268,18 @@ StringRefNull TreeElementOverridesPropertyOperation::get_override_operation_labe
       return RPT_("Subtractive override");
     case LIBOVERRIDE_OP_MULTIPLY:
       return RPT_("Multiplicative override");
-    default:
-      BLI_assert_unreachable();
-      return {};
+    case LIBOVERRIDE_OP_CUSTOM:
+      return RPT_("Custom override");
   }
+  return RPT_("Unknown override");
+}
+
+StringRefNull TreeElementOverridesPropertyOperation::get_override_operation_tooltip() const
+{
+  if (operation_->tooltip) {
+    return operation_->tooltip;
+  }
+  return {};
 }
 
 std::optional<BIFIconID> TreeElementOverridesPropertyOperation::get_icon() const
@@ -261,6 +289,24 @@ std::optional<BIFIconID> TreeElementOverridesPropertyOperation::get_icon() const
   }
 
   return {};
+}
+
+short TreeElementOverridesPropertyOperation::get_operation_type() const
+{
+  return operation_->operation;
+}
+
+IDOverrideLibraryPropertyOperation *TreeElementOverridesPropertyOperation::
+    get_override_operation_from_id(ID &id, IDOverrideLibraryProperty &override_property) const
+{
+  BLI_assert(ID_IS_OVERRIDE_LIBRARY_REAL(&id));
+  UNUSED_VARS_NDEBUG(id);
+  for (IDOverrideLibraryPropertyOperation &opop : override_property.operations) {
+    if (*operation_ == opop) {
+      return &opop;
+    }
+  }
+  return nullptr;
 }
 
 std::optional<PointerRNA> TreeElementOverridesPropertyOperation::get_collection_ptr() const
@@ -302,8 +348,8 @@ std::optional<PointerRNA> TreeElementOverridesPropertyOperation::get_collection_
  * RNA path iterator doesn't
  * \{ */
 
-OverrideRNAPathTreeBuilder::OverrideRNAPathTreeBuilder(SpaceOutliner &space_outliner)
-    : space_outliner_(space_outliner)
+OverrideRNAPathTreeBuilder::OverrideRNAPathTreeBuilder(AbstractTreeDisplay &tree_display)
+    : tree_display_(tree_display)
 {
 }
 
@@ -313,7 +359,7 @@ void OverrideRNAPathTreeBuilder::build_path(TreeElement &parent,
 {
   PointerRNA idpoin = RNA_id_pointer_create(&override_data.id);
 
-  ListBaseT<PropertyElemRNA> path_elems = {nullptr};
+  Vector<PropertyElemRNA> path_elems;
   if (!RNA_path_resolve_elements(&idpoin, override_data.override_property.rna_path, &path_elems)) {
     return;
   }
@@ -322,11 +368,10 @@ void OverrideRNAPathTreeBuilder::build_path(TreeElement &parent,
   TreeElement *te_to_expand = &parent;
   char name_buf[128], *name;
 
-  for (PropertyElemRNA &elem : path_elems) {
-    if (!elem.next) {
-      /* The last element is added as #TSE_LIBRARY_OVERRIDE below. */
-      break;
-    }
+  /* The last element is added as #TSE_LIBRARY_OVERRIDE below. */
+  for (const int i : path_elems.index_range().drop_back(1)) {
+    PropertyElemRNA &elem = path_elems[i];
+    PropertyElemRNA &next_elem = path_elems[i + 1];
     const char *previous_path = elem_path;
     const char *new_path = RNA_path_append(previous_path, &elem.ptr, elem.prop, -1, nullptr);
 
@@ -338,8 +383,8 @@ void OverrideRNAPathTreeBuilder::build_path(TreeElement &parent,
      * element for its pointer (e.g. "My Subdiv Modifier"). */
     if (RNA_property_type(elem.prop) == PROP_COLLECTION) {
       const int coll_item_idx = RNA_property_collection_lookup_index(
-          &elem.ptr, elem.prop, &elem.next->ptr);
-      name = RNA_struct_name_get_alloc(&elem.next->ptr, name_buf, sizeof(name_buf), nullptr);
+          &elem.ptr, elem.prop, &next_elem.ptr);
+      name = RNA_struct_name_get_alloc(&next_elem.ptr, name_buf, nullptr);
       const char *coll_item_path = RNA_path_append(
           previous_path, &elem.ptr, elem.prop, coll_item_idx, name);
       if (name && (name != name_buf)) {
@@ -347,7 +392,7 @@ void OverrideRNAPathTreeBuilder::build_path(TreeElement &parent,
       }
 
       te_to_expand = &ensure_label_element_for_ptr(
-          *te_to_expand, coll_item_path, elem.next->ptr, index);
+          *te_to_expand, coll_item_path, next_elem.ptr, index);
 
       MEM_delete(new_path);
       new_path = coll_item_path;
@@ -358,10 +403,6 @@ void OverrideRNAPathTreeBuilder::build_path(TreeElement &parent,
       elem_path = new_path;
     }
   }
-  for (PropertyElemRNA &elem : path_elems.items_mutable()) {
-    MEM_delete(&elem);
-  }
-  BLI_listbase_clear(&path_elems);
 
   /* Special case: Overriding collections, e.g. adding or removing items. In this case we add
    * elements for all collection items to show full context, and indicate which ones were
@@ -382,13 +423,8 @@ void OverrideRNAPathTreeBuilder::build_path(TreeElement &parent,
    * values), so the element may already be present. At this point they are displayed as a single
    * property in the tree, so don't add it multiple times here. */
   else if (!path_te_map.contains(override_data.override_property.rna_path)) {
-    AbstractTreeDisplay::add_element(&space_outliner_,
-                                     &te_to_expand->subtree,
-                                     &override_data.id,
-                                     &override_data,
-                                     te_to_expand,
-                                     TSE_LIBRARY_OVERRIDE,
-                                     index++);
+    tree_display_.add_element<TreeElementOverridesProperty>(
+        {.parent = te_to_expand, .index = index++}, override_data);
   }
 
   MEM_delete(elem_path);
@@ -407,7 +443,7 @@ void OverrideRNAPathTreeBuilder::ensure_entire_collection(
   int item_idx = 0;
   char name_buf[128], *name;
   RNA_PROP_BEGIN (&override_data.override_rna_ptr, itemptr, &override_data.override_rna_prop) {
-    name = RNA_struct_name_get_alloc(&itemptr, name_buf, sizeof(name_buf), nullptr);
+    name = RNA_struct_name_get_alloc(&itemptr, name_buf, nullptr);
     const char *coll_item_path = RNA_path_append(coll_prop_path,
                                                  &override_data.override_rna_ptr,
                                                  &override_data.override_rna_prop,
@@ -444,22 +480,20 @@ void OverrideRNAPathTreeBuilder::ensure_entire_collection(
       TreeElementOverridesData override_op_data = override_data;
       override_op_data.operation = item_operation;
 
-      current_te = AbstractTreeDisplay::add_element(&space_outliner_,
-                                                    &te_to_expand.subtree,
-                                                    &override_op_data.id,
-                                                    /* Element will store a copy. */
-                                                    &override_op_data,
-                                                    &te_to_expand,
-                                                    TSE_LIBRARY_OVERRIDE_OPERATION,
-                                                    index++);
+      /* Element will store a copy. */
+      current_te = tree_display_.add_element<TreeElementOverridesPropertyOperation>(
+          {.parent = &te_to_expand, .index = index++}, override_op_data);
     }
     else {
-      current_te = &ensure_label_element_for_ptr(te_to_expand, coll_item_path, itemptr, index);
+      /* NOTE: Do not generate entries for collection items which are not affected by liboverride,
+       * this is more disturbing than useful. */
     }
 
     MEM_delete(coll_item_path);
     item_idx++;
-    previous_te = current_te;
+    if (current_te) {
+      previous_te = current_te;
+    }
   }
   RNA_PROP_END;
 }
@@ -488,14 +522,8 @@ TreeElement &OverrideRNAPathTreeBuilder::ensure_label_element_for_prop(
     TreeElement &parent, StringRef elem_path, PointerRNA &ptr, PropertyRNA &prop, short &index)
 {
   return *path_te_map.lookup_or_add_cb(elem_path, [&]() {
-    TreeElement *new_te = AbstractTreeDisplay::add_element(&space_outliner_,
-                                                           &parent.subtree,
-                                                           nullptr,
-                                                           (void *)RNA_property_ui_name(&prop),
-                                                           &parent,
-                                                           TSE_GENERIC_LABEL,
-                                                           index++,
-                                                           false);
+    TreeElement *new_te = tree_display_.add_element<TreeElementLabel>(
+        {.parent = &parent, .index = index++, .expand = false}, RNA_property_ui_name(&prop));
     TreeElementLabel *te_label = tree_element_cast<TreeElementLabel>(new_te);
 
     te_label->set_icon(get_property_icon(ptr, prop));
@@ -509,16 +537,10 @@ TreeElement &OverrideRNAPathTreeBuilder::ensure_label_element_for_ptr(TreeElemen
                                                                       short &index)
 {
   return *path_te_map.lookup_or_add_cb(elem_path, [&]() {
-    const char *dyn_name = RNA_struct_name_get_alloc(&ptr, nullptr, 0, nullptr);
+    const char *dyn_name = RNA_struct_name_get_alloc(&ptr, std::nullopt, nullptr);
 
-    TreeElement *new_te = AbstractTreeDisplay::add_element(
-        &space_outliner_,
-        &parent.subtree,
-        nullptr,
-        (void *)(dyn_name ? dyn_name : RNA_struct_ui_name(ptr.type)),
-        &parent,
-        TSE_GENERIC_LABEL,
-        index++);
+    TreeElement *new_te = tree_display_.add_element<TreeElementLabel>(
+        {.parent = &parent, .index = index++}, dyn_name ? dyn_name : RNA_struct_ui_name(ptr.type));
     TreeElementLabel *te_label = tree_element_cast<TreeElementLabel>(new_te);
     te_label->set_icon(RNA_struct_ui_icon(ptr.type));
 

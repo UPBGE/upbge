@@ -11,8 +11,8 @@
 
 #include "BLI_color.hh"
 #include "BLI_enumerable_thread_specific.hh"
-#include "BLI_hash.h"
-#include "BLI_math_color_blend.h"
+#include "BLI_hash_c.hh"
+#include "BLI_math_color_blend.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_vector.hh"
@@ -26,6 +26,7 @@
 #include "BKE_object_types.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_bvh.hh"
+#include "BKE_paint_types.hh"
 
 #include "IMB_colormanagement.hh"
 
@@ -40,16 +41,6 @@
 #include <cmath>
 
 namespace blender::ed::sculpt_paint::color {
-
-static void calc_local_positions(const float4x4 &mat,
-                                 const Span<int> verts,
-                                 const Span<float3> positions,
-                                 const MutableSpan<float3> local_positions)
-{
-  for (const int i : verts.index_range()) {
-    local_positions[i] = math::transform_point(mat, positions[verts[i]]);
-  }
-}
 
 template<typename Func> inline void to_static_color_type(const CPPType &type, const Func &func)
 {
@@ -152,6 +143,17 @@ float4 color_vert_get(const OffsetIndices<int> faces,
   return color;
 }
 
+float4 color_corner_get(const GSpan color_attribute, int corner_index)
+{
+  float4 r_color;
+  to_static_color_type(color_attribute.type(), [&](auto dummy) {
+    using T = decltype(dummy);
+    const T *colors_typed = static_cast<const T *>(color_attribute.data());
+    r_color = to_float(colors_typed[corner_index]);
+  });
+  return r_color;
+}
+
 void color_vert_set(const OffsetIndices<int> faces,
                     const Span<int> corner_verts,
                     const GroupedSpan<int> vert_to_face_map,
@@ -171,6 +173,7 @@ void swap_gathered_colors(const Span<int> indices,
                           GMutableSpan color_attribute,
                           MutableSpan<float4> r_colors)
 {
+  PRF_scope(ProfileCategory::Editor);
   to_static_color_type(color_attribute.type(), [&](auto dummy) {
     using T = decltype(dummy);
     T *colors_typed = static_cast<T *>(color_attribute.data());
@@ -203,6 +206,7 @@ void gather_colors_vert(const OffsetIndices<int> faces,
                         const Span<int> verts,
                         const MutableSpan<float4> r_colors)
 {
+  PRF_scope(ProfileCategory::Editor);
   if (color_domain == bke::AttrDomain::Point) {
     gather_colors(color_attribute, verts, r_colors);
   }
@@ -249,8 +253,8 @@ bke::GSpanAttributeWriter active_color_attribute_for_write(Mesh &mesh)
 }
 
 struct ColorPaintLocalData {
-  Vector<float> factors;
-  Vector<float> auto_mask;
+  Vector<float> opacity_factors;
+  Vector<float> flow_factors;
   Vector<float3> positions;
   Vector<float> distances;
   Vector<float4> colors;
@@ -269,6 +273,7 @@ static void do_color_smooth_task(const Depsgraph &depsgraph,
                                  const GroupedSpan<int> vert_to_face_map,
                                  const MeshAttributeData &attribute_data,
                                  const Brush &brush,
+                                 const float4x4 &mat,
                                  const bke::pbvh::MeshNode &node,
                                  ColorPaintLocalData &tls,
                                  bke::GSpanAttributeWriter &color_attribute)
@@ -278,25 +283,34 @@ static void do_color_smooth_task(const Depsgraph &depsgraph,
 
   const Span<int> verts = node.verts();
 
-  tls.factors.resize(verts.size());
-  const MutableSpan<float> factors = tls.factors;
-  fill_factor_from_hide_and_mask(attribute_data.hide_vert, attribute_data.mask, verts, factors);
-  filter_region_clip_factors(ss, vert_positions, verts, factors);
-  if (brush.flag & BRUSH_FRONTFACE) {
-    calc_front_face(cache.view_normal_symm, vert_normals, verts, factors);
-  }
-
+  tls.opacity_factors.resize(verts.size());
+  const MutableSpan<float> factors = tls.opacity_factors;
   tls.distances.resize(verts.size());
-  const MutableSpan<float> distances = tls.distances;
-  calc_brush_distances(
-      ss, vert_positions, verts, eBrushFalloffShape(brush.falloff_shape), distances);
-  filter_distances_with_radius(cache.radius, distances, factors);
-  apply_hardness_to_distances(cache, distances);
-  calc_brush_strength_factors(cache, brush, distances, factors);
-
-  auto_mask::calc_vert_factors(depsgraph, object, cache.automasking.get(), node, verts, factors);
-
-  calc_brush_texture_factors(ss, brush, vert_positions, verts, factors);
+  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt)) {
+    tls.positions.resize(verts.size());
+    calc_cube_tip_factors_common_mesh_indexed(depsgraph,
+                                              brush,
+                                              object,
+                                              mat,
+                                              attribute_data,
+                                              vert_positions,
+                                              vert_normals,
+                                              tls.positions,
+                                              node,
+                                              factors,
+                                              tls.distances);
+  }
+  else {
+    calc_factors_common_mesh_indexed(depsgraph,
+                                     brush,
+                                     object,
+                                     attribute_data,
+                                     vert_positions,
+                                     vert_normals,
+                                     node,
+                                     factors,
+                                     tls.distances);
+  }
   scale_factors(factors, cache.bstrength);
 
   tls.colors.resize(verts.size());
@@ -329,7 +343,7 @@ static void do_color_smooth_task(const Depsgraph &depsgraph,
                                  new_colors);
 
   for (const int i : colors.index_range()) {
-    blend_color_interpolate_float(new_colors[i], colors[i], new_colors[i], factors[i]);
+    new_colors[i] = math::interpolate(colors[i], new_colors[i], factors[i]);
   }
 
   for (const int i : verts.index_range()) {
@@ -368,21 +382,32 @@ static void do_paint_brush_task(const Depsgraph &depsgraph,
 
   const Span<int> verts = node.verts();
 
-  tls.factors.resize(verts.size());
-  const MutableSpan<float> factors = tls.factors;
-  fill_factor_from_hide_and_mask(attribute_data.hide_vert, attribute_data.mask, verts, factors);
-  filter_region_clip_factors(ss, vert_positions, verts, factors);
+  tls.flow_factors.resize(verts.size());
+  const MutableSpan<float> flow_factors = tls.flow_factors;
+  flow_factors.fill(1.0f);
+
+  tls.opacity_factors.resize(verts.size());
+  const MutableSpan<float> opacity_factors = tls.opacity_factors;
+  fill_factor_from_hide_and_mask(
+      attribute_data.hide_vert, attribute_data.mask, verts, opacity_factors);
+  filter_region_clip_factors(ss, vert_positions, verts, opacity_factors);
   if (brush.flag & BRUSH_FRONTFACE) {
-    calc_front_face(cache.view_normal_symm, vert_normals, verts, factors);
+    calc_front_face(cache.view_normal_symm, vert_normals, verts, opacity_factors);
   }
 
   float radius;
 
   tls.distances.resize(verts.size());
   const MutableSpan<float> distances = tls.distances;
-  if (brush.tip_roundness < 1.0f) {
+  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt)) {
     tls.positions.resize(verts.size());
-    calc_local_positions(mat, verts, vert_positions, tls.positions);
+    calc_local_positions(vert_positions,
+                         verts,
+                         mat,
+                         cache.location_symm,
+                         cache.view_normal_symm,
+                         eBrushFalloffShape(brush.falloff_shape),
+                         tls.positions);
     calc_brush_cube_distances<float3>(brush, tls.positions, distances);
     radius = 1.0f;
   }
@@ -391,25 +416,26 @@ static void do_paint_brush_task(const Depsgraph &depsgraph,
         ss, vert_positions, verts, eBrushFalloffShape(brush.falloff_shape), distances);
     radius = cache.radius;
   }
-  filter_distances_with_radius(radius, distances, factors);
+
+  filter_distances_with_radius(radius, distances, flow_factors);
   apply_hardness_to_distances(radius, cache.hardness, distances);
   BKE_brush_calc_curve_factors(eBrushCurvePreset(brush.curve_distance_falloff_preset),
                                brush.curve_distance_falloff,
                                distances,
                                radius,
-                               factors);
+                               flow_factors);
 
-  MutableSpan<float> auto_mask;
   if (cache.automasking) {
-    tls.auto_mask.resize(verts.size());
-    auto_mask = tls.auto_mask;
-    auto_mask.fill(1.0f);
-    auto_mask::calc_vert_factors(depsgraph, object, *cache.automasking, node, verts, auto_mask);
-    scale_factors(factors, auto_mask);
+    auto_mask::calc_vert_factors(
+        depsgraph, object, *cache.automasking, node, verts, opacity_factors);
   }
 
-  calc_brush_texture_factors(ss, brush, vert_positions, verts, factors);
-  scale_factors(factors, bstrength);
+  calc_brush_texture_factors(PaintMode::Sculpt, ss, brush, vert_positions, verts, flow_factors);
+  /* TODO: This is technically not correct, the bstrength (strength pressure value) should affect
+   * the overall capped stroke opacity, however, doing so requires further changes to avoid odd
+   * behavior when going back over a painted stroke with less pressure. Keep the old behavior for
+   * now. */
+  scale_factors(flow_factors, bstrength);
 
   const float density = ss.cache->paint_brush.density;
   if (density < 1.0f) {
@@ -419,7 +445,7 @@ static void do_paint_brush_task(const Depsgraph &depsgraph,
       const float hash_noise = BLI_hash_int_01(seed * 1000 * verts[i]);
       if (hash_noise > density) {
         const float noise = density * hash_noise;
-        factors[i] *= noise;
+        flow_factors[i] *= noise;
       }
     }
   }
@@ -442,7 +468,8 @@ static void do_paint_brush_task(const Depsgraph &depsgraph,
 
   const Span<float4> orig_colors = orig_color_data_get_mesh(object, node);
 
-  MutableSpan<float4> color_buffer = gather_data_mesh(mix_colors.as_span(), verts, tls.mix_colors);
+  Array<float4, bke::pbvh::MESH_LEAF_LIMIT> color_buffer(verts.size());
+  gather_data_mesh(mix_colors.as_span(), verts, color_buffer.as_mutable_span());
 
   if (brush.flag & BRUSH_USE_GRADIENT) {
     switch (brush.gradient_stroke_mode) {
@@ -474,34 +501,48 @@ static void do_paint_brush_task(const Depsgraph &depsgraph,
   }
 
   for (const int i : verts.index_range()) {
-    /* Brush paint color, brush test falloff and flow. */
-    float4 paint_color = brush_color * factors[i] * ss.cache->paint_brush.flow;
-    float4 wet_mix_color = wet_mix_sampled_color * factors[i] * ss.cache->paint_brush.flow;
+    if (flow_factors[i] == 0.0f) {
+      continue;
+    }
 
-    /* Interpolate with the wet_mix color for wet paint mixing. */
-    blend_color_interpolate_float(
-        paint_color, paint_color, wet_mix_color, ss.cache->paint_brush.wet_mix);
-    blend_color_mix_float(color_buffer[i], color_buffer[i], paint_color);
+    float4 daub_color = math::interpolate(
+        brush_color, wet_mix_sampled_color, ss.cache->paint_brush.wet_mix);
 
-    /* Final mix over the original color using brush alpha. We apply auto-making again
-     * at this point to avoid washing out non-binary masking modes like cavity masking. */
-    float automasking = auto_mask.is_empty() ? 1.0f : auto_mask[i];
-    const float4 buffer_color = float4(color_buffer[i]) * alpha * automasking;
+    /* Color buffer holds the total accumulated color for the vertex, incremented by the rate. */
+    daub_color = daub_color * flow_factors[i] * ss.cache->paint_brush.flow;
+    blend_color_mix_float(color_buffer[i], color_buffer[i], daub_color);
 
-    IMB_blend_color_float(new_colors[i], orig_colors[i], buffer_color, IMB_BlendMode(brush.blend));
+    /* The color we are attempting to actually apply to the mesh, capped by the brush opacity. */
+    const float4 paint_color = color_buffer[i] * alpha;
+    IMB_blend_color_float(new_colors[i], orig_colors[i], paint_color, IMB_BlendMode(brush.blend));
+
+    /* The max (or min) value of the stroke, dependent on the brush opacity and mesh values. */
+    const float4 buffer_color = color_buffer[i] * opacity_factors[i] * alpha;
+    float4 color_test;
+    IMB_blend_color_float(color_test, orig_colors[i], buffer_color, IMB_BlendMode(brush.blend));
+
+    float4 min(std::numeric_limits<float>::max());
+    float4 max(std::numeric_limits<float>::lowest());
+    math::min_max(color_test, min, max);
+    math::min_max(orig_colors[i], min, max);
+
+    /* The final color is clamped by the original color and max value of the brush opacity */
+    new_colors[i] = math::clamp(new_colors[i], min, max);
     new_colors[i] = math::clamp(new_colors[i], 0.0f, 1.0f);
   }
 
   scatter_data_mesh(color_buffer.as_span(), verts, mix_colors);
 
   for (const int i : verts.index_range()) {
-    color_vert_set(faces,
-                   corner_verts,
-                   vert_to_face_map,
-                   color_attribute.domain,
-                   verts[i],
-                   new_colors[i],
-                   color_attribute.span);
+    if (flow_factors[i] != 0.0f) {
+      color_vert_set(faces,
+                     corner_verts,
+                     vert_to_face_map,
+                     color_attribute.domain,
+                     verts[i],
+                     new_colors[i],
+                     color_attribute.span);
+    }
   }
 }
 
@@ -525,14 +566,15 @@ static void do_sample_wet_paint_task(const Depsgraph &depsgraph,
                                      ColorPaintLocalData &tls,
                                      SampleWetPaintData &swptd)
 {
+  PRF_scope(ProfileCategory::Editor);
   const SculptSession &ss = *object.runtime->sculpt_session;
   const StrokeCache &cache = *ss.cache;
   const float radius = cache.radius * brush.wet_paint_radius_factor;
 
   const Span<int> verts = node.verts();
 
-  tls.factors.resize(verts.size());
-  const MutableSpan<float> factors = tls.factors;
+  tls.opacity_factors.resize(verts.size());
+  const MutableSpan<float> factors = tls.opacity_factors;
   fill_factor_from_hide_and_mask(attribute_data.hide_vert, attribute_data.mask, verts, factors);
   if (brush.flag & BRUSH_FRONTFACE) {
     calc_front_face(cache.view_normal_symm, vert_normals, verts, factors);
@@ -557,16 +599,11 @@ static void do_sample_wet_paint_task(const Depsgraph &depsgraph,
 }
 
 void do_paint_brush(const Depsgraph &depsgraph,
-                    PaintModeSettings &paint_mode_settings,
                     const Sculpt &sd,
                     Object &ob,
-                    const IndexMask &node_mask,
-                    const IndexMask &texnode_mask)
+                    const IndexMask &node_mask)
 {
-  if (SCULPT_use_image_paint_brush(paint_mode_settings, ob)) {
-    SCULPT_do_paint_brush_image(depsgraph, sd, ob, texnode_mask);
-    return;
-  }
+  PRF_scope(ProfileCategory::Editor);
 
   const Brush &brush = *BKE_paint_brush_for_read(&sd.paint);
   SculptSession &ss = *ob.runtime->sculpt_session;
@@ -577,18 +614,14 @@ void do_paint_brush(const Depsgraph &depsgraph,
     ss.cache->paint_brush.density_seed = BLI_hash_int_01(ss.cache->location_symm[0] * 1000);
   }
 
-  if (stroke_is_first_brush_step_of_symmetry_pass(*ss.cache)) {
-    return;
-  }
-
   float4x4 mat;
 
   /* If the brush is round the tip does not need to be aligned to the surface, so this saves a
    * whole iteration over the affected nodes. */
-  if (brush.tip_roundness < 1.0f) {
-    cube_tip_init(sd, ob, brush, mat.ptr());
+  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt)) {
+    mat = cube_tip_init(ob, brush);
 
-    if (is_zero_m4(mat.ptr())) {
+    if (math::is_zero(mat)) {
       return;
     }
   }
@@ -648,8 +681,7 @@ void do_paint_brush(const Depsgraph &depsgraph,
       if (ss.cache->first_time) {
         ss.cache->paint_brush.wet_mix_prev_color = wet_color;
       }
-      blend_color_interpolate_float(wet_color,
-                                    wet_color,
+      wet_color = math::interpolate(wet_color,
                                     ss.cache->paint_brush.wet_mix_prev_color,
                                     ss.cache->paint_brush.wet_persistence);
       ss.cache->paint_brush.wet_mix_prev_color = math::clamp(wet_color, 0.0f, 1.0f);
@@ -695,35 +727,44 @@ static void do_smear_brush_task(const Depsgraph &depsgraph,
                                 const GroupedSpan<int> vert_to_face_map,
                                 const MeshAttributeData &attribute_data,
                                 const Brush &brush,
+                                const float4x4 &mat,
                                 bke::pbvh::MeshNode &node,
                                 ColorPaintLocalData &tls,
                                 bke::GSpanAttributeWriter &color_attribute)
 {
   const SculptSession &ss = *object.runtime->sculpt_session;
-  const StrokeCache &cache = *ss.cache;
   const float strength = ss.cache->bstrength;
 
   const Span<int> verts = node.verts();
 
-  tls.factors.resize(verts.size());
-  const MutableSpan<float> factors = tls.factors;
-  fill_factor_from_hide_and_mask(attribute_data.hide_vert, attribute_data.mask, verts, factors);
-  filter_region_clip_factors(ss, vert_positions, verts, factors);
-  if (brush.flag & BRUSH_FRONTFACE) {
-    calc_front_face(cache.view_normal_symm, vert_normals, verts, factors);
-  }
-
+  tls.opacity_factors.resize(verts.size());
+  const MutableSpan<float> factors = tls.opacity_factors;
   tls.distances.resize(verts.size());
-  const MutableSpan<float> distances = tls.distances;
-  calc_brush_distances(
-      ss, vert_positions, verts, eBrushFalloffShape(brush.falloff_shape), distances);
-  filter_distances_with_radius(cache.radius, distances, factors);
-  apply_hardness_to_distances(cache, distances);
-  calc_brush_strength_factors(cache, brush, distances, factors);
-
-  auto_mask::calc_vert_factors(depsgraph, object, cache.automasking.get(), node, verts, factors);
-
-  calc_brush_texture_factors(ss, brush, vert_positions, verts, factors);
+  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt)) {
+    tls.positions.resize(verts.size());
+    calc_cube_tip_factors_common_mesh_indexed(depsgraph,
+                                              brush,
+                                              object,
+                                              mat,
+                                              attribute_data,
+                                              vert_positions,
+                                              vert_normals,
+                                              tls.positions,
+                                              node,
+                                              factors,
+                                              tls.distances);
+  }
+  else {
+    calc_factors_common_mesh_indexed(depsgraph,
+                                     brush,
+                                     object,
+                                     attribute_data,
+                                     vert_positions,
+                                     vert_normals,
+                                     node,
+                                     factors,
+                                     tls.distances);
+  }
   scale_factors(factors, strength);
 
   float3 brush_delta;
@@ -834,9 +875,8 @@ static void do_smear_brush_task(const Depsgraph &depsgraph,
       accum /= totw;
     }
 
-    float4 col = color_vert_get(
-        faces, corner_verts, vert_to_face_map, color_attribute.span, color_attribute.domain, vert);
-    blend_color_interpolate_float(col, ss.cache->paint_brush.prev_colors[vert], accum, factors[i]);
+    const float4 col = math::interpolate(
+        ss.cache->paint_brush.prev_colors[vert], accum, factors[i]);
     color_vert_set(faces,
                    corner_verts,
                    vert_to_face_map,
@@ -852,6 +892,7 @@ void do_smear_brush(const Depsgraph &depsgraph,
                     Object &ob,
                     const IndexMask &node_mask)
 {
+  PRF_scope(ProfileCategory::Editor);
   const Brush &brush = *BKE_paint_brush_for_read(&sd.paint);
   SculptSession &ss = *ob.runtime->sculpt_session;
   bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(ob);
@@ -901,6 +942,8 @@ void do_smear_brush(const Depsgraph &depsgraph,
         }
       },
       exec_mode::grain_size(1));
+  const float4x4 mat = cube_tip_init(ob, brush);
+
   threading::EnumerableThreadSpecific<ColorPaintLocalData> all_tls;
   node_mask.foreach_index(
       [&](const int i) {
@@ -914,6 +957,7 @@ void do_smear_brush(const Depsgraph &depsgraph,
                             vert_to_face_map,
                             attribute_data,
                             brush,
+                            mat,
                             nodes[i],
                             tls,
                             color_attribute);
@@ -929,6 +973,7 @@ void do_blur_brush(const Depsgraph &depsgraph,
                    Object &ob,
                    const IndexMask &node_mask)
 {
+  PRF_scope(ProfileCategory::Editor);
   const Brush &brush = *BKE_paint_brush_for_read(&sd.paint);
   SculptSession &ss = *ob.runtime->sculpt_session;
   bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(ob);
@@ -936,10 +981,6 @@ void do_blur_brush(const Depsgraph &depsgraph,
 
   if (!ss.cache->paint_brush.density_seed) {
     ss.cache->paint_brush.density_seed = BLI_hash_int_01(ss.cache->location_symm[0] * 1000);
-  }
-
-  if (stroke_is_first_brush_step_of_symmetry_pass(*ss.cache)) {
-    return;
   }
 
   Mesh &mesh = *id_cast<Mesh *>(ob.data);
@@ -954,6 +995,8 @@ void do_blur_brush(const Depsgraph &depsgraph,
     return;
   }
 
+  const float4x4 mat = cube_tip_init(ob, brush);
+
   threading::EnumerableThreadSpecific<ColorPaintLocalData> all_tls;
   node_mask.foreach_index(
       [&](const int i) {
@@ -967,6 +1010,7 @@ void do_blur_brush(const Depsgraph &depsgraph,
                              vert_to_face_map,
                              attribute_data,
                              brush,
+                             mat,
                              nodes[i],
                              tls,
                              color_attribute);

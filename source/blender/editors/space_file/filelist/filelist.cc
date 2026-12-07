@@ -9,6 +9,7 @@
 /* global includes */
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -20,18 +21,19 @@
 #include "AS_asset_representation.hh"
 #include "AS_remote_library.hh"
 
+#include "DNA_space_enums.h"
 #include "MEM_guardedalloc.h"
 
 #include "BLF_api.hh"
 
-#include "BLI_fileops.h"
-#include "BLI_ghash.h"
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
+#include "BLI_fileops.hh"
+#include "BLI_ghash.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_task.h"
-#include "BLI_threads.h"
+#include "BLI_string.hh"
+#include "BLI_task_c.hh"
+#include "BLI_threads.hh"
 
 #include "BKE_asset.hh"
 #include "BKE_blendfile.hh"
@@ -61,8 +63,6 @@
 #include "UI_interface_icons.hh"
 #include "UI_resources.hh"
 
-#include "atomic_ops.h"
-
 #include "../file_indexer.hh"
 #include "../file_intern.hh"
 #include "../filelist.hh"
@@ -73,45 +73,57 @@ namespace blender {
 
 static ImBuf *gSpecialFileImages[int(SpecialFileImages::_Max)];
 
-static void remote_asset_library_refresh_online_assets_status(const FileList *filelist)
+static void remote_asset_library_refresh_online_assets_status(
+    const FileList *filelist, const StringRef downloaded_file_abspath)
 {
   for (FileListInternEntry &entry : filelist->filelist_intern.entries) {
-    if ((entry.typeflag & FILE_TYPE_ASSET_ONLINE) == 0) {
-      continue;
-    }
-
-    /* #AssetRepresentation.full_library_path() will only return a non-empty string if the asset's
-     * path points into some .blend on disk. */
     std::shared_ptr<asset_system::AssetRepresentation> asset = entry.asset.lock();
-    std::string filepath = asset->full_library_path();
-    if (filepath.empty()) {
+    if (!asset) {
       continue;
     }
-    BLI_assert(BLI_is_file(filepath.c_str()));
 
-    entry.typeflag &= ~FILE_TYPE_ASSET_ONLINE;
-    asset->online_asset_mark_downloaded();
+    if (entry.typeflag & FILE_TYPE_ASSET_ONLINE) {
+      /* #AssetRepresentation.full_library_path() will only return a non-empty string if the
+       * asset's path points into some .blend on disk. */
+      std::string filepath = asset->full_library_path();
+      if (filepath.empty()) {
+        continue;
+      }
+      BLI_assert(BLI_is_file(filepath.c_str()));
 
-    if (FileDirEntry **cached_entry = filelist->filelist_cache->uids.lookup_ptr(entry.uid)) {
-      (**cached_entry).typeflag &= ~FILE_TYPE_ASSET_ONLINE;
+      entry.typeflag &= ~FILE_TYPE_ASSET_ONLINE;
+      asset->online_asset_mark_downloaded();
+
+      if (FileDirEntry **cached_entry = filelist->filelist_cache->uids.lookup_ptr(entry.uid)) {
+        (**cached_entry).typeflag &= ~FILE_TYPE_ASSET_ONLINE;
+      }
+    }
+    else if (asset->remote_file_status() == asset_system::RemoteAssetFileStatus::NO_MATCH) {
+      /* For already-downloaded assets that didn't match the remote listing, clear the mismatch
+       * status when their specific file has been re-downloaded. */
+      std::string filepath = asset->full_library_path();
+      if (filepath != downloaded_file_abspath) {
+        continue;
+      }
+      asset->online_asset_mark_downloaded();
     }
   }
 }
 
 void filelist_remote_asset_library_refresh_online_assets_status(
-    const FileList *filelist, const blender::StringRef remote_url)
+    const FileList *filelist,
+    const blender::StringRef remote_url,
+    const blender::StringRef absolute_downloaded_file)
 {
-  if (!filelist->asset_library || !filelist->asset_library_ref) {
+  if (!filelist->asset_library) {
     return;
   }
   if (remote_url.is_empty()) {
     return;
   }
 
-  if ((filelist->asset_library_ref->type == ASSET_LIBRARY_ALL) ||
-      (filelist->asset_library->remote_url() == remote_url))
-  {
-    remote_asset_library_refresh_online_assets_status(filelist);
+  if (asset_system::contains_assets_from_remote_url(*filelist->asset_library, remote_url)) {
+    remote_asset_library_refresh_online_assets_status(filelist, absolute_downloaded_file);
   }
 }
 
@@ -187,7 +199,9 @@ static bool filelist_compare_asset_libraries(const AssetLibraryReference *librar
   return true;
 }
 
-void filelist_setlibrary(FileList *filelist, const AssetLibraryReference *asset_library_ref)
+void filelist_setlibrary(FileList *filelist,
+                         const AssetLibraryReference *asset_library_ref,
+                         FunctionRef<void()> on_change)
 {
   /* Unset if needed. */
   if (!asset_library_ref) {
@@ -198,15 +212,22 @@ void filelist_setlibrary(FileList *filelist, const AssetLibraryReference *asset_
     return;
   }
 
+  bool changed = false;
   if (!filelist->asset_library_ref) {
     filelist->asset_library_ref = MEM_new<AssetLibraryReference>("filelist asset library");
     *filelist->asset_library_ref = *asset_library_ref;
 
     filelist->flags |= FL_FORCE_RESET;
+    changed = true;
   }
   else if (!filelist_compare_asset_libraries(filelist->asset_library_ref, asset_library_ref)) {
     *filelist->asset_library_ref = *asset_library_ref;
     filelist->flags |= FL_FORCE_RESET;
+    changed = true;
+  }
+
+  if (changed && on_change) {
+    on_change();
   }
 }
 
@@ -233,7 +254,7 @@ void filelist_file_get_full_path(const FileList *filelist,
   }
 
   const char *root = filelist_dir(filelist);
-  BLI_path_join(r_filepath, FILE_MAX_LIBEXTRA, root, file->relpath);
+  BLI_path_join(MutableCStr(r_filepath, FILE_MAX_LIBEXTRA), root, file->relpath);
 }
 
 bool filelist_file_is_preview_pending(const FileList *filelist, const FileDirEntry *file)
@@ -342,7 +363,7 @@ static int filelist_geticon_file_type_ex(const FileList *filelist,
       }
       else if (filelist) {
         filelist_file_get_full_path(filelist, file, fullpath);
-        BLI_path_slash_ensure(fullpath, sizeof(fullpath));
+        BLI_path_slash_ensure(fullpath);
       }
       for (; tfsm; tfsm = tfsm->next) {
         if (STREQ(tfsm->path, target)) {
@@ -353,7 +374,7 @@ static int filelist_geticon_file_type_ex(const FileList *filelist,
     }
 
     if (file->attributes & FILE_ATTR_OFFLINE) {
-      return ICON_ERROR;
+      return ICON_STATUS_ERROR;
     }
     if (file->attributes & FILE_ATTR_TEMPORARY) {
       return ICON_FILE_CACHE;
@@ -470,9 +491,9 @@ static void filelist_direntryarr_free(FileDirEntryArr *array)
     entry_next = entry->next;
     filelist_entry_free(entry);
   }
-  BLI_listbase_clear(&array->entries);
+  array->entries.clear_no_delete();
 #else
-  BLI_assert(BLI_listbase_is_empty(&array->entries));
+  BLI_assert(array->entries.is_empty());
 #endif
   array->entries_num = FILEDIR_NBR_ENTRIES_UNSET;
   array->entries_filtered_num = FILEDIR_NBR_ENTRIES_UNSET;
@@ -503,7 +524,7 @@ static void filelist_intern_free(FileList *filelist)
   for (FileListInternEntry &entry : filelist_intern->entries.items_mutable()) {
     filelist_intern_entry_free(filelist, &entry);
   }
-  BLI_listbase_clear(&filelist_intern->entries);
+  filelist_intern->entries.clear_no_delete();
 
   MEM_SAFE_DELETE(filelist_intern->filtered);
 }
@@ -534,6 +555,10 @@ static int filelist_intern_free_main_files(FileList *filelist)
 static void filelist_cache_preview_runf(TaskPool *__restrict pool, void *taskdata)
 {
   FileListEntryCache *cache = static_cast<FileListEntryCache *>(BLI_task_pool_user_data(pool));
+  if (cache->previews_cancel_token.is_cancelled()) {
+    return;
+  }
+
   FileListEntryPreviewTaskData *preview_taskdata = static_cast<FileListEntryPreviewTaskData *>(
       taskdata);
   FileListEntryPreview *preview = preview_taskdata->preview;
@@ -570,8 +595,10 @@ static void filelist_cache_preview_runf(TaskPool *__restrict pool, void *taskdat
   IMB_thumb_path_lock(preview->filepath);
   /* Always generate biggest preview size for now, it's simpler and avoids having to re-generate
    * in case user switch to a bigger preview size. */
-  ImBuf *imbuf = IMB_thumb_manage(preview->filepath, THB_LARGE, source);
+  ImBuf *imbuf = IMB_thumb_manage(
+      preview->filepath, THB_LARGE, source, &cache->previews_cancel_token);
   IMB_thumb_path_unlock(preview->filepath);
+
   if (imbuf) {
     preview->icon_id = BKE_icon_imbuf_create(imbuf);
   }
@@ -611,7 +638,8 @@ static void filelist_cache_preview_ensure_running(FileListEntryCache *cache)
 static void filelist_cache_previews_clear(FileListEntryCache *cache)
 {
   if (cache->previews_pool) {
-    BLI_task_pool_cancel(cache->previews_pool);
+    cache->previews_cancel_token.cancel();
+    BLI_task_pool_work_and_wait(cache->previews_pool);
 
     for (FileDirEntry &entry : cache->cached_entries) {
       entry.flags &= ~FILE_ENTRY_PREVIEW_LOADING;
@@ -630,6 +658,7 @@ static void filelist_cache_previews_clear(FileListEntryCache *cache)
       MEM_delete(preview);
     }
     cache->previews_todo_count = 0;
+    cache->previews_cancel_token.reset();
   }
 }
 
@@ -692,7 +721,7 @@ static bool filelist_file_preview_load_poll(const FileDirEntry *entry)
 void filelist_online_asset_preview_request(const bContext *C, FileDirEntry *entry)
 {
   BLI_assert(entry->asset);
-  BLI_assert(entry->asset->is_online());
+  BLI_assert(entry->asset->is_online_only());
 
   if (entry->preview_icon_id) {
     return;
@@ -703,9 +732,17 @@ void filelist_online_asset_preview_request(const bContext *C, FileDirEntry *entr
   }
 
   /* Request online preview if needed. */
-  if (entry->asset->is_online()) {
+  if (entry->asset->is_online_only()) {
     entry->asset->ensure_previewable(*C, CTX_wm_reports(C));
-    entry->preview_icon_id = entry->asset->get_preview()->runtime->icon_id;
+
+    const PreviewImage *preview = entry->asset->get_preview();
+
+    if (preview) {
+      entry->preview_icon_id = preview->runtime->icon_id;
+    }
+    else {
+      entry->flags |= FILE_ENTRY_INVALID_PREVIEW;
+    }
   }
 }
 
@@ -783,12 +820,10 @@ static bool filelist_cache_previews_push(FileList *filelist, FileDirEntry *entry
 
 FileListEntryCache::FileListEntryCache() : size(FILELIST_ENTRYCACHESIZE_DEFAULT)
 {
-  block_entries = static_cast<FileDirEntry **>(
-      MEM_new_uninitialized(sizeof(*this->block_entries) * this->size, __func__));
+  this->block_entries.reinitialize(this->size);
 
   this->misc_entries.reserve(this->size);
-  this->misc_entries_indices = MEM_new_array_uninitialized<int>(this->size, __func__);
-  std::fill_n(this->misc_entries_indices, this->size, -1);
+  this->misc_entries_indices = Array<int>(this->size, -1);
 
   this->uids.reserve(this->size * 2);
 }
@@ -796,9 +831,6 @@ FileListEntryCache::FileListEntryCache() : size(FILELIST_ENTRYCACHESIZE_DEFAULT)
 FileListEntryCache::~FileListEntryCache()
 {
   filelist_cache_previews_free(this);
-
-  MEM_delete(this->block_entries);
-  MEM_delete(this->misc_entries_indices);
 
   for (FileDirEntry &entry : this->cached_entries.items_mutable()) {
     filelist_entry_free(&entry);
@@ -812,17 +844,15 @@ void filelist_cache_clear(FileListEntryCache *cache, size_t new_size)
   cache->block_cursor = cache->block_start_index = cache->block_center_index =
       cache->block_end_index = 0;
   if (new_size != cache->size) {
-    cache->block_entries = static_cast<FileDirEntry **>(
-        MEM_realloc_uninitialized(cache->block_entries, sizeof(*cache->block_entries) * new_size));
+    cache->block_entries.reinitialize(new_size);
   }
 
   cache->misc_entries.clear();
   cache->misc_entries.reserve(new_size);
   if (new_size != cache->size) {
-    cache->misc_entries_indices = static_cast<int *>(MEM_realloc_uninitialized(
-        cache->misc_entries_indices, sizeof(*cache->misc_entries_indices) * new_size));
+    cache->misc_entries_indices.reinitialize(new_size);
   }
-  std::fill_n(cache->misc_entries_indices, new_size, -1);
+  cache->misc_entries_indices.fill(-1);
 
   cache->uids.clear();
   cache->uids.reserve(new_size * 2);
@@ -832,7 +862,7 @@ void filelist_cache_clear(FileListEntryCache *cache, size_t new_size)
   for (FileDirEntry &entry : cache->cached_entries.items_mutable()) {
     filelist_entry_free(&entry);
   }
-  BLI_listbase_clear(&cache->cached_entries);
+  cache->cached_entries.clear_no_delete();
 }
 
 FileList *filelist_new(short type, const bool is_from_global_asset_list)
@@ -843,10 +873,10 @@ FileList *filelist_new(short type, const bool is_from_global_asset_list)
 
   p->selection_state = BLI_ghash_new(BLI_ghashutil_inthash_p, BLI_ghashutil_intcmp, __func__);
   p->filelist.entries_num = FILEDIR_NBR_ENTRIES_UNSET;
+  filelist_settype(p, type);
   if (is_from_global_asset_list) {
     p->tags |= FILELIST_TAGS_FROM_GLOBAL_ASSET_LIST;
   }
-  filelist_settype(p, type);
 
   return p;
 }
@@ -879,6 +909,9 @@ void filelist_settype(FileList *filelist, short type)
       break;
     case FILE_ASSET_LIBRARY_REMOTE:
       filelist_set_readjob_remote_asset_library(filelist);
+      break;
+    case FILE_ASSET_LIBRARY_ESSENTIALS:
+      filelist_set_readjob_essentials_asset_library(filelist);
       break;
     case FILE_ASSET_LIBRARY_ALL:
       filelist_set_readjob_all_asset_library(filelist);
@@ -1046,7 +1079,7 @@ const char *fileentry_uiname(const char *root, FileListInternEntry *entry, char 
     }
     else {
       char abspath[FILE_MAX_LIBEXTRA];
-      BLI_path_join(abspath, sizeof(abspath), root, relpath);
+      BLI_path_join(abspath, root, relpath);
       name = BLF_display_name_from_file(abspath);
     }
     if (name) {
@@ -1059,7 +1092,7 @@ const char *fileentry_uiname(const char *root, FileListInternEntry *entry, char 
     char abspath[FILE_MAX_LIBEXTRA];
     char *group;
 
-    BLI_path_join(abspath, sizeof(abspath), root, relpath);
+    BLI_path_join(abspath, root, relpath);
     BKE_blendfile_library_path_explode(abspath, buff, &group, &name);
     if (!name) {
       name = group;
@@ -1095,7 +1128,7 @@ void filelist_setdir(FileList *filelist, char dirpath[FILE_MAX_LIBEXTRA])
   BLI_assert(strlen(dirpath) < FILE_MAX_LIBEXTRA);
 
   BLI_path_abs(dirpath, BKE_main_blendfile_path_from_global());
-  BLI_path_normalize_dir(dirpath, FILE_MAX_LIBEXTRA);
+  BLI_path_normalize_dir(MutableCStr(dirpath, FILE_MAX_LIBEXTRA));
   const bool is_valid_path = filelist->check_dir_fn(filelist, dirpath, !allow_invalid);
   BLI_assert(is_valid_path || allow_invalid);
   UNUSED_VARS_NDEBUG(is_valid_path);
@@ -1111,6 +1144,45 @@ void filelist_setrecursion(FileList *filelist, const int recursion_level)
   if (filelist->max_recursion != recursion_level) {
     filelist->max_recursion = recursion_level;
     filelist->flags |= FL_FORCE_RESET;
+  }
+}
+
+void filelist_entry_glob_tag(FileListInternEntry *entry, const char *filter_glob)
+{
+  entry->typeflag &= ~FILE_TYPE_OPERATOR;
+
+  if (entry->typeflag & (FILE_TYPE_DIR | FILE_TYPE_BLENDERLIB)) {
+    return;
+  }
+  if (filter_glob[0] == '\0') {
+    return;
+  }
+
+  /* Aliases & shortcuts match their target, its extension may differ from the link. */
+  const char *path = entry->redirection_path ? entry->redirection_path : entry->relpath;
+  if (BLI_path_extension_check_glob(path, filter_glob)) {
+    entry->typeflag |= FILE_TYPE_OPERATOR;
+  }
+}
+
+void filelist_reset_glob(FileList *filelist)
+{
+  for (FileListInternEntry &entry : filelist->filelist_intern.entries) {
+    filelist_entry_glob_tag(&entry, filelist->filter_glob);
+  }
+
+  filelist->flags &= ~FL_NEED_RESET_GLOB;
+}
+
+void filelist_setglob(FileList *filelist, const char *filter_glob)
+{
+  /* The glob is stored in #FileListInternEntry.typeflag, so filtering again isn't enough.
+   * Re-tag the entries, reading the directory again would be needlessly heavy. */
+
+  if (!STREQ(filelist->filter_glob, filter_glob)) {
+    STRNCPY(filelist->filter_glob, filter_glob);
+    filelist->flags |= FL_NEED_RESET_GLOB;
+    filelist_tag_needs_filtering(filelist);
   }
 }
 
@@ -1344,7 +1416,7 @@ FileUID filelist_uid_generate(FileList *filelist)
   /* Using an atomic operation to avoid having to lock thread...
    * Note that we do not really need this here currently, since there is a single listing thread,
    * but better remain consistent about threading! */
-  return atomic_add_and_fetch_uint32(&filelist->filelist_intern.curr_uid, 1);
+  return ++std::atomic_ref(filelist->filelist_intern.curr_uid);
 }
 
 bool filelist_uid_is_set(const FileUID uid)

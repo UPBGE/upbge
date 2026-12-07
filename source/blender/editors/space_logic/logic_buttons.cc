@@ -28,8 +28,8 @@
 #include <cstdio>
 #include <cstring>
 
-#include "BLI_math_geom.h"
-#include "BLI_utildefines.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
 #include "BKE_screen.hh"
@@ -59,8 +59,8 @@ static wmOperatorStatus logic_properties_toggle_exec(bContext *C, wmOperator * /
   ScrArea *sa = CTX_wm_area(C);
   ARegion *region = logic_has_buttons_region(sa);
 
-  if (region)
-    ED_region_toggle_hidden(C, region);
+  if (region && sa)
+    ED_region_toggle_hidden(C, sa, region);
 
   return OPERATOR_FINISHED;
 }
@@ -123,13 +123,13 @@ static wmOperatorStatus cut_links_exec(bContext *C, wmOperator *op)
     Block *block;
     uiLinkLine *line, *nline;
     Button *but = nullptr;
-    for (block = static_cast<Block *>(region->runtime->uiblocks.first); block; block = block->next)
+    for (block = region->runtime->uiblocks.first(); block; block = block->next)
     {
-      int i = 0;
-      while (i < block->buttons_ptrs.size()) {
-        but = block->buttons_ptrs[i].get();
+      int btn_idx = 0;
+      while (btn_idx < block->buttons_ptrs.size()) {
+        but = block->buttons_ptrs[btn_idx].get();
         if (but->type == ButtonType::Link && but->link) {
-          for (line = static_cast<uiLinkLine *>(but->link->lines.first); line; line = nline) {
+          for (line = but->link->lines.first(); line; line = nline) {
             nline = line->next;
 
             if (cut_links_intersect(line, mcoords, i)) {
@@ -137,7 +137,7 @@ static wmOperatorStatus cut_links_exec(bContext *C, wmOperator *op)
             }
           }
         }
-        i++;
+        btn_idx++;
       }
     }
 

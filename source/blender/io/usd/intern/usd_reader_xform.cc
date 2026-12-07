@@ -13,7 +13,7 @@
 
 #include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_types.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "DNA_cachefile_types.h"
 #include "DNA_constraint_types.h"
@@ -84,9 +84,10 @@ void USDXformReader::read_matrix(float4x4 &r_mat /* local matrix */,
 
   /* Apply global scaling and rotation only to root objects, parenting
    * will propagate it. */
-  if (is_root_xform_) {
+  if (is_root_xform_prim()) {
     if (scale != 1.0f) {
-      r_mat = math::scale(r_mat, float4(scale));
+      const float4x4 mat_scale = math::from_scale<float4x4>(float3(scale));
+      r_mat = mat_scale * r_mat;
     }
 
     if (settings_->do_convert_mat) {
@@ -109,6 +110,32 @@ bool USDXformReader::prim_has_xform_ops() const
   return !xformable.GetOrderedXformOps(&reset_xform_stack).empty();
 }
 
+bool USDXformReader::resets_xform_stack() const
+{
+  const pxr::UsdGeomXformable xformable = get_xformable();
+  return xformable && xformable.GetResetXformStack();
+}
+
+bool USDXformReader::ancestor_xform_might_be_time_varying() const
+{
+  pxr::UsdPrim cur_parent = get_xformable().GetPrim().GetParent();
+
+  while (cur_parent && !cur_parent.IsPseudoRoot()) {
+    const pxr::UsdGeomXformable xformable(cur_parent);
+    if (xformable) {
+      if (xformable.TransformMightBeTimeVarying()) {
+        return true;
+      }
+      if (xformable.GetResetXformStack()) {
+        return false;
+      }
+    }
+    cur_parent = cur_parent.GetParent();
+  }
+
+  return false;
+}
+
 bool USDXformReader::is_root_xform_prim() const
 {
   if (!prim_.IsValid()) {
@@ -120,6 +147,11 @@ bool USDXformReader::is_root_xform_prim() const
      * because we never want to apply global scaling
      * or rotations to the prototypes themselves. */
     return false;
+  }
+
+  if (resets_xform_stack()) {
+    /* The prim doesn't inherit the transform of its ancestors. */
+    return true;
   }
 
   if (prim_.IsA<pxr::UsdGeomXformable>()) {

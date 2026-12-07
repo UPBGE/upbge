@@ -7,17 +7,22 @@
         icon_alpha="1"
         icon_saturation="0.5"
         widget_emboss="#00000026"
+        text_shadow_color="#00000080"
+        text_shadow_type="NONE"
+        text_shadow_offset="0 -1"
+        link="#6fa9e6ff"
         editor_border="#999999"
         editor_outline="#b3b3b3ff"
         editor_outline_active="#ccccccff"
         widget_text_cursor="#3399e6"
         panel_roundness="0.4"
         panel_header="#ccccccff"
-        panel_title="#1a1a1aff"
-        panel_text="#1a1a1aff"
+        panel_title="#1a1a1a"
+        panel_text="#1a1a1a"
         panel_back="#ccccccff"
         panel_sub_back="#0000001f"
         panel_outline="#ffffff22"
+        panel_active="#4772b3ff"
         transparent_checker_primary="#333333"
         transparent_checker_secondary="#262626"
         transparent_checker_size="8"
@@ -201,6 +206,22 @@
             >
           </ThemeWidgetColors>
         </wcol_box>
+        <wcol_curve>
+          <ThemeWidgetColors
+            outline="#727272ff"
+            outline_sel="#9a9a9aff"
+            inner="#545454ff"
+            inner_sel="#000000ff"
+            item="#00000059"
+            text="#080808"
+            text_sel="#c9c9c9"
+            show_shaded="FALSE"
+            shadetop="0"
+            shadedown="0"
+            roundness="0.4"
+            >
+          </ThemeWidgetColors>
+        </wcol_curve>
         <wcol_menu>
           <ThemeWidgetColors
             outline="#3d3d3dff"
@@ -347,9 +368,9 @@
         </wcol_list_item>
         <wcol_state>
           <ThemeWidgetStateColors
-            error="#771111ff"
+            error="#e6000099"
             warning="#ac8737ff"
-            info="#28487dff"
+            info="#1a8cff66"
             success="#188625ff"
             inner_anim="#73be4c"
             inner_anim_sel="#5aa633"
@@ -402,7 +423,7 @@
         </channels>
         <scrubbing>
           <ThemeRegionsScrubbing
-            back="#808080E6"
+            back="#808080e6"
             text="#272727"
             time_marker="#00000060"
             time_marker_selected="#ffffff60"
@@ -424,12 +445,13 @@
           <ThemeCommonAnim
             playhead="#5680c2"
             preview_range="#a14d0066"
+            scene_strip_range="#00000080"
             channels="#2e639924"
             channels_sub="#7aa4cc24"
             channel_group="#278c0e37"
             channel_group_active="#4eb33555"
             channel="#999999ff"
-            channels_selected="#60c04044"
+            channel_selected="#60c04044"
             keyframe="#e8e8e8"
             keyframe_selected="#ffbe33"
             keyframe_extreme="#e8b3cc"
@@ -471,6 +493,7 @@
       <ThemeView3D
         grid="#00000033"
         grid_major="#00000066"
+        grid_axis_brightness="0.58"
         clipping_border_3d="#606060ff"
         wire="#000000"
         wire_edit="#000000"
@@ -489,25 +512,19 @@
         vertex="#000000"
         vertex_select="#ff7a00"
         vertex_size="3"
-        vertex_unreferenced="#000000"
         edge_select="#ff9900"
         edge_mode_select="#ffd800"
         face="#00000012"
         face_select="#ffa30033"
         face_mode_select="#ffb70033"
         facedot_size="4"
-        face_retopology="#50c8ff1e"
+        face_back="#ff0000b3"
+        face_front="#0000ff00"
         bevel="#00a5ff"
         seam="#db2512"
         sharp="#00ffff"
         crease="#cc0099"
         freestyle="#7fff7f33"
-        face_back="#ff0000b3"
-        face_front="#0000ff00"
-        nurb_uline="#909000"
-        nurb_vline="#803060"
-        nurb_sel_uline="#f0ff40"
-        nurb_sel_vline="#f090a0"
         extra_edge_len="#ff6149"
         extra_edge_angle="#cccc00"
         extra_face_angle="#b3b3ff"
@@ -516,6 +533,12 @@
         normal="#22dddd"
         vertex_normal="#2361dd"
         split_normal="#dd23dd"
+        vertex_unreferenced="#000000"
+        face_retopology="#50c8ff1e"
+        nurb_uline="#909000"
+        nurb_vline="#803060"
+        nurb_sel_uline="#f0ff40"
+        nurb_sel_vline="#f090a0"
         bone_pose="#50c8ff"
         bone_pose_active="#8cffff"
         bone_solid="#e6e6e6"
@@ -533,12 +556,9 @@
         >
         <space>
           <ThemeSpaceGradient
-            title="#000000"
             text="#000000"
             text_hi="#ffffff"
             header="#99999900"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
             <gradients>
               <ThemeGradientColors
@@ -563,12 +583,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#6b6b6b"
-            title="#000000"
             text="#272727"
             text_hi="#ffffff"
             header="#adadadff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -576,18 +593,14 @@
     </graph_editor>
     <file_browser>
       <ThemeFileBrowser
-        selected_file="#5680c2"
         row_alternate="#ffffff0f"
         >
         <space>
           <ThemeSpaceGeneric
             back="#999999"
-            title="#000000"
             text="#000000"
             text_hi="#ffffff"
             header="#adadadff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -614,12 +627,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#6b6b6b"
-            title="#000000"
             text="#272727"
             text_hi="#ffffff"
             header="#adadadff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -640,12 +650,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#6b6b6b"
-            title="#000000"
             text="#272727"
             text_hi="#ffffff"
             header="#adadadff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -679,12 +686,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#353535"
-            title="#000000"
             text="#000000"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -706,6 +710,8 @@
         text_strip="#824c8f"
         active_strip="#ffffff"
         selected_strip="#ff6a00"
+        keyframe_border="#000000ff"
+        keyframe_border_selected="#000000ff"
         preview_back="#000000"
         metadatabg="#000000"
         metadatatext="#ffffff"
@@ -716,12 +722,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#353535"
-            title="#000000"
             text="#747474"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -730,17 +733,13 @@
     <properties>
       <ThemeProperties
         match="#5680c2"
-        active_modifier="#5680c2ff"
         >
         <space>
           <ThemeSpaceGeneric
             back="#b3b3b3"
-            title="#181818"
             text="#000000"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -764,12 +763,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#313133"
-            title="#000000"
             text="#e6e6e6"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -778,13 +774,13 @@
     <node_editor>
       <ThemeNodeEditor
         grid="#282828"
+        node_outline="#00000026"
         node_selected="#ed5700"
         node_active="#ffffff"
         wire="#1a1a1aff"
         wire_inner="#8d8d8d"
         wire_select="#ffffffb3"
         node_backdrop="#666666ff"
-        node_outline="#00000026"
         converter_node="#4482a3"
         color_node="#8e8e3f"
         group_node="#566643"
@@ -792,7 +788,6 @@
         frame_node="#0f0f0fcc"
         matte_node="#7a5656"
         distor_node="#5d7a7a"
-        noodle_curving="4"
         grid_levels="3"
         dash_alpha="0.5"
         input_node="#a2536a"
@@ -812,12 +807,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#1d1d1d"
-            title="#eeeeee"
             text="#e6e6e6"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#eeeeee"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -836,12 +828,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#999999"
-            title="#000000"
             text="#000000"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -864,28 +853,24 @@
         <space>
           <ThemeSpaceGeneric
             back="#727272"
-            title="#000000"
             text="#000000"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#1a1a1a"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
       </ThemeInfo>
     </info>
     <preferences>
-      <ThemePreferences>
+      <ThemePreferences
+        match="#4772b3"
+        >
         <space>
           <ThemeSpaceGeneric
             back="#b3b3b3"
-            title="#181818"
             text="#000000"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -903,12 +888,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#1d1d1d"
-            title="#eeeeee"
             text="#e6e6e6"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -933,12 +915,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#393939"
-            title="#000000"
             text="#000000"
             text_hi="#ffffff"
             header="#b3b3b3ff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -949,12 +928,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#b3b3b3"
-            title="#ffffff"
             text="#ffffff"
             text_hi="#ffffff"
             header="#999999ff"
-            header_text="#eeeeee"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -965,12 +941,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#393939"
-            title="#ffffff"
             text="#ffffff"
             text_hi="#ffffff"
             header="#999999ff"
-            header_text="#1a1a1a"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -983,12 +956,9 @@
         <space>
           <ThemeSpaceGeneric
             back="#999999"
-            title="#000000"
             text="#000000"
             text_hi="#ffffff"
             header="#adadadff"
-            header_text="#000000"
-            header_text_hi="#ffffff"
             >
           </ThemeSpaceGeneric>
         </space>
@@ -1209,42 +1179,4 @@
       </ThemeStripColor>
     </strip_color>
   </Theme>
-  <ThemeStyle>
-    <panel_title>
-      <ThemeFontStyle
-        points="12"
-        character_weight="400"
-        shadow="3"
-        shadow_offset_x="0"
-        shadow_offset_y="-1"
-        shadow_alpha="1"
-        shadow_value="0.8"
-        >
-      </ThemeFontStyle>
-    </panel_title>
-    <widget>
-      <ThemeFontStyle
-        points="11"
-        character_weight="400"
-        shadow="1"
-        shadow_offset_x="0"
-        shadow_offset_y="-1"
-        shadow_alpha="0"
-        shadow_value="0.8"
-        >
-      </ThemeFontStyle>
-    </widget>
-    <tooltip>
-      <ThemeFontStyle
-        points="11"
-        character_weight="400"
-        shadow="1"
-        shadow_offset_x="0"
-        shadow_offset_y="-1"
-        shadow_alpha="0.5"
-        shadow_value="0"
-        >
-      </ThemeFontStyle>
-    </tooltip>
-  </ThemeStyle>
 </bpy>

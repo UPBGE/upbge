@@ -9,7 +9,7 @@
 #include "DNA_sound_types.h"
 #include "DNA_speaker_types.h"
 
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -62,12 +62,15 @@ IDTypeInfo IDType_ID_SPK = {
     .init_data = speaker_init_data,
     .copy_data = nullptr,
     .free_data = nullptr,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = speaker_foreach_id,
     .foreach_cache = nullptr,
     .foreach_path = nullptr,
     .foreach_working_space_color = nullptr,
+    .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = speaker_blend_write,
     .blend_read_data = nullptr,

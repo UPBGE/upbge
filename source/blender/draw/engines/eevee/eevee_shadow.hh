@@ -15,6 +15,8 @@
 
 #include "GPU_batch.hh"
 
+#include "draw_meshlet.hh"
+
 #include "eevee_camera.hh"
 #include "eevee_material.hh"
 #include "eevee_shadow_shared.hh"
@@ -43,20 +45,6 @@ constexpr static const float shadow_clipmap_scale_mat[4][4] = {{SHADOW_TILEMAP_R
                                                                {0, SHADOW_TILEMAP_RES / 2, 0, 0},
                                                                {0, 0, 0.5, 0},
                                                                {0, 0, 0.5, 1}};
-
-/* Technique used for updating the virtual shadow map contents. */
-enum class ShadowTechnique {
-  /* Default virtual shadow map update using large virtual framebuffer to rasterize geometry with
-   * per-fragment textureAtomicMin to perform depth-test and indirectly store nearest depth value
-   * in the shadow atlas. */
-  ATOMIC_RASTER = 0,
-
-  /* Tile-architecture optimized virtual shadow map update, leveraging on-tile memory for clearing
-   * and depth-testing during geometry rasterization to avoid atomic operations, simplify mesh
-   * depth shader and only perform a single storage operation per pixel. This technique performs
-   * a 3-pass solution, first clearing tiles, updating depth and storing final results. */
-  TILE_COPY = 1,
-};
 
 using ShadowStatisticsBuf = draw::StorageBuffer<ShadowStatistics>;
 using ShadowPagesInfoDataBuf = draw::StorageBuffer<ShadowPagesInfoData>;
@@ -178,7 +166,7 @@ struct ShadowTileMapPool {
 
 /* Can be either a shadow caster or a shadow receiver. */
 struct ShadowObject {
-  ResourceHandleRange resource_handle = {};
+  ResourceHandle resource_handle;
   bool used = true;
 };
 
@@ -200,9 +188,6 @@ class ShadowModule {
   friend ShadowTileMapPool;
 
  public:
-  /* Shadowing technique. */
-  static ShadowTechnique shadow_technique;
-
   /** Need to be first because of destructor order. */
   ShadowTileMapPool tilemap_pool;
 
@@ -220,6 +205,13 @@ class ShadowModule {
   /* Used to call caster_update_ps_ only once per sync (Initialized on begin_sync). */
   bool update_casters_ = false;
 
+  /* When rendering shadows in a loop, we only tag for usage once and setup multiple times.
+   * In this case `run_tagging_` is set to false after the first iteration. */
+  bool32_t run_tagging_ = false;
+
+  /* Number of shadow view needed until we have finished the shadow updates. Render only. */
+  int needed_views_ = 0;
+
   /* -------------------------------------------------------------------- */
   /** \name Tile-map Management
    * \{ */
@@ -229,7 +221,7 @@ class ShadowModule {
   PassSimple tilemap_update_ps_ = {"TilemapUpdate"};
 
   PassMain::Sub *tilemap_usage_transparent_ps_ = nullptr;
-  gpu::Batch *box_batch_ = nullptr;
+  BatchPtr box_batch_;
   /* Source texture for depth buffer analysis. */
   gpu::Texture *src_depth_tx_ = nullptr;
 
@@ -245,7 +237,7 @@ class ShadowModule {
   /** List of Resource IDs (to get bounds) for getting minimum clip-maps bounds. */
   StorageVectorBuffer<uint, 128> curr_casters_ = {"CurrCasters"};
   /** Empty framebuffer to rasterize bounding boxes for update tagging. */
-  Framebuffer update_tag_fb_ = {"shadow_write_framebuffer"};
+  Framebuffer update_tag_fb_ = {"update_tag_fb"};
 
   /** Indirect arguments for page clearing. */
   DispatchIndirectBuf clear_dispatch_buf_ = {"clear_dispatch_buf"};
@@ -310,22 +302,16 @@ class ShadowModule {
 
    protected:
     /** Special culling pass to take shadow linking into consideration. */
-    virtual void compute_visibility(ObjectBoundsBuf &bounds,
-                                    ObjectInfosBuf &infos,
-                                    uint resource_len,
-                                    bool debug_freeze) override;
+    void compute_visibility(ObjectBoundsBuf &bounds,
+                            ObjectInfosBuf &infos,
+                            uint resource_len,
+                            bool debug_freeze) override;
   };
 
   /** Multi-View containing a maximum of 64 view to be rendered with the shadow pipeline. */
   ShadowView shadow_multi_view_ = {"ShadowMultiView", inst_, render_view_buf_};
   /** Framebuffer with the atlas_tx attached. */
   Framebuffer render_fb_ = {"shadow_write_framebuffer"};
-
-  /* NOTE(Metal): Metal requires memoryless textures to be created which represent attachments in
-   * the shadow write frame-buffer. These textures do not occupy any physical memory, but require a
-   * Texture object containing its parameters. */
-  Texture shadow_depth_fb_tx_ = {"shadow_depth_fb_tx_"};
-  Texture shadow_depth_accum_tx_ = {"shadow_depth_accum_tx_"};
 
   /** Arrays of viewports to rendering each tile to. */
   std::array<int4, 16> multi_viewports_;
@@ -355,30 +341,26 @@ class ShadowModule {
  public:
   ShadowModule(Instance &inst, ShadowSceneData &data);
 
-  ~ShadowModule()
-  {
-    GPU_BATCH_DISCARD_SAFE(box_batch_);
-  }
-
   void init();
 
   void begin_sync();
   /** Register a shadow caster or receiver. */
-  void sync_object(const Object *ob,
-                   const ObjectHandle &handle,
-                   const ResourceHandleRange &resource_handle,
-                   bool is_alpha_blend,
-                   bool has_transparent_shadows);
+  void sync_object(const ObjectHandle &ob_handle,
+                   bool is_alpha_blend_or_has_offset_shadow,
+                   bool has_transparent_shadows,
+                   bool has_time_dependent_shadows,
+                   bool has_offset_shadows);
   void end_sync();
 
   void set_lights_data();
 
+  void set_view(View &view, int2 extent);
+
   /* Update all shadow regions visible inside the view.
    * If called multiple time for the same view, it will only do the depth buffer scanning
    * to check any new opaque surfaces.
-   * Expect the HiZ buffer to be up to date.
-   * Needs to be called after `LightModule::set_view();`. */
-  void set_view(View &view, int2 extent);
+   * Needs to be called after `LightModule::set_view();` and after `ShadowModule::set_view();`. */
+  void render(View &view, int2 extent);
 
   void debug_end_sync();
   void debug_draw(View &view, gpu::FrameBuffer *view_fb);
@@ -404,11 +386,6 @@ class ShadowModule {
   {
     do_full_update_ = true;
   }
-
-  /** Compute approximate screen pixel space radius (as world space radius). */
-  static float screen_pixel_radius(const float4x4 &wininv,
-                                   bool is_perspective,
-                                   const int2 &extent);
 
  private:
   void remove_unused();
@@ -487,9 +464,8 @@ class ShadowDirectional : public NonCopyable, NonMovable {
   /* Return coverage of the whole tile-map in world unit. */
   static float coverage_get(int lvl)
   {
-    /* This function should be kept in sync with shadow_directional_level(). */
     /* \note If we would to introduce a global scaling option it would be here. */
-    return exp2(lvl);
+    return shadow_directional_coverage_get(lvl);
   }
 
   /* Return coverage of a single tile for a tile-map of this LOD in world unit. */

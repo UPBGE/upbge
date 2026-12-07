@@ -51,8 +51,8 @@ std::optional<std::pair<int64_t, int64_t>> VKScheduler::find_rendering_scope(
       return std::pair(rendering_start, index);
     }
   }
+  /* An unmatched BEGIN_RENDERING node is a bug. */
   BLI_assert(rendering_start == -1);
-
   return std::nullopt;
 }
 

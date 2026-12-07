@@ -2,7 +2,11 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_listbase.h"
+/** \file
+ * \ingroup nodes
+ */
+
+#include "BLI_listbase.hh"
 
 #include "BKE_compute_context_cache.hh"
 #include "BKE_compute_contexts.hh"
@@ -64,7 +68,7 @@ static ie::ElemVariant get_gizmo_socket_elem(const bNode &node, const bNodeSocke
       return {elem};
     }
   }
-  const eNodeSocketDatatype socket_type = eNodeSocketDatatype(socket.type);
+  const eNodeSocketDatatype socket_type = socket.type;
   if (std::optional<ie::ElemVariant> elem = ie::get_elem_variant_for_socket_type(socket_type)) {
     elem->set_all();
     return *elem;
@@ -252,7 +256,7 @@ static void foreach_active_gizmo_in_open_node_editor(
     return;
   }
   const std::optional<ed::space_node::ObjectAndModifier> object_and_modifier =
-      ed::space_node::get_modifier_for_node_editor(snode);
+      ed::space_node::get_geometry_nodes_modifier_for_node_editor(snode);
   if (!object_and_modifier) {
     return;
   }
@@ -289,12 +293,12 @@ static void foreach_active_gizmo_in_open_node_editor(
   for (auto &&item : gizmo_propagation.gizmo_inputs_by_value_nodes.items()) {
     const bNode &node = *item.key.node;
     const bNodeSocket &output_socket = node.output_socket(0);
-    if ((node.flag & NODE_SELECT) || (output_socket.flag & SOCK_GIZMO_PIN)) {
+    if (node.is_selected() || (output_socket.flag & SOCK_GIZMO_PIN)) {
       used_gizmo_inputs.add_multiple(item.value);
       continue;
     }
     for (const ie::SocketElem &socket_elem : item.value) {
-      if (socket_elem.socket->owner_node().flag & NODE_SELECT) {
+      if (socket_elem.socket->owner_node().is_selected()) {
         used_gizmo_inputs.add(socket_elem);
       }
     }
@@ -306,12 +310,12 @@ static void foreach_active_gizmo_in_open_node_editor(
       continue;
     }
     const bNode &node = socket.owner_node();
-    if ((node.flag & NODE_SELECT) || (socket.flag & SOCK_GIZMO_PIN)) {
+    if (node.is_selected() || (socket.flag & SOCK_GIZMO_PIN)) {
       used_gizmo_inputs.add_multiple(item.value);
       continue;
     }
     for (const ie::SocketElem &socket_elem : item.value) {
-      if (socket_elem.socket->owner_node().flag & NODE_SELECT) {
+      if (socket_elem.socket->owner_node().is_selected()) {
         used_gizmo_inputs.add(socket_elem);
       }
     }
@@ -322,10 +326,9 @@ static void foreach_active_gizmo_in_open_node_editor(
       continue;
     }
     const bNodeSocket &gizmo_input_socket = gizmo_node->input_socket(0);
-    if ((gizmo_node->flag & NODE_SELECT) || (gizmo_input_socket.flag & SOCK_GIZMO_PIN)) {
+    if (gizmo_node->is_selected() || (gizmo_input_socket.flag & SOCK_GIZMO_PIN)) {
       used_gizmo_inputs.add(
-          {&gizmo_input_socket,
-           *ie::get_elem_variant_for_socket_type(eNodeSocketDatatype(gizmo_input_socket.type))});
+          {&gizmo_input_socket, *ie::get_elem_variant_for_socket_type(gizmo_input_socket.type)});
     }
   }
   for (const ie::SocketElem &gizmo_input : used_gizmo_inputs) {
@@ -351,12 +354,12 @@ static void foreach_active_gizmo_in_open_editors(const wmWindowManager &wm,
     const bScreen *active_screen = BKE_workspace_active_screen_get(window.workspace_hook);
     Vector<const bScreen *> screens = {active_screen};
     if (ELEM(active_screen->state, SCREENMAXIMIZED, SCREENFULL)) {
-      const ScrArea *area = static_cast<const ScrArea *>(active_screen->areabase.first);
+      const ScrArea *area = active_screen->areabase.first();
       screens.append(area->full);
     }
     for (const bScreen *screen : screens) {
       for (const ScrArea &area : screen->areabase) {
-        const SpaceLink *sl = static_cast<SpaceLink *>(area.spacedata.first);
+        const SpaceLink *sl = area.spacedata.first_as<SpaceLink>();
         if (sl == nullptr) {
           continue;
         }
@@ -391,8 +394,8 @@ static void foreach_active_gizmo_exposed_to_modifier(
   PointerRNA properties_ptr = RNA_pointer_get(&nmd_ptr, "properties");
 
   ResourceScope scope;
-  const Vector<InferenceValue> input_values = get_geometry_nodes_input_inference_values(
-      *nmd.node_group, properties_ptr, scope);
+  const Vector<InferenceValue> input_values = get_input_inference_values(
+      ValueInferenceContext::GeometryNodesModifier, *nmd.node_group, properties_ptr, scope);
 
   const auto get_input_value = [&](const int group_input_i) {
     return input_values[group_input_i];
@@ -403,8 +406,8 @@ static void foreach_active_gizmo_exposed_to_modifier(
       *nmd.node_group, scope, value_inferencer, compute_context_cache);
 
   const ComputeContext &object_context = compute_context_cache.for_data_block(nullptr, object.id);
-  const ComputeContext &root_compute_context = compute_context_cache.for_modifier(&object_context,
-                                                                                  nmd);
+  const ComputeContext &root_compute_context = compute_context_cache.for_geometry_nodes_modifier(
+      &object_context, nmd);
   for (auto &&item : tree.runtime->gizmo_propagation->gizmo_inputs_by_group_inputs.items()) {
     const ie::GroupInputElem &group_input_elem = item.key;
     if (item.value.is_empty()) {
@@ -508,7 +511,7 @@ ie::ElemVariant get_editable_gizmo_elem(const ComputeContext &gizmo_context,
                                         const bNodeSocket &gizmo_socket)
 {
   std::optional<ie::ElemVariant> found_elem = ie::get_elem_variant_for_socket_type(
-      eNodeSocketDatatype(gizmo_socket.type));
+      gizmo_socket.type);
   BLI_assert(found_elem.has_value());
 
   ie::foreach_element_on_inverse_eval_path(
@@ -528,7 +531,7 @@ void apply_gizmo_change(
     bContext &C,
     Object &object,
     NodesModifierData &nmd,
-    geo_eval_log::GeoNodesLog &eval_log,
+    eval_log::NodesEvalLog &eval_log,
     const ComputeContext &gizmo_context,
     const bNodeSocket &gizmo_socket,
     const FunctionRef<void(bke::SocketValueVariant &value)> apply_on_gizmo_value_fn)
@@ -536,7 +539,7 @@ void apply_gizmo_change(
   Vector<ie::SocketToUpdate> sockets_to_update;
 
   const bNodeTree &gizmo_node_tree = gizmo_socket.owner_tree();
-  geo_eval_log::GeoTreeLog &gizmo_tree_log = eval_log.get_tree_log(gizmo_context.hash());
+  eval_log::NodeTreeLog &gizmo_tree_log = eval_log.get_tree_log(gizmo_context.hash());
 
   /* Gather all sockets to update together with their new values. */
   for (const bNodeLink *link : gizmo_socket.directly_linked_links()) {

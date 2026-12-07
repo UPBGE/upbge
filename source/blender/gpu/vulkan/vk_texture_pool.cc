@@ -21,10 +21,18 @@ static CLG_LogRef LOG = {"gpu.vulkan"};
 
 namespace detail {
 /* Wrap non-hardcoded arguments of VkImageCreateInfo as tuple of lvalues.
- * Keep in sync with `VKTexturePool::acquire_texture()`. */
+ * Keep in sync with `VKTexturePool::acquire_texture_impl()`. */
 constexpr auto tie(const VkImageCreateInfo &info)
 {
-  return std::tie(info.format, info.flags, info.usage, info.extent.width, info.extent.height);
+  return std::tie(info.format,
+                  info.imageType,
+                  info.flags,
+                  info.usage,
+                  info.extent.width,
+                  info.extent.height,
+                  info.extent.depth,
+                  info.arrayLayers,
+                  info.mipLevels);
 }
 }  // namespace detail
 
@@ -33,8 +41,8 @@ constexpr auto tie(const VkImageCreateInfo &info)
 template<> struct DefaultHash<VkImageCreateInfo> {
   constexpr uint64_t operator()(const VkImageCreateInfo &value) const
   {
-    const auto &[_1, _2, _3, _4, _5] = detail::tie(value);
-    return get_default_hash(_1, _2, _3, _4, _5);
+    const auto &[_1, _2, _3, _4, _5, _6, _7, _8, _9] = detail::tie(value);
+    return get_default_hash(_1, _2, _3, _4, get_default_hash(_5, _6, _7, _8, _9));
   }
 };
 
@@ -56,13 +64,15 @@ bool VKImageInfo::operator==(const VKImageInfo &o) const
          std::tuple_cat(detail::tie(o.create_info), std::tie(o.allocation, o.segment));
 }
 
-static VkImage create_and_bind_vk_image(const VKImageInfo &info, const std::string &name_str)
+static VKResourceWithHandle<VkImage> create_and_bind_vk_image(const VKImageInfo &info,
+                                                              const std::string &name_str)
 {
   VKDevice &device = VKBackend::get().device;
 
   /* Create VkImage handle from provided VkImageCreateInfo */
   VkImage image;
-  VkResult create_result = vkCreateImage(device.vk_handle(), &info.create_info, nullptr, &image);
+  VkResult create_result = device.functions.vkCreateImage(
+      device.vk_handle(), &info.create_info, nullptr, &image);
   UNUSED_VARS_NDEBUG(create_result);
   BLI_assert(create_result == VK_SUCCESS);
 
@@ -73,9 +83,14 @@ static VkImage create_and_bind_vk_image(const VKImageInfo &info, const std::stri
   BLI_assert(bind_result == VK_SUCCESS);
 
   /* Register VkImage handle as resource for synchronization. */
-  device.resources.add_aliased_image(image, false, name_str.c_str());
+  bool use_subresource_tracking = info.create_info.arrayLayers > 1 ||
+                                  info.create_info.mipLevels > 1;
+  /* `VK_NULL_HANDLE` on purpose: the `AllocationHandle` owns the allocation; passing it here
+   * would double-free it in `vmaDestroyImage`. */
+  ResourceHandle resource_handle = device.resources.add_aliased_image(
+      image, use_subresource_tracking, VK_NULL_HANDLE, name_str.c_str());
 
-  return image;
+  return {.resource_handle = resource_handle, .vk_handle = image};
 }
 
 /* Query memory requirements from VkImageCreateInfo. If VK_KHR_MAINTENANCE4 is supported,
@@ -93,11 +108,13 @@ inline VkMemoryRequirements get_image_memory_requirements(const VkImageCreateInf
         .pCreateInfo = &image_info,
         .planeAspect = VK_IMAGE_ASPECT_NONE,
     };
-    device.functions.vkGetDeviceImageMemoryRequirements(device.vk_handle(), &reqs_info, &reqs_out);
+    device.functions.vkGetDeviceImageMemoryRequirementsKHR(
+        device.vk_handle(), &reqs_info, &reqs_out);
   }
   else {
     VkImage image = VK_NULL_HANDLE;
-    VkResult result = vkCreateImage(device.vk_handle(), &image_info, nullptr, &image);
+    VkResult result = device.functions.vkCreateImage(
+        device.vk_handle(), &image_info, nullptr, &image);
     UNUSED_VARS_NDEBUG(result);
     BLI_assert(result == VK_SUCCESS);
 
@@ -106,20 +123,20 @@ inline VkMemoryRequirements get_image_memory_requirements(const VkImageCreateInf
         .pNext = nullptr,
         .image = image,
     };
-    vkGetImageMemoryRequirements2(device.vk_handle(), &reqs_info, &reqs_out);
-    vkDestroyImage(device.vk_handle(), image, nullptr);
+    device.functions.vkGetImageMemoryRequirements2(device.vk_handle(), &reqs_info, &reqs_out);
+    device.functions.vkDestroyImage(device.vk_handle(), image, nullptr);
   }
 
   return reqs_out.memoryRequirements;
 }
 
-VkImage VKImageCache::get_or_create(const VKImageInfo &info)
+VKResourceWithHandle<VkImage> VKImageCache::get_or_create(const VKImageInfo &info)
 {
   /* If a bound VkImage handle exists in the map, reset its counter and return it. */
   VKImageHandle *image_handle = cache_.lookup_ptr(info);
   if (image_handle) {
     image_handle->unused_cycles_count = 0;
-    return image_handle->image;
+    return image_handle->resource;
   }
 
   /* Generate debug label name, if one is needed in the rendergraph. */
@@ -129,10 +146,22 @@ VkImage VKImageCache::get_or_create(const VKImageInfo &info)
   }
 
   /* Otherwise, create VkImage handle and insert into cache. */
-  VkImage image = create_and_bind_vk_image(info, name_str);
-  cache_.add_new(info, {.image = image});
+  VKResourceWithHandle<VkImage> resource = create_and_bind_vk_image(info, name_str);
+  cache_.add_new(info, {.resource = resource});
 
-  return image;
+  return resource;
+}
+
+Vector<VKImageView> VKImageCache::take_image_views(const VKImageInfo &info)
+{
+  VKImageHandle &image_handle = cache_.lookup(info);
+  return std::move(image_handle.image_views);
+}
+
+void VKImageCache::store_image_views(const VKImageInfo &info, Vector<VKImageView> image_views)
+{
+  VKImageHandle &image_handle = cache_.lookup(info);
+  image_handle.image_views = std::move(image_views);
 }
 
 void VKImageCache::reset_unused_cycles_count(const VKImageInfo &info)
@@ -156,11 +185,11 @@ void VKImageCache::reset(bool force_reset)
     }
   }
 
-  /* Remove unused images from cache, and forward VkImage handles to discard pool.  */
-  VKDiscardPool &discard_pool = VKDiscardPool::discard_pool_get();
+  /* Remove unused images from cache and release the pool's reference to them. */
   for (const VKImageInfo &key : unused_keys) {
     VKImageHandle handle = cache_.pop(key);
-    discard_pool.discard_image(handle.image, VK_NULL_HANDLE);
+    VKDevice &device = VKBackend::get().device;
+    device.resources.deref_resource(handle.resource.resource_handle);
   }
 }
 
@@ -174,11 +203,11 @@ void VKImageCache::discard_all_of(VmaAllocation allocation)
     }
   }
 
-  /* Remove unused images from cache, and forward handles to discard pool.  */
-  VKDiscardPool &discard_pool = VKDiscardPool::discard_pool_get();
+  /* Remove unused images from cache and release the pool's reference to them. */
   for (const VKImageInfo &key : unused_keys) {
     VKImageHandle handle = cache_.pop(key);
-    discard_pool.discard_image(handle.image, VK_NULL_HANDLE);
+    VKDevice &device = VKBackend::get().device;
+    device.resources.deref_resource(handle.resource.resource_handle);
   }
 }
 
@@ -286,6 +315,11 @@ void VKTexturePool::AllocationHandle::alloc(VkMemoryRequirements requirements)
       .priority = 1.0f,
   };
 
+  if (G.debug & G_DEBUG_GPU) {
+    create_info.flags |= VMA_ALLOCATION_CREATE_USER_DATA_COPY_STRING_BIT;
+    create_info.pUserData = (void *)__func__;
+  }
+
   VkResult result = vmaAllocateMemory(
       device.mem_allocator_get(), &requirements, &create_info, &allocation, &allocation_info);
   UNUSED_VARS_NDEBUG(result);
@@ -297,18 +331,15 @@ void VKTexturePool::AllocationHandle::alloc(VkMemoryRequirements requirements)
 
 void VKTexturePool::AllocationHandle::free()
 {
-  VKDevice &device = VKBackend::get().device;
-  /* TODO(not_mark): allocation needs to go to discard pool, but for that it needs to be tracked.
-   * This is only OK right now because `max_unused_cycles_` is sufficiently large. */
-  vmaFreeMemory(device.mem_allocator_get(), allocation);
+  VKDiscardPool &discard_pool = VKDiscardPool::discard_pool_get();
+  discard_pool.discard_allocation(allocation);
   segments = {};
 }
 
 VKTexturePool::VKTexturePool()
 {
-  /* For unknown reasons, VKImageCache causes sporadic crashes on some AMD cards on Mesa,
-   * which is not always reproducible (#154768, #155202). As Mesa has fast VkImage handle
-   * creation, it is simply not instantiated there. */
+  /* VKImageCache causes sporadic crashes on many RDNA2 Mesa configs (dGPU, iGPU; #154768,
+   * #155202). As Mesa has fast VkImage handle creation, it is simply not instantiated there. */
   if (!GPU_type_matches(GPU_DEVICE_ATI, GPU_OS_UNIX, GPU_DRIVER_OPENSOURCE)) {
     image_cache_ = VKImageCache();
   }
@@ -328,20 +359,29 @@ VKTexturePool::~VKTexturePool()
   }
 }
 
-Texture *VKTexturePool::acquire_texture(int2 extent,
-                                        TextureFormat format,
-                                        eGPUTextureUsage usage,
-                                        const char *name)
+Texture *VKTexturePool::acquire_texture_impl(int3 extent,
+                                             int mip_len,
+                                             GPUTextureType type,
+                                             TextureFormat format,
+                                             eGPUTextureUsage usage,
+                                             const char *name)
 {
+  /* Determine actual mipmap depth. */
+  int mip_len_max = 1 + floorf(log2f(std::max({extent.x, extent.y, extent.z})));
+  mip_len = min_ii(mip_len, mip_len_max);
+
   /* Initialize VKTexture return object. */
   VKTexture *texture = new VKTexture(name);
   texture->w_ = extent.x;
   texture->h_ = extent.y;
-  texture->d_ = 0;
+  texture->d_ = extent.z;
   texture->format_ = format;
   texture->format_flag_ = to_format_flag(format);
-  texture->type_ = GPU_TEXTURE_2D;
+  texture->type_ = type;
   texture->gpu_image_usage_flags_ = usage;
+  texture->mipmaps_ = mip_len;
+  texture->mip_min_ = 0;
+  texture->mip_max_ = mip_len - 1;
   /* R16G16F16 formats are typically not supported (<1%). */
   texture->device_format_ = format;
   if (texture->device_format_ == TextureFormat::SFLOAT_16_16_16) {
@@ -359,15 +399,12 @@ Texture *VKTexturePool::acquire_texture(int2 extent,
   VkImageCreateInfo create_info = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .pNext = nullptr,
-      .flags = to_vk_image_create(GPU_TEXTURE_2D, to_format_flag(format), usage) |
-               VK_IMAGE_CREATE_ALIAS_BIT,
-      .imageType = VK_IMAGE_TYPE_2D,
+      .flags = to_vk_image_create(type, to_format_flag(format), usage) | VK_IMAGE_CREATE_ALIAS_BIT,
+      .imageType = to_vk_image_type(type),
       .format = to_vk_format(format),
-      .extent = {.width = static_cast<uint32_t>(extent.x),
-                 .height = static_cast<uint32_t>(extent.y),
-                 .depth = 1},
-      .mipLevels = 1,
-      .arrayLayers = 1,
+      .extent = texture->vk_extent_3d(0),
+      .mipLevels = uint32_t(max_ii(texture->mip_count(), 1)),
+      .arrayLayers = uint32_t(texture->layer_count()),
       .samples = VK_SAMPLE_COUNT_1_BIT,
       .tiling = VK_IMAGE_TILING_OPTIMAL,
       .usage = to_vk_image_usage(usage, to_format_flag(format), false),
@@ -392,10 +429,11 @@ Texture *VKTexturePool::acquire_texture(int2 extent,
 
   /* If no compatible region was found, allocate new memory. */
   if (image_info.allocation == VK_NULL_HANDLE) {
-    requirements.size = std::max(allocation_size, requirements.size);
+    VkMemoryRequirements allocation_requirements = requirements;
+    allocation_requirements.size = std::max(allocation_size, requirements.size);
 
     AllocationHandle handle;
-    handle.alloc(requirements);
+    handle.alloc(allocation_requirements);
 
     std::optional<VKMemorySegment> segment_opt = handle.acquire(requirements);
     if (segment_opt) {
@@ -416,12 +454,15 @@ Texture *VKTexturePool::acquire_texture(int2 extent,
 
   /* Get or create a VkImage handle and assign it to the texture. */
   if (image_cache_) {
-    texture->vk_image_ = image_cache_->get_or_create(image_info);
+    texture->resource_ = image_cache_->get_or_create(image_info);
+    /* Reuse views of the cached image, as they are only destroyed together with the image. */
+    texture->image_views_ = image_cache_->take_image_views(image_info);
   }
   else {
-    texture->vk_image_ = create_and_bind_vk_image(image_info, name_str);
+    texture->resource_ = create_and_bind_vk_image(image_info, name_str);
   }
-  debug::object_label(texture->vk_image_, name_str);
+  texture->vk_image_usage_ = create_info.usage;
+  debug::object_label(texture->resource_.vk_handle, name_str);
 
   if (G.debug & G_DEBUG_GPU) {
     /* Accumulate usage data for debug log. */
@@ -445,6 +486,23 @@ void VKTexturePool::release_texture(Texture *texture)
   VKImageInfo image_info = texture_handle.image_info;
   AllocationHandle allocation_handle = allocations_.lookup_key({image_info.allocation});
 
+  /* Avoiding WRITE_AFTER_WRITE/READ_AFTER_WRITE hazards (#161990) when reusing the same cached
+   * VkImage. Reset the tracked layout to undefined so the next alias to use this memory
+   * transitions from VK_IMAGE_LAYOUT_UNDEFINED, as required for memory aliasing.
+   * Textures can be released without an active context, when freeing windows. */
+  VKContext *context = VKContext::get();
+  if (context != nullptr) {
+    render_graph::VKSynchronizationNode::CreateInfo synchronization = {
+        .vk_image = texture_handle.texture->vk_image_handle(),
+        .vk_image_layout = VK_IMAGE_LAYOUT_GENERAL,
+        .vk_image_aspect = to_vk_image_aspect_flag_bits(
+            texture_handle.texture->device_format_get()),
+        .vk_access_flags = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        .reset_layout_to_undefined = true,
+    };
+    context->render_graph().add_node(synchronization);
+  }
+
   if (G.debug & G_DEBUG_GPU) {
     current_usage_data_.acquired_segment_size -= image_info.segment.size;
   }
@@ -453,11 +511,13 @@ void VKTexturePool::release_texture(Texture *texture)
   allocation_handle.release(image_info.segment);
   allocations_.add_overwrite(allocation_handle);
 
-  /* Forward VkImage to discard pool; if VKImageCache is used, this is
-   * handled by the cache over time. */
-  if (!image_cache_) {
-    VKDiscardPool &discard_pool = VKDiscardPool::discard_pool_get();
-    discard_pool.discard_image(texture_handle.texture->vk_image_handle(), VK_NULL_HANDLE);
+  /* Release the pool's reference to the VkImage (the cache owns it when in use). */
+  if (image_cache_) {
+    image_cache_->store_image_views(image_info, std::move(texture_handle.texture->image_views_));
+  }
+  else {
+    VKDevice &device = VKBackend::get().device;
+    device.resources.deref_resource(texture_handle.texture->resource_.resource_handle);
   }
 
   /* Delete texture and remove it from the acquired set.
@@ -542,8 +602,8 @@ void VKTexturePool::log_usage_data()
   for (const AllocationHandle &handle : allocations_) {
     total_allocation_size += handle.allocation_info.size;
   }
-  float ratio = static_cast<float>(current_usage_data_.acquired_segment_size_max) /
-                static_cast<float>(total_allocation_size);
+  float ratio = float(current_usage_data_.acquired_segment_size_max) /
+                float(total_allocation_size);
 
   std::string log_message = fmt::format("VKTexturePool uses {}/{} mb ({:.1f}%% of {} allocations)",
                                         current_usage_data_.acquired_segment_size_max >> 20,

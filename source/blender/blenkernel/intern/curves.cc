@@ -20,8 +20,8 @@
 #include "BLI_rand.hh"
 #include "BLI_resource_scope.hh"
 #include "BLI_span.hh"
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_anim_data.hh"
@@ -33,6 +33,7 @@
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
+#include "BKE_material.hh"
 #include "BKE_modifier.hh"
 #include "BKE_object.hh"
 #include "BKE_object_types.hh"
@@ -42,6 +43,8 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "BLO_read_write.hh"
+
+#include "NOD_geometry_nodes_bundle.hh"
 
 namespace blender {
 
@@ -111,14 +114,13 @@ static void curves_blend_write(BlendWriter *writer, ID *id, const void *id_addre
   curves->attributes_active_index_legacy = curves->geometry.attributes_active_index;
 
   ResourceScope scope;
-  bke::CurvesGeometry::BlendWriteData write_data(scope);
-  curves->geometry.wrap().blend_write_prepare(write_data, !BLO_write_is_undo(writer));
-
-  BLO_write_shared_tag(writer, curves->geometry.curve_offsets);
-  BLO_write_shared_tag(writer, curves->geometry.custom_knots);
+  bke::CurvesGeometry::BlendWriteData write_data(writer, scope);
+  curves->geometry.wrap().blend_write_prepare(write_data, !writer->is_undo());
 
   /* Write LibData */
-  writer->write_id_struct(id_address, curves);
+  writer->write_id_struct(id_address, curves, [](BlendStructWriter<Curves> &struct_writer) {
+    struct_writer.generated_ptr(offsetof(Curves, geometry.attribute_storage.dna_attributes));
+  });
   BKE_id_blend_write(writer, &curves->id);
 
   /* Direct data */
@@ -139,7 +141,7 @@ static void curves_blend_read_data(BlendDataReader *reader, ID *id)
   BLO_read_string(reader, &curves->surface_uv_map);
 
   /* Materials */
-  BLO_read_pointer_array(reader, curves->totcol, reinterpret_cast<void **>(&curves->mat));
+  BLO_read_pointer_array_and_validate_size(reader, &curves->mat, &curves->totcol);
 }
 
 IDTypeInfo IDType_ID_CV = {
@@ -157,12 +159,15 @@ IDTypeInfo IDType_ID_CV = {
     .init_data = curves_init_data,
     .copy_data = curves_copy_data,
     .free_data = curves_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = curves_foreach_id,
     .foreach_cache = nullptr,
     .foreach_path = nullptr,
     .foreach_working_space_color = curves_foreach_working_space_color,
+    .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = curves_blend_write,
     .blend_read_data = curves_blend_read_data,
@@ -183,6 +188,12 @@ Curves *BKE_curves_add(Main *bmain, const char *name)
 bool BKE_curves_attribute_required(const Curves * /*curves*/, const StringRef name)
 {
   return name == ATTR_POSITION;
+}
+
+void BKE_curves_material_remap(Curves *curves_id, const uint *remap, const int remap_num)
+{
+  BKE_material_attr_indices_remap(
+      curves_id->geometry.wrap().attributes_for_write(), remap, remap_num);
 }
 
 Curves *BKE_curves_copy_for_eval(const Curves *curves_src)
@@ -214,7 +225,7 @@ static void curves_evaluate_modifiers(Depsgraph *depsgraph,
 
   /* Evaluate modifiers. */
   for (; md; md = md->next) {
-    const ModifierTypeInfo *mti = BKE_modifier_get_info(static_cast<ModifierType>(md->type));
+    const ModifierTypeInfo *mti = BKE_modifier_get_info(md->type);
 
     if (!BKE_modifier_is_enabled(scene, md, required_mode)) {
       continue;
@@ -245,6 +256,7 @@ void BKE_curves_data_update(Depsgraph *depsgraph, Scene *scene, Object *object)
     edit_component.curves_edit_hints_ = std::make_unique<CurvesEditHints>(
         *id_cast<const Curves *>(DEG_get_original(object)->data));
   }
+  bke::curves_store_surface_in_geometry_bundle(*depsgraph, *curves, geometry_set);
   curves_evaluate_modifiers(depsgraph, scene, object, geometry_set);
 
   /* Assign evaluated object. */
@@ -323,6 +335,23 @@ void curves_copy_parameters(const Curves &src, Curves &dst)
   dst.surface_collision_distance = src.surface_collision_distance;
 }
 
+void curves_store_surface_in_geometry_bundle(const Depsgraph &depsgraph,
+                                             const Curves &curves_id,
+                                             GeometrySet &geometry_set)
+{
+  if (!curves_id.surface) {
+    return;
+  }
+  if (!curves_id.surface_uv_map) {
+    return;
+  }
+  nodes::Bundle &bundle = geometry_set.bundle_for_write();
+  bundle.add(*nodes::BundleKey::from_ustr("surface_object"_ustr),
+             DEG_get_evaluated(&depsgraph, curves_id.surface));
+  bundle.add(*nodes::BundleKey::from_ustr("surface_uv_map_name"_ustr),
+             std::string(curves_id.surface_uv_map));
+}
+
 CurvesSurfaceTransforms::CurvesSurfaceTransforms(const Object &curves_ob, const Object *surface_ob)
 {
   this->curves_to_world = curves_ob.object_to_world();
@@ -386,8 +415,7 @@ void curves_normals_point_domain_calc(const CurvesGeometry &curves, MutableSpan<
 {
   const bke::CurvesFieldContext context(curves, AttrDomain::Point);
   fn::FieldEvaluator evaluator(context, curves.points_num());
-  fn::Field<float3> field(std::make_shared<bke::NormalFieldInput>());
-  evaluator.add_with_destination(std::move(field), normals);
+  evaluator.add_with_destination(bke::NormalFieldInput::get_field(), normals);
   evaluator.evaluate();
 }
 

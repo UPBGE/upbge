@@ -10,13 +10,14 @@
 #include <algorithm>
 #include <climits>
 
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
-#include "BLI_bitmap.h"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
+#include "BLI_array_utils.hh"
+#include "BLI_bitmap.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_span.hh"
 
 #include "BLT_translation.hh"
@@ -45,9 +46,9 @@
 #include "MOD_modifiertypes.hh"
 #include "MOD_ui_common.hh"
 
-#include "GEO_mesh_merge_by_distance.hh"
+#include "GEO_mesh_merge_verts.hh"
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -155,7 +156,8 @@ static Mesh *mesh_remove_doubles_on_axis(Mesh *result,
   if (tot_doubles != 0) {
     uint tot = totvert * step_tot;
     int *full_doubles_map = MEM_new_array_uninitialized<int>(tot, __func__);
-    std::fill_n(full_doubles_map, int(tot), -1);
+    /* Vertices that aren't merged point at themselves, as #geometry::mesh_merge_verts expects. */
+    array_utils::fill_index_range(MutableSpan<int>{full_doubles_map, int64_t(tot)});
 
     uint tot_doubles_left = tot_doubles;
     for (uint i = 0; i < totvert; i += 1) {
@@ -177,7 +179,7 @@ static Mesh *mesh_remove_doubles_on_axis(Mesh *result,
     /* TODO(mano-wii): Polygons with all vertices merged are the ones that form duplicates.
      * Therefore the duplicate face test can be skipped. */
     result = geometry::mesh_merge_verts(*tmp,
-                                        MutableSpan<int>{full_doubles_map, result->verts_num},
+                                        Span<int>{full_doubles_map, result->verts_num},
                                         int(tot_doubles * (step_tot - 1)),
                                         false);
 
@@ -406,7 +408,7 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
   MutableSpan<int> corner_verts_new = result->corner_verts_for_write();
   MutableSpan<int> corner_edges_new = result->corner_edges_for_write();
   bke::MutableAttributeAccessor attributes = result->attributes_for_write();
-  bke::SpanAttributeWriter<bool> sharp_faces = attributes.lookup_or_add_for_write_span<bool>(
+  bke::SpanAttributeWriter<bool> sharp_faces = attributes.ensure_for_write_span<bool>(
       "sharp_face", bke::AttrDomain::Face);
 
   if (!CustomData_has_layer(&result->face_data, CD_ORIGINDEX)) {
@@ -802,6 +804,13 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
       edge_new++;
     }
   }
+  for (const StringRef name : {"skin_modifier_root", "skin_modifier_loose"}) {
+    bke::SpanAttributeWriter<bool> attr = attributes.lookup_for_write_span<bool>(name);
+    if (attr && attr.domain == bke::AttrDomain::Point) {
+      attr.span.drop_front(totvert).fill(false);
+      attr.finish();
+    }
+  }
 
   /* we can avoid if using vert alloc trick */
   if (vert_connect) {
@@ -831,7 +840,7 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
                                                                     bke::AttrDomain::Face);
 
   bke::MutableAttributeAccessor dst_attributes = result->attributes_for_write();
-  bke::SpanAttributeWriter dst_material_index = dst_attributes.lookup_or_add_for_write_span<int>(
+  bke::SpanAttributeWriter dst_material_index = dst_attributes.ensure_for_write_span<int>(
       "material_index", bke::AttrDomain::Face);
 
   for (uint i = 0; i < totedge; i++, med_new_firstloop++) {
@@ -844,7 +853,9 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
         vert_loop_map ? vert_loop_map[edges_new[i][0]] : UINT_MAX,
         vert_loop_map ? vert_loop_map[edges_new[i][1]] : UINT_MAX,
     };
-    const bool has_mloop_orig = mloop_index_orig[0] != UINT_MAX;
+
+    const bool has_mloop_orig = edge_face_map && (edge_face_map[i] != UINT_MAX) &&
+                                (mloop_index_orig[0] != UINT_MAX);
 
     int mat_nr;
 
@@ -1052,8 +1063,7 @@ static void panel_draw(const bContext * /*C*/, Panel *panel)
   col = &layout.column(false);
   col->prop(ptr, "angle", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   row = &col->row(false);
-  row->active_set(RNA_pointer_is_null(&screw_obj_ptr) ||
-                  !RNA_boolean_get(ptr, "use_object_screw_offset"));
+  row->active_set(!screw_obj_ptr || !RNA_boolean_get(ptr, "use_object_screw_offset"));
   row->prop(ptr, "screw_offset", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   col->prop(ptr, "iterations", UI_ITEM_NONE, std::nullopt, ICON_NONE);
 
@@ -1063,7 +1073,7 @@ static void panel_draw(const bContext * /*C*/, Panel *panel)
   row->prop(ptr, "axis", ui::ITEM_R_EXPAND, std::nullopt, ICON_NONE);
   col->prop(ptr, "object", UI_ITEM_NONE, IFACE_("Axis Object"), ICON_NONE);
   sub = &col->column(false);
-  sub->active_set(!RNA_pointer_is_null(&screw_obj_ptr));
+  sub->active_set(screw_obj_ptr);
   sub->prop(ptr, "use_object_screw_offset", UI_ITEM_NONE, std::nullopt, ICON_NONE);
 
   layout.separator();

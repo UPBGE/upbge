@@ -15,8 +15,8 @@
 #include <Python.h>
 #include <structmember.h>
 
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 
 #include "bpy_utils_units.hh"
 
@@ -41,23 +41,10 @@ static const char *bpyunits_usystem_items[] = {
 };
 
 static const char *bpyunits_ucategories_items[] = {
-    "NONE",
-    "LENGTH",
-    "AREA",
-    "VOLUME",
-    "MASS",
-    "ROTATION",
-    "TIME",
-    "TIME_ABSOLUTE",
-    "VELOCITY",
-    "ACCELERATION",
-    "CAMERA",
-    "POWER",
-    "TEMPERATURE",
-    "WAVELENGTH",
-    "COLOR_TEMPERATURE",
-    "FREQUENCY",
-    nullptr,
+    "NONE",      "LENGTH",        "AREA",          "VOLUME",     "MASS",
+    "ROTATION",  "TIME",          "TIME_ABSOLUTE", "VELOCITY",   "ACCELERATION",
+    "CAMERA",    "POWER",         "TEMPERATURE",   "WAVELENGTH", "COLOR_TEMPERATURE",
+    "FREQUENCY", "WAVELENGTH_UM", "AUDIO_LEVEL",   nullptr,
 };
 
 BLI_STATIC_ASSERT(
@@ -188,7 +175,7 @@ static PyObject *bpyunits_to_value(PyObject * /*self*/, PyObject *args, PyObject
       "s"  /* `unit_system` */
       "s"  /* `unit_category` */
       "s#" /* `str_input` */
-      "|$" /* Optional keyword only arguments. */
+      "|$" /* Optional, keyword only arguments. */
       "z"  /* `str_ref_unit` */
       ":to_value",
       _keywords,
@@ -206,9 +193,10 @@ static PyObject *bpyunits_to_value(PyObject * /*self*/, PyObject *args, PyObject
 
   const size_t str_maxncpy = str_len * 2 + 64;
   str = static_cast<char *>(PyMem_MALLOC(sizeof(*str) * str_maxncpy));
-  BLI_strncpy(str, inpt, str_maxncpy);
+  memcpy(str, inpt, str_len + 1);
+  const MutableCStr str_buf(str, int(str_maxncpy));
 
-  BKE_unit_replace_string(str, int(str_maxncpy), uref, scale, usys, ucat);
+  BKE_unit_replace_string(str_buf, uref, scale, usys, ucat);
 
   if (!PyC_RunString_AsNumber(nullptr, str, "<bpy_units_api>", &result)) {
     if (PyErr_Occurred()) {
@@ -276,7 +264,7 @@ static PyObject *bpyunits_to_string(PyObject * /*self*/, PyObject *args, PyObjec
       "s"  /* `unit_system` */
       "s"  /* `unit_category` */
       "d"  /* `value` */
-      "|$" /* Optional keyword only arguments. */
+      "|$" /* Optional, keyword only arguments. */
       "i"  /* `precision` */
       "O&" /* `split_unit` */
       "O&" /* `compatible_unit` */
@@ -316,11 +304,10 @@ static PyObject *bpyunits_to_string(PyObject * /*self*/, PyObject *args, PyObjec
     const char *str;
     PyObject *result;
 
-    BKE_unit_value_as_string_adaptive(
-        buf1, sizeof(buf1), value, precision, usys, ucat, split_unit, false);
+    BKE_unit_value_as_string_adaptive(buf1, value, precision, usys, ucat, split_unit, false, true);
 
     if (compatible_unit) {
-      BKE_unit_name_to_alt(buf2, sizeof(buf2), buf1, usys, ucat);
+      BKE_unit_name_to_alt(buf2, buf1, usys, ucat);
       str = buf2;
     }
     else {

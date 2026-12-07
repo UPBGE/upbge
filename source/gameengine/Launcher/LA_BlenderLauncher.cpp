@@ -27,7 +27,7 @@
 #include "LA_BlenderLauncher.h"
 
 #include "BKE_screen.hh"
-#include "BLI_rect.h"
+#include "BLI_rect.hh"
 #include "DNA_scene_types.h"
 #include "wm_event_system.hh"
 
@@ -41,7 +41,6 @@ LA_BlenderLauncher::LA_BlenderLauncher(GHOST_ISystem *system,
                                        blender::Main *maggie,
                                        blender::Scene *scene,
                                        GlobalSettings *gs,
-                                       RAS_Rasterizer::StereoMode stereoMode,
                                        int argc,
                                        char **argv,
                                        blender::bContext *context,
@@ -54,7 +53,6 @@ LA_BlenderLauncher::LA_BlenderLauncher(GHOST_ISystem *system,
                   maggie,
                   scene,
                   gs,
-                  stereoMode,
                   scene->gm.aasamples,
                   argc,
                   argv,

@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #include <fmt/format.h>
 
 #include "NOD_inverse_eval_params.hh"
@@ -24,7 +28,7 @@
 #include "BLI_map.hh"
 #include "BLI_math_euler.hh"
 #include "BLI_set.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "DEG_depsgraph.hh"
 
@@ -45,8 +49,8 @@ std::optional<SocketValueVariant> convert_single_socket_value(const bNodeSocket 
                                                               const bNodeSocket &new_socket,
                                                               const SocketValueVariant &old_value)
 {
-  const eNodeSocketDatatype old_type = eNodeSocketDatatype(old_socket.type);
-  const eNodeSocketDatatype new_type = eNodeSocketDatatype(new_socket.type);
+  const eNodeSocketDatatype old_type = old_socket.type;
+  const eNodeSocketDatatype new_type = new_socket.type;
   if (old_type == new_type) {
     return old_value;
   }
@@ -57,9 +61,12 @@ std::optional<SocketValueVariant> convert_single_socket_value(const bNodeSocket 
   }
   const bke::DataTypeConversions &type_conversions = bke::get_implicit_type_conversions();
   if (type_conversions.is_convertible(*old_cpp_type, *new_cpp_type)) {
-    const void *old_value_ptr = old_value.get_single_ptr_raw();
+    const void *old_value_ptr = old_value.get_if(*old_cpp_type);
+    if (!old_value_ptr) {
+      return std::nullopt;
+    }
     SocketValueVariant new_value;
-    void *new_value_ptr = new_value.allocate_single(new_type);
+    void *new_value_ptr = new_value.allocate_single(*new_cpp_type);
     type_conversions.convert_to_uninitialized(
         *old_cpp_type, *new_cpp_type, old_value_ptr, new_value_ptr);
     return new_value;
@@ -181,7 +188,7 @@ LocalInverseEvalTargets find_local_inverse_eval_targets(const bNodeTree &tree,
 
   for (const int group_input_index : tree.interface_inputs().index_range()) {
     const eNodeSocketDatatype type = eNodeSocketDatatype(
-        tree.interface_inputs()[group_input_index]->socket_typeinfo()->type);
+        tree.interface_inputs()[group_input_index]->socket_typeinfo().type);
     std::optional<ElemVariant> elem = get_elem_variant_for_socket_type(type);
     if (!elem) {
       continue;
@@ -310,7 +317,7 @@ void foreach_element_on_inverse_eval_path(
    * this case, parts of the evaluation path has to be discarded again. This is done using a second
    * pass. Now we start the evaluation at the discovered upstream targets and propagate the changed
    * socket elements downstream. We only care about the sockets that have already been used by
-   * upstream evaluation, therefor the downstream evaluation is filtered. */
+   * upstream evaluation, therefore the downstream evaluation is filtered. */
 
   /* Gather all upstream evaluation targets to start downstream evaluation there. */
   Vector<SocketInContext> initial_downstream_evaluation_sockets;
@@ -478,26 +485,28 @@ static bool set_socket_value(bContext &C,
 
   switch (socket.type) {
     case SOCK_FLOAT: {
-      const float value = value_variant.get<float>();
+      const float value = value_variant.copy_as<float>();
       return set_rna_property(C, tree.id, default_value_rna_path, value);
     }
     case SOCK_INT: {
-      const int value = value_variant.get<int>();
+      const int value = value_variant.copy_as<int>();
       return set_rna_property(C, tree.id, default_value_rna_path, value);
     }
     case SOCK_BOOLEAN: {
-      const bool value = value_variant.get<bool>();
+      const bool value = value_variant.copy_as<bool>();
       return set_rna_property(C, tree.id, default_value_rna_path, value);
     }
     case SOCK_VECTOR: {
-      const float3 value = value_variant.get<float3>();
+      const float3 value = value_variant.copy_as<float3>();
       return set_rna_property_float3(C, tree.id, default_value_rna_path, value);
     }
     case SOCK_ROTATION: {
-      const math::Quaternion rotation = value_variant.get<math::Quaternion>();
+      const math::Quaternion rotation = value_variant.copy_as<math::Quaternion>();
       const float3 euler = float3(math::to_euler(rotation));
       return set_rna_property_float3(C, tree.id, default_value_rna_path, euler);
     }
+    default:
+      break;
   }
   return false;
 }
@@ -508,28 +517,28 @@ static bool set_value_node_value(bContext &C, bNode &node, const SocketValueVari
 
   switch (node.type_legacy) {
     case SH_NODE_VALUE: {
-      const float value = value_variant.get<float>();
+      const float value = value_variant.copy_as<float>();
       const std::string rna_path = fmt::format("nodes[\"{}\"].outputs[0].default_value",
                                                BLI_str_escape(node.name));
       return set_rna_property(C, tree.id, rna_path, value);
     }
     case FN_NODE_INPUT_INT: {
-      const int value = value_variant.get<int>();
+      const int value = value_variant.copy_as<int>();
       const std::string rna_path = fmt::format("nodes[\"{}\"].integer", BLI_str_escape(node.name));
       return set_rna_property(C, tree.id, rna_path, value);
     }
     case FN_NODE_INPUT_BOOL: {
-      const bool value = value_variant.get<bool>();
+      const bool value = value_variant.copy_as<bool>();
       const std::string rna_path = fmt::format("nodes[\"{}\"].boolean", BLI_str_escape(node.name));
       return set_rna_property(C, tree.id, rna_path, value);
     }
     case FN_NODE_INPUT_VECTOR: {
-      const float3 value = value_variant.get<float3>();
+      const float3 value = value_variant.copy_as<float3>();
       const std::string rna_path = fmt::format("nodes[\"{}\"].vector", BLI_str_escape(node.name));
       return set_rna_property_float3(C, tree.id, rna_path, value);
     }
     case FN_NODE_INPUT_ROTATION: {
-      const math::Quaternion rotation = value_variant.get<math::Quaternion>();
+      const math::Quaternion rotation = value_variant.copy_as<math::Quaternion>();
       const float3 euler = float3(math::to_euler(rotation));
       const std::string rna_path = fmt::format("nodes[\"{}\"].rotation_euler",
                                                BLI_str_escape(node.name));
@@ -552,25 +561,25 @@ static bool set_modifier_value(bContext &C,
       BLI_str_escape(nmd.modifier.name),
       interface_socket.identifier);
 
-  switch (interface_socket.socket_typeinfo()->type) {
+  switch (interface_socket.socket_typeinfo().type) {
     case SOCK_FLOAT: {
-      const float value = value_variant.get<float>();
+      const float value = value_variant.copy_as<float>();
       return set_rna_property(C, object.id, main_prop_rna_path, value);
     }
     case SOCK_INT: {
-      const int value = value_variant.get<int>();
+      const int value = value_variant.copy_as<int>();
       return set_rna_property(C, object.id, main_prop_rna_path, value);
     }
     case SOCK_BOOLEAN: {
-      const bool value = value_variant.get<bool>();
+      const bool value = value_variant.copy_as<bool>();
       return set_rna_property(C, object.id, main_prop_rna_path, value);
     }
     case SOCK_VECTOR: {
-      const float3 value = value_variant.get<float3>();
+      const float3 value = value_variant.copy_as<float3>();
       return set_rna_property_float3(C, object.id, main_prop_rna_path, value);
     }
     case SOCK_ROTATION: {
-      const math::Quaternion rotation = value_variant.get<math::Quaternion>();
+      const math::Quaternion rotation = value_variant.copy_as<math::Quaternion>();
       const float3 euler = float3(math::to_euler(rotation));
       return set_rna_property_float3(C, object.id, main_prop_rna_path, euler);
     }
@@ -579,7 +588,7 @@ static bool set_modifier_value(bContext &C,
   }
 }
 
-std::optional<SocketValueVariant> get_logged_socket_value(geo_eval_log::GeoTreeLog &tree_log,
+std::optional<SocketValueVariant> get_logged_socket_value(eval_log::NodeTreeLog &tree_log,
                                                           const bNodeSocket &socket)
 {
   switch (socket.type) {
@@ -624,13 +633,15 @@ std::optional<SocketValueVariant> get_logged_socket_value(geo_eval_log::GeoTreeL
       }
       break;
     }
+    default:
+      break;
   }
   return std::nullopt;
 }
 
 static void backpropagate_socket_values_through_node(
     const NodeInContext &ctx_node,
-    geo_eval_log::GeoNodesLog &eval_log,
+    eval_log::NodesEvalLog &eval_log,
     Map<SocketInContext, SocketValueVariant> &value_by_socket,
     Vector<const bNodeSocket *> &r_modified_inputs)
 {
@@ -645,7 +656,7 @@ static void backpropagate_socket_values_through_node(
     /* We need a context here to access the tree log. */
     return;
   }
-  geo_eval_log::GeoTreeLog &tree_log = eval_log.get_tree_log(context->hash());
+  eval_log::NodeTreeLog &tree_log = eval_log.get_tree_log(context->hash());
   tree_log.ensure_socket_values();
 
   /* Build a temporary map of old socket values for the node evaluation. */
@@ -690,7 +701,7 @@ static void backpropagate_socket_values_through_node(
 bool backpropagate_socket_values(bContext &C,
                                  Object &object,
                                  NodesModifierData &nmd,
-                                 geo_eval_log::GeoNodesLog &eval_log,
+                                 eval_log::NodesEvalLog &eval_log,
                                  const Span<SocketToUpdate> sockets_to_update)
 {
   nmd.node_group->ensure_topology_cache();
@@ -779,7 +790,7 @@ bool backpropagate_socket_values(bContext &C,
   }
   /* Set new values for modifier inputs. */
   const bke::DataBlockComputeContext data_block_context{nullptr, object.id};
-  const bke::ModifierComputeContext modifier_context{&data_block_context, nmd};
+  const bke::GeometryNodesModifierComputeContext modifier_context{&data_block_context, nmd};
   for (const bNode *group_input_node : nmd.node_group->group_input_nodes()) {
     for (const bNodeSocket *socket : group_input_node->output_sockets().drop_back(1)) {
       if (const SocketValueVariant *value = value_by_socket.lookup_ptr(

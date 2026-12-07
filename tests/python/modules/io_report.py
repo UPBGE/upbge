@@ -274,6 +274,15 @@ integrity="sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw
             return f"({fmtf(val.vector[0])}, {fmtf(val.vector[1])}, {fmtf(val.vector[2])})"
         if isinstance(val, bpy.types.Float2AttributeValue):
             return f"({fmtf(val.vector[0])}, {fmtf(val.vector[1])})"
+        if isinstance(val, bpy.types.Float4AttributeValue):
+            return f"({fmtf(val.vector[0])}, {fmtf(val.vector[1])}, {fmtf(val.vector[2])}, {fmtf(val.vector[3])})"
+        if isinstance(val, bpy.types.Float4x4AttributeValue):
+            mat = val.value
+            res = "("
+            for row in range(0, 4):
+                res += f" ({fmtf(mat[row][0])}, {fmtf(mat[row][1])}, {fmtf(mat[row][2])}, {fmtf(mat[row][3])})"
+            res += " )"
+            return res
         if isinstance(val, bpy.types.FloatColorAttributeValue) or isinstance(val, bpy.types.ByteColorAttributeValue):
             return f"({val.color[0]:.3f}, {val.color[1]:.3f}, {val.color[2]:.3f}, {val.color[3]:.3f})"
         if isinstance(val, bpy.types.QuaternionAttributeValue):
@@ -412,6 +421,11 @@ integrity="sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw
             desc += f" {tex.colorspace_name}"
         if tex.texcoords != 'UV':
             desc += f" uv:{tex.texcoords}"
+        vector = (tex.node_mapping or tex.node_image).inputs["Vector"]
+        if vector.is_linked:
+            uv_node = vector.links[0].from_node
+            if uv_node.type == 'UVMAP':
+                desc += f" uv_map:{uv_node.uv_map!r}"
         if tex.extension != 'REPEAT':
             desc += f" ext:{tex.extension}"
         if tuple(tex.translation) != (0.0, 0.0, 0.0):
@@ -480,6 +494,8 @@ integrity="sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw
                 if key:
                     for kb in key.key_blocks:
                         desc.write(f"  - shape key '{kb.name}' w:{kb.value:.3f} vgrp:'{kb.vertex_group}'")
+                        if (kb.slider_min, kb.slider_max) != (0.0, 1.0):
+                            desc.write(f" range:[{kb.slider_min:.3f}, {kb.slider_max:.3f}]")
                         # print first several deltas that are not zero from the key
                         count = 0
                         idx = 0
@@ -754,9 +770,12 @@ integrity="sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw
                         f"{self._node_shader_image_desc(wrap.emission_strength_texture)}\n"
                     )
                 if (wrap.normalmap_texture and wrap.normalmap_texture.image):
+                    tangent_uv = ""
+                    if wrap.node_normalmap.uv_map:
+                        tangent_uv = f" tangent_uv:{wrap.node_normalmap.uv_map!r}"
                     desc.write(
                         f"  - normalmap {wrap.normalmap_strength:.3f}"
-                        f"{self._node_shader_image_desc(wrap.normalmap_texture)}\n"
+                        f"{self._node_shader_image_desc(wrap.normalmap_texture)}{tangent_uv}\n"
                     )
                 if mat.alpha_threshold != 0.5:
                     desc.write(f"  - alpha_threshold {fmtf(mat.alpha_threshold)}\n")
@@ -950,7 +969,7 @@ integrity="sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw
                 generate_func(str(input_file), str(output_filepath), params, params_export)
                 got_desc = self.generate_data_desc(output_filepath)
         except RuntimeError as ex:
-            got_desc = f"Error during import: {ex}"
+            got_desc = f"Error during import: {ex}".replace(str(input_file), input_file.name)
 
         ref_path: pathlib.Path = self.reference_dir / f"{input_basename}.txt"
         if ref_path.exists():

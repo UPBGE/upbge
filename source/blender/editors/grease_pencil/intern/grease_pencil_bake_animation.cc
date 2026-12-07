@@ -17,7 +17,7 @@
 #include "BKE_material.hh"
 #include "BKE_scene.hh"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_set.hh"
 
@@ -158,7 +158,7 @@ static wmOperatorStatus bake_grease_pencil_animation_exec(bContext *C, wmOperato
 
   const bool only_selected = RNA_boolean_get(op->ptr, "only_selected");
   const int frame_offset = RNA_int_get(op->ptr, "frame_target") - frame_start;
-  const ReprojectMode reproject_mode = ReprojectMode(RNA_enum_get(op->ptr, "project_type"));
+  const ReprojectMode reproject_mode = RNA_enum_get<ReprojectMode>(op->ptr, "project_type");
 
   View3D *v3d = CTX_wm_view3d(C);
   ARegion *region = CTX_wm_region(C);
@@ -198,9 +198,8 @@ static wmOperatorStatus bake_grease_pencil_animation_exec(bContext *C, wmOperato
     for (Object *source_object : bake_targets) {
       Object *source_object_eval = DEG_get_evaluated(&depsgraph, source_object);
       GreasePencil &source_eval_grease_pencil = *id_cast<GreasePencil *>(source_object_eval->data);
-      const float4x4 to_target = source_object_eval->object_to_world() * target_imat;
-
       for (const Layer *source_layer : source_eval_grease_pencil.layers()) {
+        const float4x4 to_target = target_imat * source_layer->to_world_space(*source_object_eval);
         std::string layer_name = fmt::format(
             "{}_{}", source_object->id.name + 2, source_layer->name());
         TreeNode *node = target.find_node_by_name(layer_name);
@@ -232,7 +231,7 @@ static wmOperatorStatus bake_grease_pencil_animation_exec(bContext *C, wmOperato
             "material_index", bke::AttrDomain::Curve, 0);
         bke::CurvesGeometry &target_strokes = target_drawing.strokes_for_write();
         bke::SpanAttributeWriter<int> target_material_indices =
-            target_strokes.attributes_for_write().lookup_or_add_for_write_span<int>(
+            target_strokes.attributes_for_write().ensure_for_write_span<int>(
                 "material_index", bke::AttrDomain::Curve);
 
         for (const int i : target_drawing.strokes().curves_range()) {

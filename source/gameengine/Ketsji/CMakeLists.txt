@@ -83,7 +83,6 @@ set(SRC
   KX_LightIpoSGController.cpp
   KX_LodLevel.cpp
   KX_LodManager.cpp
-  KX_MaterialShader.cpp
   KX_MeshProxy.cpp
   KX_MotionState.cpp
   KX_NavMeshObject.cpp
@@ -140,7 +139,6 @@ set(SRC
   KX_LightIpoSGController.h
   KX_LodLevel.h
   KX_LodManager.h
-  KX_MaterialShader.h
   KX_MeshProxy.h
   KX_MotionState.h
   KX_NavMeshObject.h
@@ -186,6 +184,7 @@ set(LIB
   PRIVATE bf::intern::guardedalloc
   PRIVATE bf::render
   PRIVATE bf::windowmanager
+  PRIVATE bf::dependencies::optional::sdl
   ge_converter
   ge_logic_bricks
   ge_scenegraph
@@ -261,6 +260,17 @@ endif()
 
 if(WITH_XR_OPENXR)
   add_definitions(-DWITH_XR_OPENXR)
+endif()
+
+if(WITH_GAMEENGINE_BINARYCRYPT)
+  list(APPEND SRC
+    KX_BinaryCrypt.cpp
+    KX_BinaryCrypt.h
+  )
+  list(APPEND LIB
+    PRIVATE bf::intern::binarycrypt
+  )
+  add_definitions(-DWITH_GAMEENGINE_BINARYCRYPT)
 endif()
 
 blender_add_lib(ge_ketsji "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")

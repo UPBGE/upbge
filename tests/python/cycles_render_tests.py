@@ -4,7 +4,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import argparse
-import platform
 import os
 import shlex
 import sys
@@ -20,13 +19,18 @@ BLOCKLIST_ALL = [
     "hair_instancer_uv.blend",
     "principled_hair_directcoloring.blend",
     "visibility_particles.blend",
+    # High noise variance between platforms
+    "many_lights.blend",
     # Tests for EEVEE-only setting (duplicates from the Cycles perspective)
+    "raytrace_backface_on.blend",
+    "raytrace_backface_off.blend",
     "camera_depth_of_field_jittered.blend",
     "shadow_resolution.blend",
     "shadow_min_pool_size.blend",
     "shadow_resolution_scale.blend",
     "shader_to_rgb_transparent.blend",
-    "subsurface_shader_to_rgb.blend"
+    "subsurface_shader_to_rgb.blend",
+    "lightprobe_planar.blend"
 ]
 
 # Blocklist for device + build configuration that does not support OSL at all.
@@ -52,7 +56,14 @@ BLOCKLIST_OSL_ALL = BLOCKLIST_OSL_LIMITED + [
     # OSL can not specify parameters when reading attribute, which we need for stochastic sampling
     'volume_tricubic_interpolation.blend',
     # Test specifically for how SVM deals with missing derivatives, which OSL has.
-    "image_mipmap_incomplete_derivs.blend"
+    "image_mipmap_incomplete_derivs.blend",
+    # These test fail on OSL since the OSL implementation for thin_film_weight generates
+    # a different noise pattern compared to SVM.
+    # TODO(OpenPBR): find a way to enable these tests.
+    "openpbr_glass_thin_walled_thin_film.blend",
+    "openpbr_glass_thin_film.blend",
+    # OSL has a different order of mixing closures.
+    "openpbr_transmission_depth.blend",
 ]
 
 BLOCKLIST_OPTIX = [
@@ -75,6 +86,7 @@ BLOCKLIST_OPTIX_OSL_ALL = BLOCKLIST_OPTIX_OSL_LIMITED + [
     'ambient_occlusion.*.blend',
     'bake_bevel.blend',
     'bevel.blend',
+    'osl_camera_bevel.blend',
     'raycast.*.blend',
     'principled_bsdf_bevel_emission_137420.blend',
     # Dicing tests use wireframe node which doesn't appear to be supported with OptiX OSL
@@ -96,14 +108,16 @@ BLOCKLIST_METAL_RT = [
     'hair_linear_close_up.blend',
 ]
 
-if platform.system() == "Darwin":
-    version, _, _ = platform.mac_ver()
-    major_version = version.split(".")[0]
-    if int(major_version) < 13:
-        BLOCKLIST_METAL += [
-            # MNEE only works on Metal with macOS >= 13
-            "underwater_caustics.blend",
-        ]
+BLOCKLIST_HIPRT = [
+    # Light leaking fireflies due to HIP-RT intersection precision issue.
+    "normal_mapping_light_leak.blend",
+]
+
+BLOCKLIST_HIP_NORT = [
+    # MNEE not supported on HIP without HIP-RT
+    "underwater_caustics.blend",
+]
+
 
 BLOCKLIST_GPU = [
     # Uninvestigated differences with GPU.
@@ -121,6 +135,8 @@ BLOCKLIST_GPU = [
     'transparent_shadow_hair.*.blend',
     "microfacet_hair_orientation.blend",
     "instance_types.blend",
+    "instance_types.blend",
+    "shadow_link_emissive_curves_points.blend",
     # Inconsistent handling of overlapping objects.
     "sobol_uniform_41143.blend",
     "visibility_particles.blend",
@@ -131,20 +147,20 @@ BLOCKLIST_GPU = [
 
 class CyclesReport(render_report.Report):
     def __init__(
-            self,
-            title,
-            test_dir_name,
-            output_dir,
-            oiiotool,
-            device=None,
-            blocklist=[],
-            osl=False):
+        self,
+        title: str,
+        output_dir: Path,
+        oiiotool: Path,
+        device: str,
+        blocklist: list[str] = [],
+        osl: bool = False,
+    ) -> None:
         # Split device name in format "<device_type>[-<RT>]" into individual
         # tokens, setting the RT suffix to an empty string if its not specified.
         self.device, suffix = (device.split("-") + [""])[:2]
         self.use_hwrt = (suffix == "RT")
         self.osl = osl
-        self.extra_args = []
+        self.extra_args: list[str] = []
 
         variation = self.device
         if suffix:
@@ -161,7 +177,12 @@ class CyclesReport(render_report.Report):
         else:
             self.set_compare_engine('cycles', 'CPU')
 
-    def _get_render_arguments(self, arguments_cb, filepath, base_output_filepath):
+    def _get_render_arguments(
+        self,
+        arguments_cb: render_report.ArgumentsCallback,
+        filepath: Path,
+        base_output_filepath: Path,
+    ) -> list[str | Path]:
         return arguments_cb(
             filepath,
             base_output_filepath,
@@ -169,14 +190,19 @@ class CyclesReport(render_report.Report):
             self.osl,
             self.extra_args)
 
-    def _get_arguments_suffix(self):
+    def _get_arguments_suffix(self) -> list[str]:
         return ['--', '--cycles-device', self.device] if self.device else []
 
 
-def get_arguments(filepath, output_filepath, use_hwrt, osl, extra_args):
-    dirname = os.path.dirname(filepath)
-    basedir = os.path.dirname(dirname)
-    subject = os.path.basename(dirname)
+def get_arguments(
+    filepath: Path,
+    output_filepath: Path,
+    use_hwrt: bool,
+    osl: bool,
+    extra_args: list[str],
+) -> list[str | Path]:
+    basedir = filepath.parent.parent
+    subject = filepath.parent.name
 
     args = [
         "--background",
@@ -184,6 +210,7 @@ def get_arguments(filepath, output_filepath, use_hwrt, osl, extra_args):
         "--enable-autoexec",
         "--debug-memory",
         "--debug-exit-on-error",
+        "--console-crash-handler",
         filepath,
         "-E", "CYCLES",
         "-o", output_filepath,
@@ -214,12 +241,18 @@ def get_arguments(filepath, output_filepath, use_hwrt, osl, extra_args):
     if osl:
         args.extend(["--python-expr", "import bpy; bpy.context.scene.cycles.shading_system = True"])
 
+        # Workaround for #152968, issue with OSL and Vulkan on Windows.
+        if sys.platform == "win32":
+            args.extend(["--gpu-backend", "opengl"])
+
     args.extend(extra_args)
 
-    if subject == 'bake':
-        args.extend(['--python', os.path.join(basedir, "util", "render_bake.py")])
+    if subject.startswith('bake'):
+        args.extend(['--python', basedir / "util" / "render_bake.py"])
     elif subject == 'denoise_animation':
-        args.extend(['--python', os.path.join(basedir, "util", "render_denoise.py")])
+        args.extend(['--python', basedir / "util" / "render_denoise.py"])
+    elif subject == 'updates':
+        args.extend(['--python', basedir / "util" / "render_updates.py"])
     else:
         args.extend(["-f", "1"])
 
@@ -230,17 +263,17 @@ def create_argparse():
     parser = argparse.ArgumentParser(
         description="Run test script for each blend file in TESTDIR, comparing the render result with known output."
     )
-    parser.add_argument("--blender", required=True)
-    parser.add_argument("--testdir", required=True)
-    parser.add_argument("--outdir", required=True)
-    parser.add_argument("--oiiotool", required=True)
+    parser.add_argument("--blender", required=True, type=Path)
+    parser.add_argument("--testdir", required=True, type=Path)
+    parser.add_argument("--outdir", required=True, type=Path)
+    parser.add_argument("--oiiotool", required=True, type=Path)
     parser.add_argument("--device", required=True)
     parser.add_argument("--osl", default='none', type=str, choices=["none", "limited", "all"])
     parser.add_argument('--batch', default=False, action='store_true')
     return parser
 
 
-def test_volume_ray_marching(args, report):
+def test_volume_ray_marching(args: argparse.Namespace, report: CyclesReport) -> bool:
     # Default volume rendering algorithm is null scattering, but we also want to test ray marching
     report.extra_args = ["--python-expr", "import bpy; bpy.context.scene.cycles.volume_biased = True"]
     report.set_reference_dir("cycles_ray_marching_renders")
@@ -248,10 +281,10 @@ def test_volume_ray_marching(args, report):
     return report.run(args.testdir, args.blender, get_arguments, batch=args.batch)
 
 
-def test_texture_cache(args, report):
+def test_texture_cache(args: argparse.Namespace, report: CyclesReport) -> bool:
     # Use texture cache directory in output folder, and clear it to test auto generating.
-    test_dir_name = Path(args.testdir).name
-    texture_cache_dir = Path(args.outdir) / test_dir_name / "texture_cache"
+    test_dir_name = args.testdir.name
+    texture_cache_dir = args.outdir / test_dir_name / "texture_cache"
     for tx_file in texture_cache_dir.glob("*.tx"):
         tx_file.unlink()
 
@@ -296,8 +329,13 @@ def main():
         blocklist += BLOCKLIST_METAL
         blocklist += BLOCKLIST_METAL_RT
 
-    test_dir_name = Path(args.testdir).name
-    report = CyclesReport('Cycles', test_dir_name, args.outdir, args.oiiotool, device, blocklist, args.osl == 'all')
+    if device == 'HIP':
+        blocklist += BLOCKLIST_HIP_NORT
+    if device == 'HIP-RT':
+        blocklist += BLOCKLIST_HIPRT
+
+    test_dir_name = args.testdir.name
+    report = CyclesReport('Cycles', args.outdir, args.oiiotool, device, blocklist, args.osl == 'all')
 
     # Increase threshold for motion blur, see #78777.
     #
@@ -331,6 +369,11 @@ def main():
     # OSL blackbody output is a little different.
     if (test_dir_name in {'colorspace'}):
         report.set_fail_threshold(0.05)
+    # Keeping Gaussian splats rendered exactly the same on CPU and GPU is
+    # tricky due to stochastic nature of the algorithm.
+    if (test_dir_name in {'gsplat'}):
+        report.set_fail_threshold(0.05)
+        report.set_fail_percent(4)
 
     ok = report.run(args.testdir, args.blender, get_arguments, batch=args.batch)
 

@@ -8,7 +8,8 @@
 
 #include <fmt/format.h>
 
-#include "BLI_fileops.h"
+#include "BLI_assert.hh"
+#include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_serialize.hh"
 #include "BLI_set.hh"
@@ -23,7 +24,11 @@
 #include "CLG_log.h"
 
 #include "ED_asset_indexer.hh"
+
+#include "AS_remote_library.hh"
+
 #include "asset_index.hh"
+#include "asset_indexer_remote_file_status.hh"
 #include "asset_indexer_remote_listing.hh"
 
 static CLG_LogRef LOG = {"asset.remote_listing"};
@@ -37,9 +42,88 @@ using namespace blender::io::serialize;
  * \{ */
 
 struct AssetLibraryListingPageV1 {
-  static ReadingResult<> read_asset_entries(const StringRefNull filepath,
+  static ReadingResult<> read_asset_entries(const StringRefNull listing_root_dirpath,
+                                            const StringRefNull filepath,
                                             RemoteListingEntryProcessFn process_fn);
 };
+
+/**
+ * Parse the string as "major.minor" version, returning (major*100 + minor).
+ * This can then be compared to BLENDER_VERSION from BKE_blender_version.h.
+ */
+static std::optional<int> blender_version_from_string(const blender::StringRef str)
+{
+  const int64_t dot = str.find('.');
+  if (dot == blender::StringRef::not_found) {
+    return {};
+  }
+  int major, minor;
+  const blender::StringRef major_str = str.substr(0, dot);
+  const blender::StringRef minor_str = str.substr(dot + 1);
+  if (std::from_chars(major_str.begin(), major_str.end(), major).ec != std::errc() ||
+      std::from_chars(minor_str.begin(), minor_str.end(), minor).ec != std::errc())
+  {
+    return {};
+  }
+  if (major < 0 || minor < 0 || minor >= 100) {
+    return {};
+  }
+  return major * 100 + minor;
+}
+
+/**
+ * Extracts `bl_versions.min` and `bl_versions.until`.
+ * \return a failure when the required `bl_versions.min` isn't present, or parsing the versions
+ *     failed.
+ */
+static ReadingResult<> blender_version_extract(const DictionaryValue &asset_dictionary,
+                                               std::optional<int> *r_min_version,
+                                               std::optional<int> *r_until_version)
+{
+  *r_min_version = std::nullopt;
+  *r_until_version = std::nullopt;
+
+  const DictionaryValue *bl_versions_dict = asset_dictionary.lookup_dict("bl_versions");
+  if (!bl_versions_dict) {
+    return ReadingResult<>::Failure(
+        N_("could not read asset Blender versions, 'bl_versions' field not set"));
+  }
+
+  /* Check the 'min' field. */
+  {
+    const std::optional<StringRef> min_opt = bl_versions_dict->lookup_str("min");
+    if (!min_opt) {
+      return ReadingResult<>::Failure(
+          N_("could not read asset Blender versions, 'bl_versions.min' field not set"));
+    }
+
+    const std::optional<int> bl_version_min = blender_version_from_string(*min_opt);
+    if (!bl_version_min) {
+      return ReadingResult<>::Failure(N_(
+          "could not read asset Blender versions, 'bl_versions.min' field not in X.Y notation"));
+    }
+    *r_min_version = bl_version_min;
+  }
+
+  /* Check the 'until' field. */
+  {
+    const std::optional<StringRef> until_opt = bl_versions_dict->lookup_str("until");
+    if (!until_opt) {
+      /* Fine to be missing, this field is optional. If it is not there, the asset has no maximum
+       * version. */
+      return ReadingResult<>::Success();
+    }
+
+    const std::optional<int> bl_version_until = blender_version_from_string(*until_opt);
+    if (!bl_version_until) {
+      return ReadingResult<>::Failure(N_(
+          "could not read asset Blender versions, 'bl_versions.until' field not in X.Y notation"));
+    }
+    *r_until_version = bl_version_until;
+  }
+
+  return ReadingResult<>::Success();
+}
 
 static ReadingResult<RemoteListingAssetEntry> listing_entry_from_asset_dictionary(
     const DictionaryValue &dictionary,
@@ -47,24 +131,40 @@ static ReadingResult<RemoteListingAssetEntry> listing_entry_from_asset_dictionar
 {
   RemoteListingAssetEntry listing_entry{};
 
+  /* Check the min/until Blender versions first. If the current Blender doesn't match, the entire
+   * asset can be ignored, or actively hidden if the asset was already downloaded. */
+  ReadingResult<> version_check = blender_version_extract(
+      dictionary,
+      &listing_entry.online_info.min_version,
+      &listing_entry.online_info.until_version);
+  if (!version_check.is_success()) {
+    return ReadingResult<RemoteListingAssetEntry>::Failure(
+        std::move(version_check.failure_reason));
+  }
+
   /* 'id': name of the asset. Required string. */
-  const std::optional<StringRef> asset_name_opt = dictionary.lookup_str("name");
+  const std::optional<StringRefNull> asset_name_opt = dictionary.lookup_str("name");
   if (!asset_name_opt) {
     return ReadingResult<RemoteListingAssetEntry>::Failure(
         N_("could not read asset name, 'name' field not set"));
   }
-  const StringRef asset_name = *asset_name_opt;
+  const StringRefNull asset_name = *asset_name_opt;
   asset_name.copy_utf8_truncated(listing_entry.datablock_info.name);
 
   /* 'type': data-block type, must match the #IDTypeInfo.name of the given type. required string.
    */
   if (const std::optional<StringRefNull> idtype_name = dictionary.lookup_str("id_type")) {
-    listing_entry.idcode = BKE_idtype_idcode_from_name_case_insensitive(idtype_name->c_str());
-    if (!BKE_idtype_idcode_is_valid(listing_entry.idcode)) {
-      return ReadingResult<RemoteListingAssetEntry>::Failure(fmt::format(
-          N_("could not read type of asset '{:s}': 'id_type' field is not a valid type"),
-          asset_name));
+    const char *normalized_name = BKE_idtype_name_normalize(idtype_name->c_str());
+    if (!normalized_name) {
+      /* This could actually be a new asset type that's not supported by this Blender. Just
+       * silently ignore it and continue. */
+      CLOG_DEBUG(&LOG,
+                 N_("could not read type of asset '%s': 'id_type' field is not a valid type (%s)"),
+                 asset_name.c_str(),
+                 idtype_name->c_str());
+      return ReadingResult<RemoteListingAssetEntry>::Success(RemoteListingAssetEntry{});
     }
+    listing_entry.idcode = BKE_idtype_idcode_from_name(normalized_name);
   }
   else {
     return ReadingResult<RemoteListingAssetEntry>::Failure(
@@ -96,6 +196,7 @@ static ReadingResult<RemoteListingAssetEntry> listing_entry_from_asset_dictionar
       if (const RemoteListingFileEntry *file_entry = file_path_to_entry_map.lookup_ptr(file.path))
       {
         file.url = file_entry->download_url;
+        file.size_in_bytes = file_entry->size_in_bytes;
       }
       else {
         return ReadingResult<RemoteListingAssetEntry>::Failure(
@@ -151,6 +252,17 @@ static ReadingResult<RemoteListingFileEntry> listing_file_from_asset_dictionary(
         file_entry.local_path.c_str()));
   }
 
+  /* Size is mandatory. */
+  if (const std::optional<int64_t> size_in_bytes = dictionary.lookup_int("size_in_bytes")) {
+    file_entry.size_in_bytes = *size_in_bytes;
+  }
+  else {
+    return ReadingResult<RemoteListingFileEntry>::Failure(fmt::format(
+        N_("Error reading asset listing file entry, skipping. Reason: found a file ({:s}) without "
+           "'size_in_bytes' field"),
+        file_entry.local_path.c_str()));
+  }
+
   /* URL is optional, and defaults to the local path. That's handled in Python
    * (see `download_asset()` in `asset_downloader.py`) so here we can just use
    * an empty string to indicate "no URL". */
@@ -159,7 +271,8 @@ static ReadingResult<RemoteListingFileEntry> listing_file_from_asset_dictionary(
   return ReadingResult<RemoteListingFileEntry>::Success(std::move(file_entry));
 }
 
-static ReadingResult<> listing_entries_from_root(const DictionaryValue &value,
+static ReadingResult<> listing_entries_from_root(const StringRefNull listing_root_dirpath,
+                                                 const DictionaryValue &value,
                                                  const RemoteListingEntryProcessFn process_fn)
 {
   const ArrayValue *assets = value.lookup_array("assets");
@@ -198,6 +311,9 @@ static ReadingResult<> listing_entries_from_root(const DictionaryValue &value,
     path_to_file_info.add_overwrite(local_path, std::move(file_entry));
   }
 
+  /* Store whether asset files match their listing's hash or not. */
+  FileStatusChecker file_status_checker(listing_root_dirpath);
+
   /* Convert the assets into RemoteListingAssetEntry objects. */
   for (const std::shared_ptr<Value> &asset_element : assets->elements()) {
     ReadingResult<RemoteListingAssetEntry> result = listing_entry_from_asset_dictionary(
@@ -209,7 +325,20 @@ static ReadingResult<> listing_entries_from_root(const DictionaryValue &value,
       continue;
     }
 
-    RemoteListingAssetEntry &entry = *result.success_value;
+    RemoteListingAssetEntry &entry = *result;
+    if (entry.is_empty()) {
+      continue;
+    }
+
+    /* Check the up-to-dateness of the asset's files. */
+    /* TODO: this has to change when Blender starts supporting multi-file assets. */
+    {
+      const StringRef asset_file = entry.online_info.asset_file();
+      RemoteListingFileEntry *file_entry = path_to_file_info.lookup_ptr(asset_file);
+      BLI_assert_msg(file_entry, "Assets without file info should have been filtered out by now");
+      entry.remote_file_status = file_status_checker.remote_file_status(*file_entry);
+    }
+
     if (!process_fn(entry)) {
       return ReadingResult<>::Cancelled();
     }
@@ -221,7 +350,9 @@ static ReadingResult<> listing_entries_from_root(const DictionaryValue &value,
 }
 
 ReadingResult<> AssetLibraryListingPageV1::read_asset_entries(
-    const StringRefNull filepath, const RemoteListingEntryProcessFn process_fn)
+    const StringRefNull listing_root_dirpath,
+    const StringRefNull filepath,
+    const RemoteListingEntryProcessFn process_fn)
 {
   if (!BLI_exists(filepath.c_str())) {
     return ReadingResult<>::Failure(fmt::format(N_("file does not exist: {:s}"), filepath));
@@ -238,7 +369,7 @@ ReadingResult<> AssetLibraryListingPageV1::read_asset_entries(
         fmt::format(N_("file is not a JSON dictionary: {:s}"), filepath));
   }
 
-  return listing_entries_from_root(*root, process_fn);
+  return listing_entries_from_root(listing_root_dirpath, *root, process_fn);
 }
 
 /** \} */
@@ -316,10 +447,7 @@ ReadingResult<> read_remote_listing_v1(const StringRefNull listing_root_dirpath,
   constexpr const char *asset_index_relpath = "_v1/asset-index.processed.json";
 
   char asset_index_abspath[FILE_MAX];
-  BLI_path_join(asset_index_abspath,
-                sizeof(asset_index_abspath),
-                listing_root_dirpath.c_str(),
-                asset_index_relpath);
+  BLI_path_join(asset_index_abspath, listing_root_dirpath.c_str(), asset_index_relpath);
 
   if (ignore_before_timestamp) {
     std::optional<bool> is_older = file_older_than_timestamp(asset_index_abspath,
@@ -356,7 +484,7 @@ ReadingResult<> read_remote_listing_v1(const StringRefNull listing_root_dirpath,
         continue;
       }
 
-      BLI_path_join(filepath, sizeof(filepath), listing_root_dirpath.c_str(), page_path.c_str());
+      BLI_path_join(filepath, listing_root_dirpath.c_str(), page_path.c_str());
       if (wait_fn) {
         if (!BLI_exists(filepath)) {
           continue;
@@ -369,8 +497,8 @@ ReadingResult<> read_remote_listing_v1(const StringRefNull listing_root_dirpath,
         }
       }
 
-      ReadingResult page_result = AssetLibraryListingPageV1::read_asset_entries(filepath,
-                                                                                process_fn);
+      ReadingResult page_result = AssetLibraryListingPageV1::read_asset_entries(
+          listing_root_dirpath, filepath, process_fn);
       done_pages.add(page_path);
       if (page_result.is_cancelled()) {
         return page_result;

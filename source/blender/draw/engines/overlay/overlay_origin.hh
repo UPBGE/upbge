@@ -30,9 +30,7 @@ class Origins : Overlay {
 
   void begin_sync(Resources & /*res*/, const State &state) final
   {
-    const bool is_paint_mode = (state.object_mode &
-                                (OB_MODE_ALL_PAINT | OB_MODE_ALL_PAINT_GPENCIL |
-                                 OB_MODE_SCULPT_CURVES)) != 0;
+    const bool is_paint_mode = (state.object_mode & (OB_MODE_ALL_PAINT)) != 0;
     enabled_ = state.is_space_v3d() && !is_paint_mode && state.show_object_origins();
     point_buf_.clear();
   }
@@ -82,7 +80,7 @@ class Origins : Overlay {
     ps_.init();
     ps_.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ALPHA, state.clipping_plane_count);
     res.select_bind(ps_);
-    ps_.shader_set(res.shaders->extra_point.get());
+    ps_.shader_set(res.shaders->extra_point_with_outline.get());
     ps_.bind_ubo(OVERLAY_GLOBALS_SLOT, &res.globals_buf);
     ps_.bind_ubo(DRW_CLIPPING_UBO_SLOT, &res.clip_planes_buf);
     select_buf_.select_bind(ps_);

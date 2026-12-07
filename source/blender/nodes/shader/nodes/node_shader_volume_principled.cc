@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 
 #include "IMB_colormanagement.hh"
@@ -12,6 +16,9 @@ namespace nodes::node_shader_volume_principled_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  const bNodeTree *ntree = b.tree_or_null();
+  const bool is_gpu_internal = ntree && (ntree->flag & NTREE_IS_GPU_SHADER_INTERNAL);
+
   b.add_input<decl::Color>("Color"_ustr).default_value({0.5f, 0.5f, 0.5f, 1.0f});
 #define SOCK_COLOR_ID 0
   b.add_input<decl::String>("Color Attribute"_ustr);
@@ -46,7 +53,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(6500.0f)
       .subtype(PROP_COLOR_TEMPERATURE);
   b.add_input<decl::String>("Temperature Attribute"_ustr).default_value("temperature");
-  b.add_input<decl::Float>("Weight"_ustr).available(false);
+  b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_output<decl::Shader>("Volume"_ustr).translation_context(BLT_I18NCONTEXT_ID_ID);
 }
 
@@ -55,10 +62,11 @@ static void attribute_post_process(GPUMaterial *mat,
                                    GPUNodeLink **attribute_link)
 {
   if (STREQ(attribute_name, "color")) {
-    GPU_link(mat, "node_attribute_color", *attribute_link, attribute_link);
+    GPU_link(mat, "node_attribute_color", GPU_kernel_globals(), *attribute_link, attribute_link);
   }
   else if (STREQ(attribute_name, "temperature")) {
-    GPU_link(mat, "node_attribute_temperature", *attribute_link, attribute_link);
+    GPU_link(
+        mat, "node_attribute_temperature", GPU_kernel_globals(), *attribute_link, attribute_link);
   }
 }
 
@@ -141,7 +149,9 @@ static int node_shader_gpu_volume_principled(GPUMaterial *mat,
                         color,
                         temperature,
                         spectrummap,
-                        GPU_constant(&layer));
+                        GPU_constant(&layer),
+                        GPU_kernel_globals(),
+                        GPU_shading_data());
 }
 
 #undef SOCK_COLOR_ID
@@ -164,14 +174,14 @@ void register_node_type_sh_volume_principled()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeVolumePrincipled", SH_NODE_VOLUME_PRINCIPLED);
+  sh_node_type_base(&ntype, "ShaderNodeVolumePrincipled"_ustr, SH_NODE_VOLUME_PRINCIPLED);
   ntype.ui_name = "Principled Volume";
   ntype.ui_description = "Combine all volume shading components into a single easy to use node";
   ntype.enum_name_legacy = "PRINCIPLED_VOLUME";
   ntype.nclass = NODE_CLASS_SHADER;
   ntype.declare = file_ns::node_declare;
   ntype.gather_link_search_ops = search_link_ops_for_shader_bsdf_node;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Large);
+  ntype.default_width = bke::NodeWidth::_240;
   ntype.gpu_fn = file_ns::node_shader_gpu_volume_principled;
 
   bke::node_register_type(ntype);

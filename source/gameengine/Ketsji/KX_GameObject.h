@@ -77,6 +77,8 @@ bool ConvertPythonToGameObject(SCA_LogicManager *logicmgr,
 void KX_GameObject_Mathutils_Callback_Init(void);
 #endif
 
+#include "BKE_duplilist.hh"
+
 /**
  * KX_GameObject is the main class for dynamic objects.
  */
@@ -106,7 +108,9 @@ class KX_GameObject : public SCA_IObject {
   bool m_isReplica;
   bool m_forceIgnoreParentTx;
   short m_previousLodLevel;
-  bool m_is_dupli_instance;
+  bool m_isUpbgeDupliBase;
+  bool m_isUpbgeDupliInstance;
+  blender::DupliObject *m_upbgeDupliObject;
   /* Index in the KX_CullingGate table m_cullingTable of the scene, or one of
    * KX_CullingGate::SLOT_UNREGISTERED (-1) / SLOT_NEVER (-2). */
   int m_cullingSlot;
@@ -138,6 +142,9 @@ class KX_GameObject : public SCA_IObject {
   PHY_IPhysicsController *m_pPhysicsController;
   SG_Node *m_pSGNode;
 
+  /* Warning: This is different from upbge dupli instances
+   * -> it is related to Groups (in old Blender version)
+   *    or Instance Collections (in newer Blender versions) */
   EXP_ListValue<KX_GameObject> *m_pInstanceObjects;
   KX_GameObject *m_pDupliGroupObject;
 
@@ -155,12 +162,13 @@ class KX_GameObject : public SCA_IObject {
  public:
   /* EEVEE INTEGRATION */
 
-  void TagForTransformUpdate(bool is_overlay_pass, bool is_last_render_pass);
+  void TagForTransformUpdate(bool is_overlay_pass);
   /* Writes the SG transform on the evaluated object when the SG moved or the
    * depsgraph re-evaluated its transform this pass, always when force. */
   /* depsgraph: the active one, looked up when null. A per object frame loop passes it: the
    * lookup goes through the context and the scene depsgraph map. */
-  void TagForTransformUpdateEvaluated(bool force = false,
+  void TagForTransformUpdateEvaluated(bool is_last_render_pass,
+                                      bool force = false,
                                       blender::Depsgraph *depsgraph = nullptr);
   void ReplicateBlenderObject();
   void DiscardRenderedObject();
@@ -173,22 +181,24 @@ class KX_GameObject : public SCA_IObject {
   void ForceIgnoreParentTx();
   void SyncTransformWithDepsgraph();
   void SetIsReplicaObject();
+  void SetIsUpbgeDupliBase();
   BL_ActionManager *GetActionManagerNoCreate();
   /**
-   * Create a dupli based on the existing Blender object.
-   * This method does NOT duplicate the Blender object, it only adds the KX_GameObject
-   * to m_duplilist. All the duplis will point to the same BlenderObject.
+   * Create a DupliObject-backed UPBGE instance. The Blender object remains shared.
    */
-  void CreateDupliObjectFromExisting();
+  void CreateUpbgeDupliInstanceFromExisting();
 
   /**
    * Check if this GameObject is a dupli instance.
    */
-  bool IsDupliInstance() const
+  bool IsUpbgeDupliInstance() const
   {
-    return m_is_dupli_instance;
+    return m_isUpbgeDupliInstance;
   }
-  void TagDupliForTaaReset();
+  blender::DupliObject *GetUpbgeDupliObject() const
+  {
+    return m_upbgeDupliObject;
+  }
 
   int GetCullingSlot() const
   {
@@ -731,6 +741,7 @@ class KX_GameObject : public SCA_IObject {
 
   /**
    * Is this object an occluder?
+   * @deprecated Legacy BGE occlusion culling is no longer used with EEVEE rendering.
    */
   inline bool GetOccluder(void)
   {
@@ -739,6 +750,7 @@ class KX_GameObject : public SCA_IObject {
 
   /**
    * Set occluder flag of this object
+   * @deprecated Legacy BGE occlusion culling is no longer used with EEVEE rendering.
    */
   void SetOccluder(bool v, bool recursive);
 
@@ -810,15 +822,15 @@ class KX_GameObject : public SCA_IObject {
   static PyObject *game_object_new(PyTypeObject *type, PyObject *args, PyObject *kwds);
 
   EXP_PYMETHOD_O(KX_GameObject, SetWorldPosition);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, ApplyForce);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, ApplyTorque);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, ApplyRotation);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, ApplyMovement);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, GetLinearVelocity);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, SetLinearVelocity);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, GetAngularVelocity);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, SetAngularVelocity);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, GetVelocity);
+  EXP_PYMETHOD(KX_GameObject, ApplyForce);
+  EXP_PYMETHOD(KX_GameObject, ApplyTorque);
+  EXP_PYMETHOD(KX_GameObject, ApplyRotation);
+  EXP_PYMETHOD(KX_GameObject, ApplyMovement);
+  EXP_PYMETHOD(KX_GameObject, GetLinearVelocity);
+  EXP_PYMETHOD(KX_GameObject, SetLinearVelocity);
+  EXP_PYMETHOD(KX_GameObject, GetAngularVelocity);
+  EXP_PYMETHOD(KX_GameObject, SetAngularVelocity);
+  EXP_PYMETHOD(KX_GameObject, GetVelocity);
   EXP_PYMETHOD_VARARGS(KX_GameObject, SetDamping);
 
   EXP_PYMETHOD_VARARGS(KX_GameObject, SetCcdMotionThreshold);
@@ -827,19 +839,19 @@ class KX_GameObject : public SCA_IObject {
   EXP_PYMETHOD_NOARGS(KX_GameObject, GetReactionForce);
 
   EXP_PYMETHOD_NOARGS(KX_GameObject, GetVisible);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, SetVisible);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, SetOcclusion);
+  EXP_PYMETHOD(KX_GameObject, SetVisible);
+  EXP_PYMETHOD(KX_GameObject, SetOcclusion);
   EXP_PYMETHOD_NOARGS(KX_GameObject, GetState);
   EXP_PYMETHOD_O(KX_GameObject, SetState);
   EXP_PYMETHOD(KX_GameObject, AlignAxisToVect);
   EXP_PYMETHOD_O(KX_GameObject, GetAxisVect);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, SuspendPhysics);
+  EXP_PYMETHOD(KX_GameObject, SuspendPhysics);
   EXP_PYMETHOD_NOARGS(KX_GameObject, RestorePhysics);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, SuspendDynamics);
+  EXP_PYMETHOD(KX_GameObject, SuspendDynamics);
   EXP_PYMETHOD_NOARGS(KX_GameObject, RestoreDynamics);
   EXP_PYMETHOD_NOARGS(KX_GameObject, EnableRigidBody);
   EXP_PYMETHOD_NOARGS(KX_GameObject, DisableRigidBody);
-  EXP_PYMETHOD_VARARGS(KX_GameObject, ApplyImpulse);
+  EXP_PYMETHOD(KX_GameObject, ApplyImpulse);
   EXP_PYMETHOD_O(KX_GameObject, SetCollisionMargin);
   EXP_PYMETHOD_O(KX_GameObject, Collide);
   EXP_PYMETHOD_NOARGS(KX_GameObject, GetParent);

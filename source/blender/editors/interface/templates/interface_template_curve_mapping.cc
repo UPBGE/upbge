@@ -11,9 +11,9 @@
 #include "BKE_library.hh"
 
 #include "BLI_bounds.hh"
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_rect.h"
+#include "BLI_rect.hh"
 #include "BLI_string_ref.hh"
 
 #include "BLT_translation.hh"
@@ -32,10 +32,12 @@ namespace blender::ui {
 
 using blender::Vector;
 
+namespace {
 struct CurveRuntimeProperties {
   CurveMapPoint *last_pt = nullptr;
   float2 last_pos;
 };
+}  // namespace
 
 static bool curvemap_can_zoom_out(CurveMapping *cumap)
 {
@@ -114,22 +116,22 @@ static Block *curvemap_clipping_func(bContext *C, ARegion *region, void *cumap_v
   block_flag_enable(block, BLOCK_KEEP_OPEN | BLOCK_MOVEMOUSE_QUIT);
   block_theme_style_set(block, BLOCK_THEME_STYLE_POPUP);
 
-  bt = uiDefButBitI(block,
-                    ButtonType::Checkbox,
-                    CUMA_DO_CLIP,
-                    IFACE_("Clipping"),
-                    0,
-                    5 * UI_UNIT_Y,
-                    width,
-                    UI_UNIT_Y,
-                    &cumap->flag,
-                    0.0,
-                    0.0,
-                    "");
+  bt = uiDefButBit(block,
+                   ButtonType::Checkbox,
+                   CUMA_DO_CLIP,
+                   IFACE_("Clipping"),
+                   0,
+                   5 * UI_UNIT_Y,
+                   width,
+                   UI_UNIT_Y,
+                   &cumap->flag,
+                   0.0,
+                   0.0,
+                   "");
   button_func_set(bt, [cumap](bContext & /*C*/) { BKE_curvemapping_changed(cumap, false); });
 
   block_align_begin(block);
-  bt = uiDefButF(block,
+  bt = uiDefButV(block,
                  ButtonType::Num,
                  IFACE_("Min X:"),
                  0,
@@ -142,7 +144,7 @@ static Block *curvemap_clipping_func(bContext *C, ARegion *region, void *cumap_v
                  "");
   button_number_step_size_set(bt, 10);
   button_number_precision_set(bt, 2);
-  bt = uiDefButF(block,
+  bt = uiDefButV(block,
                  ButtonType::Num,
                  IFACE_("Min Y:"),
                  0,
@@ -155,7 +157,7 @@ static Block *curvemap_clipping_func(bContext *C, ARegion *region, void *cumap_v
                  "");
   button_number_step_size_set(bt, 10);
   button_number_precision_set(bt, 2);
-  bt = uiDefButF(block,
+  bt = uiDefButV(block,
                  ButtonType::Num,
                  IFACE_("Max X:"),
                  0,
@@ -168,7 +170,7 @@ static Block *curvemap_clipping_func(bContext *C, ARegion *region, void *cumap_v
                  "");
   button_number_step_size_set(bt, 10);
   button_number_precision_set(bt, 2);
-  bt = uiDefButF(block,
+  bt = uiDefButV(block,
                  ButtonType::Num,
                  IFACE_("Max Y:"),
                  0,
@@ -319,7 +321,7 @@ static void add_preset_button(Block *block,
                               std::optional<StringRef> tip,
                               CurveMapping *cumap,
                               const bool neg_slope,
-                              const int preset,
+                              const eCurveMappingPreset preset,
                               const RNAUpdateCb &cb)
 {
   Button *bt = uiDefIconBut(
@@ -335,14 +337,30 @@ static void add_preset_button(Block *block,
   });
 }
 
+static int curvemap_curves_num(const CurveMappingLabels labels)
+{
+  switch (labels) {
+    case CurveMappingLabels::None:
+      return 1;
+    case CurveMappingLabels::XYZ:
+      return 3;
+    case CurveMappingLabels::CRGB:
+      return 4;
+    case CurveMappingLabels::HSV:
+      return 3;
+  }
+  BLI_assert_unreachable();
+  return 1;
+}
+
 /**
  * \note Still unsure how this call evolves.
  *
- * \param labeltype: Used for defining which curve-channels to show.
+ * \param labels: Used for defining which curve-channels to show.
  */
 static void curvemap_buttons_layout(Layout *layout,
                                     PointerRNA *ptr,
-                                    char labeltype,
+                                    const CurveMappingLabels labels,
                                     bool levels,
                                     bool brush,
                                     bool neg_slope,
@@ -351,6 +369,13 @@ static void curvemap_buttons_layout(Layout *layout,
                                     const RNAUpdateCb &cb)
 {
   CurveMapping *cumap = static_cast<CurveMapping *>(ptr->data);
+
+  /* Validate active curve. This can be important when the same CurveMapping e.g. starts out as a
+   * color mapping and later becomes a float mapping. In this case the active curve index points to
+   * a curve that is not used anymore. */
+  const int curves_num = curvemap_curves_num(labels);
+  cumap->cur = std::clamp(cumap->cur, 0, curves_num - 1);
+
   CurveMap *cm = &cumap->cm[cumap->cur];
   Button *bt;
   const float dx = UI_UNIT_X;
@@ -368,31 +393,31 @@ static void curvemap_buttons_layout(Layout *layout,
   /* curve chooser */
   Layout *row = &layout->row(false);
 
-  if (labeltype == 'v') {
+  if (labels == CurveMappingLabels::XYZ) {
     /* vector */
     Layout &sub = row->row(true);
     sub.alignment_set(LayoutAlign::Left);
 
     if (cumap->cm[0].curve) {
-      bt = uiDefButI(block, ButtonType::Row, "X", 0, 0, dx, dx, &cumap->cur, 0.0, 0.0, "");
+      bt = uiDefButV(block, ButtonType::Row, "X", 0, 0, dx, dx, &cumap->cur, 0.0, 0.0, "");
       button_func_set(bt, curvemap_buttons_redraw);
     }
     if (cumap->cm[1].curve) {
-      bt = uiDefButI(block, ButtonType::Row, "Y", 0, 0, dx, dx, &cumap->cur, 0.0, 1.0, "");
+      bt = uiDefButV(block, ButtonType::Row, "Y", 0, 0, dx, dx, &cumap->cur, 0.0, 1.0, "");
       button_func_set(bt, curvemap_buttons_redraw);
     }
     if (cumap->cm[2].curve) {
-      bt = uiDefButI(block, ButtonType::Row, "Z", 0, 0, dx, dx, &cumap->cur, 0.0, 2.0, "");
+      bt = uiDefButV(block, ButtonType::Row, "Z", 0, 0, dx, dx, &cumap->cur, 0.0, 2.0, "");
       button_func_set(bt, curvemap_buttons_redraw);
     }
   }
-  else if (labeltype == 'c' && cumap->tone != CURVE_TONE_FILMLIKE) {
+  else if (labels == CurveMappingLabels::CRGB && cumap->tone != CURVE_TONE_FILMLIKE) {
     /* color */
     Layout &sub = row->row(true);
     sub.alignment_set(LayoutAlign::Left);
 
     if (cumap->cm[3].curve) {
-      bt = uiDefButI(block,
+      bt = uiDefButV(block,
                      ButtonType::Row,
                      CTX_IFACE_(BLT_I18NCONTEXT_COLOR, "C"),
                      0,
@@ -406,7 +431,7 @@ static void curvemap_buttons_layout(Layout *layout,
       button_func_set(bt, curvemap_buttons_redraw);
     }
     if (cumap->cm[0].curve) {
-      bt = uiDefButI(block,
+      bt = uiDefButV(block,
                      ButtonType::Row,
                      CTX_IFACE_(BLT_I18NCONTEXT_COLOR, "R"),
                      0,
@@ -420,7 +445,7 @@ static void curvemap_buttons_layout(Layout *layout,
       button_func_set(bt, curvemap_buttons_redraw);
     }
     if (cumap->cm[1].curve) {
-      bt = uiDefButI(block,
+      bt = uiDefButV(block,
                      ButtonType::Row,
                      CTX_IFACE_(BLT_I18NCONTEXT_COLOR, "G"),
                      0,
@@ -434,7 +459,7 @@ static void curvemap_buttons_layout(Layout *layout,
       button_func_set(bt, curvemap_buttons_redraw);
     }
     if (cumap->cm[2].curve) {
-      bt = uiDefButI(block,
+      bt = uiDefButV(block,
                      ButtonType::Row,
                      CTX_IFACE_(BLT_I18NCONTEXT_COLOR, "B"),
                      0,
@@ -448,15 +473,15 @@ static void curvemap_buttons_layout(Layout *layout,
       button_func_set(bt, curvemap_buttons_redraw);
     }
   }
-  else if (labeltype == 'h') {
+  else if (labels == CurveMappingLabels::HSV) {
     /* HSV */
     Layout &sub = row->row(true);
     sub.alignment_set(LayoutAlign::Left);
 
     if (cumap->cm[0].curve) {
-      bt = uiDefButI(block,
+      bt = uiDefButV(block,
                      ButtonType::Row,
-                     IFACE_("H"),
+                     CTX_IFACE_(BLT_I18NCONTEXT_COLOR, "H"),
                      0,
                      0,
                      dx,
@@ -468,9 +493,9 @@ static void curvemap_buttons_layout(Layout *layout,
       button_func_set(bt, curvemap_buttons_redraw);
     }
     if (cumap->cm[1].curve) {
-      bt = uiDefButI(block,
+      bt = uiDefButV(block,
                      ButtonType::Row,
-                     IFACE_("S"),
+                     CTX_IFACE_(BLT_I18NCONTEXT_COLOR, "S"),
                      0,
                      0,
                      dx,
@@ -482,9 +507,9 @@ static void curvemap_buttons_layout(Layout *layout,
       button_func_set(bt, curvemap_buttons_redraw);
     }
     if (cumap->cm[2].curve) {
-      bt = uiDefButI(block,
+      bt = uiDefButV(block,
                      ButtonType::Row,
-                     IFACE_("V"),
+                     CTX_IFACE_(BLT_I18NCONTEXT_COLOR, "V"),
                      0,
                      0,
                      dx,
@@ -500,7 +525,7 @@ static void curvemap_buttons_layout(Layout *layout,
     row->alignment_set(LayoutAlign::Right);
   }
 
-  if (labeltype == 'h') {
+  if (labels == CurveMappingLabels::HSV) {
     bg = GRAD_H;
   }
 
@@ -559,20 +584,9 @@ static void curvemap_buttons_layout(Layout *layout,
         block, curvemap_tools_posslope_func, tools_cb, ICON_NONE, 0, 0, dx, dx, TIP_("Tools"));
   }
   /* Pass ownership of `tools_cb` to the button. */
-  button_funcN_set(
-      bt,
-      [](bContext *, void *, void *) {},
-      tools_cb,
-      nullptr,
-      but_func_argN_free<RNAUpdateCb>,
-      but_func_argN_copy<RNAUpdateCb>);
+  button_funcN_set(bt, [](bContext *, void *, void *) {}, tools_cb, nullptr);
 
-  block_funcN_set(block,
-                  rna_update_cb,
-                  MEM_new<RNAUpdateCb>(__func__, cb),
-                  nullptr,
-                  but_func_argN_free<RNAUpdateCb>,
-                  but_func_argN_copy<RNAUpdateCb>);
+  block_funcN_set(block, rna_update_cb, MEM_new<RNAUpdateCb>(__func__, cb), nullptr);
 
   /* Curve itself. */
   const int size = max_ii(layout->width(), UI_UNIT_X);
@@ -732,7 +746,7 @@ static void curvemap_buttons_layout(Layout *layout,
     const float axis_min[2] = {slider_bounds.xmin, slider_bounds.ymin};
     const float axis_max[2] = {slider_bounds.xmax, slider_bounds.ymax};
     for (int axis = 0; axis < 2; axis++) {
-      bt = uiDefButF(block,
+      bt = uiDefButV(block,
                      ButtonType::Num,
                      axis_labels[axis],
                      0,
@@ -855,13 +869,13 @@ static void curvemap_buttons_layout(Layout *layout,
         block, dx, ICON_NOCURVE, TIP_("Constant preset"), cumap, neg_slope, CURVE_PRESET_MAX, cb);
   }
 
-  block_funcN_set(block, nullptr, nullptr, nullptr);
+  block_funcN_set(block, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 void template_curve_mapping(Layout *layout,
                             PointerRNA *ptr,
                             const StringRefNull propname,
-                            int type,
+                            const CurveMappingLabels labels,
                             bool levels,
                             bool brush,
                             bool neg_slope,
@@ -884,7 +898,7 @@ void template_curve_mapping(Layout *layout,
   }
 
   PointerRNA cptr = RNA_property_pointer_get(ptr, prop);
-  if (!cptr.data || !RNA_struct_is_a(cptr.type, RNA_CurveMapping)) {
+  if (!cptr || !RNA_struct_is_a(cptr.type, RNA_CurveMapping)) {
     return;
   }
 
@@ -892,7 +906,7 @@ void template_curve_mapping(Layout *layout,
   block_lock_set(block, (id && !ID_IS_EDITABLE(id)), ERROR_LIBDATA_MESSAGE);
 
   curvemap_buttons_layout(
-      layout, &cptr, type, levels, brush, neg_slope, tone, presets, RNAUpdateCb{*ptr, prop});
+      layout, &cptr, labels, levels, brush, neg_slope, tone, presets, RNAUpdateCb{*ptr, prop});
 
   block_lock_clear(block);
 }

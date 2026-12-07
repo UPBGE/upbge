@@ -13,7 +13,7 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_math_vector_types.hh"
 
 #include "BLT_translation.hh"
@@ -129,8 +129,8 @@ static bool eyedropper_grease_pencil_init(bContext *C, wmOperator *op)
   eye->display = IMB_colormanagement_display_get_named(display_device);
 
   eye->accum_start = true;
-  eye->mode = EyeMode(RNA_enum_get(op->ptr, "mode"));
-  eye->mat_mode = MaterialMode(RNA_enum_get(op->ptr, "material_mode"));
+  eye->mode = RNA_enum_get<EyeMode>(op->ptr, "mode");
+  eye->mat_mode = RNA_enum_get<MaterialMode>(op->ptr, "material_mode");
   return true;
 }
 
@@ -260,7 +260,7 @@ static void eyedropper_add_palette_color(bContext *C, const float3 color)
   /* Create Colors. */
   PaletteColor *palcol = BKE_palette_color_add(palette);
   if (palcol) {
-    palette->active_color = BLI_listbase_count(&palette->colors) - 1;
+    palette->active_color = palette->colors.count() - 1;
     BKE_palette_color_set(palcol, color);
   }
 }
@@ -276,7 +276,7 @@ static void eyedropper_set_brush_color(bContext *C, const float3 &color)
     return;
   }
 
-  copy_v3_v3(brush->color, color);
+  BKE_brush_color_set(paint, brush, color);
   BKE_brush_color_sync_legacy(brush);
   BKE_brush_tag_unsaved_changes(brush);
 }

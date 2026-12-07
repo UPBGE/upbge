@@ -13,9 +13,10 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BLI_array.hh"
 #include "BLI_lasso_2d.hh"
-#include "BLI_listbase.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_anim_types.h"
 #include "DNA_gpencil_legacy_types.h"
@@ -25,6 +26,7 @@
 
 #include "RNA_access.hh"
 #include "RNA_define.hh"
+#include "RNA_enum_types.hh"
 
 #include "BKE_context.hh"
 #include "BKE_fcurve.hh"
@@ -34,6 +36,9 @@
 #include "UI_view2d.hh"
 
 #include "ED_anim_api.hh"
+#include "ED_anim_filter.hh"
+#include "ED_anim_filter_draw.hh"
+#include "ED_anim_filter_iter.hh"
 #include "ED_gpencil_legacy.hh"
 #include "ED_grease_pencil.hh"
 #include "ED_keyframes_edit.hh"
@@ -42,6 +47,7 @@
 #include "ED_mask.hh"
 #include "ED_screen.hh"
 #include "ED_select_utils.hh"
+#include "ED_space_action.hh"
 
 #include "WM_api.hh"
 #include "WM_types.hh"
@@ -294,7 +300,7 @@ static void deselect_action_keys(bAnimContext *ac, short test, eEditKeyframes_Se
   ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
   eAnimFilter_Flags filter;
 
-  KeyframeEditData ked = {{nullptr}};
+  KeyframeEditData ked{};
   KeyframeEditFunc test_cb, sel_cb;
 
   /* determine type-based settings */
@@ -369,40 +375,115 @@ static void deselect_action_keys(bAnimContext *ac, short test, eEditKeyframes_Se
 
 /* ------------------- */
 
-static wmOperatorStatus actkeys_deselectall_exec(bContext *C, wmOperator *op)
+/* Returns true if any datapoint in this channel is selected. */
+static bool is_any_data_selected(ed::animfilter::DataChannel &channel)
 {
-  bAnimContext ac;
-
-  /* get editor data */
-  if (ANIM_animdata_get_context(C, &ac) == 0) {
-    return OPERATOR_CANCELLED;
+  using namespace ed::animfilter;
+  switch (channel.data_type()) {
+    case DataChannelType::DRIVER:
+    case DataChannelType::FCURVE: {
+      FCurve *fcurve = channel.get_source<FCurve>();
+      if (!fcurve->bezt) {
+        return false;
+      }
+      for (uint i = 0; i < fcurve->totvert; i++) {
+        if (BEZT_ISSEL_ANY(&fcurve->bezt[i])) {
+          return true;
+        }
+      }
+      break;
+    }
+    case DataChannelType::GREASE_PENCIL: {
+      GreasePencilLayer *gp_layer = channel.get_source<GreasePencilLayer>();
+      if (ed::greasepencil::has_any_frame_selected(gp_layer->wrap())) {
+        return true;
+      }
+      break;
+    }
   }
 
-  /* 'standard' behavior - check if selected, then apply relevant selection */
-  const int action = RNA_enum_get(op->ptr, "action");
+  return false;
+}
+
+static void change_selection_on_all(ed::animfilter::ChannelArena &channels, const int action)
+{
+  using namespace ed::animfilter;
+  /* We only need to operate on the datachannels in this case because we are operating on all
+   * data, not a screen space user input. */
   switch (action) {
-    case SEL_TOGGLE:
-      deselect_action_keys(&ac, 1, SELECT_ADD);
+    case SEL_TOGGLE: {
+      SelectionMode mode = SelectionMode::ADD;
+      for (ed::animfilter::DataChannel *channel : channels.data_channels) {
+        if (is_any_data_selected(*channel)) {
+          mode = SelectionMode::SUBTRACT;
+          break;
+        }
+      }
+      for (ed::animfilter::DataChannel *channel : channels.data_channels) {
+        channel->change_datapoint_selection(mode);
+      }
       break;
+    }
     case SEL_SELECT:
-      deselect_action_keys(&ac, 0, SELECT_ADD);
+      for (ed::animfilter::DataChannel *channel : channels.data_channels) {
+        channel->change_datapoint_selection(ed::animfilter::SelectionMode::ADD);
+      }
       break;
     case SEL_DESELECT:
-      deselect_action_keys(&ac, 0, SELECT_SUBTRACT);
+      for (ed::animfilter::DataChannel *channel : channels.data_channels) {
+        channel->change_datapoint_selection(ed::animfilter::SelectionMode::SUBTRACT);
+      }
       break;
     case SEL_INVERT:
-      deselect_action_keys(&ac, 0, SELECT_INVERT);
+      for (ed::animfilter::DataChannel *channel : channels.data_channels) {
+        channel->change_datapoint_selection(ed::animfilter::SelectionMode::INVERT);
+      }
       break;
     default:
-      BLI_assert(0);
+      BLI_assert_unreachable();
       break;
   }
+}
 
-  /* set notifier that keyframe selection have changed */
-  WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_SELECTED, nullptr);
-  if (ANIM_animdata_can_have_greasepencil(eAnimCont_Types(eAnimCont_Types(ac.datatype)))) {
-    WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN | NA_SELECTED, nullptr);
+static wmOperatorStatus actkeys_deselectall_exec(bContext *C, wmOperator *op)
+{
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    using namespace ed::animfilter;
+    /* We only need to operate on the datachannels in this case because we are operating on all
+     * data, not a screen space user input. */
+    ChannelArena channels = ed::action::get_data_channels(*C);
+    const int action = RNA_enum_get(op->ptr, "action");
+    change_selection_on_all(channels, action);
   }
+  else {
+    bAnimContext ac;
+
+    /* get editor data */
+    if (ANIM_animdata_get_context(C, &ac) == 0) {
+      return OPERATOR_CANCELLED;
+    }
+    /* 'standard' behavior - check if selected, then apply relevant selection */
+    const int action = RNA_enum_get(op->ptr, "action");
+    switch (action) {
+      case SEL_TOGGLE:
+        deselect_action_keys(&ac, 1, SELECT_ADD);
+        break;
+      case SEL_SELECT:
+        deselect_action_keys(&ac, 0, SELECT_ADD);
+        break;
+      case SEL_DESELECT:
+        deselect_action_keys(&ac, 0, SELECT_SUBTRACT);
+        break;
+      case SEL_INVERT:
+        deselect_action_keys(&ac, 0, SELECT_INVERT);
+        break;
+      default:
+        BLI_assert(0);
+        break;
+    }
+  }
+
+  WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_SELECTED, nullptr);
   return OPERATOR_FINISHED;
 }
 
@@ -439,17 +520,20 @@ void ACTION_OT_select_all(wmOperatorType *ot)
 
 /* defines for box_select mode */
 enum {
+  /* Select all keys within the box. */
   ACTKEYS_BORDERSEL_ALLKEYS = 0,
+  /* Select keyframes on all channels that are in the horizontal extents of the box. */
   ACTKEYS_BORDERSEL_FRAMERANGE,
+  /* Select all keyframes on channels that are in the vertical extents of the box. */
   ACTKEYS_BORDERSEL_CHANNELS,
 } /*eActKeys_BoxSelect_Mode*/;
 
 struct BoxSelectData {
-  bAnimContext *ac;
-  short selectmode;
+  bAnimContext *ac = nullptr;
+  eEditKeyframes_Select selectmode = SELECT_REPLACE;
 
-  KeyframeEditData ked;
-  KeyframeEditFunc ok_cb, select_cb;
+  KeyframeEditData ked{};
+  KeyframeEditFunc ok_cb = nullptr, select_cb = nullptr;
 };
 
 static void box_select_elem(
@@ -485,9 +569,7 @@ static void box_select_elem(
     case ANIMTYPE_MASKDATABLOCK: {
       Mask *mask = static_cast<Mask *>(ale->data);
       MaskLayer *masklay;
-      for (masklay = static_cast<MaskLayer *>(mask->masklayers.first); masklay;
-           masklay = masklay->next)
-      {
+      for (masklay = mask->masklayers.first(); masklay; masklay = masklay->next) {
         ED_masklayer_frames_select_box(masklay, xmin, xmax, sel_data->selectmode);
       }
       break;
@@ -524,13 +606,10 @@ static void box_select_elem(
 }
 
 static void box_select_action(bAnimContext *ac,
-                              const rcti rect,
+                              const rctf rect,
                               short mode,
                               const eEditKeyframes_Select selectmode)
 {
-  ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
-  bAnimListElem *ale;
-  eAnimFilter_Flags filter;
 
   BoxSelectData sel_data{};
   sel_data.ac = ac;
@@ -545,7 +624,9 @@ static void box_select_action(bAnimContext *ac,
   ui::view2d_region_to_view(v2d, rect.xmax, rect.ymax - 2, &rectf.xmax, &rectf.ymax);
 
   /* filter data */
-  filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_VISIBLE | ANIMFILTER_LIST_CHANNELS);
+  const eAnimFilter_Flags filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_VISIBLE |
+                                    ANIMFILTER_LIST_CHANNELS);
+  ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
   ANIM_animdata_filter(ac, &anim_data, filter, ac->data, eAnimCont_Types(ac->datatype));
 
   /* Get beztriple editing/validation functions. */
@@ -559,15 +640,14 @@ static void box_select_action(bAnimContext *ac,
   }
 
   /* init editing data */
-  memset(&sel_data.ked, 0, sizeof(KeyframeEditData));
+  sel_data.ked = {};
 
   float ymax = ANIM_UI_get_first_channel_top(v2d);
   const float channel_step = ANIM_UI_get_channel_step();
 
   /* loop over data, doing box select */
-  for (ale = static_cast<bAnimListElem *>(anim_data.first); ale;
-       ale = ale->next, ymax -= channel_step)
-  {
+  bAnimListElem *ale;
+  for (ale = anim_data.first(); ale; ale = ale->next, ymax -= channel_step) {
     /* get new vertical minimum extent of channel */
     float ymin = ymax - channel_step;
 
@@ -576,8 +656,13 @@ static void box_select_action(bAnimContext *ac,
       /* if channel is mapped in NLA, apply correction */
       if (ANIM_nla_mapping_allowed(ale)) {
         sel_data.ked.iterflags &= ~(KED_F1_NLA_UNMAP | KED_F2_NLA_UNMAP);
-        sel_data.ked.f1 = ANIM_nla_tweakedit_remap(ale, rectf.xmin, NLATIME_CONVERT_UNMAP);
-        sel_data.ked.f2 = ANIM_nla_tweakedit_remap(ale, rectf.xmax, NLATIME_CONVERT_UNMAP);
+        const float f1 = ANIM_nla_tweakedit_remap(ale, rectf.xmin, NLATIME_CONVERT_UNMAP);
+        const float f2 = ANIM_nla_tweakedit_remap(ale, rectf.xmax, NLATIME_CONVERT_UNMAP);
+
+        /* Make sure f1 & f2 are in order (e.g. in case of NLASTRIP_FLAG_REVERSE). Note: will
+         * still fail for the Summary (since that is excluded from NLA remapping). */
+        sel_data.ked.f1 = math::min(f1, f2);
+        sel_data.ked.f2 = math::max(f1, f2);
       }
       else {
         sel_data.ked.iterflags |= (KED_F1_NLA_UNMAP | KED_F2_NLA_UNMAP); /* for summary tracks */
@@ -617,29 +702,31 @@ static wmOperatorStatus actkeys_box_select_invoke(bContext *C,
     }
   }
 
-  return WM_gesture_box_invoke(C, op, event);
+  /* `SPACE_ACTION` clamps view at draw-time (foot-gun, draw code should probably be
+   * read-only...), so prevent panning past that. We shouldn't limit horizontal range to
+   * `tot`, however, because for timelines it is the scene playback range. */
+  const wmOperatorStatus opstatus = WM_gesture_box_invoke(C, op, event);
+  wmGesture *gesture = static_cast<wmGesture *>(op->customdata);
+  if (gesture->edge_pan_data && ac.region) {
+    gesture->edge_pan_data->limit.ymin = ac.region->v2d.tot.ymin;
+    gesture->edge_pan_data->limit.ymax = ac.region->v2d.tot.ymax;
+  }
+  return opstatus;
 }
 
 static wmOperatorStatus actkeys_box_select_exec(bContext *C, wmOperator *op)
 {
   bAnimContext ac;
-  rcti rect;
-  short mode = 0;
 
   /* get editor data */
   if (ANIM_animdata_get_context(C, &ac) == 0) {
     return OPERATOR_CANCELLED;
   }
 
-  const eSelectOp sel_op = eSelectOp(RNA_enum_get(op->ptr, "mode"));
-  const eEditKeyframes_Select selectmode = (sel_op != SEL_OP_SUB) ? SELECT_ADD : SELECT_SUBTRACT;
-  if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
-    deselect_action_keys(&ac, 1, SELECT_SUBTRACT);
-  }
-
-  /* get settings from operator */
-  WM_operator_properties_border_to_rcti(op, &rect);
-
+  const eSelectOp sel_op = RNA_enum_get<eSelectOp>(op->ptr, "mode");
+  rctf rect;
+  WM_operator_properties_border_to_rctf(op, &rect);
+  short mode = ACTKEYS_BORDERSEL_ALLKEYS;
   /* selection 'mode' depends on whether box_select region only matters on one axis */
   if (RNA_boolean_get(op->ptr, "axis_range")) {
     /* Mode depends on which axis of the range is larger to determine which axis to use:
@@ -649,19 +736,63 @@ static wmOperatorStatus actkeys_box_select_exec(bContext *C, wmOperator *op)
      *   as frame-range one is often used for tweaking timing when "blocking",
      *   while channels is not that useful...
      */
-    if (BLI_rcti_size_x(&rect) >= BLI_rcti_size_y(&rect)) {
+    if (BLI_rctf_size_x(&rect) >= BLI_rctf_size_y(&rect)) {
       mode = ACTKEYS_BORDERSEL_FRAMERANGE;
     }
     else {
       mode = ACTKEYS_BORDERSEL_CHANNELS;
     }
   }
-  else {
-    mode = ACTKEYS_BORDERSEL_ALLKEYS;
-  }
 
-  /* apply box_select action */
-  box_select_action(&ac, rect, mode, selectmode);
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    /* Note that a lack of ANIM_UI_get_key_size padding to the rctf x-axis means that the box MUST
+     * overlap the frame of the key, not just the shape. That is consistent with the behavior of
+     * the previous selection code. */
+
+    using namespace ed::animfilter;
+    ChannelArena &channels = ed::action::get_summary_tree(*C);
+    if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
+      change_selection_on_all(channels, SEL_DESELECT);
+    }
+
+    if (SummaryChannel *root = channels.root()) {
+      SelectionMode selection_mode = SelectionMode::ADD;
+      if (sel_op == SEL_OP_SUB) {
+        selection_mode = SelectionMode::SUBTRACT;
+      }
+      View2D *v2d = &ac.region->v2d;
+      rctf rectf;
+      /* Convert mouse coordinates to frame ranges and channel
+       * coordinates corrected for view pan/zoom. */
+      ui::view2d_region_to_view_rctf(v2d, &rect, &rectf);
+      if (mode == ACTKEYS_BORDERSEL_FRAMERANGE) {
+        root->change_datapoint_selection(selection_mode, {rectf.xmin, rectf.xmax});
+      }
+      else {
+        const float first_channel = ANIM_UI_get_first_channel_top(v2d);
+        const float channel_step = ANIM_UI_get_channel_step();
+        const bool visit_root = true;
+        Bounds<float> selection_bounds = {rectf.xmin, rectf.xmax};
+        if (mode == ACTKEYS_BORDERSEL_CHANNELS) {
+          selection_bounds = {-INFINITY, INFINITY};
+        }
+        foreach_expanded(*root, visit_root, [&](AnimationChannel &channel, const int row_index) {
+          const float row_top = first_channel - row_index * channel_step;
+          if (row_top > rectf.ymin && row_top - channel_step < rectf.ymax) {
+            channel.change_datapoint_selection(selection_mode, selection_bounds);
+          }
+        });
+      }
+    }
+  }
+  else {
+    const eEditKeyframes_Select selectmode = (sel_op != SEL_OP_SUB) ? SELECT_ADD : SELECT_SUBTRACT;
+    if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
+      deselect_action_keys(&ac, 1, SELECT_SUBTRACT);
+    }
+
+    box_select_action(&ac, rect, mode, selectmode);
+  }
 
   /* set notifier that keyframe selection have changed */
   WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_SELECTED, nullptr);
@@ -684,7 +815,7 @@ void ACTION_OT_select_box(wmOperatorType *ot)
   ot->modal = WM_gesture_box_modal;
   ot->cancel = WM_gesture_box_cancel;
 
-  ot->poll = ED_operator_action_active;
+  ot->poll = ED_operator_region_action_active;
 
   /* flags */
   ot->flag = OPTYPE_UNDO;
@@ -712,12 +843,12 @@ void ACTION_OT_select_box(wmOperatorType *ot)
  * \{ */
 
 struct RegionSelectData {
-  bAnimContext *ac;
-  short mode;
-  short selectmode;
+  bAnimContext *ac = nullptr;
+  eEditKeyframes_Validate mode = BEZT_NOT_OK;
+  eEditKeyframes_Select selectmode = SELECT_REPLACE;
 
-  KeyframeEditData ked;
-  KeyframeEditFunc ok_cb, select_cb;
+  KeyframeEditData ked{};
+  KeyframeEditFunc ok_cb = nullptr, select_cb = nullptr;
 };
 
 static void region_select_elem(RegionSelectData *sel_data, bAnimListElem *ale, bool summary)
@@ -761,9 +892,7 @@ static void region_select_elem(RegionSelectData *sel_data, bAnimListElem *ale, b
     case ANIMTYPE_MASKDATABLOCK: {
       Mask *mask = static_cast<Mask *>(ale->data);
       MaskLayer *masklay;
-      for (masklay = static_cast<MaskLayer *>(mask->masklayers.first); masklay;
-           masklay = masklay->next)
-      {
+      for (masklay = mask->masklayers.first(); masklay; masklay = masklay->next) {
         ED_masklayer_frames_select_region(
             &sel_data->ked, masklay, sel_data->mode, sel_data->selectmode);
       }
@@ -804,7 +933,7 @@ static void region_select_elem(RegionSelectData *sel_data, bAnimListElem *ale, b
 
 static void region_select_action_keys(bAnimContext *ac,
                                       const rctf *rectf_view,
-                                      short mode,
+                                      const eEditKeyframes_Validate mode,
                                       eEditKeyframes_Select selectmode,
                                       void *data)
 {
@@ -832,7 +961,7 @@ static void region_select_action_keys(bAnimContext *ac,
   sel_data.ok_cb = ANIM_editkeyframes_ok(mode);
 
   /* init editing data */
-  memset(&sel_data.ked, 0, sizeof(KeyframeEditData));
+  sel_data.ked = {};
   if (mode == BEZT_OK_CHANNEL_LASSO) {
     KeyframeEdit_LassoData *data_lasso = static_cast<KeyframeEdit_LassoData *>(data);
     data_lasso->rectf_scaled = &scaled_rectf;
@@ -851,9 +980,7 @@ static void region_select_action_keys(bAnimContext *ac,
   const float channel_step = ANIM_UI_get_channel_step();
 
   /* loop over data, doing region select */
-  for (ale = static_cast<bAnimListElem *>(anim_data.first); ale;
-       ale = ale->next, ymax -= channel_step)
-  {
+  for (ale = anim_data.first(); ale; ale = ale->next, ymax -= channel_step) {
     /* get new vertical minimum extent of channel */
     const float ymin = ymax - channel_step;
 
@@ -868,8 +995,13 @@ static void region_select_action_keys(bAnimContext *ac,
      */
     if (ANIM_nla_mapping_allowed(ale)) {
       sel_data.ked.iterflags &= ~(KED_F1_NLA_UNMAP | KED_F2_NLA_UNMAP);
-      sel_data.ked.f1 = ANIM_nla_tweakedit_remap(ale, rectf.xmin, NLATIME_CONVERT_UNMAP);
-      sel_data.ked.f2 = ANIM_nla_tweakedit_remap(ale, rectf.xmax, NLATIME_CONVERT_UNMAP);
+      const float f1 = ANIM_nla_tweakedit_remap(ale, rectf.xmin, NLATIME_CONVERT_UNMAP);
+      const float f2 = ANIM_nla_tweakedit_remap(ale, rectf.xmax, NLATIME_CONVERT_UNMAP);
+
+      /* Make sure f1 & f2 are in order (e.g. in case of NLASTRIP_FLAG_REVERSE). Note: will still
+       * fail for the Summary (since that is excluded from NLA remapping). */
+      sel_data.ked.f1 = math::min(f1, f2);
+      sel_data.ked.f2 = math::max(f1, f2);
     }
     else {
       sel_data.ked.iterflags |= (KED_F1_NLA_UNMAP | KED_F2_NLA_UNMAP); /* for summary tracks */
@@ -887,7 +1019,7 @@ static void region_select_action_keys(bAnimContext *ac,
     scaled_rectf.ymax = ymax;
 
     /* perform vertical suitability check (if applicable) */
-    if ((mode == ACTKEYS_BORDERSEL_FRAMERANGE) || !((ymax < rectf.ymin) || (ymin > rectf.ymax))) {
+    if ((mode == BEZT_OK_FRAME) || !((ymax < rectf.ymin) || (ymin > rectf.ymax))) {
       region_select_elem(&sel_data, ale, false);
     }
   }
@@ -918,7 +1050,7 @@ static wmOperatorStatus actkeys_lassoselect_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
-  const eSelectOp sel_op = eSelectOp(RNA_enum_get(op->ptr, "mode"));
+  const eSelectOp sel_op = RNA_enum_get<eSelectOp>(op->ptr, "mode");
   const eEditKeyframes_Select selectmode = (sel_op != SEL_OP_SUB) ? SELECT_ADD : SELECT_SUBTRACT;
   if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
     deselect_action_keys(&ac, 1, SELECT_SUBTRACT);
@@ -950,7 +1082,7 @@ void ACTION_OT_select_lasso(wmOperatorType *ot)
   ot->invoke = WM_gesture_lasso_invoke;
   ot->modal = WM_gesture_lasso_modal;
   ot->exec = actkeys_lassoselect_exec;
-  ot->poll = ED_operator_action_active;
+  ot->poll = ED_operator_region_action_active;
   ot->cancel = WM_gesture_lasso_cancel;
 
   /* flags */
@@ -980,7 +1112,7 @@ static wmOperatorStatus action_circle_select_exec(bContext *C, wmOperator *op)
   }
 
   const eSelectOp sel_op = ED_select_op_modal(
-      eSelectOp(RNA_enum_get(op->ptr, "mode")),
+      RNA_enum_get<eSelectOp>(op->ptr, "mode"),
       WM_gesture_is_modal_first(static_cast<wmGesture *>(op->customdata)));
   const eEditKeyframes_Select selectmode = (sel_op != SEL_OP_SUB) ? SELECT_ADD : SELECT_SUBTRACT;
   if (SEL_OP_USE_PRE_DESELECT(sel_op)) {
@@ -1017,7 +1149,7 @@ void ACTION_OT_select_circle(wmOperatorType *ot)
   ot->invoke = WM_gesture_circle_invoke;
   ot->modal = WM_gesture_circle_modal;
   ot->exec = action_circle_select_exec;
-  ot->poll = ED_operator_action_active;
+  ot->poll = ED_operator_region_action_active;
   ot->cancel = WM_gesture_circle_cancel;
   ot->get_name = ED_select_circle_get_name;
 
@@ -1065,7 +1197,7 @@ static void markers_selectkeys_between(bAnimContext *ac)
   eAnimFilter_Flags filter;
 
   KeyframeEditFunc ok_cb, select_cb;
-  KeyframeEditData ked = {{nullptr}};
+  KeyframeEditData ked{};
   float min, max;
 
   /* get extreme markers */
@@ -1102,7 +1234,8 @@ static void markers_selectkeys_between(bAnimContext *ac)
         ED_masklayer_frames_select_box(static_cast<MaskLayer *>(ale.data), min, max, SELECT_ADD);
         break;
 
-      case ANIMTYPE_FCURVE: {
+      case ANIMTYPE_FCURVE:
+      case ANIMTYPE_NLACURVE: {
         FCurve *fcurve = static_cast<FCurve *>(ale.key_data);
         ANIM_nla_mapping_apply_if_needed_fcurve(&ale, fcurve, false, true);
         ANIM_fcurve_keyframes_loop(&ked, fcurve, ok_cb, select_cb, nullptr);
@@ -1129,7 +1262,7 @@ static void columnselect_action_keys(bAnimContext *ac, short mode)
   Scene *scene = ac->scene;
   CfraElem *ce;
   KeyframeEditFunc select_cb, ok_cb;
-  KeyframeEditData ked = {{nullptr}};
+  KeyframeEditData ked{};
 
   /* build list of columns */
   switch (mode) {
@@ -1145,7 +1278,7 @@ static void columnselect_action_keys(bAnimContext *ac, short mode)
                   static_cast<bGPDlayer *>(ale.data), &ked.cfra_elem_list, true);
               break;
             case ANIMTYPE_GREASE_PENCIL_LAYER:
-              ed::greasepencil ::create_keyframe_edit_data_selected_frames_list(
+              ed::greasepencil::create_keyframe_edit_data_selected_frames_list(
                   &ked, static_cast<GreasePencilLayer *>(ale.data)->wrap());
               break;
             default:
@@ -1228,8 +1361,8 @@ static void columnselect_action_keys(bAnimContext *ac, short mode)
   }
 
   /* free elements */
-  BLI_freelistN(&ked.cfra_elem_list);
-  BLI_freelistN(&ked.time_marker_list);
+  ked.cfra_elem_list.free_no_destruct();
+  ked.time_marker_list.free_no_destruct();
 
   ANIM_animdata_update(ac, &anim_data);
   ANIM_animdata_freelist(&anim_data);
@@ -1358,7 +1491,7 @@ static void select_moreless_action_keys(bAnimContext *ac, short mode)
   ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
   eAnimFilter_Flags filter;
 
-  KeyframeEditData ked = {{nullptr}};
+  KeyframeEditData ked{};
   KeyframeEditFunc build_cb;
 
   /* init selmap building data */
@@ -1383,14 +1516,12 @@ static void select_moreless_action_keys(bAnimContext *ac, short mode)
     }
 
     /* build up map of whether F-Curve's keyframes should be selected or not */
-    ked.data = MEM_new_zeroed(fcu->totvert, "selmap actEdit more");
+    Array<char> selmap(fcu->totvert, 0);
+    ked.data = selmap.data();
     ANIM_fcurve_keyframes_loop(&ked, fcu, nullptr, build_cb, nullptr);
 
     /* based on this map, adjust the selection status of the keyframes */
     ANIM_fcurve_keyframes_loop(&ked, fcu, nullptr, bezt_selmap_flush, nullptr);
-
-    /* free the selmap used here */
-    MEM_delete_void(ked.data);
     ked.data = nullptr;
   }
 
@@ -1498,7 +1629,7 @@ static void actkeys_select_leftright(bAnimContext *ac,
   eAnimFilter_Flags filter;
 
   KeyframeEditFunc ok_cb, select_cb;
-  KeyframeEditData ked = {{nullptr}};
+  KeyframeEditData ked{};
   Scene *scene = ac->scene;
 
   /* if select mode is replace, deselect all keyframes (and channels) first */
@@ -1550,7 +1681,8 @@ static void actkeys_select_leftright(bAnimContext *ac,
             static_cast<MaskLayer *>(ale.data), ked.f1, ked.f2, select_mode);
         break;
 
-      case ANIMTYPE_FCURVE: {
+      case ANIMTYPE_FCURVE:
+      case ANIMTYPE_NLACURVE: {
         FCurve *fcurve = static_cast<FCurve *>(ale.key_data);
         ANIM_nla_mapping_apply_if_needed_fcurve(&ale, fcurve, false, true);
         ANIM_fcurve_keyframes_loop(&ked, fcurve, ok_cb, select_cb, nullptr);
@@ -1702,7 +1834,7 @@ static void actkeys_mselect_single(bAnimContext *ac,
                                    const eEditKeyframes_Select select_mode,
                                    float selx)
 {
-  KeyframeEditData ked = {{nullptr}};
+  KeyframeEditData ked{};
   KeyframeEditFunc select_cb, ok_cb;
 
   /* get functions for selecting keyframes */
@@ -1797,7 +1929,7 @@ static void actkeys_mselect_column(bAnimContext *ac, eEditKeyframes_Select selec
   eAnimFilter_Flags filter;
 
   KeyframeEditFunc select_cb, ok_cb;
-  KeyframeEditData ked = {{nullptr}};
+  KeyframeEditData ked{};
 
   /* set up BezTriple edit callbacks */
   select_cb = ANIM_editkeyframes_select(select_mode);
@@ -1833,8 +1965,8 @@ static void actkeys_mselect_column(bAnimContext *ac, eEditKeyframes_Select selec
   }
 
   /* free elements */
-  BLI_freelistN(&ked.cfra_elem_list);
-  BLI_freelistN(&ked.time_marker_list);
+  ked.cfra_elem_list.free_no_destruct();
+  ked.time_marker_list.free_no_destruct();
 
   ANIM_animdata_update(ac, &anim_data);
   ANIM_animdata_freelist(&anim_data);
@@ -1895,7 +2027,7 @@ static void actkeys_mselect_channel_only(bAnimContext *ac,
 
 static wmOperatorStatus mouse_action_keys(bAnimContext *ac,
                                           const int mval[2],
-                                          eEditKeyframes_Select select_mode,
+                                          const bool extend,
                                           const bool deselect_all,
                                           const bool column,
                                           const bool same_channel,
@@ -1918,19 +2050,18 @@ static wmOperatorStatus mouse_action_keys(bAnimContext *ac,
   actkeys_find_key_at_position(
       ac, filter, mval[0], mval[1], &ale, &selx, &frame, &found, &is_selected);
 
-  if (select_mode != SELECT_REPLACE) {
+  if (extend) {
     wait_to_deselect_others = false;
   }
 
   /* For replacing selection, if we have something to select, we have to clear existing selection.
    * The same goes if we found nothing to select, and deselect_all is true
    * (deselect on nothing behavior). */
-  if ((select_mode == SELECT_REPLACE && found) || (!found && deselect_all)) {
-    /* reset selection mode for next steps */
-    select_mode = SELECT_ADD;
+  if ((!extend && found) || (!found && deselect_all)) {
 
-    /* Rather than deselecting others, users may want to drag to box-select (drag from empty space)
-     * or tweak-translate an already selected item. If these cases may apply, delay deselection. */
+    /* Rather than deselecting others, users may want to drag to box-select (drag from empty
+     * space) or tweak-translate an already selected item. If these cases may apply, delay
+     * deselection. */
     if (wait_to_deselect_others && (!found || is_selected)) {
       ret_value = OPERATOR_RUNNING_MODAL;
     }
@@ -2014,6 +2145,7 @@ static wmOperatorStatus mouse_action_keys(bAnimContext *ac,
   /* only select keyframes if we clicked on a valid channel and hit something */
   if (ale != nullptr) {
     if (found) {
+      const eEditKeyframes_Select select_mode = extend ? SELECT_INVERT : SELECT_ADD;
       /* apply selection to keyframes */
       if (column) {
         /* select all keyframes in the same frame as the one we hit on the active channel
@@ -2045,37 +2177,126 @@ static wmOperatorStatus mouse_action_keys(bAnimContext *ac,
   return ret_value;
 }
 
-/* handle clicking */
+enum class ClickSelectRange : int8_t {
+  SINGLE,
+  COLUMN,
+  ROW,
+};
+
+static wmOperatorStatus handle_no_key_under_cursor(ed::animfilter::ChannelArena &channels,
+                                                   const bool deselect_all,
+                                                   const bool wait_to_deselect_others)
+{
+  if (!deselect_all) {
+    return OPERATOR_FINISHED;
+  }
+  if (wait_to_deselect_others) {
+    return OPERATOR_RUNNING_MODAL;
+  }
+  change_selection_on_all(channels, SEL_DESELECT);
+  return OPERATOR_FINISHED;
+}
+
+/** Handle clicking on keyframes. */
+static wmOperatorStatus handle_channel_keys_click(ed::animfilter::ChannelArena &channels,
+                                                  View2D &v2d,
+                                                  const int2 mval,
+                                                  const ClickSelectRange range_mode,
+                                                  const bool extend,
+                                                  const bool deselect_all,
+                                                  bool wait_to_deselect_others)
+{
+  using namespace ed::animfilter;
+
+  if (!channels.root()) {
+    /* Nothing to (de)select, so trivially done. */
+    return OPERATOR_FINISHED;
+  }
+
+  if (extend) {
+    wait_to_deselect_others = false;
+  }
+
+  auto [channel_under_cursor,
+        closest_datapoint] = dopesheet_key_area_closest_to_pos(*channels.root(), v2d, mval);
+
+  if (!channel_under_cursor || !closest_datapoint) {
+    return handle_no_key_under_cursor(channels, deselect_all, wait_to_deselect_others);
+  }
+
+  wmOperatorStatus ret_value = OPERATOR_FINISHED;
+  if (!extend) {
+    if (wait_to_deselect_others && closest_datapoint->is_selected) {
+      ret_value = OPERATOR_RUNNING_MODAL;
+    }
+    else {
+      change_selection_on_all(channels, SEL_DESELECT);
+    }
+  }
+
+  const SelectionMode selection_mode = extend ? SelectionMode::INVERT : SelectionMode::ADD;
+
+  switch (range_mode) {
+    case ClickSelectRange::SINGLE:
+      channel_under_cursor->change_datapoint_selection(
+          selection_mode, {closest_datapoint->frame, closest_datapoint->frame});
+      break;
+    case ClickSelectRange::ROW:
+      channel_under_cursor->change_datapoint_selection(selection_mode);
+      break;
+    case ClickSelectRange::COLUMN:
+      for (DataChannel *channel : channels.data_channels) {
+        channel->change_datapoint_selection(selection_mode,
+                                            {closest_datapoint->frame, closest_datapoint->frame});
+      }
+      break;
+  }
+  return ret_value;
+}
+
+/** Handle clicking on keys. */
 static wmOperatorStatus actkeys_clickselect_exec(bContext *C, wmOperator *op)
 {
   bAnimContext ac;
-  wmOperatorStatus ret_value;
 
   /* get editor data */
   if (ANIM_animdata_get_context(C, &ac) == 0) {
     return OPERATOR_CANCELLED;
   }
 
-  /* get useful pointers from animation context data */
-  // region = ac.region; /* UNUSED. */
-
   /* select mode is either replace (deselect all, then add) or add/extend */
-  const eEditKeyframes_Select selectmode = RNA_boolean_get(op->ptr, "extend") ? SELECT_INVERT :
-                                                                                SELECT_REPLACE;
+  const bool extend = RNA_boolean_get(op->ptr, "extend");
   const bool deselect_all = RNA_boolean_get(op->ptr, "deselect_all");
   const bool wait_to_deselect_others = RNA_boolean_get(op->ptr, "wait_to_deselect_others");
-  int mval[2];
 
   /* column selection */
   const bool column = RNA_boolean_get(op->ptr, "column");
   const bool channel = RNA_boolean_get(op->ptr, "channel");
 
+  int mval[2];
   mval[0] = RNA_int_get(op->ptr, "mouse_x");
   mval[1] = RNA_int_get(op->ptr, "mouse_y");
 
-  /* Select keyframe(s) based upon mouse position. */
-  ret_value = mouse_action_keys(
-      &ac, mval, selectmode, deselect_all, column, channel, wait_to_deselect_others);
+  wmOperatorStatus ret_value;
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    using namespace ed::animfilter;
+    ChannelArena &channels = ed::action::get_summary_tree(*C);
+    /* Using an enum to represent the mutually exclusive booleans in a single state. */
+    ClickSelectRange range_mode = ClickSelectRange::SINGLE;
+    if (column) {
+      range_mode = ClickSelectRange::COLUMN;
+    }
+    else if (channel) {
+      range_mode = ClickSelectRange::ROW;
+    }
+    ret_value = handle_channel_keys_click(
+        channels, ac.region->v2d, mval, range_mode, extend, deselect_all, wait_to_deselect_others);
+  }
+  else {
+    /* Select keyframe(s) based upon mouse position. */
+    ret_value = mouse_action_keys(
+        &ac, mval, extend, deselect_all, column, channel, wait_to_deselect_others);
+  }
 
   /* set notifier that keyframe selection (and channels too) have changed */
   WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_SELECTED, nullptr);
@@ -2095,7 +2316,7 @@ void ACTION_OT_clickselect(wmOperatorType *ot)
   ot->description = "Select keyframes by clicking on them";
 
   /* callbacks */
-  ot->poll = ED_operator_action_active;
+  ot->poll = ED_operator_region_action_active;
   ot->exec = actkeys_clickselect_exec;
   ot->invoke = WM_generic_select_invoke;
   ot->modal = WM_generic_select_modal;
@@ -2137,6 +2358,81 @@ void ACTION_OT_clickselect(wmOperatorType *ot)
                          "Only Channel",
                          "Select all the keyframes in the channel under the mouse");
   RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Select by Keyframe Type operator
+ * \{ */
+
+static wmOperatorStatus select_by_type_exec(bContext *C, wmOperator *op)
+{
+  bAnimContext ac;
+
+  if (ANIM_animdata_get_context(C, &ac) == 0) {
+    return OPERATOR_CANCELLED;
+  }
+
+  ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
+  const eAnimFilter_Flags filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_VISIBLE |
+                                    ANIMFILTER_NODUPLIS | ANIMFILTER_FOREDIT |
+                                    ANIMFILTER_FCURVESONLY);
+  ANIM_animdata_filter(&ac, &anim_data, filter, ac.data, ac.datatype);
+  const eBezTriple_KeyframeType key_type = RNA_enum_get<eBezTriple_KeyframeType>(op->ptr, "type");
+  const bool extend = RNA_boolean_get(op->ptr, "extend");
+  for (bAnimListElem &elem : anim_data) {
+    FCurve *fcurve = static_cast<FCurve *>(elem.data);
+    if (!fcurve->bezt) {
+      continue;
+    }
+    for (int i = 0; i < fcurve->totvert; i++) {
+      BezTriple &key = fcurve->bezt[i];
+      if (BEZKEYTYPE(&key) == key_type) {
+        BEZT_SEL_ALL(&key);
+      }
+      else if (!extend) {
+        BEZT_DESEL_ALL(&key);
+      }
+    }
+  }
+
+  WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_SELECTED, nullptr);
+  ANIM_animdata_freelist(&anim_data);
+
+  return OPERATOR_FINISHED;
+}
+
+static bool select_by_type_poll(bContext *C)
+{
+  return ED_operator_graphedit_active(C) || ED_operator_action_active(C);
+}
+
+void ACTION_OT_select_by_type(wmOperatorType *ot)
+{
+  ot->name = "Select by Type";
+  ot->idname = "ACTION_OT_select_by_type";
+  ot->description = "Select all keyframes of the given type";
+
+  ot->exec = select_by_type_exec;
+  ot->poll = select_by_type_poll;
+
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+
+  PropertyRNA *prop = RNA_def_boolean(ot->srna,
+                                      "extend",
+                                      true,
+                                      "Extend Selection",
+                                      "Keeps the current selection and adds the given type to it. "
+                                      "If disabled, only keys of the type will be selected");
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+
+  RNA_def_enum(ot->srna,
+               "type",
+               rna_enum_beztriple_keyframe_type_items,
+               0,
+               "Type",
+               "The type of keyframe to select");
 }
 
 /** \} */

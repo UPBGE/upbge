@@ -8,10 +8,10 @@
 
 #include "BLI_array.hh"
 #include "BLI_hash.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_rand.hh"
 #include "BLI_set.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
 #include "BLI_task.hh"
 
@@ -22,6 +22,7 @@
 #include "DNA_space_types.h"
 
 #include "BKE_colortools.hh"
+#include "BKE_idprop.hh"
 #include "BKE_screen.hh"
 
 #include "RNA_access.hh"
@@ -100,6 +101,7 @@ static void modifier_ops_extra_draw(bContext *C, ui::Layout *layout, void *smd_v
     return;
   }
   StripModifierData *smd = static_cast<StripModifierData *>(smd_v);
+  PointerRNA mod_ptr = RNA_pointer_create_discrete(&sequencer_scene->id, RNA_StripModifier, smd);
 
   PointerRNA op_ptr;
   /* Duplicate. */
@@ -138,8 +140,13 @@ static void modifier_ops_extra_draw(bContext *C, ui::Layout *layout, void *smd_v
                     wm::OpCallContext::InvokeDefault,
                     UI_ITEM_NONE);
     RNA_string_set(&op_ptr, "modifier", smd->name);
-    RNA_int_set(&op_ptr, "index", BLI_listbase_count(&strip->modifiers) - 1);
+    RNA_int_set(&op_ptr, "index", strip->modifiers.count() - 1);
     row.enabled_set(smd->next != nullptr);
+  }
+
+  if (smd->type == eSeqModifierType_Compositor) {
+    layout->separator();
+    layout->prop(&mod_ptr, "show_group_selector", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 }
 
@@ -166,6 +173,12 @@ static void modifier_panel_header(const bContext * /*C*/, Panel *panel)
    * Count how many buttons are added to the header to check if there is enough space. */
   int buttons_number = 0;
   ui::Layout &name_row = row.row(true);
+
+  if (!smd->is_type_sound()) {
+    sub = &row.row(true);
+    sub->prop(ptr, "show_preview", UI_ITEM_NONE, "", ICON_NONE);
+    buttons_number++;
+  }
 
   sub = &row.row(true);
   sub->prop(ptr, "enable", UI_ITEM_NONE, "", ICON_NONE);
@@ -334,15 +347,17 @@ void store_pixel_raw(float4 pix, float *ptr)
 }
 
 ImBuf *modifier_render_mask_input(const ModifierApplyContext &context,
-                                  const StripModifierData &smd,
-                                  int timeline_frame)
+                                  const StripModifierData &smd)
 {
   ImBuf *mask = nullptr;
 
   if (smd.mask_input_type == STRIP_MASK_INPUT_STRIP) {
     if (smd.mask_strip) {
-      mask = seq_render_strip(
-          &context.render_data, &context.render_state, smd.mask_strip, timeline_frame);
+      mask = seq_render_strip(&context.render_data,
+                              &context.render_state,
+                              smd.mask_strip,
+                              context.timeline_frame)
+                 .image;
     }
   }
   else if (smd.mask_input_type == STRIP_MASK_INPUT_ID) {
@@ -362,7 +377,7 @@ ImBuf *modifier_render_mask_input(const ModifierApplyContext &context,
                            context.render_data.rectx,
                            context.render_data.recty,
                            smd.mask_id,
-                           timeline_frame - frame_offset,
+                           context.timeline_frame - frame_offset,
                            false);
   }
 
@@ -388,6 +403,7 @@ static void modifier_types_init(StripModifierTypeInfo *types[])
   INIT_TYPE(SoundEqualizer);
   INIT_TYPE(Pitch);
   INIT_TYPE(Echo);
+  INIT_TYPE(Compressor);
   INIT_TYPE(Tonemap);
   INIT_TYPE(WhiteBalance);
 #undef INIT_TYPE
@@ -398,7 +414,7 @@ void modifiers_init()
   modifier_types_init(modifiersTypes);
 }
 
-const StripModifierTypeInfo *modifier_type_info_get(int type)
+const StripModifierTypeInfo *modifier_type_info_get(eStripModifierType type)
 {
   if (type <= 0 || type >= NUM_STRIP_MODIFIER_TYPES) {
     return nullptr;
@@ -406,7 +422,7 @@ const StripModifierTypeInfo *modifier_type_info_get(int type)
   return modifiersTypes[type];
 }
 
-StripModifierData *modifier_new(Strip *strip, const char *name, int type)
+StripModifierData *modifier_new(Strip *strip, const char *name, eStripModifierType type)
 {
   StripModifierData *smd;
   const StripModifierTypeInfo *smti = modifier_type_info_get(type);
@@ -414,7 +430,7 @@ StripModifierData *modifier_new(Strip *strip, const char *name, int type)
   smd = static_cast<StripModifierData *>(MEM_new_zeroed(smti->struct_size, "sequence modifier"));
 
   smd->type = type;
-  smd->flag |= STRIP_MODIFIER_FLAG_EXPANDED;
+  smd->flag |= STRIP_MODIFIER_FLAG_EXPANDED | STRIP_MODIFIER_FLAG_SHOW_PREVIEW;
   smd->ui_expand_flag |= UI_PANEL_DATA_EXPAND_ROOT;
   smd->runtime = MEM_new<StripModifierDataRuntime>(__func__);
 
@@ -448,6 +464,16 @@ bool modifier_remove(Strip *strip, StripModifierData *smd)
     return false;
   }
 
+  if (smd->flag & STRIP_MODIFIER_FLAG_ACTIVE) {
+    /* Prefer the next modifier but use the previous if this modifier is the last in the list. */
+    if (smd->next != nullptr) {
+      modifier_set_active(strip, smd->next);
+    }
+    else if (smd->prev != nullptr) {
+      modifier_set_active(strip, smd->prev);
+    }
+  }
+
   BLI_remlink(&strip->modifiers, smd);
   modifier_free(smd);
 
@@ -456,14 +482,11 @@ bool modifier_remove(Strip *strip, StripModifierData *smd)
 
 void modifier_clear(Strip *strip)
 {
-  StripModifierData *smd, *smd_next;
-
-  for (smd = static_cast<StripModifierData *>(strip->modifiers.first); smd; smd = smd_next) {
-    smd_next = smd->next;
-    modifier_free(smd);
+  for (StripModifierData &smd : strip->modifiers.items_mutable()) {
+    modifier_free(&smd);
   }
 
-  BLI_listbase_clear(&strip->modifiers);
+  strip->modifiers.clear_no_delete();
 }
 
 void modifier_free(StripModifierData *smd)
@@ -476,6 +499,9 @@ void modifier_free(StripModifierData *smd)
 
   if (smd->runtime) {
     MEM_delete(smd->runtime);
+  }
+  if (smd->system_properties != nullptr) {
+    IDP_FreeProperty_ex(smd->system_properties, false);
   }
 
   MEM_delete(smd);
@@ -515,9 +541,9 @@ static bool skip_modifier(Scene *scene, const StripModifierData *smd, int timeli
   return strip_has_ended_skip || missing_data_skip;
 }
 
-void modifier_apply_stack(ModifierApplyContext &context, int timeline_frame)
+void modifier_apply_stack(ModifierApplyContext &context)
 {
-  if (context.strip.modifiers.first == nullptr) {
+  if (context.strip.modifiers.first() == nullptr) {
     return;
   }
 
@@ -529,23 +555,33 @@ void modifier_apply_stack(ModifierApplyContext &context, int timeline_frame)
       continue;
     }
 
-    /* modifier is muted, do nothing */
-    if (smd.flag & STRIP_MODIFIER_FLAG_MUTE) {
+    const bool show_preview = (smd.flag & STRIP_MODIFIER_FLAG_SHOW_PREVIEW) != 0;
+    const bool show_render = (smd.flag & STRIP_MODIFIER_FLAG_MUTE) == 0;
+
+    if (context.render_data.render && !show_render) {
       continue;
     }
 
-    if (smti->apply && !skip_modifier(context.render_data.scene, &smd, timeline_frame)) {
-      smti->apply(context, &smd, timeline_frame);
+    if (!context.render_data.render && !show_preview) {
+      continue;
+    }
+
+    if (smti->apply && !skip_modifier(context.render_data.scene, &smd, context.timeline_frame)) {
+      smti->apply(context, &smd);
     }
   }
 }
 
-StripModifierData *modifier_copy(Strip &strip_dst, StripModifierData *mod_src)
+StripModifierData *modifier_copy(Strip &strip_dst, StripModifierData *mod_src, const int flag)
 {
   const StripModifierTypeInfo *smti = modifier_type_info_get(mod_src->type);
   StripModifierData *mod_new = MEM_dupalloc(mod_src);
-  /* Ensure at most one active modifier at a time. */
-  mod_new->flag &= ~STRIP_MODIFIER_FLAG_ACTIVE;
+
+  mod_new->system_properties = nullptr;
+  if (mod_src->system_properties) {
+    mod_new->system_properties = IDP_CopyProperty_ex(mod_src->system_properties, flag);
+  }
+
   mod_new->runtime = MEM_new<StripModifierDataRuntime>(__func__);
 
   if (smti && smti->copy_data) {
@@ -562,14 +598,14 @@ StripModifierData *modifier_copy(Strip &strip_dst, StripModifierData *mod_src)
   return mod_new;
 }
 
-void modifier_list_copy(Strip *strip_new, Strip *strip)
+void modifier_list_copy(Strip *strip_new, Strip *strip, const int flag)
 {
   for (StripModifierData &smd : strip->modifiers) {
-    modifier_copy(*strip_new, &smd);
+    modifier_copy(*strip_new, &smd, flag);
   }
 }
 
-int sequence_supports_modifiers(Strip *strip)
+bool strip_supports_modifiers(const Strip *strip)
 {
   return (strip->type != STRIP_TYPE_SOUND);
 }
@@ -617,8 +653,9 @@ void modifier_set_active(Strip *strip, StripModifierData *smd)
 void modifier_type_panel_id(eStripModifierType type, char *r_idname)
 {
   const StripModifierTypeInfo *mti = modifier_type_info_get(type);
-  BLI_string_join(
-      r_idname, sizeof(PanelType::idname), STRIP_MODIFIER_TYPE_PANEL_PREFIX, mti->idname);
+  BLI_string_join(MutableCStr(r_idname, sizeof(PanelType::idname)),
+                  STRIP_MODIFIER_TYPE_PANEL_PREFIX,
+                  mti->idname);
 }
 
 void foreach_strip_modifier_id(Strip *strip, const FunctionRef<void(ID *)> fn)
@@ -632,6 +669,11 @@ void foreach_strip_modifier_id(Strip *strip, const FunctionRef<void(ID *)> fn)
       if (modifier_data->node_group) {
         fn(reinterpret_cast<ID *>(modifier_data->node_group));
       }
+    }
+    if (smd.system_properties) {
+      IDP_foreach_property(smd.system_properties, IDP_TYPE_FILTER_ID, [&](IDProperty *id_prop) {
+        fn((ID *)id_prop->data.pointer);
+      });
     }
   }
 }
@@ -648,6 +690,10 @@ void modifier_blend_write(BlendWriter *writer, ListBaseT<StripModifierData> *mod
     const StripModifierTypeInfo *smti = modifier_type_info_get(smd.type);
 
     if (smti) {
+      if (smd.system_properties) {
+        IDP_BlendWrite(writer, smd.system_properties);
+      }
+
       writer->write_struct_by_name(smti->struct_name, &smd);
       if (smti->blend_write) {
         smti->blend_write(writer, &smd);
@@ -661,9 +707,16 @@ void modifier_blend_write(BlendWriter *writer, ListBaseT<StripModifierData> *mod
 
 void modifier_blend_read_data(BlendDataReader *reader, ListBaseT<StripModifierData> *lb)
 {
-  BLO_read_struct_list(reader, StripModifierData, lb);
+  BLO_read_struct_list_with_type_size<StripModifierData>(
+      reader, lb, [](const StripModifierData &smd) {
+        const StripModifierTypeInfo *smti = modifier_type_info_get(smd.type);
+        return smti ? size_t(smti->struct_size) : sizeof(StripModifierData);
+      });
 
   for (StripModifierData &smd : *lb) {
+    BLO_read_struct(reader, IDProperty, &smd.system_properties);
+    IDP_BlendDataRead(reader, &smd.system_properties);
+
     if (smd.mask_strip) {
       BLO_read_struct(reader, Strip, &smd.mask_strip);
     }

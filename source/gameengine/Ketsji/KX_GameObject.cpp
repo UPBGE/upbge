@@ -44,9 +44,9 @@
 #include "BKE_mball.hh"
 #include "BKE_modifier.hh"
 #include "BKE_object.hh"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
-#include "BLI_listbase.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_listbase.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_mesh_types.h"
 #include "DNA_scene_types.h"
@@ -78,11 +78,6 @@
 
 using namespace blender;
 
-static MT_Vector3 dummy_point = MT_Vector3(0.0f, 0.0f, 0.0f);
-static MT_Vector3 dummy_scaling = MT_Vector3(1.0f, 1.0f, 1.0f);
-static MT_Matrix3x3 dummy_orientation = MT_Matrix3x3(
-    1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
-
 KX_GameObject::ActivityCullingInfo::ActivityCullingInfo()
     : m_flags(ACTIVITY_NONE), m_physicsRadius(0.0f), m_logicRadius(0.0f)
 {
@@ -93,7 +88,9 @@ KX_GameObject::KX_GameObject()
       m_isReplica(false),            // eevee
       m_forceIgnoreParentTx(false),  // eevee
       m_previousLodLevel(-1),        // eevee
-      m_is_dupli_instance(false),    // eevee
+      m_isUpbgeDupliBase(false),      // eevee
+      m_isUpbgeDupliInstance(false),    // eevee
+      m_upbgeDupliObject(nullptr),
       m_cullingSlot(-1),             // eevee
       m_cullingTable(0),             // eevee
       m_evalTransformStale(true),    // eevee
@@ -148,29 +145,18 @@ KX_GameObject::~KX_GameObject()
 #endif  // WITH_PYTHON
 
   /* EEVEE INTEGRATION */
-
   blender::Object *ob = GetBlenderObject();
-
   if (ob) {
     /* Potential issue here with duplis instances pointing to the same blender::Object */
     ob->gameflag &= ~OB_OVERLAY_COLLECTION;
   }
-
   if (m_pSGNode) {
     /* Discard rendered blender::Object */
     DiscardRenderedObject();
-
     /* At KX_Scene exit */
     KX_Scene *scene = GetScene();
-    if (!scene->m_isRuntime) {
-      if (ob && ob->type == OB_MBALL) {
-        DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
-      }
-    }
-
     scene->GetBlenderSceneConverter()->UnregisterGameObject(this);
   }
-
   /* END OF EEVEE INTEGRATION */
 
   RemoveMeshes();
@@ -244,28 +230,25 @@ void KX_GameObject::ForceIgnoreParentTx()
   m_forceIgnoreParentTx = true;
 }
 
-void KX_GameObject::TagForTransformUpdate(bool is_overlay_pass, bool is_last_render_pass)
+/* Before BKE_scene_graph_update_tagged */
+void KX_GameObject::TagForTransformUpdate(bool is_overlay_pass)
 {
-  if (m_is_dupli_instance) {
-    if (GetSGNode()->IsDirty(SG_Node::DIRTY_RENDER)) {
-      TagDupliForTaaReset();
-      if (is_last_render_pass) {
-        GetSGNode()->ClearDirty(SG_Node::DIRTY_RENDER);
-      }
-    }
+  /* Upbge dupli bases and upbge dupli instances are unsynced from depsgraph transform updates (don't tag).
+   * - For upbge dupli bases, transform updates are handled in TagForTransformUpdateEvaluated.
+   * - For upbge dupli instances, transform and color updates are handled by DupliObject.
+   */
+  if (m_isUpbgeDupliBase || m_isUpbgeDupliInstance) {
     return;
   }
   bool staticObject = true;
+  /* SG_Node::DIRTY_RENDER is used to know if an object is static or not. */
   if (GetSGNode()->IsDirty(SG_Node::DIRTY_RENDER)) {
     staticObject = false;
     m_evalTransformStale = true;
-    /* Wait the end of all render passes (main + custom viewports)
-     * to clear dirty render because we want the objects to
-     * be tagged for transform update for each render pass.
-     */
-    if (is_last_render_pass) {
-      GetSGNode()->ClearDirty(SG_Node::DIRTY_RENDER);
-    }
+    /* Wait the end of all render passes (main + custom viewports + overlay)
+     * to call GetSGNode()->ClearDirty because we want the objects to
+     * be tagged for transform update at each render pass. It will
+     * be called in TagForTransformUpdateEvaluated at last render pass. */
   }
 
   /* Static object: the original already holds the transform written when it
@@ -339,41 +322,57 @@ void KX_GameObject::TagForTransformUpdate(bool is_overlay_pass, bool is_last_ren
   m_forceIgnoreParentTx = false;
 }
 
-void KX_GameObject::TagForTransformUpdateEvaluated(bool force, blender::Depsgraph *depsgraph)
+/* After BKE_scene_graph_update_tagged and just before drawing loop */
+void KX_GameObject::TagForTransformUpdateEvaluated(bool is_last_render_pass,
+                                                   bool force,
+                                                   blender::Depsgraph *depsgraph)
 {
-  if (m_is_dupli_instance) {
+  /* UPBGE dupli instance transforms are synchronized through their DupliObject. */
+  if (m_isUpbgeDupliInstance) {
     return;
   }
 
+  /* 1. Apply BGE SceneGraph gameobj WorldTransform to the evaluated object. (Priority to
+   * SceneGraph transform by default). Exception: The transform is overridden by Depsgraph (override_game_priority).*/
+  /* 2. Bump update count for upbge dupli bases because they have not been tagged in
+   * TagForTransformUpdate It is needed in draw code to reset TAA samples (sampling.reset()). */
+  /* 3. Reset SceneGraph dirty render flag. */
+  /* 4. Drawing code will still need ob_eval->last_update_transform or ob_eval->last_update_geometry
+   * fields to be updated for objects not tagged with depsgraph (upbge dupli bases and gpu deformed
+   * objects). It will be done later in the pipeline (eevee_sync.cc, workbench_engine.cc) */
   if (!depsgraph) {
     depsgraph = CTX_data_depsgraph_on_load(KX_GetActiveEngine()->GetContext());
   }
-
   blender::Object *ob_orig = GetBlenderObject();
 
   bool skip_transform = ob_orig->transflag & OB_TRANSFLAG_OVERRIDE_GAME_PRIORITY;
-
   if (skip_transform) {
     SyncTransformWithDepsgraph();
   }
-
-  if (ob_orig && !skip_transform) {
+  if (ob_orig) {
+    const bool dirty = GetSGNode()->IsDirty(SG_Node::DIRTY_RENDER);
     blender::Object *ob_eval = DEG_get_evaluated(depsgraph, ob_orig);
-    /* The evaluated matrix still holds what was written last time unless the
-     * SG moved or the depsgraph evaluated the transform in this update (a
-     * parent, constraint target or other tag): its result may differ from
-     * the SG one (parenting conventions), the SG has the last word. */
-    const bool evaluated_now = ob_eval->runtime->last_update_transform ==
-                               DEG_get_update_count(depsgraph);
-    if (!force && !m_evalTransformStale && !evaluated_now) {
-      return;
+    if (dirty && m_isUpbgeDupliBase) {
+      DEG_bump_update_count(depsgraph);
     }
-    m_evalTransformStale = false;
-
-    float object_to_world[4][4];
-    NodeGetWorldTransform().getValue(&object_to_world[0][0]);
-    copy_m4_m4(ob_eval->runtime->object_to_world.ptr(), object_to_world);
-    BKE_object_apply_mat4(ob_eval, ob_eval->object_to_world().ptr(), false, true);
+    if (!skip_transform) {
+      /* The evaluated matrix still holds what was written last time unless the
+       * SG moved or the depsgraph evaluated the transform in this update (a
+       * parent, constraint target or other tag): its result may differ from
+       * the SG one (parenting conventions), the SG has the last word. */
+      const bool evaluated_now = ob_eval->runtime->last_update_transform ==
+                                 DEG_get_update_count(depsgraph);
+      if (force || dirty || m_evalTransformStale || evaluated_now) {
+        m_evalTransformStale = false;
+        float object_to_world[4][4];
+        NodeGetWorldTransform().getValue(&object_to_world[0][0]);
+        copy_m4_m4(ob_eval->runtime->object_to_world.ptr(), object_to_world);
+        BKE_object_eval_transform_final(depsgraph, ob_eval);
+      }
+    }
+    if (dirty && is_last_render_pass) {
+      GetSGNode()->ClearDirty(SG_Node::DIRTY_RENDER);
+    }
   }
 }
 
@@ -385,7 +384,7 @@ static bool is_realtime_compositor_enabled(blender::bContext *C)
   blender::Scene *scene = CTX_data_scene(C);
   if (v3d && scene) {
     if (v3d->shading.use_compositor != V3D_SHADING_USE_COMPOSITOR_DISABLED &&
-        v3d->shading.type >= OB_MATERIAL && scene->compositing_node_group && rv3d &&
+        v3d->shading.type >= OB_MATERIAL && rv3d &&
         !(v3d->shading.use_compositor == V3D_SHADING_USE_COMPOSITOR_CAMERA &&
           rv3d->persp != RV3D_CAMOB))
     {
@@ -399,9 +398,9 @@ void KX_GameObject::ReplicateBlenderObject()
 {
   blender::Object *ob = GetBlenderObject();
 
-  if (ob && ob->gameflag & OB_DUPLI_UPBGE) {
-    /* Don't do a new copy of the blender::Object if the gameobj is a dupli Base or a dupli instances
-     * All dupli instances will point to the same blender::Object (m_pBlenderObject) */
+  if (ob && ((ob->gameflag & OB_DUPLI_UPBGE) || m_pBlenderGroupObject)) {
+    /* Don't copy the blender::Object for UPBGE duplis or instance-collection members.
+     * Their DupliObject instances share m_pBlenderObject. */
     return;
   }
 
@@ -454,16 +453,20 @@ void KX_GameObject::DiscardRenderedObject()
       ctrl->RemoveSoftBodyModifier(ob);
     }
     /* 1. Rendered blender::Object is a dupli instance, just erase it from duplis list */
-    if (m_is_dupli_instance) {
+    if (m_isUpbgeDupliInstance) {
       if (GetScene()) {
-        TagDupliForTaaReset();
-        GetScene()->RemoveDupliObjectFromList(this);
+        GetScene()->RequestTaaReset();
+        GetScene()->UnregisterUpbgeDupliInstance(GetBlenderObject(), this);
       }
-      m_is_dupli_instance = false;
+      delete m_upbgeDupliObject;
+      m_upbgeDupliObject = nullptr;
+      m_isUpbgeDupliInstance = false;
       return;
     }
     /* 2. Rendered blender::Object is a Replica (m_isReplica = true).
-     * As we created a new blender::Object during KX_GameObject::ProcessReplica,
+     * As we created a new blender::Object during KX_GameObject::ProcessReplica
+     * (It is either a simple copy (BKE_id_copy) or a deep copy
+     * (blender::ed::object::add_duplicate) of the original Object),
      * we need to remove it with BKE_id_delete */
     if (m_isReplica) {
       blender::bContext *C = KX_GetActiveEngine()->GetContext();
@@ -480,32 +483,23 @@ void KX_GameObject::DiscardRenderedObject()
   }
 }
 
-void KX_GameObject::CreateDupliObjectFromExisting()
+void KX_GameObject::CreateUpbgeDupliInstanceFromExisting()
 {
-  if (m_pBlenderObject && (m_pBlenderObject->gameflag & OB_DUPLI_UPBGE) == 0) {
+  if (m_pBlenderObject && (m_pBlenderObject->gameflag & OB_DUPLI_UPBGE) == 0 &&
+      !m_pBlenderGroupObject)
+  {
     return;
   }
-  m_is_dupli_instance = true;
+  m_isUpbgeDupliInstance = true;
 
-  TagDupliForTaaReset();
-
-  GetScene()->AddDupliObjectToList(this);
-}
-
-void KX_GameObject::TagDupliForTaaReset()
-{
-  if (!m_is_dupli_instance) {
-    return;
+  if (m_pBlenderObject) {
+    blender::Object *base_orig = m_pBlenderObject;
+    if (base_orig) {
+      m_upbgeDupliObject = new blender::DupliObject();
+      GetScene()->RegisterUpbgeDupliInstance(base_orig, this);
+    }
   }
 
-  /* Tag dupli Base object to reset taa samples +
-   * update last_transform_update i guess - no noticeable
-   * performances loss */
-  if (GetBlenderObject()->id.recalc == 0) {
-    GetScene()->AppendToIdsToUpdate(&GetBlenderObject()->id,
-                                    ID_RECALC_TRANSFORM,
-                                    GetBlenderObject()->gameflag & OB_OVERLAY_COLLECTION);
-  }
 }
 
 void KX_GameObject::Dispose()
@@ -684,6 +678,16 @@ bool KX_GameObject::IsReplica()
 void KX_GameObject::SetIsReplicaObject()
 {
   m_isReplica = true;
+}
+
+void KX_GameObject::SetIsUpbgeDupliBase()
+{
+  if (m_pBlenderObject && (m_pBlenderObject->gameflag & OB_DUPLI_UPBGE) == 0) {
+    GetScene()->BackupUpbgeDupliBaseFlag(m_pBlenderObject);
+    m_pBlenderObject->gameflag |= OB_DUPLI_UPBGE;
+    DEG_id_tag_update(&m_pBlenderObject->id, ID_RECALC_SYNC_TO_EVAL);
+  }
+  m_isUpbgeDupliBase = true;
 }
 
 /********************End of EEVEE INTEGRATION*********************/
@@ -984,14 +988,14 @@ void KX_GameObject::ProcessReplica()
 
   ReplicateBlenderObject();
 
-  m_is_dupli_instance = false;
+  m_isUpbgeDupliInstance = false;
   /* The replica registers in the culling gate on its first render pass. */
   m_cullingSlot = -1;
   m_cullingTable = 0;
   m_evalTransformStale = true;
 
   GetScene()->GetBlenderSceneConverter()->RegisterGameObject(this, m_pBlenderObject);
-  CreateDupliObjectFromExisting();
+  CreateUpbgeDupliInstanceFromExisting();
 
   if (m_lodManager) {
     m_lodManager->AddRef();
@@ -1150,7 +1154,7 @@ void KX_GameObject::ApplyRotation(const MT_Vector3 &drot, bool local)
 
 void KX_GameObject::UpdateBlenderObjectMatrix(blender::Object *blendobj)
 {
-  if (m_is_dupli_instance) {
+  if (m_isUpbgeDupliInstance) {
     return;
   }
   if (!blendobj)
@@ -1373,7 +1377,7 @@ static void setVisible_recursive(SG_Node *node, bool v)
 
 void KX_GameObject::SetVisible(bool v, bool recursive)
 {
-  if (m_is_dupli_instance) {
+  if (m_isUpbgeDupliInstance) {
     if (recursive) {
       setVisible_recursive(GetSGNode(), v);
     }
@@ -1500,7 +1504,7 @@ void KX_GameObject::setAngularVelocity(const MT_Vector3 &ang_vel, bool local)
 void KX_GameObject::SetObjectColor(const MT_Vector4 &rgbavec)
 {
   m_objectColor = rgbavec;
-  if (m_is_dupli_instance) {
+  if (m_isUpbgeDupliInstance) {
     return;
   }
   blender::Object *ob_orig = GetBlenderObject();
@@ -1890,9 +1894,22 @@ void KX_GameObject::RunCollisionCallbacks(KX_GameObject *collider,
   const PHY_ICollData *collData = contactPointList.GetCollData();
   const bool isFirstObject = contactPointList.GetFirstObject();
 
+  // If there is no contact point, we can't safely get world point / normal.
+  // In that case we pass None to the Python callbacks so that user code can
+  // decide how to handle the situation.
+  PyObject *worldPoint = Py_None;
+  PyObject *normal = Py_None;
+  if (contactPointList.GetNumCollisionContactPoint() > 0) {
+    worldPoint = PyObjectFrom(collData->GetWorldPoint(0, isFirstObject));
+    normal = PyObjectFrom(collData->GetNormal(0, isFirstObject));
+    // Increment reference count for the objects we will store in the args array.
+    Py_INCREF(worldPoint);
+    Py_INCREF(normal);
+  }
+
   PyObject *args[] = {collider->GetProxy(),
-                      PyObjectFrom(collData->GetWorldPoint(0, isFirstObject)),
-                      PyObjectFrom(collData->GetNormal(0, isFirstObject)),
+                      worldPoint,
+                      normal,
                       contactPointList.GetProxy()};
   EXP_RunPythonCallBackList(m_collisionCallbacks, args, 1, ARRAY_SIZE(args));
 
@@ -2254,33 +2271,33 @@ void KX_GameObject_Mathutils_Callback_Init(void)
 #ifdef WITH_PYTHON
 /* ------- python stuff ---------------------------------------------------*/
 PyMethodDef KX_GameObject::Methods[] = {
-    {"applyForce", (PyCFunction)KX_GameObject::sPyApplyForce, METH_VARARGS},
-    {"applyTorque", (PyCFunction)KX_GameObject::sPyApplyTorque, METH_VARARGS},
-    {"applyRotation", (PyCFunction)KX_GameObject::sPyApplyRotation, METH_VARARGS},
-    {"applyMovement", (PyCFunction)KX_GameObject::sPyApplyMovement, METH_VARARGS},
-    {"getLinearVelocity", (PyCFunction)KX_GameObject::sPyGetLinearVelocity, METH_VARARGS},
-    {"setLinearVelocity", (PyCFunction)KX_GameObject::sPySetLinearVelocity, METH_VARARGS},
-    {"getAngularVelocity", (PyCFunction)KX_GameObject::sPyGetAngularVelocity, METH_VARARGS},
-    {"setAngularVelocity", (PyCFunction)KX_GameObject::sPySetAngularVelocity, METH_VARARGS},
-    {"getVelocity", (PyCFunction)KX_GameObject::sPyGetVelocity, METH_VARARGS},
+    {"applyForce", (PyCFunction)KX_GameObject::sPyApplyForce, METH_VARARGS | METH_KEYWORDS},
+    {"applyTorque", (PyCFunction)KX_GameObject::sPyApplyTorque, METH_VARARGS | METH_KEYWORDS},
+    {"applyRotation", (PyCFunction)KX_GameObject::sPyApplyRotation, METH_VARARGS | METH_KEYWORDS},
+    {"applyMovement", (PyCFunction)KX_GameObject::sPyApplyMovement, METH_VARARGS | METH_KEYWORDS},
+    {"getLinearVelocity", (PyCFunction)KX_GameObject::sPyGetLinearVelocity, METH_VARARGS | METH_KEYWORDS},
+    {"setLinearVelocity", (PyCFunction)KX_GameObject::sPySetLinearVelocity, METH_VARARGS | METH_KEYWORDS},
+    {"getAngularVelocity", (PyCFunction)KX_GameObject::sPyGetAngularVelocity, METH_VARARGS | METH_KEYWORDS},
+    {"setAngularVelocity", (PyCFunction)KX_GameObject::sPySetAngularVelocity, METH_VARARGS | METH_KEYWORDS},
+    {"getVelocity", (PyCFunction)KX_GameObject::sPyGetVelocity, METH_VARARGS | METH_KEYWORDS},
     {"setDamping", (PyCFunction)KX_GameObject::sPySetDamping, METH_VARARGS},
     {"getReactionForce", (PyCFunction)KX_GameObject::sPyGetReactionForce, METH_NOARGS},
     {"alignAxisToVect",
      (PyCFunction)KX_GameObject::sPyAlignAxisToVect,
      METH_VARARGS | METH_KEYWORDS},
     {"getAxisVect", (PyCFunction)KX_GameObject::sPyGetAxisVect, METH_O},
-    {"suspendPhysics", (PyCFunction)KX_GameObject::sPySuspendPhysics, METH_VARARGS},
+    {"suspendPhysics", (PyCFunction)KX_GameObject::sPySuspendPhysics, METH_VARARGS | METH_KEYWORDS},
     {"restorePhysics", (PyCFunction)KX_GameObject::sPyRestorePhysics, METH_NOARGS},
-    {"suspendDynamics", (PyCFunction)KX_GameObject::sPySuspendDynamics, METH_VARARGS},
+    {"suspendDynamics", (PyCFunction)KX_GameObject::sPySuspendDynamics, METH_VARARGS | METH_KEYWORDS},
     {"restoreDynamics", (PyCFunction)KX_GameObject::sPyRestoreDynamics, METH_NOARGS},
     {"enableRigidBody", (PyCFunction)KX_GameObject::sPyEnableRigidBody, METH_NOARGS},
     {"disableRigidBody", (PyCFunction)KX_GameObject::sPyDisableRigidBody, METH_NOARGS},
-    {"applyImpulse", (PyCFunction)KX_GameObject::sPyApplyImpulse, METH_VARARGS},
+    {"applyImpulse", (PyCFunction)KX_GameObject::sPyApplyImpulse, METH_VARARGS | METH_KEYWORDS},
     {"setCollisionMargin", (PyCFunction)KX_GameObject::sPySetCollisionMargin, METH_O},
     {"collide", (PyCFunction) KX_GameObject::sPyCollide, METH_O},
     {"setParent", (PyCFunction)KX_GameObject::sPySetParent, METH_VARARGS | METH_KEYWORDS},
-    {"setVisible", (PyCFunction)KX_GameObject::sPySetVisible, METH_VARARGS},
-    {"setOcclusion", (PyCFunction)KX_GameObject::sPySetOcclusion, METH_VARARGS},
+    {"setVisible", (PyCFunction)KX_GameObject::sPySetVisible, METH_VARARGS | METH_KEYWORDS},
+    {"setOcclusion", (PyCFunction)KX_GameObject::sPySetOcclusion, METH_VARARGS | METH_KEYWORDS},
     {"removeParent", (PyCFunction)KX_GameObject::sPyRemoveParent, METH_NOARGS},
 
     {"getPhysicsId", (PyCFunction)KX_GameObject::sPyGetPhysicsId, METH_NOARGS},
@@ -2488,38 +2505,40 @@ PyObject *KX_GameObject::PyReinstancePhysicsMesh(PyObject *args, PyObject *kwds)
   RAS_MeshObject *mesh = nullptr;
   SCA_LogicManager *logicmgr = GetScene()->GetLogicManager();
   int dupli = 0;
-  int evaluated;
+  int evaluated = 1;
+  float collapseFactor = 1.0f;
 
   PyObject *gameobj_py = nullptr;
   PyObject *mesh_py = nullptr;
 
-  static const char *kwlist[] = {"gameObject", "meshObject", "dupli", "evaluated", nullptr};
+  static const char *kwlist[] = {"gameObject", "meshObject", "dupli", "evaluated", "collapseFactor", nullptr};
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "|OOii:reinstancePhysicsMesh",
+                                   "|OOiif:reinstancePhysicsMesh",
                                    const_cast<char **>(kwlist),
                                    &gameobj_py,
                                    &mesh_py,
                                    &dupli,
-                                   &evaluated) ||
+                                   &evaluated,
+                                   &collapseFactor) ||
       (gameobj_py && !ConvertPythonToGameObject(
                          logicmgr,
                          gameobj_py,
                          &gameobj,
                          true,
-                         "gameOb.reinstancePhysicsMesh(obj, mesh, dupli): KX_GameObject")) ||
+                         "gameOb.reinstancePhysicsMesh(obj, mesh, dupli, evaluated, collapseFactor): KX_GameObject")) ||
       (mesh_py &&
        !ConvertPythonToMesh(logicmgr,
                             mesh_py,
                             &mesh,
                             true,
-                            "gameOb.reinstancePhysicsMesh(obj, mesh, dupli): KX_GameObject"))) {
+                            "gameOb.reinstancePhysicsMesh(obj, mesh, dupli, evaluated, collapseFactor): KX_GameObject"))) {
     return nullptr;
   }
 
   /* gameobj and mesh can be nullptr */
   if (GetPhysicsController() &&
-      GetPhysicsController()->ReinstancePhysicsShape(gameobj, mesh, dupli, evaluated))
+      GetPhysicsController()->ReinstancePhysicsShape(gameobj, mesh, dupli, evaluated, collapseFactor))
     Py_RETURN_TRUE;
 
   Py_RETURN_FALSE;
@@ -2720,6 +2739,13 @@ PySequenceMethods KX_GameObject::Sequence = {
 
 PyObject *KX_GameObject::game_object_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
+  /* Legacy subclassing: CustomGameObject(cont.owner) passes the existing object as argument.
+   * In that case delegate directly to py_base_new which handles the mutation. */
+  if (PyTuple_GET_SIZE(args) > 0) {
+    return py_base_new(type, args, kwds);
+  }
+
+  /* New component-style system: no argument, create a fresh object. */
   KX_GameObject *obj = new KX_GameObject();
 
   PyObject *proxy = py_base_new(type, PyTuple_Pack(1, obj->GetProxy()), kwds);
@@ -4106,12 +4132,14 @@ int KX_GameObject::pyattr_set_lodManager(EXP_PyObjectPlus *self_v,
   return PY_SET_ATTR_SUCCESS;
 }
 
-PyObject *KX_GameObject::PyApplyForce(PyObject *args)
+PyObject *KX_GameObject::PyApplyForce(PyObject *args, PyObject *kwds)
 {
   int local = 0;
   PyObject *pyvect;
 
-  if (PyArg_ParseTuple(args, "O|i:applyForce", &pyvect, &local)) {
+  static const char *kwlist[] = {"force", "local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "O|i:applyForce",
+                                  const_cast<char **>(kwlist), &pyvect, &local)) {
     MT_Vector3 force;
     if (PyVecTo(pyvect, force)) {
       ApplyForce(force, (local != 0));
@@ -4121,12 +4149,14 @@ PyObject *KX_GameObject::PyApplyForce(PyObject *args)
   return nullptr;
 }
 
-PyObject *KX_GameObject::PyApplyTorque(PyObject *args)
+PyObject *KX_GameObject::PyApplyTorque(PyObject *args, PyObject *kwds)
 {
   int local = 0;
   PyObject *pyvect;
 
-  if (PyArg_ParseTuple(args, "O|i:applyTorque", &pyvect, &local)) {
+  static const char *kwlist[] = {"torque", "local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "O|i:applyTorque",
+                                  const_cast<char **>(kwlist), &pyvect, &local)) {
     MT_Vector3 torque;
     if (PyVecTo(pyvect, torque)) {
       ApplyTorque(torque, (local != 0));
@@ -4136,12 +4166,14 @@ PyObject *KX_GameObject::PyApplyTorque(PyObject *args)
   return nullptr;
 }
 
-PyObject *KX_GameObject::PyApplyRotation(PyObject *args)
+PyObject *KX_GameObject::PyApplyRotation(PyObject *args, PyObject *kwds)
 {
   int local = 0;
   PyObject *pyvect;
 
-  if (PyArg_ParseTuple(args, "O|i:applyRotation", &pyvect, &local)) {
+  static const char *kwlist[] = {"rotation", "local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "O|i:applyRotation",
+                                  const_cast<char **>(kwlist), &pyvect, &local)) {
     MT_Vector3 rotation;
     if (PyVecTo(pyvect, rotation)) {
       ApplyRotation(rotation, (local != 0));
@@ -4151,12 +4183,14 @@ PyObject *KX_GameObject::PyApplyRotation(PyObject *args)
   return nullptr;
 }
 
-PyObject *KX_GameObject::PyApplyMovement(PyObject *args)
+PyObject *KX_GameObject::PyApplyMovement(PyObject *args, PyObject *kwds)
 {
   int local = 0;
   PyObject *pyvect;
 
-  if (PyArg_ParseTuple(args, "O|i:applyMovement", &pyvect, &local)) {
+  static const char *kwlist[] = {"movement", "local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "O|i:applyMovement",
+                                  const_cast<char **>(kwlist), &pyvect, &local)) {
     MT_Vector3 movement;
     if (PyVecTo(pyvect, movement)) {
       ApplyMovement(movement, (local != 0));
@@ -4166,11 +4200,14 @@ PyObject *KX_GameObject::PyApplyMovement(PyObject *args)
   return nullptr;
 }
 
-PyObject *KX_GameObject::PyGetLinearVelocity(PyObject *args)
+PyObject *KX_GameObject::PyGetLinearVelocity(PyObject *args, PyObject *kwds)
 {
   // only can get the velocity if we have a physics object connected to us...
   int local = 0;
-  if (PyArg_ParseTuple(args, "|i:getLinearVelocity", &local)) {
+
+  static const char *kwlist[] = {"local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "|i:getLinearVelocity",
+                                  const_cast<char **>(kwlist), &local)) {
     return PyObjectFrom(GetLinearVelocity((local != 0)));
   }
   else {
@@ -4178,12 +4215,14 @@ PyObject *KX_GameObject::PyGetLinearVelocity(PyObject *args)
   }
 }
 
-PyObject *KX_GameObject::PySetLinearVelocity(PyObject *args)
+PyObject *KX_GameObject::PySetLinearVelocity(PyObject *args, PyObject *kwds)
 {
   int local = 0;
   PyObject *pyvect;
 
-  if (PyArg_ParseTuple(args, "O|i:setLinearVelocity", &pyvect, &local)) {
+  static const char *kwlist[] = {"velocity", "local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "O|i:setLinearVelocity",
+                                  const_cast<char **>(kwlist), &pyvect, &local)) {
     MT_Vector3 velocity;
     if (PyVecTo(pyvect, velocity)) {
       setLinearVelocity(velocity, (local != 0));
@@ -4193,11 +4232,14 @@ PyObject *KX_GameObject::PySetLinearVelocity(PyObject *args)
   return nullptr;
 }
 
-PyObject *KX_GameObject::PyGetAngularVelocity(PyObject *args)
+PyObject *KX_GameObject::PyGetAngularVelocity(PyObject *args, PyObject *kwds)
 {
   // only can get the velocity if we have a physics object connected to us...
   int local = 0;
-  if (PyArg_ParseTuple(args, "|i:getAngularVelocity", &local)) {
+
+  static const char *kwlist[] = {"local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "|i:getAngularVelocity",
+                                  const_cast<char **>(kwlist), &local)) {
     return PyObjectFrom(GetAngularVelocity((local != 0)));
   }
   else {
@@ -4205,12 +4247,14 @@ PyObject *KX_GameObject::PyGetAngularVelocity(PyObject *args)
   }
 }
 
-PyObject *KX_GameObject::PySetAngularVelocity(PyObject *args)
+PyObject *KX_GameObject::PySetAngularVelocity(PyObject *args, PyObject *kwds)
 {
   int local = 0;
   PyObject *pyvect;
 
-  if (PyArg_ParseTuple(args, "O|i:setAngularVelocity", &pyvect, &local)) {
+  static const char *kwlist[] = {"velocity", "local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "O|i:setAngularVelocity",
+                                  const_cast<char **>(kwlist), &pyvect, &local)) {
     MT_Vector3 velocity;
     if (PyVecTo(pyvect, velocity)) {
       setAngularVelocity(velocity, (local != 0));
@@ -4271,10 +4315,13 @@ PyObject *KX_GameObject::PySetCcdSweptSphereRadius(PyObject *args)
   Py_RETURN_NONE;
 }
 
-PyObject *KX_GameObject::PySetVisible(PyObject *args)
+PyObject *KX_GameObject::PySetVisible(PyObject *args, PyObject *kwds)
 {
   int visible, recursive = 0;
-  if (!PyArg_ParseTuple(args, "i|i:setVisible", &visible, &recursive)) {
+
+  static const char *kwlist[] = {"visible", "recursive", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwds, "i|i:setVisible",
+                                   const_cast<char **>(kwlist), &visible, &recursive)) {
     return nullptr;
   }
 
@@ -4282,10 +4329,15 @@ PyObject *KX_GameObject::PySetVisible(PyObject *args)
   Py_RETURN_NONE;
 }
 
-PyObject *KX_GameObject::PySetOcclusion(PyObject *args)
+PyObject *KX_GameObject::PySetOcclusion(PyObject *args, PyObject *kwds)
 {
+  EXP_ShowDeprecationWarning("obj.setOcclusion(...)", "nothing");
+
   int occlusion, recursive = 0;
-  if (!PyArg_ParseTuple(args, "i|i:setOcclusion", &occlusion, &recursive)) {
+
+  static const char *kwlist[] = {"occlusion", "recursive", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwds, "i|i:setOcclusion",
+                                   const_cast<char **>(kwlist), &occlusion, &recursive)) {
     return nullptr;
   }
 
@@ -4293,13 +4345,16 @@ PyObject *KX_GameObject::PySetOcclusion(PyObject *args)
   Py_RETURN_NONE;
 }
 
-PyObject *KX_GameObject::PyGetVelocity(PyObject *args)
+PyObject *KX_GameObject::PyGetVelocity(PyObject *args, PyObject *kwds)
 {
   // only can get the velocity if we have a physics object connected to us...
   MT_Vector3 point(0.0f, 0.0f, 0.0f);
   PyObject *pypos = nullptr;
 
-  if (!PyArg_ParseTuple(args, "|O:getVelocity", &pypos) || (pypos && !PyVecTo(pypos, point))) {
+  static const char *kwlist[] = {"point", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O:getVelocity",
+                                   const_cast<char **>(kwlist), &pypos) ||
+      (pypos && !PyVecTo(pypos, point))) {
     return nullptr;
   }
 
@@ -4425,7 +4480,7 @@ PyObject *KX_GameObject::PyCollide(PyObject *value)
   return result;
 }
 
-PyObject *KX_GameObject::PyApplyImpulse(PyObject *args)
+PyObject *KX_GameObject::PyApplyImpulse(PyObject *args, PyObject *kwds)
 {
   PyObject *pyattach;
   PyObject *pyimpulse;
@@ -4433,7 +4488,9 @@ PyObject *KX_GameObject::PyApplyImpulse(PyObject *args)
 
   PYTHON_CHECK_PHYSICS_CONTROLLER(this, "applyImpulse", nullptr);
 
-  if (PyArg_ParseTuple(args, "OO|i:applyImpulse", &pyattach, &pyimpulse, &local)) {
+  static const char *kwlist[] = {"point", "impulse", "local", nullptr};
+  if (PyArg_ParseTupleAndKeywords(args, kwds, "OO|i:applyImpulse",
+                                  const_cast<char **>(kwlist), &pyattach, &pyimpulse, &local)) {
     MT_Vector3 attach;
     MT_Vector3 impulse;
     if (PyVecTo(pyattach, attach) && PyVecTo(pyimpulse, impulse)) {
@@ -4445,11 +4502,13 @@ PyObject *KX_GameObject::PyApplyImpulse(PyObject *args)
   return nullptr;
 }
 
-PyObject *KX_GameObject::PySuspendPhysics(PyObject *args)
+PyObject *KX_GameObject::PySuspendPhysics(PyObject *args, PyObject *kwds)
 {
   int freeConstraints = false;
 
-  if (!PyArg_ParseTuple(args, "|i:suspendPhysics", &freeConstraints)) {
+  static const char *kwlist[] = {"freeConstraints", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwds, "|i:suspendPhysics",
+                                   const_cast<char **>(kwlist), &freeConstraints)) {
     return nullptr;
   }
 
@@ -4467,11 +4526,13 @@ PyObject *KX_GameObject::PyRestorePhysics()
   Py_RETURN_NONE;
 }
 
-PyObject *KX_GameObject::PySuspendDynamics(PyObject *args)
+PyObject *KX_GameObject::PySuspendDynamics(PyObject *args, PyObject *kwds)
 {
   bool ghost = false;
 
-  if (!PyArg_ParseTuple(args, "|b", &ghost)) {
+  static const char *kwlist[] = {"ghost", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwds, "|b:suspendDynamics",
+                                   const_cast<char **>(kwlist), &ghost)) {
     return nullptr;
   }
 
@@ -4954,10 +5015,10 @@ EXP_PYMETHODDEF_DOC(
 
 EXP_PYMETHODDEF_DOC(KX_GameObject,
                     sendMessage,
-                    "sendMessage(subject, [body, to])\n"
-                    "sends a message in same manner as a message actuator"
-                    "subject = Subject of the message (string)"
-                    "body = Message body (string)"
+                    "sendMessage(subject, body='', to='')\n"
+                    "sends a message in same manner as a message actuator.\n"
+                    "subject = Subject of the message (string)\n"
+                    "body = Message body (string)\n"
                     "to = Name of object to send the message to")
 {
   char *subject;

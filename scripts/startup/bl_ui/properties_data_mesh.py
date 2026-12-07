@@ -35,15 +35,7 @@ class MESH_MT_vertex_group_context_menu(Menu):
         layout.separator()
         layout.operator("object.vertex_group_mirror", icon='ARROW_LEFTRIGHT').use_topology = False
         layout.operator("object.vertex_group_mirror", text="Mirror Vertex Group (Topology)").use_topology = True
-        layout.separator()
-        layout.operator(
-            "object.vertex_group_remove_from",
-            icon='X',
-            text="Remove from All Groups",
-        ).use_all_groups = True
-        layout.operator("object.vertex_group_remove_from", text="Clear Active Group").use_all_verts = True
-        layout.operator("object.vertex_group_remove", text="Delete All Unlocked Groups").all_unlocked = True
-        layout.operator("object.vertex_group_remove", text="Delete All Groups").all = True
+
         layout.separator()
         props = layout.operator("object.vertex_group_lock", icon='LOCKED', text="Lock All")
         props.action, props.mask = 'LOCK', 'ALL'
@@ -51,6 +43,12 @@ class MESH_MT_vertex_group_context_menu(Menu):
         props.action, props.mask = 'UNLOCK', 'ALL'
         props = layout.operator("object.vertex_group_lock", text="Lock Invert All")
         props.action, props.mask = 'INVERT', 'ALL'
+
+        layout.separator()
+        layout.operator("object.vertex_group_remove_from", text="Remove from All Groups",).use_all_groups = True
+        layout.operator("object.vertex_group_remove_from", text="Clear Active Group").use_all_verts = True
+        layout.operator("object.vertex_group_remove", text="Delete All Unlocked Groups").all_unlocked = True
+        layout.operator("object.vertex_group_remove", text="Delete All Groups", icon='X').all = True
 
 
 class MESH_MT_shape_key_context_menu(Menu):
@@ -356,7 +354,7 @@ class DATA_PT_shape_keys(MeshButtonsPanel, Panel):
             sub.operator("object.shape_key_move", icon='TRIA_UP', text="").type = 'UP'
             sub.operator("object.shape_key_move", icon='TRIA_DOWN', text="").type = 'DOWN'
 
-            split = layout.split(factor=0.4)
+            split = layout.split(factor=layout.property_split_factor)
             row = split.row()
             row.enabled = enable_edit
             row.prop(key, "use_relative")
@@ -369,7 +367,8 @@ class DATA_PT_shape_keys(MeshButtonsPanel, Panel):
             subsub = sub.row(align=True)
             subsub.active = enable_pin
             subsub.prop(ob, "show_only_shape_key", text="")
-            sub.prop(ob, "use_shape_key_edit_mode", text="")
+            if ob.type == 'MESH':
+                sub.prop(ob, "use_shape_key_edit_mode", text="")
 
             sub = row.row()
             if key.use_relative:
@@ -620,7 +619,12 @@ def draw_attribute_warnings(context, layout, attributes):
     if not colliding_names:
         return
 
-    layout.label(text=rpt_("Name collisions: ") + ", ".join(set(colliding_names)), icon='ERROR', translate=False)
+    layout.label_multiline(
+        text=rpt_("Name collisions: ") +
+        ", ".join(
+            set(colliding_names)),
+        icon='STATUS_WARNING',
+        translate=False)
 
 
 class ColorAttributesListBase:

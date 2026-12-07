@@ -5,7 +5,6 @@
 
 #include "usd_armature_utils.hh"
 #include "usd_blend_shape_utils.hh"
-#include "usd_hash_types.hh"
 #include "usd_hierarchy_iterator.hh"
 #include "usd_skel_convert.hh"
 #include "usd_skel_root_utils.hh"
@@ -30,7 +29,7 @@
 #include "BKE_main.hh"
 #include "BKE_report.hh"
 
-#include "BLI_assert.h"
+#include "BLI_assert.hh"
 
 #include "DNA_layer_types.h"
 #include "DNA_object_types.h"
@@ -60,6 +59,7 @@ bool USDHierarchyIterator::mark_as_weak_export(const Object *object) const
     case OB_MESH:
     case OB_MBALL:
     case OB_FONT:
+    case OB_SURF:
       return !params_.export_meshes;
     case OB_CAMERA:
       return !params_.export_cameras;
@@ -120,7 +120,7 @@ USDExporterContext USDHierarchyIterator::create_usd_export_context(const Hierarc
 
   if (params_.merge_parent_xform && context->is_object_data_context && !context->is_parent) {
     bool can_merge_with_xform = true;
-    if (params_.export_shapekeys && is_mesh_with_shape_keys(context->object)) {
+    if (params_.export_shapekeys && is_mesh_with_shape_keys(*context->object)) {
       can_merge_with_xform = false;
     }
 
@@ -284,6 +284,9 @@ AbstractHierarchyWriter *USDHierarchyIterator::create_data_writer(const Hierarch
 
   switch (context->object->type) {
     case OB_MESH:
+    case OB_SURF:
+      /* NURBS surfaces are tessellated to a mesh during depsgraph evaluation,
+       * so they can be written through the standard mesh writer. */
       if (usd_export_context.export_params.export_meshes) {
         if (params_.use_instancing && use_point_instancing) {
           USDExporterContext mesh_context = create_point_instancer_context(context,
@@ -381,7 +384,6 @@ AbstractHierarchyWriter *USDHierarchyIterator::create_data_writer(const Hierarch
       break;
 
     case OB_EMPTY:
-    case OB_SURF:
     case OB_SPEAKER:
     case OB_LIGHTPROBE:
     case OB_LATTICE:
@@ -438,7 +440,7 @@ bool USDHierarchyIterator::include_child_writers(const HierarchyContext *context
 
 void USDHierarchyIterator::add_usd_skel_export_mapping(const Object *obj, const pxr::SdfPath &path)
 {
-  if (params_.export_shapekeys && is_mesh_with_shape_keys(obj)) {
+  if (params_.export_shapekeys && is_mesh_with_shape_keys(*obj)) {
     shape_key_mesh_export_map_.add(obj, path);
   }
 
@@ -468,7 +470,7 @@ void USDHierarchyIterator::add_to_prim_map(const pxr::SdfPath &usd_path, const I
   if (!id) {
     return;
   }
-  ID *local_id = BKE_libblock_find_name(bmain_, GS(id->name), id->name + 2);
+  ID *local_id = BKE_libblock_find_name(bmain_, id->id_type(), id->name + 2);
   if (local_id) {
     Vector<ID *> &id_list = exported_prim_map_.lookup_or_add_default(usd_path);
     if (!id_list.contains(local_id)) {

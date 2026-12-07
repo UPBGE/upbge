@@ -3,10 +3,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "testing/testing.h"
 
-#include "CLG_log.h"
-
-#include "GHOST_ISystemPaths.hh"
-
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_node_types.h"
@@ -15,10 +11,10 @@
 
 #include "RNA_define.hh"
 
-#include "BKE_appdir.hh"
 #include "BKE_collection.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
+#include "BKE_gtest_base.hh"
 #include "BKE_idprop.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
@@ -32,13 +28,12 @@
 
 #include "NOD_defaults.hh"
 
-#include "IMB_imbuf.hh"
-
 #include "BLI_index_range.hh"
 #include "BLI_set.hh"
 
 namespace blender::bke::tests {
 
+namespace {
 class TestData {
  public:
   Main *bmain = nullptr;
@@ -72,31 +67,7 @@ class TestData {
   }
 };
 
-class LibQueryTest : public ::testing::Test {
-
- protected:
-  static void SetUpTestSuite()
-  {
-    CLG_init();
-    BKE_idtype_init();
-    RNA_init();
-    bke::node_system_init();
-    BKE_appdir_init();
-    IMB_init();
-    BKE_materials_init();
-  }
-
-  static void TearDownTestSuite()
-  {
-    BKE_materials_exit();
-    bke::node_system_exit();
-    RNA_exit();
-    IMB_exit();
-    BKE_appdir_exit();
-    GHOST_ISystemPaths::dispose();
-    CLG_exit();
-  }
-};
+class LibQueryTest : public bke::BlenderGTestBase {};
 
 class WholeIDTestData : public TestData {
  public:
@@ -140,7 +111,7 @@ class IDSubDataTestData : public WholeIDTestData {
     BKE_object_material_assign(
         this->bmain, this->object, this->material, this->object->actcol, BKE_MAT_ASSIGN_OBJECT);
 
-    this->node = static_cast<bNode *>(this->material->nodetree->nodes.first);
+    this->node = this->material->nodetree->nodes.first();
 
     this->node->prop = bke::idprop::create_group("Node Custom Properties").release();
     IDP_AddToGroup(this->node->prop,
@@ -155,6 +126,7 @@ class IDSubDataTestData : public WholeIDTestData {
     BKE_id_free(this->bmain, &this->material->id);
   }
 };
+}  // namespace
 
 /* -------------------------------------------------------------------- */
 /** \name Query Tests
@@ -432,7 +404,7 @@ class UnusedIDsTestData : public TestData {
     /* Disconnected graph of mixed local and linked IDs. */
     make_islands(nullptr, this->library);
 
-    /* Ensure all ID refcountings are valid. */
+    /* Ensure all ID refcounts are valid. */
     BKE_main_id_refcount_recompute(this->bmain, false);
   }
 };

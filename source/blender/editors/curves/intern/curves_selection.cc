@@ -7,11 +7,11 @@
  */
 
 #include "BLI_array_utils.hh"
-#include "BLI_assert.h"
+#include "BLI_assert.hh"
 #include "BLI_index_mask.hh"
 #include "BLI_lasso_2d.hh"
-#include "BLI_math_geom.h"
-#include "BLI_rect.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_rect.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_crazyspace.hh"
@@ -27,6 +27,7 @@ namespace blender::ed::curves {
 
 IndexMask retrieve_selected_curves(const bke::CurvesGeometry &curves, LinearAllocator<> &memory)
 {
+  PRF_scope(ProfileCategory::Editor);
   const IndexRange curves_range = curves.curves_range();
   const VArray<int8_t> curve_types = curves.curve_types();
   const bke::AttributeAccessor attributes = curves.attributes();
@@ -107,6 +108,7 @@ IndexMask retrieve_selected_points(const bke::CurvesGeometry &curves,
                                    const IndexMask &bezier_points,
                                    LinearAllocator<> &memory)
 {
+  PRF_scope(ProfileCategory::Editor);
   const VArray<bool> selected = *curves.attributes().lookup_or_default<bool>(
       attribute_name, bke::AttrDomain::Point, true);
 
@@ -157,18 +159,16 @@ void remove_selection_attributes(bke::MutableAttributeAccessor &attributes,
 }
 
 std::optional<Span<float3>> get_selection_attribute_positions(
-    const bke::CurvesGeometry &curves,
-    const bke::crazyspace::GeometryDeformation &deformation,
-    const StringRef attribute_name)
+    const bke::crazyspace::GeometryDeformation &deformation, const StringRef attribute_name)
 {
   if (attribute_name == ".selection") {
     return deformation.positions;
   }
   if (attribute_name == ".selection_handle_left") {
-    return curves.handle_positions_left();
+    return deformation.handle_positions_left;
   }
   if (attribute_name == ".selection_handle_right") {
-    return curves.handle_positions_right();
+    return deformation.handle_positions_right;
   }
   BLI_assert_unreachable();
   return {};
@@ -235,8 +235,8 @@ static void init_selectable_foreach(
   r_bezier_attribute_names = get_curves_bezier_selection_attribute_names(curves);
   r_positions = deformation.positions;
   if (handle_display != eHandleDisplay::CURVE_HANDLE_NONE && r_bezier_attribute_names.size() > 0) {
-    r_bezier_handle_positions = {*curves.handle_positions_left(),
-                                 *curves.handle_positions_right()};
+    r_bezier_handle_positions = {deformation.handle_positions_left,
+                                 deformation.handle_positions_right};
     r_bezier_curves = curves.indices_for_curve_type(CURVE_TYPE_BEZIER, r_memory);
   }
   else {
@@ -502,7 +502,20 @@ void select_all(bke::CurvesGeometry &curves, const bke::AttrDomain selection_dom
   select_all(curves, selection, selection_domain, action);
 }
 
-void select_linked(bke::CurvesGeometry &curves, const IndexMask &curves_mask)
+static bool is_everything_selected(GMutableSpan &selection_curve)
+{
+  if (selection_curve.type().is<bool>()) {
+    return !selection_curve.typed<bool>().contains(false);
+  }
+
+  if (selection_curve.type().is<float>()) {
+    return !selection_curve.typed<float>().contains(0.0f);
+  }
+
+  return false;
+}
+
+void select_linked(bke::CurvesGeometry &curves, const IndexMask &curves_mask, const bool unselect)
 {
   const OffsetIndices points_by_curve = curves.points_by_curve();
   const VArray<int8_t> curve_types = curves.curve_types();
@@ -522,18 +535,34 @@ void select_linked(bke::CurvesGeometry &curves, const IndexMask &curves_mask)
                                              selection_writer;
         const IndexRange points = points_by_curve[curve];
 
+        bool change_selection = false;
+
         for (const int i : curve_writers) {
           bke::GSpanAttributeWriter &selection = selection_writers[i];
           GMutableSpan selection_curve = selection.span.slice(points);
-          if (has_anything_selected(selection_curve)) {
-            fill_selection_true(selection_curve);
-            for (const int j : curve_writers) {
-              if (j == i) {
-                continue;
-              }
-              fill_selection_true(selection_writers[j].span.slice(points));
+
+          if (unselect) {
+            if (is_everything_selected(selection_curve)) {
+              change_selection = true;
             }
-            return;
+            else {
+              /* All attributes must be selected. */
+              change_selection = false;
+              break;
+            }
+          }
+          else if (has_anything_selected(selection_curve)) {
+            change_selection = true;
+            break;
+          }
+        }
+
+        if (change_selection) {
+          for (const int i : curve_writers) {
+            bke::GSpanAttributeWriter &selection = selection_writers[i];
+            GMutableSpan selection_curve = selection.span.slice(points);
+
+            fill_selection(selection_curve, !unselect);
           }
         }
       },
@@ -541,9 +570,9 @@ void select_linked(bke::CurvesGeometry &curves, const IndexMask &curves_mask)
   finish_attribute_writers(selection_writers);
 }
 
-void select_linked(bke::CurvesGeometry &curves)
+void select_linked(bke::CurvesGeometry &curves, const bool unselect)
 {
-  select_linked(curves, curves.curves_range());
+  select_linked(curves, curves.curves_range(), unselect);
 }
 
 void select_alternate(bke::CurvesGeometry &curves,
@@ -637,7 +666,9 @@ void select_adjacent(bke::CurvesGeometry &curves,
           selection_typed[point] = true;
         }
       }
-      if (deselect) {
+      if (deselect && !selection_typed.slice(points).contains(true)) {
+        /* Deselect end points if entire curve is selected, see: !165572. Also selection attribute
+         * is inverted above. */
         if (!selection_typed[first_point]) {
           selection_typed[first_point] = true;
         }
@@ -754,6 +785,7 @@ static std::optional<FindClosestData> find_closest_point_to_screen_co(
     const float radius,
     const FindClosestData &initial_closest)
 {
+  PRF_scope(ProfileCategory::Editor);
   const float radius_sq = pow2f(radius);
   const FindClosestData new_closest_data = threading::parallel_reduce(
       points_mask.index_range(),
@@ -794,6 +826,7 @@ static std::optional<FindClosestData> find_closest_curve_to_screen_co(
     float radius,
     const FindClosestData &initial_closest)
 {
+  PRF_scope(ProfileCategory::Editor);
   const float radius_sq = pow2f(radius);
 
   const FindClosestData new_closest_data = threading::parallel_reduce(
@@ -1339,7 +1372,7 @@ IndexMask select_box_mask(const ViewContext &vc,
                           IndexMaskMemory &memory)
 {
   const std::optional<Span<float3>> positions_opt = get_selection_attribute_positions(
-      curves, deformation, attribute_name);
+      deformation, attribute_name);
   if (!positions_opt) {
     return {};
   }
@@ -1357,10 +1390,7 @@ IndexMask select_box_mask(const ViewContext &vc,
     return BLI_rcti_isect_segment(&rect, int2(pos_proj), int2(next_pos_proj));
   };
 
-  const IndexMask &mask = (selection_domain != bke::AttrDomain::Point ||
-                           attribute_name == ".selection") ?
-                              selection_mask :
-                              bezier_mask;
+  const IndexMask &mask = (attribute_name == ".selection") ? selection_mask : bezier_mask;
   return select_mask_from_predicates(
       curves, mask, selection_domain, memory, point_predicate, line_predicate);
 }
@@ -1379,7 +1409,7 @@ IndexMask select_lasso_mask(const ViewContext &vc,
   rcti bbox;
   BLI_lasso_boundbox(&bbox, lasso_coords);
   const std::optional<Span<float3>> positions_opt = get_selection_attribute_positions(
-      curves, deformation, attribute_name);
+      deformation, attribute_name);
   if (!positions_opt) {
     return {};
   }
@@ -1404,10 +1434,7 @@ IndexMask select_lasso_mask(const ViewContext &vc,
                                     IS_CLIPPED);
   };
 
-  const IndexMask &mask = (selection_domain != bke::AttrDomain::Point ||
-                           attribute_name == ".selection") ?
-                              selection_mask :
-                              bezier_mask;
+  const IndexMask &mask = (attribute_name == ".selection") ? selection_mask : bezier_mask;
   return select_mask_from_predicates(
       curves, mask, selection_domain, memory, point_predicate, line_predicate);
 }
@@ -1426,7 +1453,7 @@ IndexMask select_circle_mask(const ViewContext &vc,
 {
   const float radius_sq = pow2f(radius);
   const std::optional<Span<float3>> positions_opt = get_selection_attribute_positions(
-      curves, deformation, attribute_name);
+      deformation, attribute_name);
   if (!positions_opt) {
     return {};
   }
@@ -1446,10 +1473,7 @@ IndexMask select_circle_mask(const ViewContext &vc,
     return distance_proj_sq <= radius_sq;
   };
 
-  const IndexMask &mask = (selection_domain != bke::AttrDomain::Point ||
-                           attribute_name == ".selection") ?
-                              selection_mask :
-                              bezier_mask;
+  const IndexMask &mask = (attribute_name == ".selection") ? selection_mask : bezier_mask;
   return select_mask_from_predicates(
       curves, mask, selection_domain, memory, point_predicate, line_predicate);
 }

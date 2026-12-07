@@ -21,7 +21,7 @@
 
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
 #include "BKE_fcurve.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
@@ -30,9 +30,9 @@
 
 #include "DNA_scene_types.h"
 
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_task.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 #include "BLT_translation.hh"
 
 #include "DEG_depsgraph.hh"
@@ -74,7 +74,8 @@ void generate_single_keying_result_report(const SingleKeyingResult result, Repor
           reports, RPT_ERROR, "Inserting key has been skipped because the ID cannot be edited.");
       break;
     case SingleKeyingResult::ID_NOT_ANIMATABLE:
-      BKE_reportf(reports, RPT_ERROR, "Inserting key has been skipped the ID cannot be keyed.");
+      BKE_reportf(
+          reports, RPT_ERROR, "Inserting key has been skipped because the ID cannot be keyed.");
       break;
     case SingleKeyingResult::NO_VALID_LAYER:
       BKE_reportf(reports, RPT_ERROR, "No valid layer. Cannot insert key.");
@@ -434,7 +435,7 @@ SingleKeyingResult insert_keyframe_direct(PointerRNA &ptr,
                                           const eBezTriple_KeyframeType keytype,
                                           const eInsertKeyFlags flag)
 {
-  if ((ptr.owner_id == nullptr) && (ptr.data == nullptr)) {
+  if (!ptr) {
     BLI_assert_unreachable();
     return SingleKeyingResult::UNKNOWN_FAILURE;
   }
@@ -603,7 +604,7 @@ int clear_keyframe(Main *bmain, ReportList *reports, ID *id, const RNAPath &rna_
       if (rna_path.index.has_value() && rna_path.index.value() != fcurve.array_index) {
         return;
       }
-      if (rna_path.path != fcurve.rna_path) {
+      if (rna_path.path != fcurve.rna_path()) {
         return;
       }
       fcurves.append(&fcurve);
@@ -668,7 +669,7 @@ static std::pair<Layer *, Slot *> prep_action_layer_for_keying(Action &action, I
   BLI_assert_msg(
       slot,
       "The conditions that would cause this Slot assignment to fail (such as the ID not being "
-      "animatible) should have been caught and handled by higher-level functions.");
+      "animatable) should have been caught and handled by higher-level functions.");
 
   action.layer_keystrip_ensure();
 
@@ -738,6 +739,11 @@ CombinedKeyingResult insert_keyframes(Main *bmain,
   ID *id = struct_pointer->owner_id;
   PointerRNA id_pointer = RNA_id_pointer_create(id);
   CombinedKeyingResult combined_result;
+
+  if (!BKE_id_is_editable(bmain, id)) {
+    combined_result.add(SingleKeyingResult::ID_NOT_EDITABLE, rna_paths.size());
+    return combined_result;
+  }
 
   /* Init animdata if none available yet. */
   AnimData *adt = BKE_animdata_ensure_id(id);
@@ -863,7 +869,7 @@ CombinedKeyingResult insert_keyframes(Main *bmain,
     CombinedKeyingResult result;
 
     const std::optional<StringRefNull> this_rna_path_channel_group =
-        channel_group.has_value() ? *channel_group :
+        channel_group.has_value() ? channel_group :
                                     default_channel_group_for_path(&ptr, *rna_path_id_to_prop);
 
     result = insert_key_layered_action(bmain,

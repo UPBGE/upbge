@@ -12,16 +12,18 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BLI_array.hh"
 #include "BLI_array_utils.hh"
 #include "BLI_function_ref.hh"
-#include "BLI_kdtree.hh"
-#include "BLI_linklist_stack.h"
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_kdtree_new.hh"
+#include "BLI_linklist_stack.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
+#include "BKE_constraint.h"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_layer.hh"
@@ -238,11 +240,11 @@ static void set_prop_dist(TransInfo *t, const bool with_dist)
   }
 
   /* Pointers to selected's #TransData.
-   * Used to find #TransData from the index returned by #blender::kdtree_find_nearest. */
+   * Used to find #TransData from the index returned by #KDTree::find_nearest. */
   TransData **td_table = MEM_new_array_uninitialized<TransData *>(td_table_len, __func__);
 
-  /* Create and fill KD-tree of selected's positions - in global or proj_vec space. */
-  KDTree_3d *td_tree = kdtree_3d_new(td_table_len);
+  /* Selected's positions - in global or proj_vec space. */
+  Array<float3> td_positions(td_table_len);
 
   int td_table_index = 0;
   FOREACH_TRANS_DATA_CONTAINER (t, tc) {
@@ -253,13 +255,13 @@ static void set_prop_dist(TransInfo *t, const bool with_dist)
 
       const float3 vec = prop_dist_loc_get(tc, td, use_island, proj_vec);
 
-      kdtree_3d_insert(td_tree, td_table_index, vec);
+      td_positions[td_table_index] = vec;
       td_table[td_table_index++] = td;
     });
   }
   BLI_assert(td_table_index == td_table_len);
 
-  kdtree_3d_balance(td_tree);
+  const KDTree<float3> td_tree(td_positions);
 
   /* For each non-selected vertex, find distance to the nearest selected vertex. */
   FOREACH_TRANS_DATA_CONTAINER (t, tc) {
@@ -271,12 +273,13 @@ static void set_prop_dist(TransInfo *t, const bool with_dist)
 
       const float3 vec = prop_dist_loc_get(tc, td, use_island, proj_vec);
 
-      KDTreeNearest_3d nearest;
-      const int td_index = kdtree_3d_find_nearest(td_tree, vec, &nearest);
+      float distance_sq;
+      const int td_index = td_tree.find_nearest(
+          vec, std::numeric_limits<float>::max(), &distance_sq);
 
       td->rdist = -1.0f;
       if (td_index != -1) {
-        td->rdist = nearest.dist;
+        td->rdist = std::sqrt(distance_sq);
         if (use_island) {
           /* Use center and axismtx of closest point found. */
           copy_v3_v3(td->center, td_table[td_index]->center);
@@ -291,7 +294,6 @@ static void set_prop_dist(TransInfo *t, const bool with_dist)
     });
   }
 
-  kdtree_3d_free(td_tree);
   MEM_delete(td_table);
 }
 
@@ -313,24 +315,26 @@ static bool pchan_autoik_adjust(bPoseChannel *pchan, short chainlen)
 
   /* Check if pchan has ik-constraint. */
   for (bConstraint &con : pchan->constraints) {
-    if (con.flag & (CONSTRAINT_DISABLE | CONSTRAINT_OFF)) {
+    if (con.type != CONSTRAINT_TYPE_KINEMATIC) {
       continue;
     }
-    if (con.type == CONSTRAINT_TYPE_KINEMATIC && (con.enforce != 0.0f)) {
-      bKinematicConstraint *data = static_cast<bKinematicConstraint *>(con.data);
+    if (!BKE_constraint_has_influence(&con)) {
+      continue;
+    }
 
-      /* Only accept if a temporary one (for auto-IK). */
-      if (data->flag & CONSTRAINT_IK_TEMP) {
-        /* `chainlen` is new `chainlen`, but is limited by maximum `chainlen`. */
-        const int old_rootbone = data->rootbone;
-        if ((chainlen == 0) || (chainlen > data->max_rootbone)) {
-          data->rootbone = data->max_rootbone;
-        }
-        else {
-          data->rootbone = chainlen;
-        }
-        changed |= (data->rootbone != old_rootbone);
+    bKinematicConstraint *data = static_cast<bKinematicConstraint *>(con.data);
+
+    /* Only accept if a temporary one (for auto-IK). */
+    if (data->flag & CONSTRAINT_IK_TEMP) {
+      /* `chainlen` is new `chainlen`, but is limited by maximum `chainlen`. */
+      const int old_rootbone = data->rootbone;
+      if ((chainlen == 0) || (chainlen > data->max_rootbone)) {
+        data->rootbone = data->max_rootbone;
       }
+      else {
+        data->rootbone = chainlen;
+      }
+      changed |= (data->rootbone != old_rootbone);
     }
   }
 
@@ -546,75 +550,77 @@ bool constraints_list_needinv(TransInfo *t, ListBaseT<bConstraint> *list)
   if (list) {
     for (bConstraint &con : *list) {
       /* Only consider constraint if it is enabled, and has influence on result. */
-      if ((con.flag & (CONSTRAINT_DISABLE | CONSTRAINT_OFF)) == 0 && (con.enforce != 0.0f)) {
-        /* Affirmative: returns for specific constraints here. */
-        /* Constraints that require this regardless. */
-        if (ELEM(con.type,
-                 CONSTRAINT_TYPE_FOLLOWPATH,
-                 CONSTRAINT_TYPE_CLAMPTO,
-                 CONSTRAINT_TYPE_ARMATURE,
-                 CONSTRAINT_TYPE_OBJECTSOLVER,
-                 CONSTRAINT_TYPE_FOLLOWTRACK))
+      if (!BKE_constraint_has_influence(&con)) {
+        continue;
+      }
+
+      /* Affirmative: returns for specific constraints here. */
+      /* Constraints that require this regardless. */
+      if (ELEM(con.type,
+               CONSTRAINT_TYPE_FOLLOWPATH,
+               CONSTRAINT_TYPE_CLAMPTO,
+               CONSTRAINT_TYPE_ARMATURE,
+               CONSTRAINT_TYPE_OBJECTSOLVER,
+               CONSTRAINT_TYPE_FOLLOWTRACK))
+      {
+        return true;
+      }
+
+      /* Constraints that require this only under special conditions. */
+      if (con.type == CONSTRAINT_TYPE_CHILDOF) {
+        /* ChildOf constraint only works when using all location components, see #42256. */
+        bChildOfConstraint *data = static_cast<bChildOfConstraint *>(con.data);
+
+        if ((data->flag & CHILDOF_LOCX) && (data->flag & CHILDOF_LOCY) &&
+            (data->flag & CHILDOF_LOCZ))
         {
           return true;
         }
+      }
+      else if (con.type == CONSTRAINT_TYPE_ROTLIKE) {
+        /* CopyRot constraint only does this when rotating, and offset is on. */
+        bRotateLikeConstraint *data = static_cast<bRotateLikeConstraint *>(con.data);
 
-        /* Constraints that require this only under special conditions. */
-        if (con.type == CONSTRAINT_TYPE_CHILDOF) {
-          /* ChildOf constraint only works when using all location components, see #42256. */
-          bChildOfConstraint *data = static_cast<bChildOfConstraint *>(con.data);
-
-          if ((data->flag & CHILDOF_LOCX) && (data->flag & CHILDOF_LOCY) &&
-              (data->flag & CHILDOF_LOCZ))
-          {
-            return true;
-          }
+        if (ELEM(data->mix_mode, ROTLIKE_MIX_OFFSET, ROTLIKE_MIX_BEFORE) &&
+            ELEM(t->mode, TFM_ROTATION))
+        {
+          return true;
         }
-        else if (con.type == CONSTRAINT_TYPE_ROTLIKE) {
-          /* CopyRot constraint only does this when rotating, and offset is on. */
-          bRotateLikeConstraint *data = static_cast<bRotateLikeConstraint *>(con.data);
+      }
+      else if (con.type == CONSTRAINT_TYPE_TRANSLIKE) {
+        /* Copy Transforms constraint only does this in the Before mode. */
+        bTransLikeConstraint *data = static_cast<bTransLikeConstraint *>(con.data);
 
-          if (ELEM(data->mix_mode, ROTLIKE_MIX_OFFSET, ROTLIKE_MIX_BEFORE) &&
-              ELEM(t->mode, TFM_ROTATION))
-          {
-            return true;
-          }
+        if (ELEM(data->mix_mode, TRANSLIKE_MIX_BEFORE, TRANSLIKE_MIX_BEFORE_FULL) &&
+            ELEM(t->mode, TFM_ROTATION, TFM_TRANSLATION))
+        {
+          return true;
         }
-        else if (con.type == CONSTRAINT_TYPE_TRANSLIKE) {
-          /* Copy Transforms constraint only does this in the Before mode. */
-          bTransLikeConstraint *data = static_cast<bTransLikeConstraint *>(con.data);
-
-          if (ELEM(data->mix_mode, TRANSLIKE_MIX_BEFORE, TRANSLIKE_MIX_BEFORE_FULL) &&
-              ELEM(t->mode, TFM_ROTATION, TFM_TRANSLATION))
-          {
-            return true;
-          }
-          if (ELEM(data->mix_mode, TRANSLIKE_MIX_BEFORE_SPLIT) && ELEM(t->mode, TFM_ROTATION)) {
-            return true;
-          }
+        if (ELEM(data->mix_mode, TRANSLIKE_MIX_BEFORE_SPLIT) && ELEM(t->mode, TFM_ROTATION)) {
+          return true;
         }
-        else if (con.type == CONSTRAINT_TYPE_ACTION) {
-          /* The Action constraint only does this in the Before mode. */
-          bActionConstraint *data = static_cast<bActionConstraint *>(con.data);
+      }
+      else if (con.type == CONSTRAINT_TYPE_ACTION) {
+        /* The Action constraint only does this in the Before mode. */
+        bActionConstraint *data = static_cast<bActionConstraint *>(con.data);
 
-          if (ELEM(data->mix_mode, ACTCON_MIX_BEFORE, ACTCON_MIX_BEFORE_FULL) &&
-              ELEM(t->mode, TFM_ROTATION, TFM_TRANSLATION))
-          {
-            return true;
-          }
-          if (ELEM(data->mix_mode, ACTCON_MIX_BEFORE_SPLIT) && ELEM(t->mode, TFM_ROTATION)) {
-            return true;
-          }
+        if (ELEM(data->mix_mode, ACTCON_MIX_BEFORE, ACTCON_MIX_BEFORE_FULL) &&
+            ELEM(t->mode, TFM_ROTATION, TFM_TRANSLATION))
+        {
+          return true;
         }
-        else if (con.type == CONSTRAINT_TYPE_TRANSFORM) {
-          /* Transform constraint needs it for rotation at least (r.57309),
-           * but doing so when translating may also mess things up, see: #36203. */
-          bTransformConstraint *data = static_cast<bTransformConstraint *>(con.data);
+        if (ELEM(data->mix_mode, ACTCON_MIX_BEFORE_SPLIT) && ELEM(t->mode, TFM_ROTATION)) {
+          return true;
+        }
+      }
+      else if (con.type == CONSTRAINT_TYPE_TRANSFORM) {
+        /* Transform constraint needs it for rotation at least (r.57309),
+         * but doing so when translating may also mess things up, see: #36203. */
+        bTransformConstraint *data = static_cast<bTransformConstraint *>(con.data);
 
-          if (data->to == TRANS_ROTATION) {
-            if (t->mode == TFM_ROTATION && data->mix_mode_rot == TRANS_MIXROT_BEFORE) {
-              return true;
-            }
+        if (data->to == TRANS_ROTATION) {
+          if (t->mode == TFM_ROTATION && data->mix_mode_rot == TRANS_MIXROT_BEFORE) {
+            return true;
           }
         }
       }
@@ -681,7 +687,6 @@ static int countAndCleanTransDataContainer(TransInfo *t)
 {
   BLI_assert(ELEM(t->data_len_all, 0, -1));
   t->data_len_all = 0;
-  int data_container_len_orig = t->data_container_len;
   for (TransDataContainer *th_end = t->data_container - 1,
                           *tc = &t->data_container[t->data_container_len - 1];
        tc != th_end;
@@ -697,10 +702,6 @@ static int countAndCleanTransDataContainer(TransInfo *t)
     else {
       t->data_len_all += tc->data_len;
     }
-  }
-  if (data_container_len_orig != t->data_container_len) {
-    t->data_container = static_cast<TransDataContainer *>(MEM_realloc_uninitialized(
-        t->data_container, sizeof(*t->data_container) * t->data_container_len));
   }
   return t->data_len_all;
 }
@@ -761,7 +762,7 @@ static void init_proportional_edit(TransInfo *t)
       /* Already calculated by #uv_set_connectivity_distance. */
     }
     else if (t->data_type == &TransConvertType_Curve) {
-      BLI_assert(t->obedit_type == OB_CURVES_LEGACY);
+      BLI_assert(ELEM(t->obedit_type, OB_CURVES_LEGACY, OB_SURF));
       if (t->flag & T_PROP_CONNECTED) {
         /* Already calculated by #calc_distanceCurveVerts. */
       }
@@ -775,7 +776,16 @@ static void init_proportional_edit(TransInfo *t)
     {
       BLI_assert(t->obedit_type == OB_CURVES || t->obedit_type == OB_GREASE_PENCIL);
       if (t->flag & T_PROP_CONNECTED) {
-        /* Already calculated by #calculate_curve_point_distances_for_proportional_editing. */
+        /* Already calculated by #curve_connected_point_distances /
+         * #cyclic_curve_connected_point_distances. */
+      }
+      else {
+        set_prop_dist(t, false);
+      }
+    }
+    else if (t->data_type == &TransConvertType_Mask) {
+      if (t->flag & T_PROP_CONNECTED) {
+        /* Already calculated by #calc_distanceCurveVerts in #createTransMaskingData. */
       }
       else {
         set_prop_dist(t, false);
@@ -816,7 +826,7 @@ static void init_TransDataContainers(TransInfo *t, Object *obact, Span<Object *>
     return;
   }
 
-  const eObjectMode object_mode = eObjectMode(obact ? obact->mode : OB_MODE_OBJECT);
+  const eObjectMode object_mode = obact ? obact->mode : OB_MODE_OBJECT;
   const short object_type = obact ? obact->type : -1;
 
   if ((object_mode & OB_MODE_EDIT) ||
@@ -856,7 +866,7 @@ static void init_TransDataContainers(TransInfo *t, Object *obact, Span<Object *>
                                 0;
       }
 
-      if (object_mode & OB_MODE_EDIT) {
+      if (object_mode & OB_MODE_EDIT || object_mode & OB_MODE_PAINT_GREASE_PENCIL) {
         tc->obedit = objects[i];
         /* Check needed for UVs. */
         if ((t->flag & T_2D_EDIT) == 0) {
@@ -958,7 +968,7 @@ static TransConvertTypeInfo *convert_type_get(const TransInfo *t, Object **r_obj
   }
   if (t->spacetype == SPACE_CLIP) {
     if (t->options & CTX_MOVIECLIP) {
-      if (t->region->regiontype == RGN_TYPE_PREVIEW) {
+      if (t->region && (t->region->regiontype == RGN_TYPE_PREVIEW)) {
         return &TransConvertType_TrackingCurves;
       }
       return &TransConvertType_Tracking;
@@ -1014,14 +1024,19 @@ static TransConvertTypeInfo *convert_type_get(const TransInfo *t, Object **r_obj
   {
     return &TransConvertType_Particle;
   }
-  if (ob && ((ob->mode & OB_MODE_ALL_PAINT) || (ob->mode & OB_MODE_SCULPT_CURVES))) {
+  if (ob && ((ob->mode & OB_MODE_ALL_PAINT_MESH) || (ob->mode & OB_MODE_SCULPT_CURVES))) {
     if ((t->options & CTX_PAINT_CURVE) && !ELEM(t->mode, TFM_SHEAR, TFM_SHRINKFATTEN)) {
       return &TransConvertType_PaintCurve;
     }
     return nullptr;
   }
-  if (ob && (ob->mode & OB_MODE_ALL_PAINT_GPENCIL)) {
-    /* In grease pencil all transformations must be canceled if not Object or Edit. */
+  if (ob && ELEM(ob->mode,
+                 OB_MODE_VERTEX_GREASE_PENCIL,
+                 OB_MODE_SCULPT_GREASE_PENCIL,
+                 OB_MODE_WEIGHT_GREASE_PENCIL))
+  {
+    /* Draw and Edit mode handle transformations via #TransConverType_GreasePencil, avoid
+     * transformations otherwise. */
     return nullptr;
   }
   return &TransConvertType_Object;
@@ -1048,7 +1063,13 @@ void create_trans_data(bContext *C, TransInfo *t)
   else {
     BKE_view_layer_synced_ensure(*t->bmain, t->scene, t->view_layer);
     Object *ob = BKE_view_layer_active_object_get(t->view_layer);
-    init_TransDataContainers(t, ob, {});
+    /* Grease Pencil Draw mode only supports editing the active object. */
+    if (ob && (ob->mode & OB_MODE_PAINT_GREASE_PENCIL)) {
+      init_TransDataContainers(t, ob, {ob});
+    }
+    else {
+      init_TransDataContainers(t, ob, {});
+    }
   }
 
   if (t->data_type == &TransConvertType_Object) {
@@ -1090,6 +1111,9 @@ void create_trans_data(bContext *C, TransInfo *t)
     else if (t->data_type == &TransConvertType_SequencerImage) {
       t->obedit_type = -1;
     }
+    else if (t->data_type == &TransConvertType_NLA) {
+      t->obedit_type = -1;
+    }
     t->data_type->create_trans_data(C, t);
   }
 
@@ -1107,7 +1131,8 @@ void create_trans_data(bContext *C, TransInfo *t)
 void transform_convert_clip_mirror_modifier_apply(TransDataContainer *tc)
 {
   Object *ob = tc->obedit;
-  ModifierData *md = static_cast<ModifierData *>(ob->modifiers.first);
+  ModifierData *md = ob->modifiers.first();
+  tc->has_mirror_clipping = false;
 
   for (; md; md = md->next) {
     if ((md->type == eModifierType_Mirror) && (md->mode & eModifierMode_Realtime)) {
@@ -1177,6 +1202,7 @@ void transform_convert_clip_mirror_modifier_apply(TransDataContainer *tc)
             mul_m4_v3(imtx, loc);
           }
           copy_v3_v3(td->loc, loc);
+          tc->has_mirror_clipping = true;
         }
       }
     }
@@ -1207,7 +1233,7 @@ void animrecord_check_state(TransInfo *t, ID *id)
      * we need to add a new NLA track+strip to allow a clean pass to occur. */
     if ((sad) && (sad->flag & ANIMPLAY_FLAG_JUMPED)) {
       AnimData *adt = BKE_animdata_from_id(id);
-      const bool is_first = (adt) && (adt->nla_tracks.first == nullptr);
+      const bool is_first = (adt) && (adt->nla_tracks.first_ == nullptr);
 
       /* Perform push-down manually with some differences
        * NOTE: #BKE_nla_action_pushdown() sync warning. */

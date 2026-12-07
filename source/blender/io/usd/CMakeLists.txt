@@ -12,6 +12,8 @@ endif()
 if(WIN32)
   # We need to keep BOOST_DEBUG_PYTHON for the vendored copy of boost inside USD.
   add_definitions(-DBOOST_DEBUG_PYTHON)
+  # Silence warnings from HD_DECLARE_DATASOURCE macro defined in USD headers.
+  add_definitions(-D_SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING)
 endif()
 
 # Pre-compiled Linux libraries are made with GCC, and USD uses some extensions
@@ -62,6 +64,7 @@ set(SRC
   intern/usd_blend_shape_utils.cc
   intern/usd_capi_export.cc
   intern/usd_capi_import.cc
+  intern/usd_colorspace_utils.cc
   intern/usd_hierarchy_iterator.cc
   intern/usd_hook.cc
   intern/usd_instancing_utils.cc
@@ -93,6 +96,7 @@ set(SRC
   intern/usd_reader_material.cc
   intern/usd_reader_mesh.cc
   intern/usd_reader_nurbs.cc
+  intern/usd_reader_particlefield.cc
   intern/usd_reader_pointinstancer.cc
   intern/usd_reader_points.cc
   intern/usd_reader_prim.cc
@@ -114,13 +118,14 @@ set(SRC
   intern/usd_asset_utils.hh
   intern/usd_attribute_utils.hh
   intern/usd_blend_shape_utils.hh
+  intern/usd_colorspace_utils.hh
   intern/usd_exporter_context.hh
-  intern/usd_hash_types.hh
   intern/usd_hierarchy_iterator.hh
   intern/usd_hook.hh
   intern/usd_instancing_utils.hh
   intern/usd_light_convert.hh
   intern/usd_mesh_utils.hh
+  intern/usd_precomp.hh
   intern/usd_utils.hh
 
   intern/usd_writer_abstract.hh
@@ -147,6 +152,7 @@ set(SRC
   intern/usd_reader_material.hh
   intern/usd_reader_mesh.hh
   intern/usd_reader_nurbs.hh
+  intern/usd_reader_particlefield.hh
   intern/usd_reader_pointinstancer.hh
   intern/usd_reader_points.hh
   intern/usd_reader_prim.hh
@@ -164,30 +170,29 @@ if(WITH_HYDRA)
   list(APPEND SRC
     hydra/camera_delegate.cc
     hydra/curves.cc
-    hydra/hydra_scene_delegate.cc
-    hydra/id.cc
     hydra/image.cc
     hydra/instancer.cc
     hydra/light.cc
     hydra/material.cc
     hydra/mesh.cc
-    hydra/object.cc
-    hydra/usd_scene_delegate.cc
+    hydra/populate_context.cc
+    hydra/scene_index.cc
+    hydra/usd_scene_index.cc
     hydra/volume.cc
     hydra/volume_modifier.cc
     hydra/world.cc
 
     hydra/camera_delegate.hh
     hydra/curves.hh
-    hydra/hydra_scene_delegate.hh
-    hydra/id.hh
     hydra/image.hh
     hydra/instancer.hh
     hydra/light.hh
     hydra/material.hh
     hydra/mesh.hh
-    hydra/object.hh
-    hydra/usd_scene_delegate.hh
+    hydra/populate_context.hh
+    hydra/scene_index.hh
+    hydra/usd_scene_index.hh
+    hydra/util.hh
     hydra/volume.hh
     hydra/volume_modifier.hh
     hydra/world.hh
@@ -212,12 +217,8 @@ set(LIB
   PRIVATE bf::dependencies::optional::python
   PRIVATE bf::dependencies::optional::usd
   PRIVATE bf::dependencies::optional::tbb
+  PRIVATE bf::dependencies::optional::materialx
 )
-
-if(WITH_MATERIALX)
-  add_definitions(-DWITH_MATERIALX)
-  list(APPEND LIB MaterialXCore)
-endif()
 
 blender_add_lib(bf_io_usd "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
 

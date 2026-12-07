@@ -2,7 +2,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/**
+/** \file
+ * \ingroup eevee
+ *
  * Shared code between host and client code-bases.
  */
 
@@ -14,24 +16,27 @@
 namespace blender::eevee {
 #endif
 
-#define SSS_SAMPLE_MAX 64
-#define SSS_BURLEY_TRUNCATE 16.0f
-#define SSS_BURLEY_TRUNCATE_CDF 0.9963790093708328
-#define SSS_TRANSMIT_LUT_SIZE 64.0f
-#define SSS_TRANSMIT_LUT_RADIUS 2.0f
-#define SSS_TRANSMIT_LUT_SCALE ((SSS_TRANSMIT_LUT_SIZE - 1.0f) / float(SSS_TRANSMIT_LUT_SIZE))
-#define SSS_TRANSMIT_LUT_BIAS (0.5f / float(SSS_TRANSMIT_LUT_SIZE))
-#define SSS_TRANSMIT_LUT_STEP_RES 64.0f
+static constexpr int SSS_SAMPLE_MAX = 64;
+static constexpr float SSS_BURLEY_TRUNCATE = 16.0f;
+static constexpr float SSS_BURLEY_TRUNCATE_CDF = 0.9963790093708328;
+static constexpr float SSS_TRANSMIT_LUT_SIZE = 64.0f;
+static constexpr float SSS_TRANSMIT_LUT_RADIUS = 2.0f;
+static constexpr float SSS_TRANSMIT_LUT_SCALE = ((SSS_TRANSMIT_LUT_SIZE - 1.0f) /
+                                                 float(SSS_TRANSMIT_LUT_SIZE));
+static constexpr float SSS_TRANSMIT_LUT_BIAS = (0.5f / float(SSS_TRANSMIT_LUT_SIZE));
+static constexpr float SSS_TRANSMIT_LUT_STEP_RES = 64.0f;
 
-struct [[host_shared]] SubsurfaceData {
+struct SubsurfaceData {
   /** xy: 2D sample position [-1..1], zw: sample_bounds. */
   /* NOTE(fclem) Using float4 for alignment. */
   float4 samples[SSS_SAMPLE_MAX];
   /** Number of samples precomputed in the set. */
   int sample_len;
-  /** WORKAROUND: To avoid invalid integral for components that have very small radius, we clamp
+  /**
+   * WORKAROUND: To avoid invalid integral for components that have very small radius, we clamp
    * the minimal radius. This add bias to the SSS effect but this is the simplest workaround I
-   * could find to ship this without visible artifact. */
+   * could find to ship this without visible artifact.
+   */
   float min_radius;
   int _pad1;
   int _pad2;
@@ -65,7 +70,7 @@ static inline float3 burley_eval(float3 d, float r)
    * - This is normalized diffuse model, so the equation is multiplied
    *   by 2*pi, which also matches `cdf()`.
    */
-  return (exp_r_d + exp_r_3_d) / (4.0 * d);
+  return (exp_r_d + exp_r_3_d) / (4.0f * d);
 }
 
 #ifndef GPU_SHADER

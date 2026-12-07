@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "BLI_assert.h"
+#include "BLI_assert.hh"
 
 namespace blender {
 
@@ -59,7 +59,6 @@ enum ThemeColorID {
   TH_BACK_GRAD,
   TH_TEXT,
   TH_TEXT_HI,
-  TH_TITLE,
 
   /* Tabs. */
   TH_TAB_TEXT,
@@ -71,8 +70,6 @@ enum ThemeColorID {
   TH_TAB_OUTLINE_ACTIVE,
 
   TH_HEADER,
-  TH_HEADER_TEXT,
-  TH_HEADER_TEXT_HI,
 
   /* panels */
   TH_PANEL_HEADER,
@@ -259,7 +256,6 @@ enum ThemeColorID {
   TH_DRAWEXTRA_FACEAREA,
   TH_DRAWEXTRA_FACEANG,
 
-  TH_NODE_CURVING,
   TH_NODE_GRID_LEVELS,
 
   TH_MARKER_OUTLINE,
@@ -380,7 +376,7 @@ namespace ui::theme {
 /* Specific defines per space should have higher define values. */
 
 struct bThemeState {
-  bTheme *theme;
+  const bTheme *theme;
   int spacetype, regionid;
 };
 
@@ -510,7 +506,7 @@ void theme_set(int spacetype, int regionid);
 /**
  * Get current theme.
  */
-bTheme *theme_get();
+const bTheme *theme_get();
 
 /**
  * For the rare case we need to temp swap in a different theme (off-screen render).
@@ -526,9 +522,10 @@ int get_menu_shadow_width();
 /**
  * Only for buttons in theme editor!
  */
-const unsigned char *get_color_ptr(bTheme *btheme, int spacetype, int colorid);
+const unsigned char *get_color_ptr(const bTheme *btheme, int spacetype, int colorid);
 
 void make_axis_color(const unsigned char col[3], char axis, unsigned char r_col[3]);
 
+void color_blend_3ubv_3ubv(unsigned char col[3], const unsigned char col_state[3], float fac);
 }  // namespace ui::theme
 }  // namespace blender

@@ -22,14 +22,14 @@
 #include "DNA_scene_types.h" /* min/max frames */
 #include "DNA_userdef_types.h"
 
-#include "BLI_fileops.h"
-#include "BLI_math_vector.h"
+#include "BLI_fileops.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_rect.h"
-#include "BLI_string.h"
-#include "BLI_task.h"
-#include "BLI_time.h"
-#include "BLI_utildefines.h"
+#include "BLI_rect.hh"
+#include "BLI_string.hh"
+#include "BLI_task_c.hh"
+#include "BLI_time.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
@@ -148,7 +148,7 @@ static void sclip_zoom_set_factor_exec(bContext *C, const wmEvent *event, float 
     mpos = location;
   }
 
-  sclip_zoom_set_factor(C, factor, mpos, mpos ? (U.uiflag & USER_ZOOM_TO_MOUSEPOS) : false);
+  sclip_zoom_set_factor(C, factor, mpos, mpos ? (U.uiflag & USER_ZOOM_TO_MOUSEPOS) != 0 : false);
 
   ED_region_tag_redraw(region);
 }
@@ -207,7 +207,7 @@ static wmOperatorStatus open_exec(bContext *C, wmOperator *op)
     RNA_property_collection_lookup_int(op->ptr, prop, 0, &fileptr);
     RNA_string_get(&fileptr, "name", file_only);
 
-    BLI_path_join(filepath, sizeof(filepath), dir_only, file_only);
+    BLI_path_join(filepath, dir_only, file_only);
   }
   else {
     BKE_report(op->reports, RPT_ERROR, "No files selected to be opened");
@@ -341,7 +341,7 @@ static wmOperatorStatus reload_exec(bContext *C, wmOperator * /*op*/)
   }
 
   WM_jobs_kill_type(CTX_wm_manager(C), nullptr, WM_JOB_TYPE_CLIP_PREFETCH);
-  BKE_movieclip_reload(CTX_data_main(C), clip);
+  DEG_id_tag_update(&clip->id, ID_RECALC_SOURCE);
 
   WM_event_add_notifier(C, NC_MOVIECLIP | NA_EDITED, clip);
 
@@ -727,7 +727,7 @@ void CLIP_OT_view_zoom(wmOperatorType *ot)
   ot->invoke = view_zoom_invoke;
   ot->modal = view_zoom_modal;
   ot->cancel = view_zoom_cancel;
-  ot->poll = ED_space_clip_view_clip_poll;
+  ot->poll = ED_space_clip_view_clip_with_region_poll;
 
   /* flags */
   ot->flag = OPTYPE_BLOCKING | OPTYPE_GRAB_CURSOR_XY | OPTYPE_LOCK_BYPASS;
@@ -791,7 +791,7 @@ void CLIP_OT_view_zoom_in(wmOperatorType *ot)
   /* API callbacks. */
   ot->exec = view_zoom_in_exec;
   ot->invoke = view_zoom_in_invoke;
-  ot->poll = ED_space_clip_view_clip_poll;
+  ot->poll = ED_space_clip_view_clip_with_region_poll;
 
   /* flags */
   ot->flag = OPTYPE_LOCK_BYPASS;
@@ -848,7 +848,7 @@ void CLIP_OT_view_zoom_out(wmOperatorType *ot)
   /* API callbacks. */
   ot->exec = view_zoom_out_exec;
   ot->invoke = view_zoom_out_invoke;
-  ot->poll = ED_space_clip_view_clip_poll;
+  ot->poll = ED_space_clip_view_clip_with_region_poll;
 
   /* flags */
   ot->flag = OPTYPE_LOCK_BYPASS;
@@ -897,7 +897,7 @@ void CLIP_OT_view_zoom_ratio(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = view_zoom_ratio_exec;
-  ot->poll = ED_space_clip_view_clip_poll;
+  ot->poll = ED_space_clip_view_clip_with_region_poll;
 
   /* flags */
   ot->flag = OPTYPE_LOCK_BYPASS;
@@ -982,7 +982,7 @@ void CLIP_OT_view_all(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = view_all_exec;
-  ot->poll = ED_space_clip_view_clip_poll;
+  ot->poll = ED_space_clip_view_clip_with_region_poll;
 
   /* flags */
   ot->flag = OPTYPE_LOCK_BYPASS;
@@ -1051,7 +1051,7 @@ void CLIP_OT_view_selected(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = view_selected_exec;
-  ot->poll = ED_space_clip_view_clip_poll;
+  ot->poll = ED_space_clip_view_clip_with_region_poll;
 
   /* flags */
   ot->flag = OPTYPE_LOCK_BYPASS;
@@ -1175,7 +1175,7 @@ void CLIP_OT_change_frame(wmOperatorType *ot)
   ot->poll = change_frame_poll;
 
   /* flags */
-  ot->flag = OPTYPE_BLOCKING | OPTYPE_UNDO;
+  ot->flag = OPTYPE_BLOCKING | OPTYPE_UNDO | OPTYPE_GRAB_CURSOR_X;
 
   /* rna */
   RNA_def_int(ot->srna, "frame", 0, MINAFRAME, MAXFRAME, "Frame", "", MINAFRAME, MAXFRAME);
@@ -1184,7 +1184,7 @@ void CLIP_OT_change_frame(wmOperatorType *ot)
 /** \} */
 
 /* -------------------------------------------------------------------- */
-/** \name Rebuild Proxies Operator
+/** \name Rebuild Proxy Operator
  * \{ */
 
 struct ProxyJob {
@@ -1339,7 +1339,7 @@ static uchar *proxy_thread_next_frame(ProxyQueue *queue,
     }
 
     const size_t size = BLI_file_descriptor_size(file);
-    if (UNLIKELY(ELEM(size, 0, size_t(-1)))) {
+    if (ELEM(size, 0, size_t(-1))) [[unlikely]] {
       close(file);
       return nullptr;
     }
@@ -1377,10 +1377,10 @@ static void proxy_task_func(TaskPool *__restrict pool, void *task_data)
 
     ibuf = IMB_load_image_from_memory(mem,
                                       size,
-                                      IB_byte_data | IB_multilayer | IB_alphamode_detect,
+                                      ImBufFlags::ByteData | ImBufFlags::AlphaDetect,
                                       "proxy frame",
                                       nullptr,
-                                      data->clip->colorspace_settings.name);
+                                      &data->clip->colorspace_settings);
 
     BKE_movieclip_build_proxy_frame_for_ibuf(
         data->clip, ibuf, nullptr, cfra, data->build_sizes, data->build_count, false);
@@ -1548,11 +1548,10 @@ static wmOperatorStatus clip_rebuild_proxy_exec(bContext *C, wmOperator * /*op*/
   pj->scene = scene;
   pj->main = CTX_data_main(C);
   pj->clip = clip;
-  pj->clip_flag = MovieClipFlag(clip->flag & MCLIP_TIMECODE_FLAGS);
+  pj->clip_flag = MovieClipFlag(clip->flag & MCLIP_PROXY_FLAGS);
 
   if (clip->anim) {
     pj->proxy_builder = MOV_proxy_builder_start(clip->anim,
-                                                IMB_Timecode_Type(clip->proxy.build_tc_flag),
                                                 IMB_Proxy_Size(clip->proxy.build_size_flag),
                                                 clip->proxy.quality,
                                                 true,
@@ -1575,9 +1574,9 @@ static wmOperatorStatus clip_rebuild_proxy_exec(bContext *C, wmOperator * /*op*/
 void CLIP_OT_rebuild_proxy(wmOperatorType *ot)
 {
   /* identifiers */
-  ot->name = "Rebuild Proxy and Timecode Indices";
+  ot->name = "Rebuild Proxy";
   ot->idname = "CLIP_OT_rebuild_proxy";
-  ot->description = "Rebuild all selected proxies and timecode indices in the background";
+  ot->description = "Rebuild all selected proxies in the background";
 
   /* API callbacks. */
   ot->exec = clip_rebuild_proxy_exec;
@@ -1596,7 +1595,7 @@ void CLIP_OT_rebuild_proxy(wmOperatorType *ot)
 static wmOperatorStatus mode_set_exec(bContext *C, wmOperator *op)
 {
   SpaceClip *sc = CTX_wm_space_clip(C);
-  int mode = RNA_enum_get(op->ptr, "mode");
+  const eSpaceClip_Mode mode = RNA_enum_get<eSpaceClip_Mode>(op->ptr, "mode");
 
   sc->mode = mode;
 
@@ -1677,7 +1676,7 @@ void CLIP_OT_view_ndof(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->invoke = clip_view_ndof_invoke;
-  ot->poll = ED_space_clip_view_clip_poll;
+  ot->poll = ED_space_clip_view_clip_with_region_poll;
 
   /* flags */
   ot->flag = OPTYPE_LOCK_BYPASS;
@@ -1694,7 +1693,7 @@ void CLIP_OT_view_ndof(wmOperatorType *ot)
 static wmOperatorStatus clip_prefetch_modal(bContext *C, wmOperator * /*op*/, const wmEvent *event)
 {
   /* no running blender, remove handler and pass through */
-  if (0 == WM_jobs_test(CTX_wm_manager(C), CTX_wm_area(C), WM_JOB_TYPE_CLIP_PREFETCH)) {
+  if (!WM_jobs_has_running(CTX_wm_manager(C), CTX_data_scene(C), WM_JOB_TYPE_CLIP_PREFETCH)) {
     return OPERATOR_FINISHED | OPERATOR_PASS_THROUGH;
   }
 

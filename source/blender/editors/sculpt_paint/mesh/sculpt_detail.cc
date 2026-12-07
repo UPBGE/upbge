@@ -10,12 +10,12 @@
 #include "MEM_guardedalloc.h"
 
 #include "BLI_index_mask.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector.hh"
-#include "BLI_string_utf8.h"
-#include "BLI_time.h"
+#include "BLI_string_utf8.hh"
+#include "BLI_time.hh"
 
 #include "BLT_translation.hh"
 
@@ -216,14 +216,12 @@ static bool sample_detail_voxel(bContext *C, ViewContext *vc, const int mval[2])
   const bke::AttributeAccessor attributes = mesh.attributes();
   const VArraySpan hide_poly = *attributes.lookup<bool>(".hide_poly", bke::AttrDomain::Face);
 
-  CursorGeometryInfo cgi;
-
   /* Update the active vertex. */
   const float mval_fl[2] = {float(mval[0]), float(mval[1])};
-  if (!cursor_geometry_info_update(C, &cgi, mval_fl, false)) {
+  if (!cursor_geometry_info_update(C, mval_fl, false)) {
     return false;
   }
-  BKE_sculpt_update_object_for_edit(depsgraph, &ob, false);
+  BKE_sculptsession_update_for_edit(depsgraph, &ob, false);
 
   /* Average the edge length of the connected edges to the active vertex. */
   const int active_vert = std::get<int>(ss.active_vert());
@@ -241,15 +239,13 @@ static bool sample_detail_voxel(bContext *C, ViewContext *vc, const int mval[2])
 
 static void sculpt_raycast_detail_cb(bke::pbvh::BMeshNode &node,
                                      SculptDetailRaycastData &srd,
-                                     float *tmin)
+                                     float *distance)
 {
-  if (BKE_pbvh_node_get_tmin(&node) < *tmin) {
-    if (bke::pbvh::raycast_node_detail_bmesh(
-            node, srd.ray_start, &srd.isect_precalc, &srd.depth, &srd.edge_length))
-    {
-      srd.hit = true;
-      *tmin = srd.depth;
-    }
+  if (bke::pbvh::raycast_node_detail_bmesh(
+          node, srd.ray_start, &srd.isect_precalc, &srd.depth, &srd.edge_length))
+  {
+    srd.hit = true;
+    *distance = srd.depth;
   }
 }
 
@@ -259,7 +255,7 @@ static void sample_detail_dyntopo(bContext *C, ViewContext *vc, const int mval[2
   Object &ob = *vc->obact;
   const Brush &brush = *BKE_paint_brush_for_read(&sd.paint);
 
-  stroke_modifiers_check(C, ob, &brush);
+  stroke_modifiers_check(*CTX_data_depsgraph_pointer(C), ob, &brush);
 
   const float2 mval_fl = {float(mval[0]), float(mval[1])};
   float3 ray_start;
@@ -278,8 +274,8 @@ static void sample_detail_dyntopo(bContext *C, ViewContext *vc, const int mval[2
 
   bke::pbvh::raycast(
       pbvh,
-      [&](bke::pbvh::Node &node, float *tmin) {
-        sculpt_raycast_detail_cb(static_cast<bke::pbvh::BMeshNode &>(node), srd, tmin);
+      [&](bke::pbvh::Node &node, float *distance) {
+        sculpt_raycast_detail_cb(static_cast<bke::pbvh::BMeshNode &>(node), srd, distance);
       },
       ray_start,
       ray_normal,
@@ -366,7 +362,7 @@ static wmOperatorStatus sculpt_sample_detail_size_exec(bContext *C, wmOperator *
 {
   int ss_co[2];
   RNA_int_get_array(op->ptr, "location", ss_co);
-  const SampleDetailModeType mode = SampleDetailModeType(RNA_enum_get(op->ptr, "mode"));
+  const SampleDetailModeType mode = RNA_enum_get<SampleDetailModeType>(op->ptr, "mode");
   return sample_detail(C, ss_co, mode);
 }
 
@@ -387,7 +383,7 @@ static wmOperatorStatus sculpt_sample_detail_size_modal(bContext *C,
   switch (event->type) {
     case LEFTMOUSE:
       if (event->val == KM_PRESS) {
-        SampleDetailModeType mode = SampleDetailModeType(RNA_enum_get(op->ptr, "mode"));
+        SampleDetailModeType mode = RNA_enum_get<SampleDetailModeType>(op->ptr, "mode");
         sample_detail(C, event->xy, mode);
 
         RNA_int_set_array(op->ptr, "location", event->xy);

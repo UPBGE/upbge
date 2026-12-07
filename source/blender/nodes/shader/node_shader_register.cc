@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #include "NOD_register.hh"
 
 #include "node_shader_register.hh"
@@ -27,6 +31,7 @@ void register_shader_nodes()
   register_node_type_sh_bsdf_hair_principled();
   register_node_type_sh_bsdf_hair();
   register_node_type_sh_bsdf_metallic();
+  register_node_type_sh_bsdf_open_pbr();
   register_node_type_sh_bsdf_principled();
   register_node_type_sh_bsdf_ray_portal();
   register_node_type_sh_bsdf_refraction();
@@ -53,7 +58,12 @@ void register_shader_nodes()
   register_node_type_sh_hue_sat();
   register_node_type_sh_invert();
   register_node_type_sh_layer_weight();
+  register_node_type_sh_light_accumulation();
+  register_node_type_sh_light_evaluation();
   register_node_type_sh_light_falloff();
+  register_node_type_sh_light_info();
+  register_node_type_sh_light_iter_internal_input();
+  register_node_type_sh_light_iter_internal_output();
   register_node_type_sh_light_path();
   register_node_type_sh_map_range();
   register_node_type_sh_mapping();
@@ -79,6 +89,7 @@ void register_shader_nodes()
   register_node_type_sh_sepcolor();
   register_node_type_sh_sepxyz();
   register_node_type_sh_shadertorgb();
+  register_node_type_sh_shadow_raycast();
   register_node_type_sh_squeeze();
   register_node_type_sh_subsurface_scattering();
   register_node_type_sh_tangent();

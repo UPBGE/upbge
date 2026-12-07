@@ -10,6 +10,7 @@
 
 #include "DNA_key_types.h"
 
+#include "BLI_function_ref.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_offset_indices.hh"
 #include "BLI_span.hh"
@@ -26,8 +27,10 @@ struct Mesh;
 struct MultiresModifierData;
 struct Object;
 namespace bke::subdiv {
+struct MeshLayout;
+struct PtexCoord;
 struct Subdiv;
-}
+}  // namespace bke::subdiv
 struct SubdivCCG;
 
 struct MultiresReshapeContext {
@@ -75,6 +78,8 @@ struct MultiresReshapeContext {
     /* Copy of original displacement and painting masks. */
     MDisps *mdisps;
     GridPaintMask *grid_paint_masks;
+
+    int grid_size;
   } orig;
 
   /* Number of grids which are required for base_mesh. */
@@ -85,15 +90,18 @@ struct MultiresReshapeContext {
   MDisps *mdisps;
   GridPaintMask *grid_paint_masks;
 
-  /* Indexed by face index, gives first grid index of the face. */
-  Array<int> face_start_grid_index;
-
   /* Indexed by grid index, contains face index in the base mesh from which the grid has
    * been created (in other words, index of a face which contains loop corresponding to the grid
-   * index). */
-  Array<int> grid_to_face_index;
+   * index).
+   *
+   * There is exactly one grid per face corner, so this is simply the base mesh's corner to face
+   * map. Similarly, the first grid index of a face is `base_faces[face_index].start()`. */
+  Span<int> base_corner_to_face;
 
   /* Indexed by ptex face index, gives first grid index of the ptex face.
+   *
+   * Only computed when the reshape needs to map ptex coordinates back to grid coordinates, which
+   * is not the case when displacement is assigned at the top level.
    *
    * For non-quad base faces ptex face is created for every face corner, so it's similar to a
    * grid in this case. In this case start grid index will be the only one for this ptex face.
@@ -143,9 +151,9 @@ struct ReshapeConstGridElement {
   float mask;
 };
 
-/* --------------------------------------------------------------------
- * Construct/destruct reshape context.
- */
+/* -------------------------------------------------------------------- */
+/** \name Construct/Destruct Reshape Context
+ * \{ */
 
 /**
  * Create subdivision surface descriptor which is configured for surface evaluation at a given
@@ -189,9 +197,11 @@ bool multires_reshape_context_create_from_subdiv(MultiresReshapeContext *reshape
 void multires_reshape_free_original_grids(MultiresReshapeContext *reshape_context);
 void multires_reshape_context_free(MultiresReshapeContext *reshape_context);
 
-/* --------------------------------------------------------------------
- * Helper accessors.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Helper Accessors
+ * \{ */
 
 /**
  * For the given grid index get index of face it was created for.
@@ -225,6 +235,20 @@ GridCoord multires_reshape_ptex_coord_to_grid(const MultiresReshapeContext *resh
                                               const PTexCoord *ptex_coord);
 
 /**
+ * Call the function with the ptex face coordinates of the subdivided vertices at the reshape level
+ * that correspond to base mesh vertices or are inside of base mesh edges, for every base mesh face
+ * that uses them. The function is called from multiple threads, but all the coordinates of each
+ * vertex are processed by the same thread, in the order of the faces.
+ *
+ * \param fn: Called with the ptex face coordinate, the base mesh vertex (or -1 for vertices
+ * inside of base mesh edges), and the subdivided vertex.
+ */
+void multires_reshape_foreach_boundary_vert_ptex_coord(
+    const MultiresReshapeContext *reshape_context,
+    const bke::subdiv::MeshLayout &layout,
+    FunctionRef<void(const bke::subdiv::PtexCoord &coord, int base_vert, int subdiv_vert)> fn);
+
+/**
  * Calculate tangent matrix which converts displacement to an object vector.
  * Is calculated for the given surface derivatives at a given base face corner.
  */
@@ -250,9 +274,11 @@ ReshapeGridElement multires_reshape_grid_element_for_ptex_coord(
 ReshapeConstGridElement multires_reshape_orig_grid_element_for_grid_coord(
     const MultiresReshapeContext *reshape_context, const GridCoord *grid_coord);
 
-/* --------------------------------------------------------------------
- * Sample limit surface of the base mesh.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Sample Limit Surface of the Base Mesh
+ * \{ */
 
 /**
  * Evaluate limit surface created from base mesh.
@@ -264,18 +290,22 @@ void multires_reshape_evaluate_base_mesh_limit_at_grid(
     float3 &r_P,
     float3x3 &r_tangent_matrix);
 
-/* --------------------------------------------------------------------
- * Custom data preparation.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Custom Data Preparation
+ * \{ */
 
 /**
  * Make sure custom data is allocated for the given level.
  */
 void multires_reshape_ensure_grids(Mesh *mesh, int level);
 
-/* --------------------------------------------------------------------
- * Functions specific to reshaping from a set of vertices in an object position.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Reshape from a Set of Vertices in an Object Position
+ * \{ */
 
 /**
  * Set displacement grids values at a reshape level to an object coordinates of the given source.
@@ -288,9 +318,11 @@ void multires_reshape_ensure_grids(Mesh *mesh, int level);
 bool multires_reshape_assign_final_coords_from_vertcos(
     const MultiresReshapeContext *reshape_context, Span<float3> positions);
 
-/* --------------------------------------------------------------------
- * Functions specific to reshaping from CCG.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Reshape from CCG
+ * \{ */
 
 /**
  * Store final object-space coordinates in the displacement grids.
@@ -304,9 +336,11 @@ bool multires_reshape_assign_final_coords_from_vertcos(
 bool multires_reshape_assign_final_coords_from_ccg(const MultiresReshapeContext *reshape_context,
                                                    SubdivCCG *subdiv_ccg);
 
-/* --------------------------------------------------------------------
- * Functions specific to reshaping from MDISPS.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Reshape from MDISPS
+ * \{ */
 
 /**
  * Reads and writes to the current mesh #CD_MDISPS.
@@ -320,9 +354,11 @@ void multires_reshape_assign_final_coords_from_mdisps(
 void multires_reshape_assign_final_elements_from_orig_mdisps(
     const MultiresReshapeContext *reshape_context);
 
-/* --------------------------------------------------------------------
- * Displacement smooth.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Displacement Smooth
+ * \{ */
 
 /**
  * Operates on a displacement grids (CD_MDISPS) which contains object space coordinates stored for
@@ -343,9 +379,11 @@ void multires_reshape_smooth_object_grids_with_details(
 void multires_reshape_smooth_object_grids(const MultiresReshapeContext *reshape_context,
                                           MultiresSubdivideModeType mode);
 
-/* --------------------------------------------------------------------
- * Displacement, space conversion.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Displacement, Space Conversion
+ * \{ */
 
 /**
  * Store original grid data, so then it's possible to calculate delta from it and add
@@ -356,9 +394,11 @@ void multires_reshape_store_original_grids(MultiresReshapeContext *reshape_conte
 void multires_reshape_object_grids_to_tangent_displacement(
     const MultiresReshapeContext *reshape_context);
 
-/* --------------------------------------------------------------------
- * Apply base.
- */
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Apply Base
+ * \{ */
 
 /**
  * Update mesh coordinates to the final positions of displacement in object space.
@@ -375,8 +415,8 @@ void multires_reshape_apply_base_update_mesh_coords(MultiresReshapeContext *resh
 void multires_reshape_apply_base_refit_base_mesh(MultiresReshapeContext *reshape_context);
 
 /**
- *Updating Shape key coordinates after apply base so as to maintain sync between mesh and
- *shape key.
+ * Updating Shape key coordinates after apply base so as to maintain sync between mesh and
+ * shape key.
  */
 void multires_reshape_apply_base_update_shape_key(MultiresReshapeContext *reshape_context);
 
@@ -392,5 +432,7 @@ void multires_reshape_apply_base_refine_from_base(MultiresReshapeContext *reshap
  * \note Will re-evaluate all leading modifiers, so it's not cheap.
  */
 void multires_reshape_apply_base_refine_from_deform(MultiresReshapeContext *reshape_context);
+
+/** \} */
 
 }  // namespace blender

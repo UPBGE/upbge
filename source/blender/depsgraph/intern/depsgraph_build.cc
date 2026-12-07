@@ -8,8 +8,8 @@
  * Methods for constructing depsgraph.
  */
 
-#include "BLI_listbase.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_utildefines.hh"
 
 #include "DNA_cachefile_types.h"
 #include "DNA_camera_types.h"
@@ -18,6 +18,7 @@
 #include "DNA_node_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_sound_types.h"
 #include "DNA_vfont_types.h"
 
 #include "BKE_collection.hh"
@@ -63,6 +64,8 @@ static deg::NodeType deg_build_scene_component_type(eDepsSceneComponentType comp
       return deg::NodeType::ANIMATION;
     case DEG_SCENE_COMP_SEQUENCER:
       return deg::NodeType::SEQUENCER;
+    case DEG_SCENE_COMP_COMPOSITOR:
+      return deg::NodeType::COMPOSITOR;
   }
   return deg::NodeType::UNDEFINED;
 }
@@ -204,6 +207,14 @@ void DEG_add_vfont_relation(DepsNodeHandle *handle, VFont *vfont, const char *de
   deg_node_handle->builder->add_node_handle_relation(operation_key, deg_node_handle, description);
 }
 
+void DEG_add_sound_relation(DepsNodeHandle *handle, bSound *sound, const char *description)
+{
+  deg::OperationKey operation_key(
+      &sound->id, deg::NodeType::AUDIO, deg::OperationCode::SOUND_EVAL);
+  deg::DepsNodeHandle *deg_node_handle = get_node_handle(handle);
+  deg_node_handle->builder->add_node_handle_relation(operation_key, deg_node_handle, description);
+}
+
 void DEG_add_object_pointcache_relation(DepsNodeHandle *node_handle,
                                         Object *object,
                                         eDepsObjectComponentType component,
@@ -239,6 +250,13 @@ void DEG_add_depends_on_transform_relation(DepsNodeHandle *node_handle, const ch
 {
   deg::DepsNodeHandle *deg_node_handle = get_node_handle(node_handle);
   deg_node_handle->builder->add_depends_on_transform_relation(deg_node_handle, description);
+}
+
+void DEG_add_time_source_relation(DepsNodeHandle *node_handle, const char *description)
+{
+  const deg::TimeSourceKey time_src_key;
+  deg::DepsNodeHandle *deg_node_handle = get_node_handle(node_handle);
+  deg_node_handle->builder->add_node_handle_relation(time_src_key, deg_node_handle, description);
 }
 
 void DEG_add_special_eval_flag(DepsNodeHandle *node_handle, ID *id, uint32_t flag)

@@ -6,11 +6,13 @@
  * \ingroup sequencer
  */
 
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 
 #include "BLT_translation.hh"
 
 #include "DNA_sequence_types.h"
+
+#include "PRF_profile.hh"
 
 #include "SEQ_modifier.hh"
 #include "SEQ_render.hh"
@@ -241,32 +243,20 @@ struct ColorBalanceApplyOp {
 static void colorBalance_init_data(StripModifierData *smd)
 {
   ColorBalanceModifierData *cbmd = reinterpret_cast<ColorBalanceModifierData *>(smd);
-
-  cbmd->color_multiply = 1.0f;
-  cbmd->color_balance.method = 0;
-
-  for (int c = 0; c < 3; c++) {
-    cbmd->color_balance.lift[c] = 1.0f;
-    cbmd->color_balance.gamma[c] = 1.0f;
-    cbmd->color_balance.gain[c] = 1.0f;
-    cbmd->color_balance.slope[c] = 1.0f;
-    cbmd->color_balance.offset[c] = 1.0f;
-    cbmd->color_balance.power[c] = 1.0f;
-  }
+  INIT_DEFAULT_STRUCT_AFTER(cbmd, modifier);
 }
 
-static void colorBalance_apply(ModifierApplyContext &context,
-                               StripModifierData *smd,
-                               int timeline_frame)
+static void colorBalance_apply(ModifierApplyContext &context, StripModifierData *smd)
 {
-  ensure_ibuf_is_sequencer_space(context.render_data.scene, context.image, false);
-  ImBuf *mask = modifier_render_mask_input(context, *smd, timeline_frame);
+  PRF_scope_with_name("SeqModColorBalance", ProfileCategory::Draw);
+  ensure_ibuf_is_sequencer_space(context.render_data.scene, context.result.image, false);
+  ImBuf *mask = modifier_render_mask_input(context, *smd);
 
   const ColorBalanceModifierData *cbmd = reinterpret_cast<const ColorBalanceModifierData *>(smd);
 
   ColorBalanceApplyOp op;
-  op.init(*cbmd, context.image->byte_buffer.data != nullptr);
-  apply_modifier_op(op, context.image, mask, context.transform);
+  op.init(*cbmd, context.result.image->byte_data() != nullptr);
+  apply_modifier_op(op, context.result.image, mask, context.transform);
   if (mask != nullptr) {
     IMB_freeImBuf(mask);
   }

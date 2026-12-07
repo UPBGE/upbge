@@ -11,11 +11,12 @@
  * All functions are designed to be usable by RNA / the Python API.
  */
 
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 
 #include "GHOST_Xr-api.hh"
 
@@ -50,8 +51,8 @@ static void action_set_destroy(void *val)
 
   MEM_SAFE_DELETE(action_set->name);
 
-  BLI_freelistN(&action_set->active_modal_actions);
-  BLI_freelistN(&action_set->active_haptic_actions);
+  action_set->active_modal_actions.free_no_destruct();
+  action_set->active_haptic_actions.free_no_destruct();
 
   MEM_delete(action_set);
 }
@@ -60,6 +61,18 @@ static wmXrActionSet *action_set_find(wmXrData *xr, const char *action_set_name)
 {
   return static_cast<wmXrActionSet *>(
       GHOST_XrGetActionSetCustomdata(xr->runtime->ghost_context, action_set_name));
+}
+
+template<typename T> static void action_states_alloc(wmXrAction &action, const uint count)
+{
+  action.states = MEM_new_array_zeroed<T>(count, __func__);
+  action.states_prev = MEM_new_array_zeroed<T>(count, __func__);
+}
+
+template<typename T> static void action_states_free(wmXrAction &action)
+{
+  MEM_delete(static_cast<T *>(action.states));
+  MEM_delete(static_cast<T *>(action.states_prev));
 }
 
 static wmXrAction *action_create(const char *action_name,
@@ -79,7 +92,7 @@ static wmXrAction *action_create(const char *action_name,
   action->name = BLI_strdup(action_name);
   action->type = type;
 
-  const uint count = uint(BLI_listbase_count(user_paths));
+  const uint count = uint(user_paths->count());
   action->count_subaction_paths = count;
 
   action->subaction_paths = MEM_new_array_uninitialized<char *>(count, "XrAction_SubactionPaths");
@@ -87,25 +100,22 @@ static wmXrAction *action_create(const char *action_name,
     action->subaction_paths[subaction_idx] = BLI_strdup(user_path.path);
   }
 
-  size_t size;
   switch (type) {
     case XR_BOOLEAN_INPUT:
-      size = sizeof(bool);
+      action_states_alloc<bool>(*action, count);
       break;
     case XR_FLOAT_INPUT:
-      size = sizeof(float);
+      action_states_alloc<float>(*action, count);
       break;
     case XR_VECTOR2F_INPUT:
-      size = sizeof(float) * 2;
+      action_states_alloc<float[2]>(*action, count);
       break;
     case XR_POSE_INPUT:
-      size = sizeof(GHOST_XrPose);
+      action_states_alloc<GHOST_XrPose>(*action, count);
       break;
     case XR_VIBRATION_OUTPUT:
       return action;
   }
-  action->states = MEM_new_array_zeroed(count, size, "XrAction_States");
-  action->states_prev = MEM_new_array_zeroed(count, size, "XrAction_StatesPrev");
 
   const bool is_float_action = ELEM(type, XR_FLOAT_INPUT, XR_VECTOR2F_INPUT);
   const bool is_button_action = (is_float_action || type == XR_BOOLEAN_INPUT);
@@ -148,8 +158,22 @@ static void action_destroy(void *val)
     MEM_delete(subaction_paths);
   }
 
-  MEM_SAFE_DELETE_VOID(action->states);
-  MEM_SAFE_DELETE_VOID(action->states_prev);
+  switch (action->type) {
+    case XR_BOOLEAN_INPUT:
+      action_states_free<bool>(*action);
+      break;
+    case XR_FLOAT_INPUT:
+      action_states_free<float>(*action);
+      break;
+    case XR_VECTOR2F_INPUT:
+      action_states_free<float[2]>(*action);
+      break;
+    case XR_POSE_INPUT:
+      action_states_free<GHOST_XrPose>(*action);
+      break;
+    case XR_VIBRATION_OUTPUT:
+      break;
+  }
 
   MEM_SAFE_DELETE(action->float_thresholds);
   MEM_SAFE_DELETE(action->axis_flags);
@@ -200,8 +224,8 @@ void WM_xr_action_set_destroy(wmXrData *xr, const char *action_set_name)
       action_set->controller_grip_action = action_set->controller_aim_action = nullptr;
     }
 
-    BLI_freelistN(&action_set->active_modal_actions);
-    BLI_freelistN(&action_set->active_haptic_actions);
+    action_set->active_modal_actions.free_no_destruct();
+    action_set->active_haptic_actions.free_no_destruct();
 
     session_state->active_action_set = nullptr;
   }
@@ -241,7 +265,7 @@ bool WM_xr_action_create(wmXrData *xr,
                                      action_flag,
                                      haptic_flag);
 
-  const uint count = uint(BLI_listbase_count(user_paths));
+  const uint count = uint(user_paths->count());
 
   char **subaction_paths = MEM_new_array_zeroed<char *>(count, "XrAction_SubactionPathPointers");
 
@@ -331,12 +355,12 @@ bool WM_xr_action_binding_create(wmXrData *xr,
                                  const char *profile_path,
                                  const ListBaseT<XrUserPath> *user_paths,
                                  const ListBaseT<XrComponentPath> *component_paths,
-                                 const float *float_thresholds,
-                                 const eXrAxisFlag *axis_flags,
-                                 const wmXrPose *poses)
+                                 const float float_threshold,
+                                 const eXrAxisFlag axis_flag,
+                                 const wmXrPose pose)
 {
-  const uint count = uint(BLI_listbase_count(user_paths));
-  BLI_assert(count == uint(BLI_listbase_count(component_paths)));
+  const uint count = uint(user_paths->count());
+  BLI_assert(count == uint(component_paths->count()));
 
   GHOST_XrActionBindingInfo *binding_infos = MEM_new_array_zeroed<GHOST_XrActionBindingInfo>(
       count, "XrActionBinding_Infos");
@@ -353,16 +377,10 @@ bool WM_xr_action_binding_create(wmXrData *xr,
     subaction_paths[i] = const_cast<char *>(user_path->path);
 
     binding_info->component_path = component_path->path;
-    if (float_thresholds) {
-      binding_info->float_threshold = float_thresholds[i];
-    }
-    if (axis_flags) {
-      binding_info->axis_flag = axis_flags[i];
-    }
-    if (poses) {
-      copy_v3_v3(binding_info->pose.position, poses[i].position);
-      copy_qt_qt(binding_info->pose.orientation_quat, poses[i].orientation_quat);
-    }
+    binding_info->float_threshold = float_threshold;
+    binding_info->axis_flag = axis_flag;
+    copy_v3_v3(binding_info->pose.position, pose.position);
+    copy_qt_qt(binding_info->pose.orientation_quat, pose.orientation_quat);
   }
 
   GHOST_XrActionProfileInfo profile_info{};
@@ -400,7 +418,7 @@ bool WM_xr_active_action_set_set(wmXrData *xr, const char *action_set_name, bool
   if (delayed) {
     /* Save name to activate action set later, before next actions sync
      * (see #wm_xr_session_actions_update()). */
-    STRNCPY(xr->runtime->session_state.active_action_set_next, action_set_name);
+    STRNCPY_UTF8(xr->runtime->session_state.active_action_set_next, action_set_name);
     return true;
   }
 
@@ -408,8 +426,8 @@ bool WM_xr_active_action_set_set(wmXrData *xr, const char *action_set_name, bool
     /* Clear any active modal/haptic actions. */
     wmXrActionSet *active_action_set = xr->runtime->session_state.active_action_set;
     if (active_action_set) {
-      BLI_freelistN(&active_action_set->active_modal_actions);
-      BLI_freelistN(&active_action_set->active_haptic_actions);
+      active_action_set->active_modal_actions.free_no_destruct();
+      active_action_set->active_haptic_actions.free_no_destruct();
     }
   }
 

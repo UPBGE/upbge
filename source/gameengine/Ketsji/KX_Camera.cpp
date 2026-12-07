@@ -102,7 +102,7 @@ void KX_Camera::SetCameraData(const RAS_CameraData &camdata)
   m_camdata = camdata;
 }
 
-blender::GPUViewport *KX_Camera::GetGPUViewport()
+blender::GPUViewport *KX_Camera::GetOrCreateGPUViewport()
 {
   if (!m_gpuViewport) {
     m_gpuViewport = GPU_viewport_create();
@@ -240,11 +240,6 @@ float KX_Camera::GetCameraFar() const
   return m_camdata.m_clipend;
 }
 
-float KX_Camera::GetFocalLength() const
-{
-  return m_camdata.m_focallength;
-}
-
 RAS_CameraData *KX_Camera::GetCameraData()
 {
   return &m_camdata;
@@ -352,7 +347,7 @@ PyMethodDef KX_Camera::Methods[] = {
     EXP_PYMETHODTABLE_NOARGS(KX_Camera, setOnTop),
     EXP_PYMETHODTABLE_O(KX_Camera, getScreenPosition),
     EXP_PYMETHODTABLE(KX_Camera, getScreenVect),
-    EXP_PYMETHODTABLE(KX_Camera, getScreenRay),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_Camera, getScreenRay),
     {nullptr, nullptr}  // Sentinel
 };
 
@@ -394,6 +389,11 @@ PyAttributeDef KX_Camera::Attributes[] = {
 
 PyObject *KX_Camera::game_object_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
+  /* Legacy subclassing: if an existing object is passed as argument, delegate to py_base_new. */
+  if (PyTuple_GET_SIZE(args) > 0) {
+    return py_base_new(type, args, kwds);
+  }
+
   KX_Camera *obj = new KX_Camera();
 
   PyObject *proxy = py_base_new(type, PyTuple_Pack(1, obj->GetProxy()), kwds);
@@ -1034,13 +1034,22 @@ EXP_PYMETHODDEF_DOC_VARARGS(KX_Camera, getScreenVect, "getScreenVect()\n")
   return PyObjectFrom(vect);
 }
 
-EXP_PYMETHODDEF_DOC_VARARGS(KX_Camera, getScreenRay, "getScreenRay()\n")
+EXP_PYMETHODDEF_DOC(KX_Camera, getScreenRay,
+                    "getScreenRay(x, y, dist=inf, prop=None)\n"
+                    "Look towards a screen coordinate (x, y) and find first object hit within dist that matches prop.\n"
+                    "The ray is similar to KX_GameObject->rayCastTo.\n\n"
+                    "x = X Axis (0.0-1.0)\n"
+                    "y = Y Axis (0.0-1.0)\n"
+                    "dist = max distance to look (can be negative => look behind); 0 or omitted => detect up to other\n"
+                    "prop = property name that object must have; can be omitted => detect any object")
 {
   MT_Vector3 vect;
-  float x, y, dist;
+  float x, y, dist = FLT_MAX;
   char *propName = nullptr;
 
-  if (!PyArg_ParseTuple(args, "fff|s:getScreenRay", &x, &y, &dist, &propName))
+  static const char *kwlist[] = {"x", "y", "dist", "prop", nullptr};
+  if (!PyArg_ParseTupleAndKeywords(args, kwds, "ff|fs:getScreenRay",
+                                   const_cast<char **>(kwlist), &x, &y, &dist, &propName))
     return nullptr;
 
   y = 1.0 - y;  // to follow Blender window coordinate system (Top-Down)

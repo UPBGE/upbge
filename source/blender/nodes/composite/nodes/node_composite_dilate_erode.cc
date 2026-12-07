@@ -41,6 +41,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .structure_type(StructureType::Dynamic);
   b.add_input<decl::Int>("Size"_ustr)
       .default_value(0)
+      .subtype(PROP_PIXEL)
       .description(
           "The size of dilation/erosion in pixels. Positive values dilates and negative values "
           "erodes");
@@ -50,6 +51,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .optional_label();
   b.add_input<decl::Float>("Falloff Size"_ustr)
       .default_value(0.0f)
+      .subtype(PROP_PIXEL)
       .min(0.0f)
       .usage_by_menu("Type"_ustr, CMP_NODE_DILATE_ERODE_DISTANCE_THRESHOLD)
       .description(
@@ -499,9 +501,7 @@ class DilateErodeOperation : public NodeOperation {
       return true;
     }
 
-    if (this->get_type() == CMP_NODE_DILATE_ERODE_DISTANCE_THRESHOLD &&
-        this->get_falloff_size() != 0.0f)
-    {
+    if (this->get_type() == CMP_NODE_DILATE_ERODE_DISTANCE_THRESHOLD) {
       return false;
     }
 
@@ -529,12 +529,16 @@ class DilateErodeOperation : public NodeOperation {
    * sign indicates either dilation or erosion, where negative values means erosion. */
   int get_size()
   {
-    return this->get_input("Size").get_single_value_default<int>();
+    const float pixel_size = math::average(this->get_input("Mask").domain().pixel_size);
+    const int size = this->get_input("Size").get_single_value_default<int>();
+    return int(size * pixel_size);
   }
 
   float get_falloff_size()
   {
-    return math::max(0.0f, this->get_input("Falloff Size").get_single_value_default<float>());
+    const float pixel_size = math::average(this->get_input("Mask").domain().pixel_size);
+    const float size = this->get_input("Falloff Size").get_single_value_default<float>();
+    return math::max(10e-6f, size * pixel_size);
   }
 
   CMPNodeDilateErodeMethod get_type()
@@ -558,15 +562,17 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeDilateErode", CMP_NODE_DILATEERODE);
+  cmp_node_type_base(&ntype, "CompositorNodeDilateErode"_ustr, CMP_NODE_DILATEERODE);
   ntype.ui_name = "Dilate/Erode";
   ntype.ui_description = "Expand and shrink masks";
   ntype.enum_name_legacy = "DILATEERODE";
   ntype.nclass = NODE_CLASS_OP_FILTER;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeDilateErode", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeDilateErode",
+                         node_free_standard_storage<NodeDilateErode>,
+                         node_copy_standard_storage<NodeDilateErode>);
   ntype.get_compositor_operation = get_compositor_operation;
 
   bke::node_register_type(ntype);

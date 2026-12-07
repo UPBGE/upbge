@@ -4,13 +4,13 @@
 
 #include <cstring>
 
-#include "BLI_assert.h"
+#include "BLI_assert.hh"
 #include "BLI_cpp_type.hh"
 #include "BLI_generic_pointer.hh"
 #include "BLI_index_range.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "BLT_translation.hh"
 
@@ -81,7 +81,7 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   for (const int i : IndexRange(storage.items_count)) {
     const NodeCompositorFileOutputItem &item = storage.items[i];
-    const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
+    const eNodeSocketDatatype socket_type = item.socket_type;
     const std::string identifier = FileOutputItemsAccessor::socket_identifier_for_item(item);
     BaseSocketDeclarationBuilder *declaration = nullptr;
     if (socket_type == SOCK_VECTOR) {
@@ -96,28 +96,30 @@ static void node_declare(NodeDeclarationBuilder &b)
         .socket_name_ptr(&node_tree->id, *FileOutputItemsAccessor::item_srna, &item, "name");
   }
 
-  b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr);
+  b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr)
+      .custom_draw(socket_items::ui::draw_extend_socket_fn<FileOutputItemsAccessor>());
 }
 
-static void node_init(const bContext *C, PointerRNA *node_pointer)
+static void node_init(bNodeTree *node_tree, bNode *node)
 {
-  bNode *node = node_pointer->data_as<bNode>();
   NodeCompositorFileOutput *data = MEM_new<NodeCompositorFileOutput>(__func__);
   node->storage = data;
   data->save_as_render = true;
   data->use_file_extension = true;
-  data->file_name = BLI_strdup("file_name");
+  data->file_name = BLI_strdup("{blend_name}");
 
   BKE_image_format_init(&data->format);
-  BKE_image_format_media_type_set(
-      &data->format, node_pointer->owner_id, MEDIA_TYPE_MULTI_LAYER_IMAGE);
+  BKE_image_format_media_type_set(&data->format, &node_tree->id, MEDIA_TYPE_MULTI_LAYER_IMAGE);
   BKE_image_format_update_color_space_for_type(&data->format);
+}
 
+static void node_init_api(const bContext *C, PointerRNA *node_ptr)
+{
+  bNode *node = node_ptr->data_as<bNode>();
+  NodeCompositorFileOutput &data = node_storage(*node);
   Scene *scene = CTX_data_scene(C);
-  if (scene) {
-    const RenderData *render_data = &scene->r;
-    STRNCPY(data->directory, render_data->pic);
-  }
+  const RenderData *render_data = &scene->r;
+  STRNCPY(data.directory, render_data->pic);
 }
 
 static void node_free_storage(bNode *node)
@@ -163,6 +165,7 @@ static Vector<bke::path_templates::Error> compute_image_path(const StringRefNull
                                                              const char *view,
                                                              const int frame_number,
                                                              const ImageFormatData &format,
+                                                             const Main &bmain,
                                                              const Scene &scene,
                                                              const bNode &node,
                                                              const bool is_animation_render,
@@ -171,17 +174,19 @@ static Vector<bke::path_templates::Error> compute_image_path(const StringRefNull
   char base_path[FILE_MAX] = "";
   STRNCPY(base_path, directory.c_str());
   const std::string full_file_name = file_name + file_name_suffix;
-  BLI_path_append(base_path, FILE_MAX, full_file_name.c_str());
+  BLI_path_append(base_path, full_file_name.c_str());
 
   bke::path_templates::VariableMap template_variables;
-  BKE_add_template_variables_general(template_variables, &node.owner_tree().id);
+  BKE_blender_project_read_callback(&bmain, [&](const bke::BlenderProject *project) {
+    BKE_add_template_variables_general(template_variables, &node.owner_tree().id, project);
+  });
   BKE_add_template_variables_for_render_path(template_variables, scene);
   BKE_add_template_variables_for_node(template_variables, node);
 
   /* Substitute #### frame variables if not doing an animation render. For animation renders, this
    * is handled internally by the following function. */
   if (!is_animation_render) {
-    BLI_path_frame(base_path, FILE_MAX, frame_number, 0);
+    BLI_path_frame(base_path, frame_number, 0);
   }
 
   return BKE_image_path_from_imformat(r_image_path,
@@ -239,6 +244,7 @@ static void output_path_layout(ui::Layout &layout,
                                const StringRefNull file_name_suffix,
                                const char *view,
                                const ImageFormatData &format,
+                               const Main &bmain,
                                const Scene &scene,
                                const bNode &node)
 {
@@ -250,6 +256,7 @@ static void output_path_layout(ui::Layout &layout,
                                                                             view,
                                                                             scene.r.cfra,
                                                                             format,
+                                                                            bmain,
                                                                             scene,
                                                                             node,
                                                                             false,
@@ -260,7 +267,8 @@ static void output_path_layout(ui::Layout &layout,
   }
   else {
     for (const bke::path_templates::Error &error : path_errors) {
-      layout.label(BKE_path_template_error_to_string(error, image_path).c_str(), ICON_ERROR);
+      layout.label(BKE_path_template_error_to_string(error, image_path).c_str(),
+                   ICON_STATUS_ERROR);
     }
   }
 }
@@ -274,20 +282,22 @@ static void output_paths_layout(ui::Layout &layout,
   const NodeCompositorFileOutput &storage = node_storage(node);
   const StringRefNull directory = storage.directory;
   const std::string file_name = storage.file_name ? storage.file_name : "";
+  const Main &main = *CTX_data_main(context);
   const Scene &scene = *CTX_data_scene(context);
 
-  if (bool(scene.r.scemode & R_MULTIVIEW) && format.views_format == R_IMF_VIEWS_MULTIVIEW) {
+  if (bool(scene.r.scemode & R_MULTIVIEW) && format.views_format == R_IMF_VIEWS_INDIVIDUAL) {
     for (SceneRenderView &view : scene.r.views) {
       if (!BKE_scene_multiview_is_render_view_active(&scene.r, &view)) {
         continue;
       }
 
       output_path_layout(
-          layout, directory, file_name, file_name_suffix, view.name, format, scene, node);
+          layout, directory, file_name, file_name_suffix, view.name, format, main, scene, node);
     }
   }
   else {
-    output_path_layout(layout, directory, file_name, file_name_suffix, "", format, scene, node);
+    output_path_layout(
+        layout, directory, file_name, file_name_suffix, "", format, main, scene, node);
   }
 }
 
@@ -393,7 +403,7 @@ static void node_extra_info(NodeExtraInfoParams &parameters)
     NodeExtraInfoRow row;
     row.text = RPT_("Node Unsupported");
     row.tooltip = TIP_("The File Output node is only supported for scene compositing");
-    row.icon = ICON_ERROR;
+    row.icon = ICON_STATUS_ERROR;
     parameters.rows.append(std::move(row));
   }
 }
@@ -404,13 +414,13 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
   if (origin_socket.in_out != SOCK_OUT) {
     return;
   }
-  const eNodeSocketDatatype origin_socket_type = eNodeSocketDatatype(origin_socket.type);
+  const eNodeSocketDatatype origin_socket_type = origin_socket.type;
   if (!FileOutputItemsAccessor::supports_socket_type(origin_socket_type, NTREE_COMPOSIT)) {
     return;
   }
   params.add_item("File Output", [](LinkSearchOpParams &params) {
-    bNode &node = params.add_node("CompositorNodeOutputFile");
-    const eNodeSocketDatatype socket_type = eNodeSocketDatatype(params.socket.type);
+    bNode &node = params.add_node("CompositorNodeOutputFile"_ustr);
+    const eNodeSocketDatatype socket_type = params.socket.type;
     if (socket_type == SOCK_VECTOR) {
       socket_items::add_item_with_socket_type_and_name<FileOutputItemsAccessor>(
           params.node_tree,
@@ -580,26 +590,23 @@ class FileOutputOperation : public NodeOperation {
                            const char *pass_name,
                            const char *view_name)
   {
-    /* For single values, we fill a buffer that covers the domain of the operation with the value
-     * of the result. */
-    const int2 size = result.is_single_value() ? this->compute_domain().data_size :
-                                                 result.domain().data_size;
-
-    /* The image buffer in the file output will take ownership of this buffer and freeing it will
-     * be its responsibility. */
-    float *buffer = nullptr;
+    Result data = this->context().create_result(result.type());
     if (result.is_single_value()) {
-      buffer = this->inflate_result(result, size);
+      /* For single values, we fill a buffer that covers the domain of the operation with the value
+       * of the result. */
+      data.allocate_texture(this->compute_domain(), true, ResultStorageType::CPUImage);
+      const GPointer single_value = result.single_value();
+      const int64_t pixel_count = int64_t(data.domain().data_size.x) * data.domain().data_size.y;
+      single_value.type()->fill_assign_n(
+          single_value.get(), data.cpu_data_for_write().data(), pixel_count);
+    }
+    else if (this->context().use_gpu()) {
+      Result result_cpu = result.download_to_cpu();
+      data.share_data(result_cpu);
+      result_cpu.release();
     }
     else {
-      if (this->context().use_gpu()) {
-        GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
-        buffer = static_cast<float *>(GPU_texture_read(result, GPU_DATA_FLOAT, 0));
-      }
-      else {
-        /* Copy the result into a new buffer. */
-        buffer = MEM_dupalloc(static_cast<const float *>(result.cpu_data().data()));
-      }
+      data.share_data(result);
     }
 
     switch (result.type()) {
@@ -608,39 +615,32 @@ class FileOutputOperation : public NodeOperation {
          * specify that all uppercase RGBA channels will be compressed, and Cryptomatte should not
          * be compressed. */
         if (result.meta_data.is_cryptomatte_layer()) {
-          file_output.add_pass(pass_name, view_name, "rgba", buffer);
+          file_output.add_pass(pass_name, view_name, "rgba", data);
         }
         else {
-          file_output.add_pass(pass_name, view_name, "RGBA", buffer);
+          file_output.add_pass(pass_name, view_name, "RGBA", data);
         }
         break;
       case ResultType::Float3:
-        /* Float3 results might be stored in 4-component textures due to hardware limitations, so
-         * we need to convert the buffer to a 3-component buffer on the host. */
-        if (!result.is_single_value() && this->context().use_gpu() &&
-            GPU_texture_component_len(GPU_texture_format(result)) == 4)
-        {
-          file_output.add_pass(pass_name, view_name, "XYZ", float4_to_float3_image(size, buffer));
-        }
-        else {
-          file_output.add_pass(pass_name, view_name, "XYZ", buffer);
-        }
+        file_output.add_pass(pass_name, view_name, "XYZ", data);
         break;
       case ResultType::Float4:
-        file_output.add_pass(pass_name, view_name, "XYZW", buffer);
+        file_output.add_pass(pass_name, view_name, "XYZW", data);
         break;
       case ResultType::Float:
-        file_output.add_pass(pass_name, view_name, "V", buffer);
+        file_output.add_pass(pass_name, view_name, "V", data);
         break;
       case ResultType::Float2:
-        file_output.add_pass(pass_name, view_name, "XY", buffer);
+        file_output.add_pass(pass_name, view_name, "XY", data);
         break;
       case ResultType::Int2:
       case ResultType::Int3:
+      case ResultType::Int4:
       case ResultType::Int:
       case ResultType::Bool:
       case ResultType::Float4x4:
       case ResultType::Menu:
+      case ResultType::Quaternion:
       case ResultType::String:
       case ResultType::Object:
       case ResultType::Image:
@@ -648,100 +648,51 @@ class FileOutputOperation : public NodeOperation {
       case ResultType::Scene:
       case ResultType::Text:
       case ResultType::Mask:
+      case ResultType::Bundle:
+      case ResultType::Closure:
         /* Not supported. */
         BLI_assert_unreachable();
         break;
     }
-  }
 
-  /* Allocates and fills an image buffer of the specified size with the value of the given single
-   * value result. */
-  float *inflate_result(const Result &result, const int2 size)
-  {
-    BLI_assert(result.is_single_value());
-
-    const int64_t length = int64_t(size.x) * size.y;
-    const int64_t buffer_size = length * (result.get_cpp_type().size / sizeof(float));
-    float *buffer = MEM_new_array_uninitialized<float>(buffer_size,
-                                                       "File Output Inflated Buffer.");
-
-    switch (result.type()) {
-      case ResultType::Float:
-      case ResultType::Float2:
-      case ResultType::Float3:
-      case ResultType::Float4:
-      case ResultType::Color: {
-        const GPointer single_value = result.single_value();
-        single_value.type()->fill_assign_n(single_value.get(), buffer, length);
-        return buffer;
-      }
-      case ResultType::Int:
-      case ResultType::Int2:
-      case ResultType::Int3:
-      case ResultType::Bool:
-      case ResultType::Float4x4:
-      case ResultType::Menu:
-      case ResultType::String:
-      case ResultType::Object:
-      case ResultType::Image:
-      case ResultType::Font:
-      case ResultType::Scene:
-      case ResultType::Text:
-      case ResultType::Mask:
-        /* Not supported. */
-        BLI_assert_unreachable();
-        return nullptr;
-    }
-
-    BLI_assert_unreachable();
-    return nullptr;
+    data.release();
   }
 
   /* Read the data stored the given result and add a view of the given name and read buffer. */
   void add_view_for_result(FileOutput &file_output, const Result &result, const char *view_name)
   {
-    /* The image buffer in the file output will take ownership of this buffer and freeing it will
-     * be its responsibility. */
-    float *buffer = nullptr;
+    Result data = this->context().create_result(result.type());
     if (this->context().use_gpu()) {
-      GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
-      buffer = static_cast<float *>(GPU_texture_read(result, GPU_DATA_FLOAT, 0));
+      Result result_cpu = result.download_to_cpu();
+      data.share_data(result_cpu);
+      result_cpu.release();
     }
     else {
-      /* Copy the result into a new buffer. */
-      buffer = MEM_dupalloc(static_cast<const float *>(result.cpu_data().data()));
+      data.share_data(result);
     }
 
-    const int2 size = result.domain().data_size;
     switch (result.type()) {
       case ResultType::Color:
-        file_output.add_view(view_name, 4, buffer);
+        file_output.add_view(view_name, data);
         break;
       case ResultType::Float4:
-        file_output.add_view(view_name, 4, buffer);
+        file_output.add_view(view_name, data);
         break;
       case ResultType::Float3:
-        /* Float3 results might be stored in 4-component textures due to hardware limitations, so
-         * we need to convert the buffer to a 3-component buffer on the host. */
-        if (!result.is_single_value() && this->context().use_gpu() &&
-            GPU_texture_component_len(GPU_texture_format(result)) == 4)
-        {
-          file_output.add_view(view_name, 3, float4_to_float3_image(size, buffer));
-        }
-        else {
-          file_output.add_view(view_name, 3, buffer);
-        }
+        file_output.add_view(view_name, data);
         break;
       case ResultType::Float:
-        file_output.add_view(view_name, 1, buffer);
+        file_output.add_view(view_name, data);
         break;
       case ResultType::Float2:
       case ResultType::Int2:
       case ResultType::Int:
       case ResultType::Int3:
+      case ResultType::Int4:
       case ResultType::Bool:
       case ResultType::Float4x4:
       case ResultType::Menu:
+      case ResultType::Quaternion:
       case ResultType::String:
       case ResultType::Object:
       case ResultType::Image:
@@ -749,28 +700,14 @@ class FileOutputOperation : public NodeOperation {
       case ResultType::Scene:
       case ResultType::Text:
       case ResultType::Mask:
+      case ResultType::Bundle:
+      case ResultType::Closure:
         /* Not supported. */
         BLI_assert_unreachable();
         break;
     }
-  }
 
-  /* Given a float4 image, return a newly allocated float3 image that ignores the last channel. The
-   * input image is freed. */
-  float *float4_to_float3_image(int2 size, float *float4_image)
-  {
-    float *float3_image = MEM_new_array_uninitialized<float>(3 * size_t(size.x) * size_t(size.y),
-                                                             "File Output Vector Buffer.");
-
-    parallel_for(size, [&](const int2 texel) {
-      for (int i = 0; i < 3; i++) {
-        const int64_t pixel_index = int64_t(texel.y) * size.x + texel.x;
-        float3_image[pixel_index * 3 + i] = float4_image[pixel_index * 4 + i];
-      }
-    });
-
-    MEM_delete(float4_image);
-    return float3_image;
+    data.release();
   }
 
   /* Add Cryptomatte meta data to the file if they exist for the given result of the given layer
@@ -820,6 +757,7 @@ class FileOutputOperation : public NodeOperation {
         view,
         this->context().get_frame_number(),
         format,
+        this->context().get_main(),
         this->context().get_scene(),
         this->node(),
         this->is_animation_render(),
@@ -884,6 +822,11 @@ class FileOutputOperation : public NodeOperation {
     }
     return this->context().render_context()->is_animation_render;
   }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
+  }
 };
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
@@ -895,7 +838,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeOutputFile", CMP_NODE_OUTPUT_FILE);
+  cmp_node_type_base(&ntype, "CompositorNodeOutputFile"_ustr, CMP_NODE_OUTPUT_FILE);
   ntype.ui_name = "File Output";
   ntype.ui_description = "Write image file to disk";
   ntype.enum_name_legacy = "OUTPUT_FILE";
@@ -905,7 +848,8 @@ static void node_register()
   ntype.draw_buttons_ex = node_draw_buttons_extended;
   ntype.insert_link = node_insert_link;
   ntype.register_operators = node_register_operators;
-  ntype.initfunc_api = node_init;
+  ntype.initfunc = node_init;
+  ntype.initfunc_api = node_init_api;
   bke::node_type_storage(ntype, "NodeCompositorFileOutput", node_free_storage, node_copy_storage);
   ntype.blend_write_storage_content = node_blend_write;
   ntype.blend_data_read_storage_content = node_blend_read;

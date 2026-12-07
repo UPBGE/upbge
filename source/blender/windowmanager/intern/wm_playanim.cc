@@ -31,15 +31,15 @@
 #include "CLG_log.h"
 
 #include "BLI_enum_flags.hh"
-#include "BLI_fileops.h"
-#include "BLI_listbase.h"
+#include "BLI_fileops.hh"
+#include "BLI_listbase.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_rect.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_system.h"
-#include "BLI_time.h"
+#include "BLI_rect.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_system.hh"
+#include "BLI_time.hh"
 
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf.hh"
@@ -125,7 +125,7 @@ static bool buffer_from_filepath(const char *filepath,
 {
   errno = 0;
   const int file = BLI_open(filepath, O_BINARY | O_RDONLY, 0);
-  if (UNLIKELY(file == -1)) {
+  if (file == -1) [[unlikely]] {
     *r_error_message = BLI_sprintfN("failure '%s' to open file", strerror(errno));
     return false;
   }
@@ -134,7 +134,7 @@ static bool buffer_from_filepath(const char *filepath,
   uchar *mem = nullptr;
   const size_t size = BLI_file_descriptor_size(file);
   int64_t size_read;
-  if (UNLIKELY(size == size_t(-1))) {
+  if (size == size_t(-1)) [[unlikely]] {
     *r_error_message = BLI_sprintfN("failure '%s' to access size", strerror(errno));
   }
   else if (r_mem && UNLIKELY(!(mem = MEM_new_array_uninitialized<uchar>(size, __func__)))) {
@@ -272,7 +272,7 @@ struct PlayState {
   ListBaseT<PlayAnimPict> picsbase;
 
   /** Current frame (picture). */
-  struct PlayAnimPict *picture;
+  PlayAnimPict *picture;
 
   /** Image size in pixels, set once at the start. */
   int2 ibuf_size;
@@ -377,6 +377,10 @@ static void playanim_window_csd_params_update(GhostData &ghost_data)
 
       /*cursor_drag_threshold*/ 6 /* NOTE: `U.drag_threshold_mouse` isn't initialized. */,
       /*cursor_double_click_ms*/ 350 /* NOTE: `U.dbl_click_time` isn't initialized. */,
+      /*resize_margin_size*/ WM_WINDOW_CSD_RESIZE_MARGIN_SIZE,
+      /* Square corners to avoid window transparency and because they won't be expected here
+       * anyway. */
+      /*corner_radius*/ 0,
   };
   ghost_data.system->setWindowCSD(csd_params);
 }
@@ -436,7 +440,6 @@ struct PlayAnimPict {
   ImBuf *ibuf;
   MovieReader *anim;
   int frame;
-  int IB_flags;
 
 #ifdef USE_FRAME_CACHE_LIMIT
   /** Back pointer to the #LinkData node for this struct in the #g_frame_cache.pics list. */
@@ -529,7 +532,7 @@ static bool frame_cache_limit_exceeded()
 static void frame_cache_limit_apply(ImBuf *ibuf_keep)
 {
   /* Really basic memory conservation scheme. Keep frames in a FIFO queue. */
-  LinkData *node = static_cast<LinkData *>(g_frame_cache.pics.last);
+  LinkData *node = g_frame_cache.pics.last();
   while (node && frame_cache_limit_exceeded()) {
     PlayAnimPict *pic = static_cast<PlayAnimPict *>(node->data);
     BLI_assert(pic->frame_cache_node == node);
@@ -551,16 +554,16 @@ static ImBuf *ibuf_from_picture(PlayAnimPict *pic)
     ibuf = pic->ibuf;
   }
   else if (pic->anim) {
-    ibuf = MOV_decode_frame(pic->anim, pic->frame, IMB_TC_NONE, IMB_PROXY_NONE);
+    ibuf = MOV_decode_frame(pic->anim, pic->frame, IMB_PROXY_NONE);
   }
   else if (pic->mem) {
     /* Use correct color-space here. */
     ibuf = IMB_load_image_from_memory(
-        pic->mem, pic->size, pic->IB_flags, pic->filepath, pic->filepath);
+        pic->mem, pic->size, ImBufFlags::ByteData, pic->filepath, pic->filepath);
   }
   else {
     /* Use correct color-space here. */
-    ibuf = IMB_load_image_from_filepath(pic->filepath, pic->IB_flags);
+    ibuf = IMB_load_image_from_filepath(pic->filepath, ImBufFlags::ByteData);
   }
 
   return ibuf;
@@ -592,111 +595,76 @@ static int pupdate_time()
   return (g_playanim.total_time < 0.0);
 }
 
-static void *ocio_transform_ibuf(const PlayDisplayContext &display_ctx,
-                                 ImBuf *ibuf,
-                                 bool *r_glsl_used,
-                                 gpu::TextureFormat *r_format,
-                                 eGPUDataFormat *r_data,
-                                 void **r_buffer_cache_handle)
+static const void *setup_draw_ocio_transform(const PlayDisplayContext &display_ctx,
+                                             const ImBuf *ibuf,
+                                             gpu::TextureFormat &r_texture_format,
+                                             eGPUDataFormat &r_data_format)
 {
-  void *display_buffer;
-  bool force_fallback = false;
-  *r_glsl_used = false;
-  force_fallback |= (ED_draw_imbuf_method(ibuf) != IMAGE_DRAW_METHOD_GLSL);
-  force_fallback |= (ibuf->dither != 0.0f);
-
-  /* Default. */
-  *r_format = gpu::TextureFormat::UNORM_8_8_8_8;
-  *r_data = GPU_DATA_UBYTE;
-
-  /* Fallback to CPU based color space conversion. */
-  if (force_fallback) {
-    *r_glsl_used = false;
-    display_buffer = nullptr;
+  r_texture_format = gpu::TextureFormat::Invalid;
+  r_data_format = GPU_DATA_FLOAT;
+  if (ibuf == nullptr || (ibuf->float_data() == nullptr && ibuf->byte_data() == nullptr)) {
+    return nullptr;
   }
-  else if (ibuf->float_buffer.data) {
-    display_buffer = ibuf->float_buffer.data;
 
-    *r_data = GPU_DATA_FLOAT;
+  const ColorSpace *colorspace = ibuf->float_data() ? ibuf->float_buffer.colorspace :
+                                                      ibuf->byte_buffer.colorspace;
+  if (!IMB_colormanagement_setup_glsl_draw_from_space(&display_ctx.view_settings,
+                                                      &display_ctx.display_settings,
+                                                      colorspace,
+                                                      ibuf->dither,
+                                                      false,
+                                                      false))
+  {
+    return nullptr;
+  }
+
+  if (ibuf->float_data()) {
+    r_data_format = GPU_DATA_FLOAT;
     if (ibuf->channels == 4) {
-      *r_format = gpu::TextureFormat::SFLOAT_16_16_16_16;
+      r_texture_format = gpu::TextureFormat::SFLOAT_16_16_16_16;
     }
     else if (ibuf->channels == 3) {
-      /* Alpha is implicitly 1. */
-      *r_format = gpu::TextureFormat::SFLOAT_16_16_16;
+      r_texture_format = gpu::TextureFormat::SFLOAT_16_16_16;
     }
-
-    if (ibuf->float_buffer.colorspace) {
-      *r_glsl_used = IMB_colormanagement_setup_glsl_draw_from_space(&display_ctx.view_settings,
-                                                                    &display_ctx.display_settings,
-                                                                    ibuf->float_buffer.colorspace,
-                                                                    ibuf->dither,
-                                                                    false,
-                                                                    false);
+    else if (ibuf->channels == 1) {
+      r_texture_format = gpu::TextureFormat::SFLOAT_16;
     }
-    else {
-      *r_glsl_used = IMB_colormanagement_setup_glsl_draw(
-          &display_ctx.view_settings, &display_ctx.display_settings, ibuf->dither, false);
-    }
-  }
-  else if (ibuf->byte_buffer.data) {
-    display_buffer = ibuf->byte_buffer.data;
-    *r_glsl_used = IMB_colormanagement_setup_glsl_draw_from_space(&display_ctx.view_settings,
-                                                                  &display_ctx.display_settings,
-                                                                  ibuf->byte_buffer.colorspace,
-                                                                  ibuf->dither,
-                                                                  false,
-                                                                  false);
-  }
-  else {
-    display_buffer = nullptr;
+    return ibuf->float_data();
   }
 
-  /* There is data to be displayed, but GLSL is not initialized
-   * properly, in this case we fallback to CPU-based display transform. */
-  if ((ibuf->byte_buffer.data || ibuf->float_buffer.data) && !*r_glsl_used) {
-    display_buffer = IMB_display_buffer_acquire(
-        ibuf, &display_ctx.view_settings, &display_ctx.display_settings, r_buffer_cache_handle);
-    *r_format = gpu::TextureFormat::UNORM_8_8_8_8;
-    *r_data = GPU_DATA_UBYTE;
-  }
-
-  return display_buffer;
+  r_data_format = GPU_DATA_UBYTE;
+  r_texture_format = gpu::TextureFormat::UNORM_8_8_8_8;
+  return ibuf->byte_data();
 }
 
 static void draw_display_buffer(const PlayDisplayContext &display_ctx,
-                                ImBuf *ibuf,
+                                const ImBuf *ibuf,
                                 const rctf *canvas,
                                 const bool draw_flip[2])
 {
   /* Format needs to be created prior to any #immBindShader call.
    * Do it here because OCIO binds its own shader. */
-  gpu::TextureFormat format;
-  eGPUDataFormat data;
-  bool glsl_used = false;
   GPUVertFormat *imm_format = immVertexFormat();
   uint pos = GPU_vertformat_attr_add(imm_format, "pos", gpu::VertAttrType::SFLOAT_32_32);
   uint texCoord = GPU_vertformat_attr_add(imm_format, "texCoord", gpu::VertAttrType::SFLOAT_32_32);
 
-  void *buffer_cache_handle = nullptr;
-  void *display_buffer = ocio_transform_ibuf(
-      display_ctx, ibuf, &glsl_used, &format, &data, &buffer_cache_handle);
+  gpu::TextureFormat texture_format;
+  eGPUDataFormat data_format;
+  const void *texture_data = setup_draw_ocio_transform(
+      display_ctx, ibuf, texture_format, data_format);
+  if (texture_data == nullptr) {
+    return;
+  }
 
   /* NOTE: This may fail, especially for large images that exceed the GPU's texture size limit.
    * Large images could be supported although this isn't so common for animation playback. */
   gpu::Texture *texture = GPU_texture_create_2d(
-      "display_buf", ibuf->x, ibuf->y, 1, format, GPU_TEXTURE_USAGE_SHADER_READ, nullptr);
+      "display_buf", ibuf->x, ibuf->y, 1, texture_format, GPU_TEXTURE_USAGE_SHADER_READ, nullptr);
 
   if (texture) {
-    GPU_texture_update(texture, data, display_buffer);
+    GPU_texture_update(texture, data_format, texture_data);
     GPU_texture_filter_mode(texture, false);
-
     GPU_texture_bind(texture, 0);
-  }
-
-  if (!glsl_used) {
-    immBindBuiltinProgram(GPU_SHADER_3D_IMAGE_COLOR);
-    immUniformColor3f(1.0f, 1.0f, 1.0f);
   }
 
   immBegin(GPU_PRIM_TRI_FAN, 4);
@@ -729,16 +697,7 @@ static void draw_display_buffer(const PlayDisplayContext &display_ctx,
     GPU_texture_free(texture);
   }
 
-  if (!glsl_used) {
-    immUnbindProgram();
-  }
-  else {
-    IMB_colormanagement_finish_glsl_draw();
-  }
-
-  if (buffer_cache_handle) {
-    IMB_display_buffer_release(buffer_cache_handle);
-  }
+  IMB_colormanagement_finish_glsl_draw();
 }
 
 /**
@@ -752,7 +711,7 @@ static void draw_display_buffer(const PlayDisplayContext &display_ctx,
 static void playanim_toscreen_ex(GhostData &ghost_data,
                                  const PlayDisplayContext &display_ctx,
                                  const PlayAnimPict *picture,
-                                 ImBuf *ibuf,
+                                 const ImBuf *ibuf,
                                  /* Run-time drawing arguments (not used on-load). */
                                  const bool show_status,
                                  const int font_id,
@@ -787,7 +746,7 @@ static void playanim_toscreen_ex(GhostData &ghost_data,
     CLAMP(offs_y, 0.0f, 1.0f);
 
     /* Checkerboard for case alpha. */
-    if (ibuf->planes == 32) {
+    if (ibuf->can_contain_alpha()) {
       GPU_blend(GPU_BLEND_ALPHA);
 
       imm_draw_box_checker_2d_ex(offs_x,
@@ -813,13 +772,14 @@ static void playanim_toscreen_ex(GhostData &ghost_data,
     float fsizex_inv, fsizey_inv;
     char label[32 + FILE_MAX];
     if (ibuf) {
-      SNPRINTF(label, "%s | %.2f frames/s", picture->filepath, frame_step / g_playanim.swap_time);
+      SNPRINTF_UTF8(
+          label, "%s | %.2f frames/s", picture->filepath, frame_step / g_playanim.swap_time);
     }
     else {
-      SNPRINTF(label,
-               "%s | %s",
-               picture->filepath,
-               picture->error_message ? picture->error_message : "<unknown error>");
+      SNPRINTF_UTF8(label,
+                    "%s | %s",
+                    picture->filepath,
+                    picture->error_message ? picture->error_message : "<unknown error>");
     }
 
     const int2 window_size = playanim_window_size_get(ghost_data.window);
@@ -918,7 +878,7 @@ static void playanim_toscreen_ex(GhostData &ghost_data,
 static void playanim_toscreen_on_load(GhostData &ghost_data,
                                       const PlayDisplayContext &display_ctx,
                                       const PlayAnimPict *picture,
-                                      ImBuf *ibuf)
+                                      const ImBuf *ibuf)
 {
   const bool show_status = false;
   const int font_id = -1; /* Don't draw text. */
@@ -939,18 +899,16 @@ static void playanim_toscreen_on_load(GhostData &ghost_data,
                        frame_indicator_factor);
 }
 
-static void playanim_toscreen(PlayState &ps, const PlayAnimPict *picture, ImBuf *ibuf)
+static void playanim_toscreen(PlayState &ps, const PlayAnimPict *picture, const ImBuf *ibuf)
 {
   float frame_indicator_factor = -1.0f;
   if (ps.show_frame_indicator) {
-    const int frame_range = static_cast<const PlayAnimPict *>(ps.picsbase.last)->frame -
-                            static_cast<const PlayAnimPict *>(ps.picsbase.first)->frame;
+    const int frame_range = ps.picsbase.last()->frame - ps.picsbase.first()->frame;
     if (frame_range > 0) {
       frame_indicator_factor = float(double(picture->frame) / double(frame_range));
     }
     else {
-      BLI_assert_msg(BLI_listbase_is_single(&ps.picsbase),
-                     "Multiple frames without a valid range!");
+      BLI_assert_msg(ps.picsbase.is_single(), "Multiple frames without a valid range!");
     }
   }
 
@@ -982,28 +940,27 @@ static void build_pict_list_from_anim(ListBaseT<PlayAnimPict> &picsbase,
                                       const int frame_offset)
 {
   /* OCIO_TODO: support different input color space. */
-  MovieReader *anim = MOV_open_file(filepath_first, IB_byte_data, 0, false, nullptr);
+  MovieReader *anim = MOV_open_file(filepath_first, ImBufFlags::Zero, 0, false, nullptr);
   if (anim == nullptr) {
     CLOG_WARN(&LOG, "couldn't open anim '%s'", filepath_first);
     return;
   }
 
-  ImBuf *ibuf = MOV_decode_frame(anim, 0, IMB_TC_NONE, IMB_PROXY_NONE);
+  ImBuf *ibuf = MOV_decode_frame(anim, 0, IMB_PROXY_NONE);
   if (ibuf) {
     playanim_toscreen_on_load(ghost_data, display_ctx, nullptr, ibuf);
     IMB_freeImBuf(ibuf);
   }
 
-  for (int pic = 0; pic < MOV_get_duration_frames(anim, IMB_TC_NONE); pic++) {
+  for (int pic = 0; pic < MOV_get_duration_frames(anim); pic++) {
     PlayAnimPict *picture = MEM_new_zeroed<PlayAnimPict>("Pict");
     picture->anim = anim;
     picture->frame = pic + frame_offset;
-    picture->IB_flags = IB_byte_data;
     picture->filepath = BLI_sprintfN("%s : %4.d", filepath_first, pic + 1);
     BLI_addtail(&picsbase, picture);
   }
 
-  const PlayAnimPict *picture = static_cast<const PlayAnimPict *>(picsbase.last);
+  const PlayAnimPict *picture = picsbase.last();
   if (!(picture && picture->anim == anim)) {
     MOV_close(anim);
     CLOG_WARN(&LOG, "no frames added for: '%s'", filepath_first);
@@ -1037,12 +994,8 @@ static void build_pict_list_from_image_sequence(ListBaseT<PlayAnimPict> &picsbas
 
   char filepath[FILE_MAX];
   STRNCPY(filepath, filepath_first);
-  fp_framenr = BLI_path_sequence_decode(filepath,
-                                        fp_decoded.head,
-                                        sizeof(fp_decoded.head),
-                                        fp_decoded.tail,
-                                        sizeof(fp_decoded.tail),
-                                        &fp_decoded.digits);
+  fp_framenr = BLI_path_sequence_decode(
+      filepath, fp_decoded.head, fp_decoded.tail, &fp_decoded.digits);
 
   pupdate_time();
   g_playanim.total_time = 1.0;
@@ -1065,7 +1018,6 @@ static void build_pict_list_from_image_sequence(ListBaseT<PlayAnimPict> &picsbas
 
     PlayAnimPict *picture = MEM_new_zeroed<PlayAnimPict>("picture");
     picture->size = size;
-    picture->IB_flags = IB_byte_data;
     picture->mem = static_cast<uchar *>(mem);
     picture->filepath = BLI_strdup(filepath);
     picture->error_message = error_message;
@@ -1111,12 +1063,8 @@ static void build_pict_list_from_image_sequence(ListBaseT<PlayAnimPict> &picsbas
 
     /* Create a new file-path each time. */
     fp_framenr += frame_step;
-    BLI_path_sequence_encode(filepath,
-                             sizeof(filepath),
-                             fp_decoded.head,
-                             fp_decoded.tail,
-                             fp_decoded.digits,
-                             fp_framenr);
+    BLI_path_sequence_encode(
+        filepath, fp_decoded.head, fp_decoded.tail, fp_decoded.digits, fp_framenr);
 
     while (ghost_data.system->processEvents(false)) {
       ghost_data.system->dispatchEvents();
@@ -1141,14 +1089,14 @@ static void build_pict_list(ListBaseT<PlayAnimPict> &picsbase,
    * it's important the frame number increases each time. Otherwise playing `*.png`
    * in a directory will expand into many arguments, each calling this function adding
    * a frame that's set to zero. */
-  const PlayAnimPict *picture_last = static_cast<PlayAnimPict *>(picsbase.last);
+  const PlayAnimPict *picture_last = picsbase.last();
   const int frame_offset = picture_last ? (picture_last->frame + 1) : 0;
 
   bool do_image_load = false;
   if (MOV_is_movie_file(filepath_first)) {
     build_pict_list_from_anim(picsbase, ghost_data, display_ctx, filepath_first, frame_offset);
 
-    if (picsbase.last == picture_last) {
+    if (picsbase.last_ == picture_last) {
       /* FFMPEG detected JPEG2000 as a video which would load with zero duration.
        * Resolve this by using images as a fallback when a video file has no frames to display. */
       do_image_load = true;
@@ -1200,7 +1148,7 @@ static void playanim_change_frame(PlayState &ps)
   }
 
   const int2 window_size = playanim_window_size_get(ps.ghost_data.window);
-  const int i_last = static_cast<PlayAnimPict *>(ps.picsbase.last)->frame;
+  const int i_last = ps.picsbase.last()->frame;
   /* Without this the frame-indicator location isn't closest to the cursor. */
   const int correct_rounding = (window_size[0] / (i_last + 1)) / 2;
   const int i = clamp_i(
@@ -1427,7 +1375,7 @@ static bool ghost_event_proc(const GHOST_IEvent *ghost_event, GHOST_TUserDataPtr
             playanim_audio_stop(ps);
 
             if (ps.ghost_data.qual & WS_QUAL_SHIFT) {
-              ps.picture = static_cast<PlayAnimPict *>(ps.picsbase.first);
+              ps.picture = ps.picsbase.first();
               ps.next_frame = 0;
             }
             else {
@@ -1456,7 +1404,7 @@ static bool ghost_event_proc(const GHOST_IEvent *ghost_event, GHOST_TUserDataPtr
             playanim_audio_stop(ps);
 
             if (ps.ghost_data.qual & WS_QUAL_SHIFT) {
-              ps.picture = static_cast<PlayAnimPict *>(ps.picsbase.last);
+              ps.picture = ps.picsbase.last();
               ps.next_frame = 0;
             }
             else {
@@ -1754,9 +1702,7 @@ static GHOST_IWindow *playanim_window_open(
   GHOST_GPUSettings gpu_settings = {0};
   const GPUBackendType gpu_backend = GPU_backend_type_selection_get();
   gpu_settings.context_type = wm_ghost_drawing_context_type(gpu_backend);
-  gpu_settings.preferred_device.index = U.gpu_preferred_index;
-  gpu_settings.preferred_device.vendor_id = U.gpu_preferred_vendor_id;
-  gpu_settings.preferred_device.device_id = U.gpu_preferred_device_id;
+  gpu_settings.preferred_device = GPU_backend_preferred_device_get();
   if (GPU_backend_vsync_is_overridden()) {
     gpu_settings.flags |= GHOST_gpuVSyncIsOverridden;
     gpu_settings.vsync = GHOST_TVSyncModes(GPU_backend_vsync_get());
@@ -1987,9 +1933,9 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
         /* OCIO_TODO: support different input color spaces. */
         /* Image buffer is used for display, which does support displaying any buffer from any
          * colorspace. Skip colorspace conversions in the movie module to improve performance. */
-        MovieReader *anim = MOV_open_file(filepath, IB_byte_data, 0, true, nullptr);
+        MovieReader *anim = MOV_open_file(filepath, ImBufFlags::Zero, 0, true, nullptr);
         if (anim) {
-          ibuf = MOV_decode_frame(anim, 0, IMB_TC_NONE, IMB_PROXY_NONE);
+          ibuf = MOV_decode_frame(anim, 0, IMB_PROXY_NONE);
           MOV_close(anim);
           anim = nullptr;
         }
@@ -2004,7 +1950,7 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
 
       if (ibuf == nullptr) {
         /* OCIO_TODO: support different input color space. */
-        ibuf = IMB_load_image_from_filepath(filepath, IB_byte_data);
+        ibuf = IMB_load_image_from_filepath(filepath, ImBufFlags::ByteData);
       }
 
       if (ibuf == nullptr) {
@@ -2021,7 +1967,7 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
 
       GHOST_ISystem::createSystem();
       ps.ghost_data.system = GHOST_ISystem::getSystem();
-      if (UNLIKELY(ps.ghost_data.system == nullptr)) {
+      if (ps.ghost_data.system == nullptr) [[unlikely]] {
         /* GHOST will have reported the back-ends that failed to load. */
         fprintf(stderr, "%s: unable to initialize GHOST, exiting!\n", message_prefix);
         return EXIT_FAILURE;
@@ -2045,7 +1991,7 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
                                                   ibuf->x,
                                                   ibuf->y);
 
-      if (UNLIKELY(ps.ghost_data.window == nullptr)) {
+      if (ps.ghost_data.window == nullptr) [[unlikely]] {
         fprintf(stderr, "%s: unable to create window, exiting!\n", message_prefix);
         return EXIT_FAILURE;
       }
@@ -2072,7 +2018,8 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
   // GHOST_ActivateWindowDrawingContext(ps.ghost_data.window);
 
   /* Init Blender GPU context. */
-  ps.ghost_data.gpu_context = GPU_context_create(ps.ghost_data.window, nullptr);
+  ps.ghost_data.gpu_context = GPU_context_create(ps.ghost_data.window,
+                                                 ps.ghost_data.window->getDrawingContext());
   GPU_init();
 
   /* Initialize the font. */
@@ -2128,7 +2075,7 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
 #ifdef WITH_AUDASPACE
   g_audaspace.source = AUD_Sound(new aud::File(filepath));
   if (!BLI_listbase_is_empty(&ps.picsbase)) {
-    const MovieReader *anim_movie = static_cast<PlayAnimPict *>(ps.picsbase.first)->anim;
+    const MovieReader *anim_movie = ps.picsbase.first()->anim;
     if (anim_movie) {
       g_playanim.fps_movie = MOV_get_fps(anim_movie);
       /* Enforce same fps for movie as sound. */
@@ -2163,10 +2110,10 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
     }
 
     if (ps.direction == 1) {
-      ps.picture = static_cast<PlayAnimPict *>(ps.picsbase.first);
+      ps.picture = ps.picsbase.first();
     }
     else {
-      ps.picture = static_cast<PlayAnimPict *>(ps.picsbase.last);
+      ps.picture = ps.picsbase.last();
     }
 
     if (ps.picture == nullptr) {
@@ -2324,7 +2271,7 @@ static std::optional<int> wm_main_playanim_intern(int argc, const char **argv, P
 #endif
 
 #ifdef USE_FRAME_CACHE_LIMIT
-  BLI_freelistN(&g_frame_cache.pics);
+  g_frame_cache.pics.free_no_destruct();
   g_frame_cache.pics_len = 0;
   g_frame_cache.pics_size_in_memory = 0;
 #endif

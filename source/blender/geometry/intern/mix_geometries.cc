@@ -2,7 +2,13 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup geo
+ */
+
 #include "GEO_mix_geometries.hh"
+
+#include "BLI_array_utils.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_attribute_math.hh"
@@ -54,7 +60,8 @@ static void mix_with_indices(GMutableSpan a,
   });
 }
 
-template<typename T> static void mix(MutableSpan<T> a, const VArray<T> &b, const float factor)
+template<typename T>
+static void mix_multiple(MutableSpan<T> a, const VArray<T> &b, const float factor)
 {
   threading::parallel_for(a.index_range(), 1024, [&](const IndexRange range) {
     devirtualize_varray(b, [&](const auto b) {
@@ -65,11 +72,38 @@ template<typename T> static void mix(MutableSpan<T> a, const VArray<T> &b, const
   });
 }
 
-static void mix(GMutableSpan a, const GVArray &b, const float factor)
+static void mix_multiple(GMutableSpan a, const GVArray &b, const float factor)
 {
-  bke::attribute_math::to_static_type(a.type(), [&]<typename T>() {
+  const CPPType &type = a.type();
+  if (type.is<bke::GeometrySet>()) {
+    MutableSpan<bke::GeometrySet> a_geometries = a.typed<bke::GeometrySet>();
+    const VArraySpan<bke::GeometrySet> b_geometries = b.typed<bke::GeometrySet>();
+    for (const int64_t i : a_geometries.index_range()) {
+      mix_geometries(a_geometries[i], b_geometries[i], factor);
+    }
+    return;
+  }
+  if (type.is<nodes::BundlePtr>()) {
+    MutableSpan<nodes::BundlePtr> a_bundles = a.typed<nodes::BundlePtr>();
+    const VArraySpan<nodes::BundlePtr> b_bundles = b.typed<nodes::BundlePtr>();
+    for (const int64_t i : a_bundles.index_range()) {
+      if (a_bundles[i] && b_bundles[i]) {
+        mix_bundles(a_bundles[i].ensure_mutable_inplace(), *b_bundles[i], factor);
+      }
+    }
+    return;
+  }
+  if (type.is<bke::SocketValueVariant>()) {
+    MutableSpan<bke::SocketValueVariant> a_values = a.typed<bke::SocketValueVariant>();
+    const VArraySpan<bke::SocketValueVariant> b_values = b.typed<bke::SocketValueVariant>();
+    for (const int64_t i : a_values.index_range()) {
+      mix_socket_values(a_values[i], b_values[i], factor);
+    }
+    return;
+  }
+  bke::attribute_math::to_static_type(type, [&]<typename T>() {
     if constexpr (!std::is_same_v<T, std::string>) {
-      mix(a.typed<T>(), b.typed<T>(), factor);
+      mix_multiple(a.typed<T>(), b.typed<T>(), factor);
     }
   });
 }
@@ -99,6 +133,9 @@ static void mix_attributes(bke::MutableAttributeAccessor attributes_a,
       continue;
     }
     const bke::GAttributeReader attribute_b = b_attributes.lookup(name, attribute_a.domain, type);
+    if (!attribute_b) {
+      continue;
+    }
     if (sharing_info_equal(attribute_a.sharing_info, attribute_b.sharing_info)) {
       continue;
     }
@@ -113,7 +150,7 @@ static void mix_attributes(bke::MutableAttributeAccessor attributes_a,
       /* With no ID attribute to find matching elements, we can only support mixing when the domain
        * size (topology) is the same. Other options like mixing just the start of arrays might work
        * too, but give bad results too. */
-      mix(dst.span, attribute_b.varray, factor);
+      mix_multiple(dst.span, attribute_b.varray, factor);
       dst.finish();
     }
   }
@@ -140,22 +177,12 @@ static Array<int> create_id_index_map(const bke::AttributeAccessor attributes_a,
 
   const VArraySpan ids_span_a(ids_a.varray.typed<int>());
   const VArraySpan ids_span_b(ids_b.varray.typed<int>());
+  if (ids_span_a.is_empty() || ids_span_b.is_empty()) {
+    return {};
+  }
 
-  /* Use #int instead of the default #int64_t for internal indices. */
-  const VectorSet<int,
-                  16,
-                  DefaultProbingStrategy,
-                  DefaultHash<int>,
-                  DefaultEquality<int>,
-                  SimpleVectorSetSlot<int, int>,
-                  GuardedAllocator>
-      id_map_b(ids_span_b);
   Array<int> index_map(ids_span_a.size());
-  threading::parallel_for(ids_span_a.index_range(), 1024, [&](const IndexRange range) {
-    for (const int i : range) {
-      index_map[i] = id_map_b.index_of_try(ids_span_a[i]);
-    }
-  });
+  array_utils::map_ids_to_indices(ids_span_b, ids_span_a, index_map);
   return index_map;
 }
 
@@ -163,55 +190,46 @@ static void mix_socket_values_same_type(bke::SocketValueVariant &a,
                                         const bke::SocketValueVariant &b,
                                         const float factor)
 {
-  BLI_assert(a.socket_type() == b.socket_type());
+  BLI_assert(a.get().type() == b.get().type());
   if (a.is_single() && b.is_single()) {
-    GMutablePointer a_ptr = a.get_single_ptr();
-    const GPointer b_ptr = b.get_single_ptr();
+    GMutablePointer a_ptr = a.get();
+    const GPointer b_ptr = b.get();
     if (!a_ptr || !b_ptr) {
       return;
     }
-    if (a_ptr.is_type<std::string>()) {
-      return;
-    }
-    if (a_ptr.is_type<bke::GeometrySet>()) {
-      mix_geometries(*a_ptr.get<bke::GeometrySet>(), *b_ptr.get<bke::GeometrySet>(), factor);
-    }
-    else if (a_ptr.is_type<nodes::BundlePtr>()) {
-      nodes::BundlePtr &a_bundle_ptr = *a_ptr.get<nodes::BundlePtr>();
-      const nodes::BundlePtr &b_bundle_ptr = *b_ptr.get<nodes::BundlePtr>();
-      if (!a_bundle_ptr || !b_bundle_ptr) {
-        return;
-      }
-      mix_bundles(a_bundle_ptr.ensure_mutable_inplace(), *b_bundle_ptr, factor);
-    }
-    else {
-      mix(GMutableSpan(a_ptr.type(), a_ptr.get(), 1),
-          GVArray::from_single_ref(*b_ptr.type(), 1, b_ptr.get()),
-          factor);
-    }
+    mix_multiple(GMutableSpan(a_ptr.type(), a_ptr.get(), 1),
+                 GVArray::from_single_ref(*b_ptr.type(), 1, b_ptr.get()),
+                 factor);
   }
   else if (a.is_list() && b.is_list()) {
-    nodes::ListPtr a_list_ptr = a.extract<nodes::ListPtr>();
-    const nodes::ListPtr b_list = b.get<nodes::ListPtr>();
-    if (a_list_ptr->cpp_type() != b_list->cpp_type()) {
+    const nodes::GListPtr &a_list_ref = *a.get_if<nodes::GListPtr>();
+    const nodes::GListPtr b_list = *b.get_if<nodes::GListPtr>();
+    if (!a_list_ref || !b_list) {
+      return;
+    }
+    if (a_list_ref->cpp_type() != b_list->cpp_type()) {
       /* Lists with the same socket type can still have different CPPTypes, e.g. for fields and
        * grids and single values. For now just don't try to support those combinations. */
       return;
     }
-    nodes::List &a_list = a_list_ptr.ensure_mutable_inplace();
+    nodes::GListPtr a_list_ptr = a.extract<nodes::GListPtr>();
+    nodes::GList &a_list = a_list_ptr.get_for_write();
     std::variant<GMutableSpan, GMutablePointer> a_values = a_list.values_for_write();
-    if (auto *a_span = std::get_if<GMutableSpan>(&a_values)) {
-      const GVArray b_varray = b_list->varray();
-      mix(*a_span, b_varray.slice(IndexRange(a_span->size())), factor);
-    }
-    else if (auto *a_pointer = std::get_if<GMutablePointer>(&a_values)) {
-      const GVArray b_varray = b_list->varray();
-      mix(GMutableSpan(*a_pointer->type(), a_pointer->get(), 1),
-          b_varray.slice(IndexRange(1)),
-          factor);
+    /* Like attributes without IDs, only mix lists with the same size. */
+    if (a_list.size() == b_list->size()) {
+      if (auto *a_span = std::get_if<GMutableSpan>(&a_values)) {
+        mix_multiple(*a_span, b_list->varray(), factor);
+      }
+      else if (auto *a_pointer = std::get_if<GMutablePointer>(&a_values)) {
+        if (b_list->size() > 0) {
+          mix_multiple(GMutableSpan(*a_pointer->type(), a_pointer->get(), 1),
+                       b_list->varray().slice(IndexRange(1)),
+                       factor);
+        }
+      }
     }
     /* Ideally the API would not require extracting the list and storing it again. */
-    a = bke::SocketValueVariant::From(std::move(a_list_ptr));
+    a = bke::SocketValueVariant::from(std::move(a_list_ptr));
   }
 }
 
@@ -219,14 +237,19 @@ void mix_socket_values(bke::SocketValueVariant &a,
                        const bke::SocketValueVariant &b,
                        const float factor)
 {
-  std::optional<bke::SocketValueVariant> b_converted = nodes::implicitly_convert_socket_value(
-      *bke::node_socket_type_find_static(b.socket_type(), 0),
-      b,
-      *bke::node_socket_type_find_static(a.socket_type(), 0));
-  if (!b_converted) {
+  if (a.is_list()) {
+    if (const nodes::GListPtr &a_list = *a.get_if<nodes::GListPtr>()) {
+      if (a_list->cpp_type().is<std::string>()) {
+        return;
+      }
+    }
+  }
+  else if (a.get().is_type<std::string>()) {
     return;
   }
-  mix_socket_values_same_type(a, *b_converted, factor);
+  bke::SocketValueVariant b_converted = b;
+  b_converted.ensure_type(*a.get().type());
+  mix_socket_values_same_type(a, b_converted, factor);
 }
 
 static void mix_bundle_items(nodes::BundleItemValue &a,

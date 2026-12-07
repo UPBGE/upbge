@@ -31,7 +31,7 @@
 
 #pragma once
 
-#include "BLI_math_vector.h"
+#include "BLI_math_vector_c.hh"
 
 #include "MT_Matrix4x4.h"
 #include "MT_Vector2.h"
@@ -65,16 +65,6 @@ class RAS_VertexInfo {
   inline const unsigned int getOrigIndex() const
   {
     return m_origindex;
-  }
-
-  inline short int getSoftBodyIndex() const
-  {
-    return m_softBodyIndex;
-  }
-
-  inline void setSoftBodyIndex(short int sbIndex)
-  {
-    m_softBodyIndex = sbIndex;
   }
 
   inline const short getFlag() const

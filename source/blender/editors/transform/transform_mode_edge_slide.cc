@@ -8,13 +8,14 @@
 
 #include <algorithm>
 
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BKE_editmesh.hh"
 #include "BKE_editmesh_bvh.hh"
+#include "BKE_report.hh"
 #include "BKE_unit.hh"
 
 #include "GPU_immediate.hh"
@@ -59,6 +60,12 @@ struct EdgeSlideData {
   void update_proj_mat(TransInfo *t, const TransDataContainer *tc)
   {
     ARegion *region = t->region;
+    if (region == nullptr) [[unlikely]] {
+      this->win_half = {1.0f, 1.0f};
+      this->proj_mat = float4x4::identity();
+      return;
+    }
+
     this->win_half = {region->winx / 2.0f, region->winy / 2.0f};
 
     if (t->spacetype == SPACE_VIEW3D) {
@@ -87,7 +94,6 @@ struct EdgeSlideData {
 };
 
 struct EdgeSlideParams {
-  wmOperator *op;
   float perc;
 
   /** When un-clamped - use this index: #TransDataEdgeSlideVert.dir_side. */
@@ -98,26 +104,9 @@ struct EdgeSlideParams {
   bool update_status_bar;
 };
 
-/**
- * Get the first valid TransDataContainer *.
- *
- * Note we cannot trust TRANS_DATA_CONTAINER_FIRST_OK because of multi-object that
- * may leave items with invalid custom data in the transform data container.
- */
-static TransDataContainer *edge_slide_container_first_ok(TransInfo *t)
-{
-  FOREACH_TRANS_DATA_CONTAINER (t, tc) {
-    if (tc->custom.mode.data) {
-      return tc;
-    }
-  }
-  BLI_assert_msg(0, "Should never happen, at least one EdgeSlideData should be valid");
-  return nullptr;
-}
-
 static EdgeSlideData *edgeSlideFirstGet(TransInfo *t)
 {
-  TransDataContainer *tc = edge_slide_container_first_ok(t);
+  TransDataContainer *tc = transform_mode_container_first_ok(t);
   return static_cast<EdgeSlideData *>(tc->custom.mode.data);
 }
 
@@ -144,7 +133,7 @@ static void interp_line_v3_v3v3v3(
 
   t_delta = t - t_mid;
   if (t_delta < 0.0f) {
-    if (UNLIKELY(fabsf(t_mid) < FLT_EPSILON)) {
+    if (fabsf(t_mid) < FLT_EPSILON) [[unlikely]] {
       copy_v3_v3(p, v2);
     }
     else {
@@ -155,7 +144,7 @@ static void interp_line_v3_v3v3v3(
     t = t - t_mid;
     t_mid = 1.0f - t_mid;
 
-    if (UNLIKELY(fabsf(t_mid) < FLT_EPSILON)) {
+    if (fabsf(t_mid) < FLT_EPSILON) [[unlikely]] {
       copy_v3_v3(p, v3);
     }
     else {
@@ -167,7 +156,7 @@ static void interp_line_v3_v3v3v3(
 static void edge_slide_data_init_mval(MouseInput *mi, EdgeSlideData *sld, float *mval_dir)
 {
   /* Possible all of the edge loops are pointing directly at the view. */
-  if (UNLIKELY(len_squared_v2(mval_dir) < 0.1f)) {
+  if (len_squared_v2(mval_dir) < 0.1f) [[unlikely]] {
     mval_dir[0] = 0.0f;
     mval_dir[1] = 100.0f;
   }
@@ -226,7 +215,7 @@ static void calcEdgeSlide_mval_range(TransInfo *t,
   /* Use for visibility checks. */
   bool use_occlude_geometry = false;
   if (t->spacetype == SPACE_VIEW3D) {
-    v3d = static_cast<View3D *>(t->area ? t->area->spacedata.first : nullptr);
+    v3d = static_cast<View3D *>(t->area ? t->area->spacedata.first_ : nullptr);
     if (v3d) {
       if (tc->obedit->type == OB_MESH) {
         use_occlude_geometry = (tc->obedit->dt > OB_WIRE && !XRAY_ENABLED(v3d));
@@ -257,12 +246,13 @@ static void calcEdgeSlide_mval_range(TransInfo *t,
   if (use_occlude_geometry) {
     Scene *scene_eval = DEG_get_evaluated(t->depsgraph, t->scene);
     Object *obedit_eval = DEG_get_evaluated(t->depsgraph, tc->obedit);
-    BMEditMesh *em = BKE_editmesh_from_object(tc->obedit);
+    EditMesh *em = BKE_editmesh_from_object(tc->obedit);
 
     const Span<float3> vert_positions = BKE_editmesh_vert_coords_when_deformed(
-        t->depsgraph, em, scene_eval, obedit_eval, bmbvh_coord_storage);
+        t->depsgraph, scene_eval, obedit_eval, bmbvh_coord_storage);
 
     bmbvh = BKE_bmbvh_new_from_editmesh(em,
+                                        BKE_editmesh_bmesh_ensure(tc->obedit),
                                         BMBVH_RESPECT_HIDDEN,
                                         vert_positions.is_empty() ? nullptr :
                                                                     vert_positions.data(),
@@ -593,7 +583,7 @@ static void drawEdgeSlide(TransInfo *t)
 
 static void edge_slide_snap_apply(TransInfo *t, float *value)
 {
-  TransDataContainer *tc = edge_slide_container_first_ok(t);
+  TransDataContainer *tc = transform_mode_container_first_ok(t);
   EdgeSlideParams *slp = static_cast<EdgeSlideParams *>(t->custom.mode.data);
   EdgeSlideData *sld_active = static_cast<EdgeSlideData *>(tc->custom.mode.data);
   TransDataEdgeSlideVert *sv = &sld_active->sv[sld_active->curr_sv_index];
@@ -770,14 +760,8 @@ static void applyEdgeSlide(TransInfo *t)
   char str[UI_MAX_DRAW_STR];
   size_t ofs = 0;
   float final;
-  EdgeSlideParams *slp = static_cast<EdgeSlideParams *>(t->custom.mode.data);
-  bool flipped = slp->flipped;
-  bool use_even = slp->use_even;
   const bool is_clamp = !(t->flag & T_ALT_TRANSFORM);
   const bool is_constrained = !(is_clamp == false || hasNumInput(&t->num));
-  const bool is_precision = t->modifiers & MOD_PRECISION;
-  const bool is_snap = t->modifiers & MOD_SNAP;
-  const bool is_snap_invert = t->modifiers & MOD_SNAP_INVERT;
 
   final = t->values[0] + t->values_modal_offset[0];
 
@@ -796,14 +780,14 @@ static void applyEdgeSlide(TransInfo *t)
   t->values_final[0] = final;
 
   /* Header string. */
-  ofs += BLI_strncpy_utf8_rlen(str + ofs, RPT_("Edge Slide: "), sizeof(str) - ofs);
+  ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), RPT_("Edge Slide: "));
   if (hasNumInput(&t->num)) {
     char c[NUM_STR_REP_LEN];
     outputNumInput(&(t->num), c, t->scene->unit);
-    ofs += BLI_strncpy_utf8_rlen(str + ofs, &c[0], sizeof(str) - ofs);
+    ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), &c[0]);
   }
   else {
-    ofs += BLI_snprintf_utf8_rlen(str + ofs, sizeof(str) - ofs, "%.4f ", final);
+    ofs += SNPRINTF_UTF8_RLEN(MutableCStr(str).drop_front(ofs), "%.4f ", final);
   }
   /* Done with header string. */
 
@@ -813,30 +797,42 @@ static void applyEdgeSlide(TransInfo *t)
   recalc_data(t);
 
   ED_area_status_text(t->area, str);
+}
 
-  wmOperator *op = slp->op;
-  if (!op) {
+static void edge_slide_status(TransInfo *t)
+{
+  if (t->keymap == nullptr) {
     return;
   }
+  const wmKeyMap &keymap = *t->keymap;
 
-  if (slp->update_status_bar) {
-    slp->update_status_bar = false;
+  EdgeSlideParams *slp = static_cast<EdgeSlideParams *>(t->custom.mode.data);
+  if (!slp->update_status_bar) {
+    return;
+  }
+  slp->update_status_bar = false;
 
-    WorkspaceStatus status(t->context);
-    status.opmodal(IFACE_("Confirm"), op->type, TFM_MODAL_CONFIRM);
-    status.opmodal(IFACE_("Cancel"), op->type, TFM_MODAL_CANCEL);
-    status.opmodal(IFACE_("Snap"), op->type, TFM_MODAL_SNAP_TOGGLE, is_snap);
-    status.opmodal(IFACE_("Snap Invert"), op->type, TFM_MODAL_SNAP_INV_ON, is_snap_invert);
-    status.opmodal(IFACE_("Set Snap Base"), op->type, TFM_MODAL_EDIT_SNAP_SOURCE_ON);
-    status.opmodal(IFACE_("Move"), op->type, TFM_MODAL_TRANSLATE);
-    status.opmodal(IFACE_("Rotate"), op->type, TFM_MODAL_ROTATE);
-    status.opmodal(IFACE_("Resize"), op->type, TFM_MODAL_RESIZE);
-    status.opmodal(IFACE_("Precision Mode"), op->type, TFM_MODAL_PRECISION, is_precision);
-    status.item_bool(IFACE_("Clamp"), is_clamp, ICON_EVENT_C, ICON_EVENT_ALT);
-    status.item_bool(IFACE_("Even"), use_even, ICON_EVENT_E);
-    if (use_even) {
-      status.item_bool(IFACE_("Flipped"), flipped, ICON_EVENT_F);
-    }
+  const bool flipped = slp->flipped;
+  const bool use_even = slp->use_even;
+  const bool is_clamp = !(t->flag & T_ALT_TRANSFORM);
+  const bool is_precision = t->modifiers & MOD_PRECISION;
+  const bool is_snap = t->modifiers & MOD_SNAP;
+  const bool is_snap_invert = t->modifiers & MOD_SNAP_INVERT;
+
+  WorkspaceStatus status(t->context);
+  status.modal_keymap(IFACE_("Confirm"), keymap, TFM_MODAL_CONFIRM);
+  status.modal_keymap(IFACE_("Cancel"), keymap, TFM_MODAL_CANCEL);
+  status.modal_keymap(IFACE_("Snap"), keymap, TFM_MODAL_SNAP_TOGGLE, is_snap);
+  status.modal_keymap(IFACE_("Snap Invert"), keymap, TFM_MODAL_SNAP_INV_ON, is_snap_invert);
+  status.modal_keymap(IFACE_("Set Snap Base"), keymap, TFM_MODAL_EDIT_SNAP_SOURCE_ON);
+  status.modal_keymap(IFACE_("Move"), keymap, TFM_MODAL_TRANSLATE);
+  status.modal_keymap(IFACE_("Rotate"), keymap, TFM_MODAL_ROTATE);
+  status.modal_keymap(IFACE_("Resize"), keymap, TFM_MODAL_RESIZE);
+  status.modal_keymap(IFACE_("Precision Mode"), keymap, TFM_MODAL_PRECISION, is_precision);
+  status.item_bool(IFACE_("Clamp"), is_clamp, ICON_EVENT_C, ICON_EVENT_ALT);
+  status.item_bool(IFACE_("Even"), use_even, ICON_EVENT_E);
+  if (use_even) {
+    status.item_bool(IFACE_("Flipped"), flipped, ICON_EVENT_F);
   }
 }
 
@@ -845,7 +841,7 @@ static void edge_slide_transform_matrix_fn(TransInfo *t, float mat_xform[4][4])
   float delta[3], orig_co[3], final_co[3];
 
   EdgeSlideParams *slp = static_cast<EdgeSlideParams *>(t->custom.mode.data);
-  TransDataContainer *tc = edge_slide_container_first_ok(t);
+  TransDataContainer *tc = transform_mode_container_first_ok(t);
   EdgeSlideData *sld_active = static_cast<EdgeSlideData *>(tc->custom.mode.data);
   TransDataEdgeSlideVert &sv_active = sld_active->sv[sld_active->curr_sv_index];
 
@@ -875,21 +871,22 @@ static void edge_slide_transform_matrix_fn(TransInfo *t, float mat_xform[4][4])
   add_v3_v3(mat_xform[3], delta);
 }
 
-static void initEdgeSlide_ex(TransInfo *t,
-                             wmOperator *op,
-                             bool use_double_side,
-                             bool use_even,
-                             bool flipped,
-                             bool use_clamp)
+static void initEdgeSlide_ex(
+    TransInfo *t, bool use_double_side, bool use_even, bool flipped, bool use_clamp)
 {
   EdgeSlideData *sld;
   bool ok = false;
+
+  if ((t->flag & T_EDIT) == 0 || (t->obedit_type != OB_MESH)) {
+    BKE_report(t->reports, RPT_ERROR, "'Edge Slide' is only supported in mesh edit mode");
+    t->state = TRANS_CANCEL;
+    return;
+  }
 
   t->mode = TFM_EDGE_SLIDE;
 
   {
     EdgeSlideParams *slp = MEM_new_zeroed<EdgeSlideParams>(__func__);
-    slp->op = op;
     slp->use_even = use_even;
     slp->flipped = flipped;
     /* Happens to be best for single-sided. */
@@ -955,7 +952,7 @@ static void initEdgeSlide(TransInfo *t, wmOperator *op)
     prop = RNA_struct_find_property(op->ptr, "use_clamp");
     use_clamp = (prop) ? RNA_property_boolean_get(op->ptr, prop) : true;
   }
-  initEdgeSlide_ex(t, op, use_double_side, use_even, flipped, use_clamp);
+  initEdgeSlide_ex(t, use_double_side, use_even, flipped, use_clamp);
 }
 
 /** \} */
@@ -994,6 +991,7 @@ TransModeInfo TransMode_edgeslide = {
     /*snap_distance_fn*/ transform_snap_distance_len_squared_fn,
     /*snap_apply_fn*/ edge_slide_snap_apply,
     /*draw_fn*/ drawEdgeSlide,
+    /*status_fn*/ edge_slide_status,
 };
 
 }  // namespace blender::ed::transform

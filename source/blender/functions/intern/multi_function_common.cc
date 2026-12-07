@@ -2,7 +2,11 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_math_base_safe.h"
+/** \file
+ * \ingroup fn
+ */
+
+#include "BLI_math_base_safe.hh"
 #include "BLI_math_vector.hh"
 
 #include "FN_init.hh"
@@ -136,14 +140,16 @@ class DivideFunction : public MultiFunction {
         a.materialize_to_uninitialized(mask, result.data());
         return;
       }
-      /* Use multiplication by the inverse which is more efficient than division. */
-      const float inverse = 1.0f / divisor;
-      ParamsBuilder sub_params{*multiply, &mask};
-      sub_params.add_readonly_single_input(a);
-      sub_params.add_readonly_single_input_value(inverse);
-      sub_params.add_uninitialized_single_output(result);
-      multiply->call(mask, sub_params, context);
-      return;
+      if (is_inverse_exact(divisor)) {
+        /* Use multiplication by the inverse which is more efficient than division. */
+        const float inverse = 1.0f / divisor;
+        ParamsBuilder sub_params{*multiply, &mask};
+        sub_params.add_readonly_single_input(a);
+        sub_params.add_readonly_single_input_value(inverse);
+        sub_params.add_uninitialized_single_output(result);
+        multiply->call(mask, sub_params, context);
+        return;
+      }
     }
     if (a.is_single()) {
       float dividend;
@@ -157,11 +163,22 @@ class DivideFunction : public MultiFunction {
     /* General case. */
     divide_generic->call(mask, params, context);
   }
+
+  static bool is_inverse_exact(float x)
+  {
+    BLI_assert(x != 0.0f);
+    x = fabsf(x);
+    int exp;
+    /* Check that x is a power of two. */
+    const float fraction = frexpf(x, &exp);
+    return fraction == 0.5f;
+  }
 };
 
-void register_common_functions()
+static void register_common_functions_impl()
 {
   static constexpr auto exec_fast = build::exec_presets::AllSpanOrSingle();
+  static constexpr auto exec_unroll8 = build::exec_presets::MaterializedUnroll<8>();
 
   registry::add_new_cb([]() {
     return build::SI1_SO<float, float>(
@@ -219,31 +236,40 @@ void register_common_functions()
         "trunc(float)", [](const float a) { return a >= 0.0f ? floorf(a) : ceilf(a); }, exec_fast);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("sin(float)", [](const float a) { return sinf(a); });
+    return build::SI1_SO<float, float>(
+        "sin(float)", [](const float a) { return sinf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("cos(float)", [](const float a) { return cosf(a); });
+    return build::SI1_SO<float, float>(
+        "cos(float)", [](const float a) { return cosf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("tan(float)", [](const float a) { return tanf(a); });
+    return build::SI1_SO<float, float>(
+        "tan(float)", [](const float a) { return tanf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("sinh(float)", [](const float a) { return sinhf(a); });
+    return build::SI1_SO<float, float>(
+        "sinh(float)", [](const float a) { return sinhf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("cosh(float)", [](const float a) { return coshf(a); });
+    return build::SI1_SO<float, float>(
+        "cosh(float)", [](const float a) { return coshf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("tanh(float)", [](const float a) { return tanhf(a); });
+    return build::SI1_SO<float, float>(
+        "tanh(float)", [](const float a) { return tanhf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("asin(float)", [](const float a) { return safe_asinf(a); });
+    return build::SI1_SO<float, float>(
+        "asin(float)", [](const float a) { return safe_asinf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("acos(float)", [](const float a) { return safe_acosf(a); });
+    return build::SI1_SO<float, float>(
+        "acos(float)", [](const float a) { return safe_acosf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
-    return build::SI1_SO<float, float>("atan(float)", [](const float a) { return atanf(a); });
+    return build::SI1_SO<float, float>(
+        "atan(float)", [](const float a) { return atanf(a); }, exec_unroll8);
   });
   registry::add_new_cb([] {
     return build::SI2_SO<float, float, float>(
@@ -488,15 +514,21 @@ void register_common_functions()
   });
   registry::add_new_cb([] {
     return build::SI1_SO<float3, float3>(
-        "sin(float3)", [](const float3 &a) { return float3(sinf(a.x), sinf(a.y), sinf(a.z)); });
+        "sin(float3)",
+        [](const float3 &a) { return float3(sinf(a.x), sinf(a.y), sinf(a.z)); },
+        exec_unroll8);
   });
   registry::add_new_cb([] {
     return build::SI1_SO<float3, float3>(
-        "cos(float3)", [](const float3 &a) { return float3(cosf(a.x), cosf(a.y), cosf(a.z)); });
+        "cos(float3)",
+        [](const float3 &a) { return float3(cosf(a.x), cosf(a.y), cosf(a.z)); },
+        exec_unroll8);
   });
   registry::add_new_cb([] {
     return build::SI1_SO<float3, float3>(
-        "tan(float3)", [](const float3 &a) { return float3(tanf(a.x), tanf(a.y), tanf(a.z)); });
+        "tan(float3)",
+        [](const float3 &a) { return float3(tanf(a.x), tanf(a.y), tanf(a.z)); },
+        exec_unroll8);
   });
   registry::add_new_cb([] {
     return mf::build::SI2_SO<int, int, int>(
@@ -539,7 +571,17 @@ void register_common_functions()
   });
   registry::add_new_cb([] {
     return mf::build::SI2_SO<int, int, int>(
-        "int ** int", [](int a, int b) { return math::pow(a, b); }, exec_fast);
+        "int ** int",
+        [](int base, int exponent) {
+          if (exponent < 0) {
+            if (base == 1 || base == -1) {
+              return (base < 0 && (exponent & 1) != 0) ? -1 : 1;
+            }
+            return 0;
+          }
+          return pow_i(base, exponent);
+        },
+        exec_fast);
   });
   registry::add_new_cb([] {
     return mf::build::SI3_SO<int, int, int, int>(
@@ -652,6 +694,26 @@ void register_common_functions()
         },
         exec_fast);
   });
+  registry::add_new_cb([] {
+    return mf::build::SI2_SO<float3, int, float>(
+        "float3[int]",
+        [](const float3 &vec, const int index) {
+          if (index >= 0 && index <= 2) {
+            return vec[index];
+          }
+          return 0.0f;
+        },
+        exec_fast);
+  });
+}
+
+void register_common_functions()
+{
+  /* Make sure the functions are only registered once even if called multiple times. */
+  [[maybe_unused]] static bool registered = []() {
+    register_common_functions_impl();
+    return true;
+  }();
 }
 
 }  // namespace blender::fn::multi_function

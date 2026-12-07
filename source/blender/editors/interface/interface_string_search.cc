@@ -2,13 +2,16 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup edinterface
+ */
+
 #include "BKE_appdir.hh"
 
 #include "DNA_userdef_types.h"
 
 #include "UI_string_search.hh"
 
-#include "BLI_fileops.h"
 #include "BLI_fileops.hh"
 #include "BLI_map.hh"
 #include "BLI_path_utils.hh"
@@ -57,8 +60,7 @@ static std::optional<std::string> get_recent_searches_file_path()
     return std::nullopt;
   }
   char filepath[FILE_MAX];
-  BLI_path_join(
-      filepath, sizeof(filepath), user_config_dir->c_str(), BLENDER_RECENT_SEARCHES_FILE);
+  BLI_path_join(filepath, user_config_dir->c_str(), BLENDER_RECENT_SEARCHES_FILE);
   return std::string(filepath);
 }
 

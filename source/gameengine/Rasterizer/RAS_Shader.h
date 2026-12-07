@@ -13,7 +13,6 @@
 
 #include "MT_Matrix4x4.h"
 #include "RAS_Rasterizer.h"  // For RAS_Rasterizer::TexCoGenList.
-#include "RAS_Texture.h"     // For RAS_Texture::MaxUnits.
 
 #define SORT_UNIFORMS 1
 
@@ -101,8 +100,7 @@ class RAS_Shader {
     VIEWMATRIX_INVERSE,
     VIEWMATRIX_INVERSETRANSPOSE,
     CAM_POS,
-    CONSTANT_TIMER,
-    EYE
+    CONSTANT_TIMER
   };
 
  protected:

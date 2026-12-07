@@ -9,6 +9,11 @@
 
 #pragma once
 
+#include <array>
+
+#include "BLI_span.hh"
+#include "BLI_vector.hh"
+
 #include "intern/dna_utils.h"
 
 /**
@@ -42,20 +47,47 @@ enum eSDNA_Type {
   /* SDNA_TYPE_ULONG    = 6, */ /* deprecated (use as int) */
   SDNA_TYPE_FLOAT = 7,
   SDNA_TYPE_DOUBLE = 8,
-/* ,SDNA_TYPE_VOID = 9 */
-/* define so switch statements don't complain */
-#define SDNA_TYPE_VOID 9
-  SDNA_TYPE_INT64 = 10,
-  SDNA_TYPE_UINT64 = 11,
+  SDNA_TYPE_INT64 = 9,
+  SDNA_TYPE_UINT64 = 10,
+  SDNA_TYPE_VOID = 11,
   SDNA_TYPE_INT8 = 12,
   /**
    * Type used for untyped raw bytes buffers (written by #BlendWriter::write_raw and read by
-   * #BLO_read_data_address).
+   * #BLO_read_raw_address).
    *
    * Technically, it also covers all 'raw data' types above.
    */
   SDNA_TYPE_RAW_DATA = 13,
 };
+
+struct SdnaBuiltinType {
+  StringRefNull name;
+  short size;
+  int type_index;
+};
+
+/* All built-in types.
+ *
+ * \warning Order of members calls here must be aligned with #eSDNA_Type.
+ * \warning uint is not allowed! Use in structs an unsigned int.
+ * \warning Sizes must match #DNA_elem_type_size().
+ */
+inline constexpr std::array<SdnaBuiltinType, SDNA_TYPE_RAW_DATA> builtin_sdna_types = {{
+    {"char", 1, SDNA_TYPE_CHAR},
+    {"uchar", 1, SDNA_TYPE_UCHAR},
+    {"short", 2, SDNA_TYPE_SHORT},
+    {"ushort", 2, SDNA_TYPE_USHORT},
+    {"int", 4, SDNA_TYPE_INT},
+    /* `long`/`ulong` are place-holders to keep indices aligned with #eSDNA_Type. */
+    {"long", 4, 5 /* SDNA_TYPE_LONG */},
+    {"ulong", 4, 6 /* SDNA_TYPE_ULONG */},
+    {"float", 4, SDNA_TYPE_FLOAT},
+    {"double", 8, SDNA_TYPE_DOUBLE},
+    {"int64_t", 8, SDNA_TYPE_INT64},
+    {"uint64_t", 8, SDNA_TYPE_UINT64},
+    {"void", 0, SDNA_TYPE_VOID},
+    {"int8_t", 1, SDNA_TYPE_INT8},
+}};
 
 /**
  * For use with #DNA_struct_reconstruct & #DNA_struct_get_compareflags
@@ -76,15 +108,18 @@ enum eSDNA_StructCompare {
 /**
  * Constructs and returns a decoded SDNA structure from the given encoded SDNA data block.
  */
-struct SDNA *DNA_sdna_from_data(
+std::unique_ptr<SDNA> DNA_sdna_from_data(
     const void *data, int data_len, bool data_alloc, bool do_alias, const char **r_error_message);
-void DNA_sdna_free(struct SDNA *sdna);
 
 /* Access for current Blender versions SDNA. */
-void DNA_sdna_current_init(void);
-/* borrowed reference */
-const struct SDNA *DNA_sdna_current_get(void);
-void DNA_sdna_current_free(void);
+const SDNA *DNA_sdna_current_get();
+
+/**
+ * Encode a compact SDNA blob containing only the structs for which #structs_to_write is true.
+ * #structs_to_write might be modified if some more structs have to be written so that the SDNA is
+ * valid. E.g. some structs always need to be written like ListBase and inlined structs.
+ */
+Vector<uint8_t> DNA_sdna_encode_subset(const SDNA &sdna, MutableSpan<bool> structs_to_write);
 
 struct DNA_ReconstructInfo;
 /**
@@ -103,37 +138,20 @@ void DNA_reconstruct_info_free(struct DNA_ReconstructInfo *reconstruct_info);
  * \return the index of the struct or -1 on failure.
  */
 int DNA_struct_find_index_with_alias_ex(const struct SDNA *sdna,
-                                        const char *str,
+                                        StringRef str,
                                         unsigned int *struct_index_last);
 /** \note prefer #DNA_struct_find_with_alias_ex unless there is a good reason not to. */
 int DNA_struct_find_index_without_alias_ex(const struct SDNA *sdna,
-                                           const char *str,
+                                           StringRef str,
                                            unsigned int *struct_index_last);
 /**
- * \return the index of the struct or -1 on failure.
+ * \return The index of the struct or -1 on failure.
+ * \note The type may have no struct members in the SDNA because they were not written to
+ * the .blend file since they were unused.
  */
-int DNA_struct_find_with_alias(const struct SDNA *sdna, const char *str);
+int DNA_struct_find_with_alias(const struct SDNA *sdna, StringRef str);
 /** \note prefer #DNA_struct_find_with_alias unless there is a good reason not to. */
-int DNA_struct_find_index_without_alias(const struct SDNA *sdna, const char *str);
-
-/**
- * A convenience function, the equivalent of: `DNA_struct_find_with_alias(..) != -1`
- */
-bool DNA_struct_exists_with_alias(const struct SDNA *sdna, const char *str);
-/** \note prefer #DNA_struct_exists_with_alias unless there is a good reason not to. */
-bool DNA_struct_exists_without_alias(const struct SDNA *sdna, const char *stype);
-/**
- * A convenience function, the equivalent of: `DNA_struct_member_find_with_alias(..) != -1`
- */
-bool DNA_struct_member_exists_with_alias(const struct SDNA *sdna,
-                                         const char *stype,
-                                         const char *vartype,
-                                         const char *name);
-/** \note prefer #DNA_struct_exists_with_alias unless there is a good reason not to. */
-bool DNA_struct_member_exists_without_alias(const struct SDNA *sdna,
-                                            const char *stype,
-                                            const char *vartype,
-                                            const char *name);
+int DNA_struct_find_index_without_alias(const struct SDNA *sdna, StringRef str);
 
 /**
  * Constructs and returns an array of byte flags with one element for each struct in oldsdna,
@@ -146,30 +164,32 @@ const char *DNA_struct_get_compareflags(const struct SDNA *oldsdna, const struct
  * \param blocks: The number of array elements.
  * \param old_blocks: Array of struct data.
  * \param alloc_name: String to pass to the allocation calls for reconstructed data.
+ * \param r_alloc_size: If not null, set to the size in bytes of the returned allocation.
  * \return An allocated reconstructed struct.
  */
 void *DNA_struct_reconstruct(const struct DNA_ReconstructInfo *reconstruct_info,
                              int old_struct_index,
                              int blocks,
                              const void *old_blocks,
-                             const char *alloc_name);
+                             const char *alloc_name,
+                             int64_t *r_alloc_size = nullptr);
 
 /**
  * A version of #DNA_struct_member_offset_by_name_with_alias that uses the non-aliased name.
  * Always prefer aliased names where possible.
  */
 int DNA_struct_member_offset_by_name_without_alias(const struct SDNA *sdna,
-                                                   const char *stype,
-                                                   const char *vartype,
-                                                   const char *name);
+                                                   StringRef stype,
+                                                   StringRef vartype,
+                                                   StringRef name);
 /**
  * Returns the offset of the field with the specified name and type within the specified
  * struct type in #SDNA, -1 on failure.
  */
 int DNA_struct_member_offset_by_name_with_alias(const struct SDNA *sdna,
-                                                const char *stype,
-                                                const char *vartype,
-                                                const char *name);
+                                                StringRef stype,
+                                                StringRef vartype,
+                                                StringRef name);
 
 /**
  * Returns the size of struct fields of the specified type and member_index.
@@ -200,7 +220,7 @@ int DNA_struct_alignment(const struct SDNA *sdna, int struct_index);
 /**
  * Return the current (alias) type name of the given struct index.
  */
-const char *DNA_struct_identifier(struct SDNA *sdna, int struct_index);
+StringRef DNA_struct_identifier(struct SDNA *sdna, int struct_index);
 
 /**
  * Find the struct matching the given `old_type_name`, and rename its type (referenced by its
@@ -210,8 +230,8 @@ const char *DNA_struct_identifier(struct SDNA *sdna, int struct_index);
  * early 2.80 development.
  */
 bool DNA_sdna_patch_struct_by_name(struct SDNA *sdna,
-                                   const char *old_type_name,
-                                   const char *new_type_name);
+                                   StringRef old_type_name,
+                                   StringRef new_type_name);
 /**
  * Rename \a old_member_name with \a new_member_name for struct matching \a type_name.
  *
@@ -222,9 +242,9 @@ bool DNA_sdna_patch_struct_by_name(struct SDNA *sdna,
  * early 2.80 development.
  */
 bool DNA_sdna_patch_struct_member_by_name(struct SDNA *sdna,
-                                          const char *type_name,
-                                          const char *old_member_name,
-                                          const char *new_member_name);
+                                          StringRef type_name,
+                                          StringRef old_member_name,
+                                          StringRef new_member_name);
 
 void DNA_sdna_alias_data_ensure(struct SDNA *sdna);
 
@@ -234,11 +254,33 @@ void DNA_sdna_alias_data_ensure(struct SDNA *sdna);
  */
 void DNA_sdna_alias_data_ensure_structs_map(struct SDNA *sdna);
 
-/* For versioning, avoid verbosity selecting between with/without alias versions of functions. */
-#ifdef DNA_GENFILE_VERSIONING_MACROS
-#  define DNA_struct_exists(sdna, str) DNA_struct_exists_with_alias(sdna, str)
+/* Legacy macros with less verbosity for versioning. Note: this can't be used reliably in newer
+ * Blender versions because it checks the SDNA written to .blend files but that may only contain
+ * partial SDNA to save space. */
+#ifdef DNA_GENFILE_VERSIONING_MACROS_LEGACY
+/**
+ * A convenience function, the equivalent of: `DNA_struct_find_with_alias(..) != -1`
+ */
+bool DNA_struct_exists_with_alias(const struct SDNA *sdna, StringRef str);
+/** \note prefer #DNA_struct_exists_with_alias unless there is a good reason not to. */
+bool DNA_struct_exists_without_alias(const struct SDNA *sdna, StringRef stype);
+/**
+ * A convenience function, the equivalent of: `DNA_struct_member_find_with_alias(..) != -1`
+ */
+bool DNA_struct_member_exists_with_alias(const struct SDNA *sdna,
+                                         StringRef stype,
+                                         StringRef vartype,
+                                         StringRef name);
+/** \note prefer #DNA_struct_exists_with_alias unless there is a good reason not to. */
+bool DNA_struct_member_exists_without_alias(const struct SDNA *sdna,
+                                            StringRef stype,
+                                            StringRef vartype,
+                                            StringRef name);
+
+/* Don't use in new code, see comment above. */
+#  define DNA_struct_exists(sdna, str) DNA_struct_exists_with_alias(sdna.get(), str)
 #  define DNA_struct_member_exists(sdna, stype, vartype, name) \
-    DNA_struct_member_exists_with_alias(sdna, stype, vartype, name)
+    DNA_struct_member_exists_with_alias(sdna.get(), stype, vartype, name)
 #endif
 
 }  // namespace blender

@@ -6,7 +6,7 @@
  * \ingroup gpu
  */
 
-#include "BLI_string.h"
+#include "BLI_string.hh"
 
 #include "BKE_global.hh"
 
@@ -35,6 +35,7 @@ GLFrameBuffer::GLFrameBuffer(
     : FrameBuffer(name)
 {
   context_ = ctx;
+  context_id_ = context_->context_id;
   state_manager_ = static_cast<GLStateManager *>(ctx->state_manager);
   immutable_ = true;
   fbo_id_ = fbo;
@@ -62,6 +63,11 @@ GLFrameBuffer::~GLFrameBuffer()
     return;
   }
 
+  if (!GLBackend::get()->is_valid_context_id(context_id_)) {
+    /* Context was freed. It can happen for GLTexture::framebuffer_. */
+    return;
+  }
+
   /* Context might be partially freed. This happens when destroying the window frame-buffers. */
   if (context_ == Context::get()) {
     glDeleteFramebuffers(1, &fbo_id_);
@@ -81,6 +87,7 @@ GLFrameBuffer::~GLFrameBuffer()
 void GLFrameBuffer::init()
 {
   context_ = GLContext::get();
+  context_id_ = context_->context_id;
   state_manager_ = static_cast<GLStateManager *>(context_->state_manager);
   glGenFramebuffers(1, &fbo_id_);
   /* Binding before setting the label is needed on some drivers.
@@ -486,6 +493,8 @@ void GLFrameBuffer::clear_attachment(GPUAttachmentType type, const double4 clear
 
   /* Save and restore the state. */
   GPUWriteMask write_mask = GPU_write_mask_get();
+  uint stencil_mask = GPU_stencil_mask_get();
+  GPUStencilTest stencil_test = GPU_stencil_test_get();
 
   GPU_depth_mask(true);
   GPU_color_mask(true, true, true, true);
@@ -494,11 +503,20 @@ void GLFrameBuffer::clear_attachment(GPUAttachmentType type, const double4 clear
 
   if (ELEM(type, GPU_FB_DEPTH_ATTACHMENT, GPU_FB_DEPTH_STENCIL_ATTACHMENT)) {
     glClearDepth(float(clear_value.x));
-    glClear(to_gl(GPU_DEPTH_BIT));
+    GLbitfield mask = GL_DEPTH_BUFFER_BIT;
+    if (type == GPU_FB_DEPTH_STENCIL_ATTACHMENT) {
+      GPU_stencil_write_mask_set(0xFFu);
+      GPU_stencil_test(GPU_STENCIL_ALWAYS);
+      glClearStencil(GLint(uint32_t(clear_value.y)));
+      mask |= GL_STENCIL_BUFFER_BIT;
+    }
+    context_->state_manager->apply_state();
+    glClear(mask);
   }
   else {
     int slot = type - GPU_FB_COLOR_ATTACHMENT0;
     GPUTextureFormatFlag flag = attachments_[type].tex->format_flag_get();
+    context_->state_manager->apply_state();
     if (flag & GPU_FORMAT_FLOAT || flag & GPU_FORMAT_NORMALIZED_INTEGER) {
       float4 data = float4(clear_value);
       glClearBufferfv(GL_COLOR, slot, &data.x);
@@ -517,6 +535,8 @@ void GLFrameBuffer::clear_attachment(GPUAttachmentType type, const double4 clear
   }
 
   GPU_write_mask(write_mask);
+  GPU_stencil_write_mask_set(stencil_mask);
+  GPU_stencil_test(stencil_test);
 }
 
 void GLFrameBuffer::clear_multi(Span<double4> clear_cols)

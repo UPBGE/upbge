@@ -2,7 +2,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/**
+/** \file
+ * \ingroup eevee
+ *
  * Shared code between host and client code-bases.
  */
 
@@ -14,7 +16,7 @@
 namespace blender::eevee {
 #endif
 
-struct [[host_shared]] HiZData {
+struct HiZData {
   /** Scale factor to remove HiZBuffer padding. */
   float2 uv_scale;
 

@@ -6,7 +6,7 @@
  * \ingroup sequencer
  */
 
-#include "BLI_math_color.h"
+#include "BLI_math_color_c.hh"
 
 #include "BKE_colortools.hh"
 
@@ -14,6 +14,8 @@
 
 #include "DNA_curve_enums.h"
 #include "DNA_sequence_types.h"
+
+#include "PRF_profile.hh"
 
 #include "SEQ_modifier.hh"
 #include "SEQ_render.hh"
@@ -106,12 +108,11 @@ struct HueCorrectApplyOp {
   }
 };
 
-static void hue_correct_apply(ModifierApplyContext &context,
-                              StripModifierData *smd,
-                              int timeline_frame)
+static void hue_correct_apply(ModifierApplyContext &context, StripModifierData *smd)
 {
-  ensure_ibuf_is_sequencer_space(context.render_data.scene, context.image, false);
-  ImBuf *mask = modifier_render_mask_input(context, *smd, timeline_frame);
+  PRF_scope_with_name("SeqModHueCorrect", ProfileCategory::Draw);
+  ensure_ibuf_is_sequencer_space(context.render_data.scene, context.result.image, false);
+  ImBuf *mask = modifier_render_mask_input(context, *smd);
 
   HueCorrectModifierData *hcmd = reinterpret_cast<HueCorrectModifierData *>(smd);
 
@@ -119,7 +120,7 @@ static void hue_correct_apply(ModifierApplyContext &context,
 
   HueCorrectApplyOp op;
   op.curve_mapping = &hcmd->curve_mapping;
-  apply_modifier_op(op, context.image, mask, context.transform);
+  apply_modifier_op(op, context.result.image, mask, context.transform);
   if (mask != nullptr) {
     IMB_freeImBuf(mask);
   }
@@ -130,7 +131,15 @@ static void hue_correct_panel_draw(const bContext *C, Panel *panel)
   ui::Layout &layout = *panel->layout;
   PointerRNA *ptr = ui::panel_custom_data_get(panel);
 
-  template_curve_mapping(&layout, ptr, "curve_mapping", 'h', false, false, false, false, false);
+  template_curve_mapping(&layout,
+                         ptr,
+                         "curve_mapping",
+                         ui::CurveMappingLabels::HSV,
+                         false,
+                         false,
+                         false,
+                         false,
+                         false);
 
   if (ui::Layout *mask_input_layout = layout.panel_prop(
           C, ptr, "open_mask_input_panel", IFACE_("Mask Input")))

@@ -49,10 +49,10 @@ const EnumPropertyItem rna_enum_stroke_depth_order_items[] = {
 #  include "BKE_global.hh"
 #  include "BKE_grease_pencil.hh"
 
-#  include "BLI_listbase.h"
+#  include "BLI_listbase.hh"
 #  include "BLI_math_matrix.hh"
 #  include "BLI_span.hh"
-#  include "BLI_string.h"
+#  include "BLI_string.hh"
 
 #  include "DEG_depsgraph.hh"
 #  include "DEG_depsgraph_build.hh"
@@ -105,6 +105,9 @@ static int rna_Drawing_user_count_get(PointerRNA *ptr)
 static int rna_GreasePencilDrawing_curve_offset_data_length(PointerRNA *ptr)
 {
   const GreasePencilDrawing *drawing = static_cast<GreasePencilDrawing *>(ptr->data);
+  if (drawing->geometry.curve_num == 0) {
+    return 0;
+  }
   return drawing->geometry.curve_num + 1;
 }
 
@@ -126,7 +129,7 @@ static bool rna_GreasePencilDrawing_curve_offset_data_lookup_int(PointerRNA *ptr
                                                                  PointerRNA *r_ptr)
 {
   GreasePencilDrawing *drawing = static_cast<GreasePencilDrawing *>(ptr->data);
-  if (index < 0 || index >= drawing->geometry.curve_num + 1) {
+  if (drawing->geometry.curve_num == 0 || index < 0 || index >= drawing->geometry.curve_num + 1) {
     return false;
   }
   rna_pointer_create_with_ancestors(
@@ -218,14 +221,14 @@ static PointerRNA rna_Frame_drawing_get(PointerRNA *ptr)
   const GreasePencil &grease_pencil = *rna_grease_pencil(ptr);
   GreasePencilFrame &frame_to_find = *static_cast<GreasePencilFrame *>(ptr->data);
   if (frame_to_find.is_end()) {
-    return PointerRNA_NULL;
+    return {};
   }
 
   /* RNA doesn't give access to the parented layer object, so we have to iterate over all layers
    * and search for the matching GreasePencilFrame pointer in the frames collection. */
   auto [frame_number, this_layer] = find_layer_of_frame(grease_pencil, frame_to_find);
   if (this_layer == nullptr) {
-    return PointerRNA_NULL;
+    return {};
   }
 
   const Drawing *drawing = grease_pencil.get_drawing_at(*this_layer, frame_number);
@@ -305,7 +308,7 @@ static void rna_grease_pencil_layer_mask_name_set(PointerRNA *ptr, const char *v
 
   const std::string oldname(mask->layer_name);
   if (bke::greasepencil::TreeNode *node = grease_pencil->find_node_by_name(oldname)) {
-    grease_pencil->rename_node(*G_MAIN, *node, value);
+    grease_pencil->rename_node(*grease_pencil->id.owner_bmain_for_write(), *node, value);
   }
 }
 
@@ -326,7 +329,7 @@ static void rna_grease_pencil_active_mask_index_range(
 {
   GreasePencilLayer *layer = static_cast<GreasePencilLayer *>(ptr->data);
   *min = 0;
-  *max = max_ii(0, BLI_listbase_count(&layer->masks) - 1);
+  *max = max_ii(0, layer->masks.count() - 1);
 }
 
 static void tree_node_name_get(bke::greasepencil::TreeNode &node, char *dst)
@@ -352,10 +355,8 @@ static std::optional<std::string> tree_node_name_path(bke::greasepencil::TreeNod
 {
   using namespace bke::greasepencil;
   BLI_assert(!node.name().is_empty());
-  const size_t name_length = node.name().size();
-  std::string name_esc(name_length * 2, '\0');
-  BLI_str_escape(name_esc.data(), node.name().c_str(), name_length * 2);
-  return fmt::format("{}[\"{}\"]", prefix, name_esc.c_str());
+  std::string name_esc = BLI_str_escape(node.name());
+  return fmt::format("{}[\"{}\"]", prefix, name_esc);
 }
 
 static StructRNA *rna_GreasePencilTreeNode_refine(PointerRNA *ptr)
@@ -389,7 +390,7 @@ static void rna_GreasePencilTreeNode_name_set(PointerRNA *ptr, const char *value
   GreasePencil *grease_pencil = rna_grease_pencil(ptr);
   GreasePencilLayerTreeNode *node = static_cast<GreasePencilLayerTreeNode *>(ptr->data);
 
-  grease_pencil->rename_node(*G_MAIN, node->wrap(), value);
+  grease_pencil->rename_node(*grease_pencil->id.owner_bmain_for_write(), node->wrap(), value);
 }
 
 static PointerRNA rna_GreasePencilTreeNode_parent_layer_group_get(PointerRNA *ptr)
@@ -398,7 +399,7 @@ static PointerRNA rna_GreasePencilTreeNode_parent_layer_group_get(PointerRNA *pt
   GreasePencilLayerTreeNode *node = static_cast<GreasePencilLayerTreeNode *>(ptr->data);
   /* Return 'None' when node is in the root group. This group is not meant to be seen. */
   if (node->parent == nullptr || node->parent == grease_pencil->root_group_ptr) {
-    return PointerRNA_NULL;
+    return {};
   }
   return RNA_pointer_create_with_parent(
       *ptr, RNA_GreasePencilLayerGroup, static_cast<void *>(node->parent));
@@ -478,13 +479,11 @@ static void rna_GreasePencilLayer_pass_index_set(PointerRNA *ptr, int value)
       static_cast<const GreasePencilLayer *>(ptr->data)->wrap();
   const int layer_idx = *grease_pencil.get_layer_index(layer);
 
-  if (bke::SpanAttributeWriter<int> layer_passes =
-          grease_pencil.attributes_for_write().lookup_or_add_for_write_span<int>(
-              "pass_index", bke::AttrDomain::Layer))
-  {
-    layer_passes.span[layer_idx] = std::max(0, value);
-    layer_passes.finish();
-  }
+  bke::SpanAttributeWriter<int> layer_passes =
+      grease_pencil.attributes_for_write().ensure_for_write_span<int>("pass_index",
+                                                                      bke::AttrDomain::Layer);
+  layer_passes.span[layer_idx] = std::max(0, value);
+  layer_passes.finish();
 }
 
 static void rna_GreasePencilLayer_parent_set(PointerRNA *ptr,
@@ -523,15 +522,13 @@ static void rna_GreasePencilLayer_tint_color_set(PointerRNA *ptr, const float *v
       static_cast<const GreasePencilLayer *>(ptr->data)->wrap();
   const int layer_idx = *grease_pencil.get_layer_index(layer);
 
-  if (bke::SpanAttributeWriter<ColorGeometry4f> tint_colors =
-          grease_pencil.attributes_for_write().lookup_or_add_for_write_span<ColorGeometry4f>(
-              "tint_color",
-              bke::AttrDomain::Layer,
-              bke::AttributeInitValue(ColorGeometry4f(0.0f, 0.0f, 0.0f, 0.0f))))
-  {
-    copy_v3_v3(tint_colors.span[layer_idx], values);
-    tint_colors.finish();
-  }
+  bke::SpanAttributeWriter<ColorGeometry4f> tint_colors =
+      grease_pencil.attributes_for_write().ensure_for_write_span<ColorGeometry4f>(
+          "tint_color",
+          bke::AttrDomain::Layer,
+          bke::AttributeInitValue(ColorGeometry4f(0.0f, 0.0f, 0.0f, 0.0f)));
+  copy_v3_v3(tint_colors.span[layer_idx], values);
+  tint_colors.finish();
 }
 
 static float rna_GreasePencilLayer_tint_factor_get(PointerRNA *ptr)
@@ -553,15 +550,13 @@ static void rna_GreasePencilLayer_tint_factor_set(PointerRNA *ptr, const float v
       static_cast<const GreasePencilLayer *>(ptr->data)->wrap();
   const int layer_idx = *grease_pencil.get_layer_index(layer);
 
-  if (bke::SpanAttributeWriter<ColorGeometry4f> tint_colors =
-          grease_pencil.attributes_for_write().lookup_or_add_for_write_span<ColorGeometry4f>(
-              "tint_color",
-              bke::AttrDomain::Layer,
-              bke::AttributeInitValue(ColorGeometry4f(0.0f, 0.0f, 0.0f, 0.0f))))
-  {
-    tint_colors.span[layer_idx][3] = value;
-    tint_colors.finish();
-  }
+  bke::SpanAttributeWriter<ColorGeometry4f> tint_colors =
+      grease_pencil.attributes_for_write().ensure_for_write_span<ColorGeometry4f>(
+          "tint_color",
+          bke::AttrDomain::Layer,
+          bke::AttributeInitValue(ColorGeometry4f(0.0f, 0.0f, 0.0f, 0.0f)));
+  tint_colors.span[layer_idx][3] = value;
+  tint_colors.finish();
 }
 
 static float rna_GreasePencilLayer_radius_offset_get(PointerRNA *ptr)
@@ -583,13 +578,11 @@ static void rna_GreasePencilLayer_radius_offset_set(PointerRNA *ptr, const float
       static_cast<const GreasePencilLayer *>(ptr->data)->wrap();
   const int layer_idx = *grease_pencil.get_layer_index(layer);
 
-  if (bke::SpanAttributeWriter<float> radius_offsets =
-          grease_pencil.attributes_for_write().lookup_or_add_for_write_span<float>(
-              "radius_offset", bke::AttrDomain::Layer, bke::AttributeInitValue(0.0f)))
-  {
-    radius_offsets.span[layer_idx] = value;
-    radius_offsets.finish();
-  }
+  bke::SpanAttributeWriter<float> radius_offsets =
+      grease_pencil.attributes_for_write().ensure_for_write_span<float>(
+          "radius_offset", bke::AttrDomain::Layer, bke::AttributeInitValue(0.0f));
+  radius_offsets.span[layer_idx] = value;
+  radius_offsets.finish();
 }
 
 static void rna_GreasePencilLayer_matrix_local_get(PointerRNA *ptr, float *values)
@@ -613,7 +606,7 @@ static PointerRNA rna_GreasePencil_active_layer_get(PointerRNA *ptr)
     return RNA_pointer_create_with_parent(
         *ptr, RNA_GreasePencilLayer, static_cast<void *>(grease_pencil->get_active_layer()));
   }
-  return PointerRNA_NULL;
+  return {};
 }
 
 static void rna_GreasePencil_active_layer_set(PointerRNA *ptr,
@@ -632,7 +625,7 @@ static PointerRNA rna_GreasePencil_active_group_get(PointerRNA *ptr)
     return RNA_pointer_create_with_parent(
         *ptr, RNA_GreasePencilLayerGroup, static_cast<void *>(grease_pencil->get_active_group()));
   }
-  return PointerRNA_NULL;
+  return {};
 }
 
 static void rna_GreasePencil_active_group_set(PointerRNA *ptr,
@@ -781,7 +774,7 @@ static int rna_group_color_tag_get(PointerRNA *ptr)
 static void rna_group_color_tag_set(PointerRNA *ptr, int value)
 {
   GreasePencilLayerTreeGroup *group = static_cast<GreasePencilLayerTreeGroup *>(ptr->data);
-  group->color_tag = value;
+  group->color_tag = GroupColorTag(value);
   WM_main_add_notifier(NC_GPENCIL | ND_DATA | NA_SELECTED, nullptr);
 }
 
@@ -950,6 +943,7 @@ static void rna_def_grease_pencil_layer_mask(BlenderRNA *brna)
                                 "rna_grease_pencil_layer_mask_name_get",
                                 "rna_grease_pencil_layer_mask_name_length",
                                 "rna_grease_pencil_layer_mask_name_set");
+  RNA_def_property_editable_func(prop, "rna_ID_owner_editable_if_in_bmain");
   RNA_def_struct_name_property(srna, prop);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_update(prop, NC_GPENCIL | ND_DATA | NA_RENAME, nullptr);
@@ -1006,6 +1000,7 @@ static void rna_def_grease_pencil_tree_node(BlenderRNA *brna)
                                 "rna_GreasePencilTreeNode_name_get",
                                 "rna_GreasePencilTreeNode_name_length",
                                 "rna_GreasePencilTreeNode_name_set");
+  RNA_def_property_editable_func(prop, "rna_ID_owner_editable_if_in_bmain");
   RNA_def_struct_name_property(srna, prop);
   RNA_def_property_update(prop, NC_GPENCIL | ND_DATA | NA_RENAME, "rna_grease_pencil_update");
 
@@ -1177,9 +1172,12 @@ static void rna_def_grease_pencil_layer(BlenderRNA *brna)
       prop, "Use Lights", "Enable the use of lights on stroke and fill materials");
   RNA_def_property_update(prop, NC_GPENCIL | ND_DATA, "rna_grease_pencil_update");
 
-  /* pass index for compositing and modifiers */
+  /* Pass index for modifiers. */
   prop = RNA_def_property(srna, "pass_index", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_ui_text(prop, "Pass Index", "Index number for the \"Layer Index\" pass");
+  RNA_def_property_ui_text(prop,
+                           "Pass Index",
+                           "Identifier that can be used with some modifiers to restrict their "
+                           "influence to only certain layers");
   RNA_def_property_int_funcs(prop,
                              "rna_GreasePencilLayer_pass_index_get",
                              "rna_GreasePencilLayer_pass_index_set",
@@ -1317,6 +1315,7 @@ static void rna_def_grease_pencil_layer_group(BlenderRNA *brna)
   srna = RNA_def_struct(brna, "GreasePencilLayerGroup", "GreasePencilTreeNode");
   RNA_def_struct_sdna(srna, "GreasePencilLayerTreeGroup");
   RNA_def_struct_ui_text(srna, "Grease Pencil Layer Group", "Group of Grease Pencil layers");
+  RNA_def_struct_ui_icon(srna, ICON_GREASEPENCIL_LAYER_GROUP);
   RNA_def_struct_path_func(srna, "rna_GreasePencilLayerGroup_path");
 
   /* Expanded */
@@ -1615,6 +1614,8 @@ static void rna_def_grease_pencil_data(BlenderRNA *brna)
 
   /* Onion skinning. */
   rna_def_grease_pencil_onion_skinning(srna);
+
+  RNA_api_grease_pencil(srna);
 }
 
 void RNA_def_grease_pencil(BlenderRNA *brna)

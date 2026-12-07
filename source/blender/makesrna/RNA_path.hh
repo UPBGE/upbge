@@ -17,10 +17,17 @@
 
 #include <optional>
 #include <string>
+#include <variant>
+
+#include <utility>
 
 #include "DNA_listBase.h"
 
 #include "RNA_types.hh"
+
+#include "BLI_assert.hh"
+#include "BLI_string_ref.hh"
+#include "BLI_ustring.hh"
 
 namespace blender {
 
@@ -71,6 +78,148 @@ struct RNAPath {
   int64_t hash() const;
 };
 
+namespace rna_path {
+
+/** Access a property of an RNA type, like "object.location". */
+struct Member {
+  UString identifier;
+
+  bool operator==(const Member &other) const = default;
+};
+
+/**
+ * Access an element in a collection property, like "data.points[10]", or an element from a
+ * property like "location[1]".
+ */
+struct LookupIndex {
+  int64_t index;
+
+  bool operator==(const LookupIndex &other) const = default;
+};
+
+/** Quoted access with brackets, like "object["my_custom_property"]". */
+struct LookupKey {
+  UString key;
+
+  bool operator==(const LookupKey &other) const = default;
+};
+
+using Item = std::variant<Member, LookupIndex, LookupKey>;
+
+/** Convert (an item of) a parsed path back to a string representation. */
+std::string to_string(const Item &item);
+std::string to_string(const Span<Item> items);
+
+}  // namespace rna_path
+
+using ParsedRNAPathRef = Span<rna_path::Item>;
+
+template<> struct DefaultHash<rna_path::Item> {
+  uint64_t operator()(const rna_path::Item &value) const
+  {
+    return get_default_hash(uint64_t(value.index()),
+                            std::visit(
+                                []<typename T>(const T &value) -> uint64_t {
+                                  if constexpr (std::is_same_v<T, rna_path::Member>) {
+                                    return get_default_hash(value.identifier);
+                                  }
+                                  else if constexpr (std::is_same_v<T, rna_path::LookupIndex>) {
+                                    return get_default_hash(value.index);
+                                  }
+                                  else if constexpr (std::is_same_v<T, rna_path::LookupKey>) {
+                                    return get_default_hash(value.key);
+                                  }
+                                },
+                                value));
+  }
+};
+
+/**
+ * Storage for a parsed path, using a variable inline buffer to avoid allocations. This class helps
+ * to amortize the cost of string parsing across multiple uses of the RNA path. If this is just
+ * stored on the stack, a larger inline buffer can make more sense.
+ *
+ * \param N: The inline buffer size of the vector for optimized storage of common shorter paths.
+ */
+template<int64_t N = 4> class ParsedRNAPath {
+ public:
+  Vector<rna_path::Item, N> items;
+
+  ParsedRNAPath() = default;
+  ParsedRNAPath(ParsedRNAPathRef path) : items(path) {}
+
+  static std::optional<ParsedRNAPath> from_string(StringRefNull path);
+
+  std::string to_string() const;
+
+  /** Return `true` if this path is a sub-path of (or identical to) the given `root_path`. */
+  bool is_subpath(const ParsedRNAPathRef root_path) const;
+
+  operator ParsedRNAPathRef() const
+  {
+    return this->items;
+  }
+
+  /** Append an rna_path::Member to the items. */
+  void append_member(const UString member)
+  {
+    this->items.append(rna_path::Member{member});
+  }
+  /**
+   * Append an rna_path::Member to the items.
+   *
+   * \note Do not use this to append string literals. Use "literal"_ustr with the above UString
+   * overload instead.
+   */
+  void append_member(const StringRef member)
+  {
+    this->append_member(UString(member));
+  }
+
+  /** Append an rna_path::LookupKey to the items. */
+  void append_lookup(const UString lookup_key)
+  {
+    this->items.append(rna_path::LookupKey{lookup_key});
+  }
+  /** Append an rna_path::LookupKey to the items. */
+  void append_lookup(const StringRef lookup_key)
+  {
+    this->append_lookup(UString(lookup_key));
+  }
+
+  /** Append an rna_path::LookupIndex to the items. */
+  void append_lookup(const int64_t lookup_index)
+  {
+    this->items.append(rna_path::LookupIndex{lookup_index});
+  }
+
+  /** Remove the last 'count' items. */
+  void remove_last(const int64_t count = 1)
+  {
+    for ([[maybe_unused]] const int _ : IndexRange(count)) {
+      this->items.remove_last();
+    }
+  }
+};
+
+template<int64_t N, int64_t M>
+bool operator==(const ParsedRNAPath<N> &left, const ParsedRNAPath<M> &right)
+{
+  return left.items == right.items;
+}
+
+template<int64_t N, int64_t M>
+bool operator!=(const ParsedRNAPath<N> &left, const ParsedRNAPath<M> &right)
+{
+  return !(left == right);
+}
+
+/**
+ * Lexicographically compare the parsed RNA paths.
+ */
+template<int64_t N, int64_t M>
+bool operator<(const ParsedRNAPath<N> &left, const ParsedRNAPath<M> &right);
+
 /**
  * NOTE: equality is defined in a specific way here to reflect the semantic
  * meaning of `RNAPath`. Since the key existing indicates a key-based array
@@ -81,8 +230,11 @@ struct RNAPath {
  */
 bool operator==(const RNAPath &left, const RNAPath &right);
 
-char *RNA_path_append(
-    const char *path, const PointerRNA *ptr, PropertyRNA *prop, int intkey, const char *strkey);
+[[nodiscard]] char *RNA_path_append(const char *path,
+                                    const PointerRNA *ptr,
+                                    PropertyRNA *prop,
+                                    int intkey,
+                                    const char *strkey) ATTR_MALLOC;
 #if 0 /* UNUSED. */
 char *RNA_path_back(const char *path);
 #endif
@@ -114,6 +266,10 @@ const char *RNA_path_array_index_token_find(const char *rna_path, const Property
  */
 bool RNA_path_resolve(const PointerRNA *ptr,
                       const char *path,
+                      PointerRNA *r_ptr,
+                      PropertyRNA **r_prop);
+bool RNA_path_resolve(const PointerRNA *ptr,
+                      ParsedRNAPathRef path,
                       PointerRNA *r_ptr,
                       PropertyRNA **r_prop);
 
@@ -153,6 +309,10 @@ bool RNA_path_resolve_full_maybe_null(const PointerRNA *ptr,
  */
 bool RNA_path_resolve_property(const PointerRNA *ptr,
                                const char *path,
+                               PointerRNA *r_ptr,
+                               PropertyRNA **r_prop);
+bool RNA_path_resolve_property(const PointerRNA *ptr,
+                               ParsedRNAPathRef path,
                                PointerRNA *r_ptr,
                                PropertyRNA **r_prop);
 
@@ -212,7 +372,6 @@ bool RNA_path_resolve_property_and_item_pointer_full(const PointerRNA *ptr,
                                                      PointerRNA *r_item_ptr);
 
 struct PropertyElemRNA {
-  PropertyElemRNA *next, *prev;
   PointerRNA ptr;
   PropertyRNA *prop;
   int index;
@@ -228,7 +387,7 @@ struct PropertyElemRNA {
  */
 bool RNA_path_resolve_elements(PointerRNA *ptr,
                                const char *path,
-                               ListBaseT<PropertyElemRNA> *r_elements);
+                               Vector<PropertyElemRNA> *r_elements);
 
 /**
  * Find the path from the structure referenced by the pointer to the runtime RNA-defined
@@ -254,9 +413,7 @@ ID *RNA_find_real_ID_and_path(ID *id, const char **r_path);
 
 std::optional<std::string> RNA_path_from_ID_to_struct(const PointerRNA *ptr);
 
-std::optional<std::string> RNA_path_from_real_ID_to_struct(Main *bmain,
-                                                           const PointerRNA *ptr,
-                                                           ID **r_real);
+std::optional<std::string> RNA_path_from_real_ID_to_struct(const PointerRNA *ptr, ID **r_real);
 
 std::optional<std::string> RNA_path_from_ID_to_property(const PointerRNA *ptr, PropertyRNA *prop);
 
@@ -274,12 +431,8 @@ std::optional<std::string> RNA_path_from_ID_to_property_index(const PointerRNA *
                                                               int index_dim,
                                                               int index);
 
-std::optional<std::string> RNA_path_from_real_ID_to_property_index(Main *bmain,
-                                                                   const PointerRNA *ptr,
-                                                                   PropertyRNA *prop,
-                                                                   int index_dim,
-                                                                   int index,
-                                                                   ID **r_real_id);
+std::optional<std::string> RNA_path_from_real_ID_to_property_index(
+    const PointerRNA *ptr, PropertyRNA *prop, int index_dim, int index, ID **r_real_id);
 
 /**
  * \return the path to given ptr/prop from the closest ancestor of given type,
@@ -322,5 +475,36 @@ std::optional<std::string> RNA_path_struct_property_py(PointerRNA *ptr,
  *   some_prop[10]
  */
 std::string RNA_path_property_py(const PointerRNA *ptr, PropertyRNA *prop, int index);
+/**
+ * Escapes the given string and formats it to be within square brackets and quotation marks.
+ * For example `Bone "test"` -> `["Bone \"test\""]`.
+ */
+std::string RNA_path_name_to_infix(StringRefNull string);
+/**
+ * Turns the number into a string surrounded by square brackets.
+ * For example `1` -> `[1]`.
+ */
+std::string RNA_path_number_to_infix(int number);
+/**
+ * Generate RNA path keys matching the given infixes (or subscript if the infixes are empty),
+ * including the opening and closing braces (e.g. `["OldModifierName"]` and `["NewModifierName"]`).
+ *
+ * Typically used by code updating RNA paths after some sub-data (modifier, bone...) has been
+ * renamed or re-arranged inside a collection.
+ *
+ * \param old_infix: Old string form of the renamed item identifier.
+ * \param new_infix: New string form of the renamed item identifier.
+ * \param old_subscript: Old numeric index of the renamed item identifier.
+ * \param new_subscript: New numeric index of the renamed item identifier.
+ * \param infix_is_name: Whether the given infixes are actual item names (need to be escaped and
+ * quoted) or not.
+ * \return A pair of old & new std::string keys.
+ */
+std::pair<std::string, std::string> RNA_generate_keys_for_path_rename(
+    const StringRefNull old_infix,
+    const StringRefNull new_infix,
+    int old_subscript,
+    int new_subscript,
+    bool infix_is_name);
 
 }  // namespace blender

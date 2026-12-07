@@ -11,12 +11,13 @@
 
 #include "BKE_action.hh"
 #include "BKE_anim_data.hh"
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
 #include "BKE_asset_edit.hh"
 #include "BKE_attribute_legacy_convert.hh"
 #include "BKE_attribute_storage.hh"
 #include "BKE_attribute_storage_blend_write.hh"
 #include "BKE_bake_data_block_id.hh"
+#include "BKE_brush.hh"
 #include "BKE_curves.hh"
 #include "BKE_customdata.hh"
 #include "BKE_deform.hh"
@@ -33,31 +34,34 @@
 #include "BKE_modifier.hh"
 #include "BKE_object.hh"
 #include "BKE_object_types.hh"
+#include "BKE_paint.hh"
 
 #include "BLI_array_utils.hh"
 #include "BLI_bounds.hh"
 #include "BLI_color_types.hh"
 #include "BLI_delaunay_2d.hh"
 #include "BLI_enumerable_thread_specific.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
+#include "BLI_math_color_c.hh"
 #include "BLI_math_euler_types.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
+#include "BLI_math_matrix_c.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_memarena.h"
+#include "BLI_memarena.hh"
 #include "BLI_memory_utils.hh"
-#include "BLI_polyfill_2d.h"
+#include "BLI_polyfill_2d.hh"
 #include "BLI_resource_scope.hh"
 #include "BLI_span.hh"
 #include "BLI_stack.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_string_ref.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
-#include "BLI_utildefines.h"
+#include "BLI_task.hh"
+#include "BLI_utildefines.hh"
 #include "BLI_vector_set.hh"
 #include "BLI_virtual_array.hh"
 
@@ -75,15 +79,21 @@
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 
+#include "IMB_colormanagement.hh"
+
 #include "RNA_access.hh"
 #include "RNA_path.hh"
 #include "RNA_prototypes.hh"
 
 #include "MEM_guardedalloc.h"
 
+#include "CLG_log.h"
+
 #include "attribute_storage_access.hh"
 
 namespace blender {
+
+static CLG_LogRef LOG = {"geom.grease_pencil"};
 
 static const char *ATTR_POSITION = "position";
 
@@ -170,9 +180,55 @@ static void grease_pencil_set_runtime_visibilities(ID &id_dst, GreasePencil &gre
   }
 }
 
-static void grease_pencil_initialize_drawing_user_counts_after_read(GreasePencil &grease_pencil)
+/**
+ * End frames have no drawing (`drawing_index` is -1), which much of the code doesn't handle yet.
+ *
+ * They can't be created anymore, but older versions could write them. Replace them with regular
+ * frames using an empty drawing, instead of treating them as corrupt, since there could exist
+ * valid blend-files containing them.
+ */
+static void grease_pencil_replace_end_frames_after_read(GreasePencil &grease_pencil)
 {
   using namespace blender::bke::greasepencil;
+  int empty_drawing_users = 0;
+  const int empty_drawing_index = grease_pencil.drawings().size();
+  for (Layer *layer : grease_pencil.layers_for_write()) {
+    for (GreasePencilFrame &frame : layer->frames_for_write().values()) {
+      if (frame.is_end()) {
+        empty_drawing_users++;
+        frame.drawing_index = empty_drawing_index;
+        frame.flag |= GP_FRAME_IMPLICIT_HOLD;
+        layer->tag_frames_map_keys_changed();
+      }
+    }
+  }
+  if (empty_drawing_users > 0) {
+    grease_pencil.add_empty_drawings(1);
+    BLI_assert(grease_pencil.drawings().index_range().contains(empty_drawing_index));
+
+    CLOG_WARN(&LOG,
+              "Converted %d end frames to regular frames using an empty drawing in \"%s\"",
+              empty_drawing_users,
+              BKE_id_name(grease_pencil.id));
+  }
+}
+
+static bool grease_pencil_initialize_drawing_user_counts(GreasePencil &grease_pencil)
+{
+  using namespace blender::bke::greasepencil;
+  /* Unknown types have no runtime data, and only the base struct was read. */
+  for (const GreasePencilDrawingBase *drawing_base : grease_pencil.drawings()) {
+    if (!ELEM(drawing_base->type, GP_DRAWING, GP_DRAWING_REFERENCE)) {
+      return false;
+    }
+  }
+  for (const Layer *layer : grease_pencil.layers()) {
+    for (const GreasePencilFrame &value : layer->frames().values()) {
+      if (!grease_pencil.drawings().index_range().contains(value.drawing_index)) {
+        return false;
+      }
+    }
+  }
   const Array<int> user_counts = grease_pencil.count_frame_users_for_drawings();
   BLI_assert(user_counts.size() == grease_pencil.drawings().size());
   for (const int drawing_i : grease_pencil.drawings().index_range()) {
@@ -182,6 +238,7 @@ static void grease_pencil_initialize_drawing_user_counts_after_read(GreasePencil
       drawing.runtime->user_count.store(user_counts[drawing_i]);
     }
   }
+  return true;
 }
 
 static void grease_pencil_copy_data(Main * /*bmain*/,
@@ -226,6 +283,9 @@ static void grease_pencil_copy_data(Main * /*bmain*/,
   }
 
   grease_pencil_set_runtime_visibilities(*id_dst, *grease_pencil_dst);
+
+  /* Duplicating drawings does not copy over their user count. */
+  grease_pencil_initialize_drawing_user_counts(*grease_pencil_dst);
 }
 
 static void grease_pencil_free_data(ID *id)
@@ -240,7 +300,7 @@ static void grease_pencil_free_data(ID *id)
   free_drawing_array(*grease_pencil);
   MEM_delete(&grease_pencil->root_group());
 
-  BLI_freelistN(&grease_pencil->vertex_group_names);
+  grease_pencil->vertex_group_names.free_no_destruct();
 
   BKE_grease_pencil_batch_cache_free(grease_pencil);
 
@@ -291,19 +351,23 @@ static void grease_pencil_blend_write(BlendWriter *writer, ID *id, const void *i
   ResourceScope scope;
 
   Vector<CustomDataLayer, 16> layers_data_layers;
-  bke::AttributeStorage::BlendWriteData attribute_data{scope};
+  bke::AttributeStorage::BlendWriteData attribute_data{writer, scope};
   attribute_storage_blend_write_prepare(
       grease_pencil->attribute_storage.wrap(),
-      !BLO_write_is_undo(writer),
+      !writer->is_undo(),
       [&](const AttrDomain /*domain*/) { return grease_pencil->layers().size(); },
       attribute_data);
   grease_pencil->attribute_storage.dna_attributes = attribute_data.attributes.data();
   grease_pencil->attribute_storage.dna_attributes_num = attribute_data.attributes.size();
+  writer->generated_pointer_tag(grease_pencil->attribute_storage.dna_attributes);
 
   CustomData_reset(&grease_pencil->layers_data_legacy);
 
   /* Write LibData */
-  writer->write_id_struct(id_address, grease_pencil);
+  writer->write_id_struct(
+      id_address, grease_pencil, [](BlendStructWriter<GreasePencil> &struct_writer) {
+        struct_writer.generated_ptr(offsetof(GreasePencil, attribute_storage.dna_attributes));
+      });
   BKE_id_blend_write(writer, &grease_pencil->id);
 
   grease_pencil->attribute_storage.wrap().blend_write(*writer, attribute_data);
@@ -328,21 +392,33 @@ static void grease_pencil_blend_read_data(BlendDataReader *reader, ID *id)
   read_drawing_array(*grease_pencil, reader);
   /* Read layer tree. */
   read_layer_tree(*grease_pencil, reader);
-  /* Initialize drawing user counts */
-  grease_pencil_initialize_drawing_user_counts_after_read(*grease_pencil);
 
   CustomData_blend_read(
       reader, &grease_pencil->layers_data_legacy, grease_pencil->layers().size());
-  grease_pencil->attribute_storage.wrap().blend_read(*reader);
+  grease_pencil->attribute_storage.wrap().blend_read(
+      *reader, [&](const bke::AttrDomain /*domain*/) { return grease_pencil->layers().size(); });
 
   /* Read materials. */
-  BLO_read_pointer_array(reader,
-                         grease_pencil->material_array_num,
-                         reinterpret_cast<void **>(&grease_pencil->material_array));
+  BLO_read_pointer_array_and_validate_size(
+      reader, &grease_pencil->material_array, &grease_pencil->material_array_num);
   /* Read vertex group names. */
   BLO_read_struct_list(reader, bDeformGroup, &grease_pencil->vertex_group_names);
 
   grease_pencil->runtime = MEM_new<bke::GreasePencilRuntime>(__func__);
+
+  /* End-frames used to be 'encoded' using an invalid drawing index (`-1`), until Blender 5.3. But
+   * most of GP code does not handle them correctly.
+   *
+   * As backward-compatible solution, they are converted into regular frames pointing at an empty
+   * drawing. This will give the same visual result (for rendering e.g.), until proper
+   * implementation of endframes is reworked for Blender 5.4. */
+  grease_pencil_replace_end_frames_after_read(*grease_pencil);
+
+  /* Initialize drawing user counts. Failure means the file is badly corrupted. Done last, because
+   * the ID gets freed after an invalidated read, which requires all of it to be initialized. */
+  if (!grease_pencil_initialize_drawing_user_counts(*grease_pencil)) {
+    BLO_read_data_invalidate(reader, "Invalid Grease Pencil data");
+  }
 }
 
 IDTypeInfo IDType_ID_GP = {
@@ -360,12 +436,15 @@ IDTypeInfo IDType_ID_GP = {
     .init_data = grease_pencil_init_data,
     .copy_data = grease_pencil_copy_data,
     .free_data = grease_pencil_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = grease_pencil_foreach_id,
     .foreach_cache = nullptr,
     .foreach_path = nullptr,
     .foreach_working_space_color = grease_pencil_foreach_working_space_color,
+    .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = grease_pencil_blend_write,
     .blend_read_data = grease_pencil_blend_read_data,
@@ -385,7 +464,7 @@ constexpr StringRef ATTR_FILL_COLOR = "fill_color";
 Drawing::Drawing()
 {
   this->base.type = GP_DRAWING;
-  this->base.flag = 0;
+  this->base.flag = GreasePencilDrawingBaseFlag{};
 
   new (&this->geometry) bke::CurvesGeometry();
   /* Initialize runtime data. */
@@ -412,7 +491,7 @@ Drawing::Drawing(Drawing &&other)
   this->base.type = GP_DRAWING;
   other.base.type = GP_DRAWING;
   this->base.flag = other.base.flag;
-  other.base.flag = 0;
+  other.base.flag = GreasePencilDrawingBaseFlag{};
 
   new (&this->geometry) bke::CurvesGeometry(std::move(other.geometry.wrap()));
 
@@ -474,7 +553,9 @@ static void update_triangle_and_offsets_cache(const Span<float3> positions,
                                               const IndexMask &fill_mask,
                                               const GroupedSpan<int> fills,
                                               Vector<int3> &r_triangles,
-                                              MutableSpan<int> r_triangle_offsets)
+                                              MutableSpan<int> r_triangle_offsets,
+                                              Vector<float3> &r_intersection_points,
+                                              MutableSpan<int> r_intersection_point_offsets)
 {
   struct LocalMemArena {
     MemArena *pf_arena = nullptr;
@@ -489,126 +570,152 @@ static void update_triangle_and_offsets_cache(const Span<float3> positions,
   };
 
   Array<Vector<int3>> triangle_results(fill_mask.size());
+  Array<Vector<float3>> intersection_point_results(fill_mask.size());
 
   threading::EnumerableThreadSpecific<LocalMemArena> all_local_mem_arenas;
   fill_mask.foreach_segment(
       [&](const IndexMaskSegment mask_segment, const int segment_pos) {
-        MemArena *pf_arena = all_local_mem_arenas.local().pf_arena;
-        for (const int index : mask_segment.index_range()) {
-          const int fill_index = mask_segment[index];
-          const int pos = segment_pos + index;
+        threading::isolate_task([&] {
+          MemArena *pf_arena = all_local_mem_arenas.local().pf_arena;
+          for (const int index : mask_segment.index_range()) {
+            const int fill_index = mask_segment[index];
+            const int pos = segment_pos + index;
 
-          IndexMaskMemory memory;
-          const IndexMask base_fill = IndexMask::from_indices(fills[fill_index], memory);
+            IndexMaskMemory memory;
+            const IndexMask base_fill = IndexMask::from_indices(fills[fill_index], memory);
 
-          /* Only get curves that are in the fill and valid. */
-          const IndexMask fill = IndexMask::from_predicate(
-              base_fill, memory, [&](const int64_t curve_i) {
-                const IndexRange points = points_by_curve[curve_i];
-                return points.size() >= 3;
-              });
+            /* Only get curves that are in the fill and valid. */
+            const IndexMask fill = IndexMask::from_predicate(
+                base_fill, memory, [&](const int64_t curve_i) {
+                  const IndexRange points = points_by_curve[curve_i];
+                  return points.size() >= 3;
+                });
 
-          if (fill.is_empty()) {
-            continue;
-          }
-
-          float3x3 axis_mat;
-          axis_dominant_v3_to_m3(axis_mat.ptr(), normals[fill.first()]);
-          const int num_points = offset_indices::sum_group_sizes(points_by_curve, fill);
-
-          float (*projverts)[2] = static_cast<float (*)[2]>(
-              BLI_memarena_alloc(pf_arena, sizeof(*projverts) * size_t(num_points)));
-
-          int *fill_points_by_curve_data = static_cast<int(*)>(BLI_memarena_alloc(
-              pf_arena, sizeof(*fill_points_by_curve_data) * size_t(fill.size() + 1)));
-          const OffsetIndices<int> fill_points_by_curve = offset_indices::gather_selected_offsets(
-              points_by_curve, fill, MutableSpan(fill_points_by_curve_data, fill.size() + 1));
-
-          fill.foreach_index(
-              [&](const int64_t curve_i, const int64_t pos) {
-                const IndexRange fill_points = fill_points_by_curve[pos];
-                const IndexRange points = points_by_curve[curve_i];
-                for (const int i : points.index_range()) {
-                  const int curve_p = points[i];
-                  const int fill_p = fill_points[i];
-                  mul_v2_m3v3(projverts[fill_p], axis_mat.ptr(), positions[curve_p]);
-                }
-              },
-              exec_mode::grain_size(256));
-
-          /* If there is only one stroke then simple poly fill will be used. */
-          if (fill.size() == 1) {
-            triangle_results[pos].resize(num_points - 2);
-            MutableSpan<int3> r_tris = triangle_results[pos];
-
-            BLI_polyfill_calc_arena(projverts,
-                                    num_points,
-                                    0,
-                                    reinterpret_cast<uint32_t (*)[3]>(r_tris.data()),
-                                    pf_arena);
-
-            BLI_memarena_clear(pf_arena);
-            continue;
-          }
-
-          meshintersect::CDT_input<double> input;
-          input.vert.reinitialize(num_points);
-          input.face.reinitialize(fill.size());
-          input.need_ids = true;
-
-          threading::parallel_for(IndexRange(num_points), 512, [&](const IndexRange range) {
-            for (const int i : range) {
-              input.vert[i] = double2(projverts[i]);
+            if (fill.is_empty()) {
+              continue;
             }
-          });
 
-          const Span<float2> projverts_span = Span(reinterpret_cast<float2 *>(projverts),
-                                                   num_points);
+            float3x3 axis_mat;
+            axis_dominant_v3_to_m3(axis_mat.ptr(), normals[fill.first()]);
+            const int num_points = offset_indices::sum_group_sizes(points_by_curve, fill);
 
-          fill.foreach_index(
-              [&](const int64_t curve_i, const int64_t pos) {
-                const IndexRange fill_points = fill_points_by_curve[pos];
-                const IndexRange points = points_by_curve[curve_i];
-                input.face[pos].resize(points.size());
-                MutableSpan<int> face = input.face[pos].as_mutable_span();
+            float (*projverts)[2] = static_cast<float (*)[2]>(
+                BLI_memarena_alloc(pf_arena, sizeof(*projverts) * size_t(num_points)));
+
+            int *fill_points_by_curve_data = static_cast<int(*)>(BLI_memarena_alloc(
+                pf_arena, sizeof(*fill_points_by_curve_data) * size_t(fill.size() + 1)));
+            const OffsetIndices<int> fill_points_by_curve =
+                offset_indices::gather_selected_offsets(
+                    points_by_curve,
+                    fill,
+                    MutableSpan(fill_points_by_curve_data, fill.size() + 1));
+
+            fill.foreach_index(
+                [&](const int64_t curve_i, const int64_t pos) {
+                  const IndexRange fill_points = fill_points_by_curve[pos];
+                  const IndexRange points = points_by_curve[curve_i];
+                  for (const int i : points.index_range()) {
+                    const int curve_p = points[i];
+                    const int fill_p = fill_points[i];
+                    mul_v2_m3v3(projverts[fill_p], axis_mat.ptr(), positions[curve_p]);
+                  }
+                },
+                exec_mode::grain_size(256));
+
+            /* If there is only one stroke then simple poly fill will be used. */
+            if (fill.size() == 1) {
+              triangle_results[pos].resize(num_points - 2);
+              MutableSpan<int3> r_tris = triangle_results[pos];
+
+              BLI_polyfill_calc_arena(projverts,
+                                      num_points,
+                                      0,
+                                      reinterpret_cast<uint32_t (*)[3]>(r_tris.data()),
+                                      pf_arena);
+
+              BLI_memarena_clear(pf_arena);
+              continue;
+            }
+
+            Array<double2, 64> verts(num_points);
+            threading::parallel_for(IndexRange(num_points), 512, [&](const IndexRange range) {
+              for (const int i : range) {
+                verts[i] = double2(projverts[i]);
+              }
+            });
+
+            const Span<float2> projverts_span = Span(reinterpret_cast<float2 *>(projverts),
+                                                     num_points);
+
+            Array<int, 64> face_vert_indices(fill_points_by_curve.total_size());
+            threading::parallel_for(fill.index_range(), 256, [&](const IndexRange range) {
+              for (const int i : range) {
+                const IndexRange fill_points = fill_points_by_curve[i];
+                MutableSpan<int> face = face_vert_indices.as_mutable_span().slice(fill_points);
 
                 array_utils::fill_index_range<int>(face, fill_points.first());
                 const Span<float2> projpoints = projverts_span.slice(fill_points);
 
-                /* Curve have to be in a counterclockwise order, so check if a flip is need.*/
+                /* Curve have to be in a counterclockwise order, so check if a flip is need. */
                 if (cross_poly_v2(reinterpret_cast<const float (*)[2]>(projpoints.data()),
                                   projpoints.size()) < 0.0)
                 {
                   face.reverse();
                 }
-              },
-              exec_mode::grain_size(256));
+              }
+            });
 
-          meshintersect::CDT_result<double> result = delaunay_2d_calc(input,
-                                                                      CDT_INSIDE_WITH_HOLES);
+            meshintersect::CDT_input<double> input;
+            input.vert = verts;
+            input.face_offsets = fill_points_by_curve;
+            input.face_vert_indices = face_vert_indices;
+            input.needed_ids = CDT_ORIG_VERTS | CDT_ONLY_ONE_ORIG;
 
-          auto vert_to_point = [&](const int vert) {
-            /* If the points is a newly added intersection point return invalid. */
-            if (result.vert_orig[vert].is_empty()) {
-              return -1;
+            meshintersect::CDT_result<double> result = delaunay_2d_calc(input,
+                                                                        CDT_INSIDE_WITH_HOLES);
+
+            Map<int, int> vert_id_to_intersection_point;
+            const float3x3 invert_axis_mat = math::invert(axis_mat);
+            const float3 depth_point = positions[points_by_curve[fill.first()].first()];
+            float2 pos2d;
+            mul_v2_m3v3(pos2d, axis_mat.ptr(), depth_point);
+            const float3 depth_direction = depth_point - invert_axis_mat * float3(pos2d, 0.0f);
+
+            for (const int vert : result.vert.index_range()) {
+              /* The point already exists. */
+              if (!result.vert_orig[vert].is_empty()) {
+                continue;
+              }
+
+              vert_id_to_intersection_point.add_new(vert, intersection_point_results[pos].size());
+
+              const float2 co = float2(result.vert[vert]);
+              intersection_point_results[pos].append(invert_axis_mat * float3(co.x, co.y, 0.0f) +
+                                                     depth_direction);
             }
-            /* Just get the first point if there are multiple at the same position. */
-            return int(result.vert_orig[vert].first());
-          };
 
-          for (const int i : result.face.index_range()) {
-            BLI_assert(result.face[i].size() == 3);
-            const int3 tri = int3(vert_to_point(result.face[i][0]),
-                                  vert_to_point(result.face[i][1]),
-                                  vert_to_point(result.face[i][2]));
-            /* Don't add the triangle if any of the point are invalid. */
-            if (tri.x != -1 && tri.y != -1 && tri.z != -1) {
+            auto vert_to_point = [&](const int vert) {
+              /* The points is a newly added intersection point. */
+              if (result.vert_orig[vert].is_empty()) {
+                const int inter = vert_id_to_intersection_point.lookup(vert);
+                return -(inter + 1);
+              }
+              /* Just get the first point if there are multiple at the same position. */
+              return int(result.vert_orig[vert].first());
+            };
+
+            for (const int i : result.face.index_range()) {
+              BLI_assert(result.face[i].size() == 3);
+              const int3 tri = int3(vert_to_point(result.face[i][0]),
+                                    vert_to_point(result.face[i][1]),
+                                    vert_to_point(result.face[i][2]));
+
               triangle_results[pos].append(tri);
             }
-          }
 
-          BLI_memarena_clear(pf_arena);
-        }
+            BLI_memarena_clear(pf_arena);
+          }
+        });
       },
       exec_mode::grain_size(32));
 
@@ -617,11 +724,20 @@ static void update_triangle_and_offsets_cache(const Span<float3> positions,
       r_triangle_offsets[i] = triangle_results[i].size();
     }
   });
+  threading::parallel_for(
+      intersection_point_results.index_range(), 512, [&](const IndexRange range) {
+        for (const int i : range) {
+          r_intersection_point_offsets[i] = intersection_point_results[i].size();
+        }
+      });
 
   const OffsetIndices<int> triangle_offsets = offset_indices::accumulate_counts_to_offsets(
       r_triangle_offsets);
+  const OffsetIndices<int> intersection_point_offsets =
+      offset_indices::accumulate_counts_to_offsets(r_intersection_point_offsets);
 
   r_triangles.resize(triangle_offsets.total_size());
+  r_intersection_points.resize(intersection_point_offsets.total_size());
 
   MutableSpan<int3> r_triangles_span = r_triangles.as_mutable_span();
   threading::parallel_for(fill_mask.index_range(), 512, [&](const IndexRange range) {
@@ -630,23 +746,36 @@ static void update_triangle_and_offsets_cache(const Span<float3> positions,
       array_utils::copy(triangle_results[pos].as_span(), r_triangles_span.slice(fill_range));
     }
   });
+
+  MutableSpan<float3> r_intersection_points_span = r_intersection_points.as_mutable_span();
+  threading::parallel_for(fill_mask.index_range(), 512, [&](const IndexRange range) {
+    for (const int pos : range) {
+      const IndexRange fill_range = intersection_point_offsets[pos];
+      array_utils::copy(intersection_point_results[pos].as_span(),
+                        r_intersection_points_span.slice(fill_range));
+    }
+  });
 }
 
-static void ensure_triangle_and_offset_cache(const Drawing &drawing)
+static void ensure_triangle_cache(const Drawing &drawing)
 {
   drawing.runtime->triangle_cache.ensure([&](std::optional<TriangleCache> &r_triangle_cache) {
     if (const std::optional<GroupedSpan<int>> fills = drawing.fills()) {
       TriangleCache triangle_cache;
       triangle_cache.triangle_offsets.resize(fills->size() + 1);
+      triangle_cache.intersection_point_offsets.resize(fills->size() + 1);
 
       const CurvesGeometry &curves = drawing.strokes();
-      update_triangle_and_offsets_cache(curves.evaluated_positions(),
-                                        drawing.curve_plane_normals(),
-                                        curves.evaluated_points_by_curve(),
-                                        fills->index_range(),
-                                        *fills,
-                                        triangle_cache.triangles,
-                                        triangle_cache.triangle_offsets.as_mutable_span());
+      update_triangle_and_offsets_cache(
+          curves.evaluated_positions(),
+          drawing.curve_plane_normals(),
+          curves.evaluated_points_by_curve(),
+          fills->index_range(),
+          *fills,
+          triangle_cache.triangles,
+          triangle_cache.triangle_offsets.as_mutable_span(),
+          triangle_cache.intersection_points,
+          triangle_cache.intersection_point_offsets.as_mutable_span());
 
       r_triangle_cache = std::move(triangle_cache);
     }
@@ -658,13 +787,24 @@ static void ensure_triangle_and_offset_cache(const Drawing &drawing)
 
 std::optional<GroupedSpan<int3>> Drawing::triangles() const
 {
-  ensure_triangle_and_offset_cache(*this);
+  ensure_triangle_cache(*this);
   if (this->runtime->triangle_cache.data().has_value()) {
     const TriangleCache &triangle_cache = *this->runtime->triangle_cache.data();
     return GroupedSpan<int3>(triangle_cache.triangle_offsets.as_span(),
                              triangle_cache.triangles.as_span());
   }
   return std::nullopt;
+}
+
+GroupedSpan<float3> Drawing::intersection_points() const
+{
+  ensure_triangle_cache(*this);
+  if (this->runtime->triangle_cache.data().has_value()) {
+    const TriangleCache &triangle_cache = *this->runtime->triangle_cache.data();
+    return GroupedSpan<float3>(triangle_cache.intersection_point_offsets.as_span(),
+                               triangle_cache.intersection_points.as_span());
+  }
+  return GroupedSpan<float3>({}, {});
 }
 
 static void update_curve_plane_normal_cache(const Span<float3> positions,
@@ -682,17 +822,24 @@ static void update_curve_plane_normal_cache(const Span<float3> positions,
 
         /* Calculate normal using Newell's method. */
         float3 normal(0.0f);
+        const float3 first_point = positions[points.first()];
         float3 prev_point = positions[points.last()];
+        float max_extent_sq = 0.0f;
         for (const int point_i : points) {
           const float3 curr_point = positions[point_i];
           add_newell_cross_v3_v3v3(normal, prev_point, curr_point);
+          max_extent_sq = math::max(max_extent_sq, math::length_squared(curr_point - first_point));
           prev_point = curr_point;
         }
 
         float length;
         normal = math::normalize_and_get_length(normal, length);
-        /* Check for degenerate case where the points are on a line. */
-        if (math::is_zero(length)) {
+        /* Check for degenerate case where the points are on a line (Newell's method can introduce
+         * a small error that accumulates with many points, scaling with the squared extent of the
+         * stroke, hence the `max_extent_sq` factor). */
+        if (length <
+            std::numeric_limits<float>::epsilon() * math::max(points.size() * max_extent_sq, 1.0f))
+        {
           for (const int point_i : points.drop_back(1)) {
             float3 segment_vec = positions[point_i] - positions[point_i + 1];
             if (math::length_squared(segment_vec) != 0.0f) {
@@ -850,17 +997,12 @@ void Drawing::set_texture_matrices(Span<float4x2> matrices, const IndexMask &sel
 {
   CurvesGeometry &curves = this->strokes_for_write();
   MutableAttributeAccessor attributes = curves.attributes_for_write();
-  SpanAttributeWriter<float> uv_rotations = attributes.lookup_or_add_for_write_span<float>(
+  SpanAttributeWriter<float> uv_rotations = attributes.ensure_for_write_span<float>(
       "uv_rotation", AttrDomain::Curve);
-  SpanAttributeWriter<float2> uv_translations = attributes.lookup_or_add_for_write_span<float2>(
+  SpanAttributeWriter<float2> uv_translations = attributes.ensure_for_write_span<float2>(
       "uv_translation", AttrDomain::Curve);
-  SpanAttributeWriter<float2> uv_scales = attributes.lookup_or_add_for_write_span<float2>(
+  SpanAttributeWriter<float2> uv_scales = attributes.ensure_for_write_span<float2>(
       "uv_scale", AttrDomain::Curve, AttributeInitValue(float2(1.0f, 1.0f)));
-
-  if (!uv_rotations || !uv_translations || !uv_scales) {
-    /* FIXME: It might be better to ensure the attributes exist and are on the right domain. */
-    return;
-  }
 
   const OffsetIndices<int> points_by_curve = curves.points_by_curve();
   const Span<float3> positions = curves.positions();
@@ -1047,8 +1189,11 @@ static void update_triangle_and_offsets_changed(const Span<float3> positions,
                                                 const IndexMask &changed_curves,
                                                 const std::optional<GroupedSpan<int>> fills,
                                                 const GroupedSpan<int3> src_triangles,
+                                                const GroupedSpan<float3> src_intersection_points,
                                                 Vector<int3> &r_triangles,
-                                                MutableSpan<int> r_triangle_offsets)
+                                                MutableSpan<int> r_triangle_offsets,
+                                                Vector<float3> &r_intersection_points,
+                                                MutableSpan<int> r_intersection_point_offsets)
 {
   const int num_fills = fills.has_value() ? fills->size() : 0;
 
@@ -1059,6 +1204,8 @@ static void update_triangle_and_offsets_changed(const Span<float3> positions,
 
   Array<int> changed_triangle_offsets_data(changed_fills.size() + 1);
   Vector<int3> changed_triangles;
+  Array<int> changed_intersection_point_offsets_data(changed_fills.size() + 1);
+  Vector<float3> changed_intersection_points;
 
   if (fills) {
     update_triangle_and_offsets_cache(positions,
@@ -1067,39 +1214,78 @@ static void update_triangle_and_offsets_changed(const Span<float3> positions,
                                       changed_fills,
                                       *fills,
                                       changed_triangles,
-                                      changed_triangle_offsets_data.as_mutable_span());
+                                      changed_triangle_offsets_data.as_mutable_span(),
+                                      changed_intersection_points,
+                                      changed_intersection_point_offsets_data.as_mutable_span()
+
+    );
   }
 
   const OffsetIndices<int> changed_triangle_offsets = OffsetIndices<int>(
       changed_triangle_offsets_data);
+  const OffsetIndices<int> changed_intersection_point_offsets = OffsetIndices<int>(
+      changed_intersection_point_offsets_data);
 
-  Array<int> all_src_sizes(num_fills);
-  Array<int> changed_sizes(changed_fills.size());
-  copy_group_sizes(src_triangles.offsets, src_triangles.index_range(), all_src_sizes);
+  Array<int> all_src_triangle_sizes(num_fills);
+  Array<int> changed_triangle_sizes(changed_fills.size());
+  Array<int> all_src_intersection_point_sizes(num_fills);
+  Array<int> changed_intersection_point_sizes(changed_fills.size());
+  copy_group_sizes(src_triangles.offsets, src_triangles.index_range(), all_src_triangle_sizes);
   copy_group_sizes(
-      changed_triangle_offsets, changed_triangle_offsets.index_range(), changed_sizes);
+      changed_triangle_offsets, changed_triangle_offsets.index_range(), changed_triangle_sizes);
+  copy_group_sizes(src_intersection_points.offsets,
+                   src_intersection_points.index_range(),
+                   all_src_intersection_point_sizes);
+  copy_group_sizes(changed_intersection_point_offsets,
+                   changed_intersection_point_offsets.index_range(),
+                   changed_intersection_point_sizes);
 
-  Array<int> src_sizes(unchanged_fills.size());
-  array_utils::gather(all_src_sizes.as_span(), unchanged_fills, src_sizes.as_mutable_span());
+  Array<int> src_triangle_sizes(unchanged_fills.size());
+  Array<int> src_intersection_point_sizes(unchanged_fills.size());
+  array_utils::gather(
+      all_src_triangle_sizes.as_span(), unchanged_fills, src_triangle_sizes.as_mutable_span());
+  array_utils::gather(all_src_intersection_point_sizes.as_span(),
+                      unchanged_fills,
+                      src_intersection_point_sizes.as_mutable_span());
 
-  array_utils::scatter(src_sizes.as_span(), unchanged_fills, r_triangle_offsets);
-  array_utils::scatter(changed_sizes.as_span(), changed_fills, r_triangle_offsets);
+  array_utils::scatter(src_triangle_sizes.as_span(), unchanged_fills, r_triangle_offsets);
+  array_utils::scatter(changed_triangle_sizes.as_span(), changed_fills, r_triangle_offsets);
+  array_utils::scatter(
+      src_intersection_point_sizes.as_span(), unchanged_fills, r_intersection_point_offsets);
+  array_utils::scatter(
+      changed_intersection_point_sizes.as_span(), changed_fills, r_intersection_point_offsets);
 
   const OffsetIndices<int> triangle_offsets = offset_indices::accumulate_counts_to_offsets(
       r_triangle_offsets);
+  const OffsetIndices<int> intersection_point_offsets =
+      offset_indices::accumulate_counts_to_offsets(r_intersection_point_offsets);
 
   r_triangles.resize(r_triangle_offsets.last());
+  r_intersection_points.resize(r_intersection_point_offsets.last());
   array_utils::copy_group_to_group(src_triangles.offsets,
                                    triangle_offsets,
                                    unchanged_fills,
                                    src_triangles.data,
                                    r_triangles.as_mutable_span());
+  array_utils::copy_group_to_group(src_intersection_points.offsets,
+                                   intersection_point_offsets,
+                                   unchanged_fills,
+                                   src_intersection_points.data,
+                                   r_intersection_points.as_mutable_span());
 
   changed_fills.foreach_index(
       [&](const int i, const int pos) {
         r_triangles.as_mutable_span()
             .slice(triangle_offsets[i])
             .copy_from(changed_triangles.as_span().slice(changed_triangle_offsets[pos]));
+      },
+      exec_mode::grain_size(512));
+  changed_fills.foreach_index(
+      [&](const int i, const int pos) {
+        r_intersection_points.as_mutable_span()
+            .slice(intersection_point_offsets[i])
+            .copy_from(changed_intersection_points.as_span().slice(
+                changed_intersection_point_offsets[pos]));
       },
       exec_mode::grain_size(512));
 }
@@ -1138,12 +1324,19 @@ void Drawing::tag_positions_changed(const IndexMask &changed_curves)
   /* Fills cache needs to be up-to-date. */
   this->runtime->fill_cache.tag_dirty();
 
-  if (const std::optional<GroupedSpan<int3>> triangles = this->triangles()) {
+  if (const std::optional<TriangleCache> src_triangle_cache = this->runtime->triangle_cache.data())
+  {
     /* Copy the triangle data. */
-    const Array<int> src_triangles_offsets(triangles->offsets.data());
-    const Array<int3> src_triangles_data(triangles->data);
-    const GroupedSpan<int3> src_triangles(src_triangles_offsets.as_span(),
+    const Array<int> src_triangle_offsets(src_triangle_cache->triangle_offsets.as_span());
+    const Array<int3> src_triangles_data(src_triangle_cache->triangles.as_span());
+    const GroupedSpan<int3> src_triangles(src_triangle_offsets.as_span(),
                                           src_triangles_data.as_span());
+    const Array<int> src_intersection_point_offsets(
+        src_triangle_cache->intersection_point_offsets.as_span());
+    const Array<float3> src_intersection_points_data(
+        src_triangle_cache->intersection_points.as_span());
+    const GroupedSpan<float3> src_intersection_points(src_intersection_point_offsets.as_span(),
+                                                      src_intersection_points_data.as_span());
 
     this->runtime->triangle_cache.update([&](std::optional<TriangleCache> &r_triangle_cache) {
       const std::optional<GroupedSpan<int>> fills = this->fills();
@@ -1151,6 +1344,7 @@ void Drawing::tag_positions_changed(const IndexMask &changed_curves)
 
       TriangleCache triangle_cache;
       triangle_cache.triangle_offsets.resize(fills->size() + 1);
+      triangle_cache.intersection_point_offsets.resize(fills->size() + 1);
 
       update_triangle_and_offsets_changed(this->strokes().evaluated_positions(),
                                           this->curve_plane_normals(),
@@ -1158,8 +1352,11 @@ void Drawing::tag_positions_changed(const IndexMask &changed_curves)
                                           changed_curves,
                                           fills,
                                           src_triangles,
+                                          src_intersection_points,
                                           triangle_cache.triangles,
-                                          triangle_cache.triangle_offsets);
+                                          triangle_cache.triangle_offsets,
+                                          triangle_cache.intersection_points,
+                                          triangle_cache.intersection_point_offsets);
       r_triangle_cache = std::move(triangle_cache);
     });
   }
@@ -1207,12 +1404,19 @@ void Drawing::tag_topology_changed(const IndexMask &changed_curves)
   /* Fills cache needs to be up-to-date. */
   this->runtime->fill_cache.tag_dirty();
 
-  if (const std::optional<GroupedSpan<int3>> triangles = this->triangles()) {
+  if (const std::optional<TriangleCache> src_triangle_cache = this->runtime->triangle_cache.data())
+  {
     /* Copy the triangle data. */
-    const Array<int> src_triangles_offsets(triangles->offsets.data());
-    const Array<int3> src_triangles_data(triangles->data);
-    const GroupedSpan<int3> src_triangles(src_triangles_offsets.as_span(),
+    const Array<int> src_triangle_offsets(src_triangle_cache->triangle_offsets.as_span());
+    const Array<int3> src_triangles_data(src_triangle_cache->triangles.as_span());
+    const GroupedSpan<int3> src_triangles(src_triangle_offsets.as_span(),
                                           src_triangles_data.as_span());
+    const Array<int> src_intersection_point_offsets(
+        src_triangle_cache->intersection_point_offsets.as_span());
+    const Array<float3> src_intersection_points_data(
+        src_triangle_cache->intersection_points.as_span());
+    const GroupedSpan<float3> src_intersection_points(src_intersection_point_offsets.as_span(),
+                                                      src_intersection_points_data.as_span());
 
     this->runtime->triangle_cache.update([&](std::optional<TriangleCache> &r_triangle_cache) {
       const std::optional<GroupedSpan<int>> fills = this->fills();
@@ -1220,6 +1424,7 @@ void Drawing::tag_topology_changed(const IndexMask &changed_curves)
 
       TriangleCache triangle_cache;
       triangle_cache.triangle_offsets.resize(fills->size() + 1);
+      triangle_cache.intersection_point_offsets.resize(fills->size() + 1);
 
       update_triangle_and_offsets_changed(this->strokes().evaluated_positions(),
                                           this->curve_plane_normals(),
@@ -1227,8 +1432,11 @@ void Drawing::tag_topology_changed(const IndexMask &changed_curves)
                                           changed_curves,
                                           fills,
                                           src_triangles,
+                                          src_intersection_points,
                                           triangle_cache.triangles,
-                                          triangle_cache.triangle_offsets);
+                                          triangle_cache.triangle_offsets,
+                                          triangle_cache.intersection_points,
+                                          triangle_cache.intersection_point_offsets);
       r_triangle_cache = std::move(triangle_cache);
     });
   }
@@ -1242,7 +1450,7 @@ void Drawing::tag_topology_changed(const IndexMask &changed_curves)
 DrawingReference::DrawingReference()
 {
   this->base.type = GP_DRAWING_REFERENCE;
-  this->base.flag = 0;
+  this->base.flag = GreasePencilDrawingBaseFlag{};
 
   this->id_reference = nullptr;
 }
@@ -1288,7 +1496,7 @@ TreeNode::TreeNode()
   this->parent = nullptr;
 
   this->GreasePencilLayerTreeNode::name = nullptr;
-  this->flag = 0;
+  this->flag = GreasePencilLayerTreeNodeFlag{};
   this->color[0] = this->color[1] = this->color[2] = 0;
 }
 
@@ -1371,7 +1579,7 @@ int64_t TreeNode::depth() const
 LayerMask::LayerMask()
 {
   this->layer_name = nullptr;
-  this->flag = 0;
+  this->flag = GreasePencilLayerMaskFlag{};
 }
 
 LayerMask::LayerMask(const StringRef name) : LayerMask()
@@ -1407,7 +1615,7 @@ Layer::Layer()
   this->frames_storage.num = 0;
   this->frames_storage.keys = nullptr;
   this->frames_storage.values = nullptr;
-  this->frames_storage.flag = 0;
+  this->frames_storage.flag = GreasePencilLayerFramesMapStorageFlag{};
 
   this->blend_mode = GP_LAYER_BLEND_NONE;
   this->opacity = 1.0f;
@@ -1422,7 +1630,7 @@ Layer::Layer()
 
   this->viewlayername = nullptr;
 
-  BLI_listbase_clear(&this->masks);
+  this->masks.clear_no_delete();
   this->active_mask_index = 0;
 
   this->runtime = MEM_new<LayerRuntime>(__func__);
@@ -1463,6 +1671,9 @@ Layer::Layer(const Layer &other) : Layer()
   /* Tag the frames map, so the frame storage is recreated once the DNA is saved. */
   this->tag_frames_map_changed();
 
+  /* Keep the mapping to the original layer when evaluated data is copied, e.g. by modifiers. */
+  this->runtime->orig_layer_index_ = other.runtime->orig_layer_index_;
+
   /* TODO: what about masks cache? */
 }
 
@@ -1476,7 +1687,7 @@ Layer::~Layer()
   for (GreasePencilLayerMask &mask : this->masks.items_mutable()) {
     MEM_delete(reinterpret_cast<LayerMask *>(&mask));
   }
-  BLI_listbase_clear(&this->masks);
+  this->masks.clear_no_delete();
 
   MEM_SAFE_DELETE(this->parsubstr);
   MEM_SAFE_DELETE(this->viewlayername);
@@ -1525,9 +1736,10 @@ GreasePencilFrame *Layer::add_frame_internal(const FramesMapKeyT frame_number)
   return nullptr;
 }
 
-GreasePencilFrame *Layer::add_frame(const FramesMapKeyT key, const int duration)
+GreasePencilFrame *Layer::add_frame(const FramesMapKeyT key, /* const */ int duration)
 {
-  BLI_assert(duration >= 0);
+  BLI_assert(duration == 0);
+  duration = 0;
   GreasePencilFrame *frame = this->add_frame_internal(key);
   if (frame == nullptr) {
     return nullptr;
@@ -1580,7 +1792,8 @@ bool Layer::remove_frame(const FramesMapKeyT key)
     const GreasePencilFrame &prev_frame = this->frames().lookup(*prev_key_it);
     /* If the previous frame is not an implicit hold (e.g. it has a fixed duration) and it's not an
      * end frame, we cannot just delete the frame. We need to replace it with an end frame. */
-    if (!prev_frame.is_implicit_hold() && !prev_frame.is_end()) {
+    /* FIXME: Disabled for now, do not create end frames ever. */
+    if (false && !prev_frame.is_implicit_hold() && !prev_frame.is_end()) {
       this->frames_for_write().lookup(key) = GreasePencilFrame::end();
       this->tag_frames_map_changed();
       /* Since the original frame was replaced with an end frame, we consider the frame to be
@@ -1725,7 +1938,11 @@ int Layer::get_frame_duration_at(const int frame_number) const
   if (frame->is_end()) {
     return -1;
   }
-  /* Compute the distance in frames between this key and the next key. */
+  /* Last frame without a following end frame (end frames are not created anymore), it is
+   * effectively held indefinitely. */
+  if (std::next(it) == this->sorted_keys().end()) {
+    return 0;
+  } /* Compute the distance in frames between this key and the next key. */
   const int next_frame_number = *(std::next(it));
   return math::distance(key, next_frame_number);
 }
@@ -1869,7 +2086,7 @@ LayerGroup::LayerGroup()
 {
   new (&this->base) TreeNode(GP_LAYER_TREE_GROUP);
 
-  BLI_listbase_clear(&this->children);
+  this->children.clear_no_delete();
   this->color_tag = LAYERGROUP_COLOR_NONE;
 
   this->runtime = MEM_new<LayerGroupRuntime>(__func__);
@@ -1941,7 +2158,7 @@ LayerGroup &LayerGroup::operator=(const LayerGroup &other)
 
 bool LayerGroup::is_empty() const
 {
-  return BLI_listbase_is_empty(&this->children);
+  return this->children.is_empty();
 }
 
 TreeNode &LayerGroup::add_node(TreeNode &node)
@@ -1979,19 +2196,19 @@ void LayerGroup::move_node_down(TreeNode &node, const int step)
 void LayerGroup::move_node_top(TreeNode &node)
 {
   BLI_remlink(&this->children, &node);
-  BLI_insertlinkafter(&this->children, this->children.last, &node);
+  BLI_insertlinkafter(&this->children, this->children.last(), &node);
   this->tag_nodes_cache_dirty();
 }
 void LayerGroup::move_node_bottom(TreeNode &node)
 {
   BLI_remlink(&this->children, &node);
-  BLI_insertlinkbefore(&this->children, this->children.first, &node);
+  BLI_insertlinkbefore(&this->children, this->children.first(), &node);
   this->tag_nodes_cache_dirty();
 }
 
 int64_t LayerGroup::num_direct_nodes() const
 {
-  return BLI_listbase_count(&this->children);
+  return this->children.count();
 }
 
 int64_t LayerGroup::num_nodes_total() const
@@ -2010,9 +2227,8 @@ bool LayerGroup::unlink_node(TreeNode &link, const bool keep_children)
     /* Take ownership of the children of `link` by replacing the node with the listbase of its
      * children. */
     ListBaseT<GreasePencilLayerTreeNode> link_children = link.as_group().children;
-    GreasePencilLayerTreeNode *first = static_cast<GreasePencilLayerTreeNode *>(
-        link_children.first);
-    GreasePencilLayerTreeNode *last = static_cast<GreasePencilLayerTreeNode *>(link_children.last);
+    GreasePencilLayerTreeNode *first = link_children.first();
+    GreasePencilLayerTreeNode *last = link_children.last();
 
     /* Rewrite the parent pointers. */
     for (GreasePencilLayerTreeNode &child : link_children) {
@@ -2030,11 +2246,11 @@ bool LayerGroup::unlink_node(TreeNode &link, const bool keep_children)
     }
 
     /* Update first and/or last link(s). */
-    if (this->children.last == &link) {
-      this->children.last = last;
+    if (this->children.last() == &link) {
+      this->children.last_ = last;
     }
-    if (this->children.first == &link) {
-      this->children.first = first;
+    if (this->children.first() == &link) {
+      this->children.first_ = first;
     }
 
     /* Listbase has been inserted in `this->children` we can clear the pointers in `link`. */
@@ -2230,6 +2446,73 @@ void ensure_non_empty_layer_names(Main &bmain, GreasePencil &grease_pencil)
   }
 }
 
+void set_stroke_type(bke::MutableAttributeAccessor attributes,
+                     const IndexMask &selection,
+                     const StrokeType type)
+{
+  bke::SpanAttributeWriter<bool> hide_stroke = attributes.ensure_for_write_span<bool>(
+      "hide_stroke", bke::AttrDomain::Curve);
+  bke::SpanAttributeWriter<int> fill_ids = attributes.ensure_for_write_span<int>(
+      "fill_id", bke::AttrDomain::Curve);
+
+  switch (type) {
+    case StrokeType::Stroke: {
+      index_mask::masked_fill(hide_stroke.span, false, selection);
+      index_mask::masked_fill(fill_ids.span, 0, selection);
+      break;
+    }
+    case StrokeType::Fill: {
+      index_mask::masked_fill(hide_stroke.span, true, selection);
+      break;
+    }
+    case StrokeType::Both: {
+      index_mask::masked_fill(hide_stroke.span, false, selection);
+      break;
+    }
+  }
+
+  if (ELEM(type, StrokeType::Fill, StrokeType::Both)) {
+    IndexMaskMemory memory;
+    const IndexMask selected_non_fill_strokes = IndexMask::from_predicate(
+        selection, memory, [&](const int64_t index) { return fill_ids.span[index] == 0; });
+    gather_next_available_fill_ids(
+        fill_ids.span.varray(), selected_non_fill_strokes, fill_ids.span);
+    bke::SpanAttributeWriter<float> fill_opacities = attributes.ensure_for_write_span<float>(
+        "fill_opacity", bke::AttrDomain::Curve);
+
+    /* Each non fill selected stroke becomes a new fill. */
+    index_mask::masked_fill(fill_opacities.span, 1.0f, selected_non_fill_strokes);
+    fill_opacities.finish();
+  }
+
+  hide_stroke.finish();
+  fill_ids.finish();
+
+  if (type == StrokeType::Stroke) {
+    if (std::all_of(fill_ids.span.begin(),
+                    fill_ids.span.end(),
+                    [&](const int64_t fill_id) { return fill_id == 0; }))
+    {
+      /* Remove #fill_id attribute if there are no fills left. */
+      attributes.remove("fill_id");
+    }
+  }
+
+  if (ELEM(type, StrokeType::Stroke, StrokeType::Both)) {
+    const array_utils::BooleanMix hide_strokes_mix = array_utils::booleans_mix_calc(
+        hide_stroke.span.varray());
+    if (hide_strokes_mix == array_utils::BooleanMix::AllFalse) {
+      /* Remove #hide_stroke attribute if all strokes are visible. */
+      attributes.remove("hide_stroke");
+    }
+    else {
+      /* If some strokes got unhidden, make sure that we create the radius attribute if it
+       * doesn't exist already. */
+      attributes.add<float>("radius", bke::AttrDomain::Point, bke::AttributeInitValue(0.005f));
+    }
+  }
+}
+
 }  // namespace bke::greasepencil
 
 namespace bke {
@@ -2246,6 +2529,24 @@ std::optional<Span<float3>> GreasePencilDrawingEditHints::positions() const
   return Span(static_cast<const float3 *>(this->positions_data.data), points_num);
 }
 
+std::optional<Span<float3>> GreasePencilDrawingEditHints::handle_positions_left() const
+{
+  if (!this->handle_positions_left_data.has_value()) {
+    return std::nullopt;
+  }
+  const int points_num = this->drawing_orig->geometry.wrap().points_num();
+  return Span(static_cast<const float3 *>(this->handle_positions_left_data.data), points_num);
+}
+
+std::optional<Span<float3>> GreasePencilDrawingEditHints::handle_positions_right() const
+{
+  if (!this->handle_positions_right_data.has_value()) {
+    return std::nullopt;
+  }
+  const int points_num = this->drawing_orig->geometry.wrap().points_num();
+  return Span(static_cast<const float3 *>(this->handle_positions_right_data.data), points_num);
+}
+
 std::optional<MutableSpan<float3>> GreasePencilDrawingEditHints::positions_for_write()
 {
   if (!this->positions_data.has_value()) {
@@ -2260,6 +2561,50 @@ std::optional<MutableSpan<float3>> GreasePencilDrawingEditHints::positions_for_w
   }
   else {
     auto *new_sharing_info = new ImplicitSharedValue<Array<float3>>(*this->positions());
+    data.sharing_info = ImplicitSharingPtr<>(new_sharing_info);
+    data.data = new_sharing_info->data.data();
+  }
+
+  return MutableSpan(const_cast<float3 *>(static_cast<const float3 *>(data.data)), points_num);
+}
+
+std::optional<MutableSpan<float3>> GreasePencilDrawingEditHints::handle_positions_left_for_write()
+{
+  if (!this->handle_positions_left_data.has_value()) {
+    return std::nullopt;
+  }
+
+  const int points_num = this->drawing_orig->geometry.wrap().points_num();
+  ImplicitSharingPtrAndData &data = this->handle_positions_left_data;
+  if (data.sharing_info->is_mutable()) {
+    /* If the referenced component is already mutable, return it directly. */
+    data.sharing_info->tag_ensured_mutable();
+  }
+  else {
+    auto *new_sharing_info = new ImplicitSharedValue<Array<float3>>(
+        *this->handle_positions_left());
+    data.sharing_info = ImplicitSharingPtr<>(new_sharing_info);
+    data.data = new_sharing_info->data.data();
+  }
+
+  return MutableSpan(const_cast<float3 *>(static_cast<const float3 *>(data.data)), points_num);
+}
+
+std::optional<MutableSpan<float3>> GreasePencilDrawingEditHints::handle_positions_right_for_write()
+{
+  if (!this->handle_positions_right_data.has_value()) {
+    return std::nullopt;
+  }
+
+  const int points_num = this->drawing_orig->geometry.wrap().points_num();
+  ImplicitSharingPtrAndData &data = this->handle_positions_right_data;
+  if (data.sharing_info->is_mutable()) {
+    /* If the referenced component is already mutable, return it directly. */
+    data.sharing_info->tag_ensured_mutable();
+  }
+  else {
+    auto *new_sharing_info = new ImplicitSharedValue<Array<float3>>(
+        *this->handle_positions_right());
     data.sharing_info = ImplicitSharingPtr<>(new_sharing_info);
     data.data = new_sharing_info->data.data();
   }
@@ -2389,6 +2734,9 @@ void BKE_grease_pencil_nomain_to_grease_pencil(GreasePencil *grease_pencil_src,
   grease_pencil_dst->attribute_storage.wrap() = std::move(
       grease_pencil_src->attribute_storage.wrap());
 
+  /* Duplicating drawings does not copy over their user count. */
+  grease_pencil_initialize_drawing_user_counts(*grease_pencil_dst);
+
   DEG_id_tag_update(&grease_pencil_dst->id, ID_RECALC_GEOMETRY);
 
   BKE_id_free(nullptr, grease_pencil_src);
@@ -2436,10 +2784,10 @@ static void grease_pencil_evaluate_modifiers(Depsgraph *depsgraph,
    * for the current frame, so we run the time offset modifiers before all the other ones. */
   ModifierData *tmd = md;
   for (; tmd; tmd = tmd->next) {
-    const ModifierTypeInfo *mti = BKE_modifier_get_info(ModifierType(tmd->type));
+    const ModifierTypeInfo *mti = BKE_modifier_get_info(tmd->type);
 
     if (!BKE_modifier_is_enabled(scene, tmd, required_mode) ||
-        ModifierType(tmd->type) != eModifierType_GreasePencilTime)
+        tmd->type != eModifierType_GreasePencilTime)
     {
       continue;
     }
@@ -2453,10 +2801,10 @@ static void grease_pencil_evaluate_modifiers(Depsgraph *depsgraph,
 
   /* Evaluate drawing modifiers. */
   for (; md; md = md->next) {
-    const ModifierTypeInfo *mti = BKE_modifier_get_info(ModifierType(md->type));
+    const ModifierTypeInfo *mti = BKE_modifier_get_info(md->type);
 
     if (!BKE_modifier_is_enabled(scene, md, required_mode) ||
-        ModifierType(md->type) == eModifierType_GreasePencilTime)
+        md->type == eModifierType_GreasePencilTime)
     {
       continue;
     }
@@ -2893,7 +3241,7 @@ static Material *grease_pencil_object_material_ensure_from_brush_pinned(Main *bm
 {
   Material *ma = (brush->gpencil_settings) ? brush->gpencil_settings->material : nullptr;
 
-  if (ma) {
+  if (ma && BKE_object_material_index_get(ob, ma) < 0) {
     /* Ensure we assign a local datablock if this is an editable asset. */
     ma = reinterpret_cast<Material *>(bke::asset_edit_id_ensure_local(*bmain, ma->id));
   }
@@ -3025,6 +3373,79 @@ bool BKE_grease_pencil_material_index_used(GreasePencil *grease_pencil, int inde
   return false;
 }
 
+void BKE_grease_pencil_brush_material_set(Brush *brush, Material *ma)
+{
+  BLI_assert(brush);
+  BLI_assert(brush->gpencil_settings);
+  if (brush->gpencil_settings->material != ma) {
+    if (brush->gpencil_settings->material) {
+      id_us_min(&brush->gpencil_settings->material->id);
+    }
+    if (ma) {
+      id_us_plus(&ma->id);
+    }
+    brush->gpencil_settings->material = ma;
+    BKE_brush_tag_unsaved_changes(brush);
+  }
+}
+
+/** \} */
+
+/* ------------------------------------------------------------------- */
+/** \name Grease Pencil palette functions
+ * \{ */
+
+void BKE_grease_pencil_palette_ensure(Main *bmain, Scene *scene)
+{
+  const char *hexcol[] = {
+      "FFFFFF", "F2F2F2", "E6E6E6", "D9D9D9", "CCCCCC", "BFBFBF", "B2B2B2", "A6A6A6", "999999",
+      "8C8C8C", "808080", "737373", "666666", "595959", "4C4C4C", "404040", "333333", "262626",
+      "1A1A1A", "000000", "F2FC24", "FFEA00", "FEA711", "FE8B68", "FB3B02", "FE3521", "D00000",
+      "A81F3D", "780422", "2B0000", "F1E2C5", "FEE4B3", "FEDABB", "FEC28E", "D88F57", "BD6340",
+      "A2402B", "63352D", "6B2833", "34120C", "E7CB8F", "D1B38B", "C1B17F", "D7980B", "FFB100",
+      "FE8B00", "FF6A00", "B74100", "5F3E1D", "3B2300", "FECADA", "FE65CB", "FE1392", "DD3062",
+      "C04A6D", "891688", "4D2689", "441521", "2C1139", "241422", "FFFF7D", "FFFF00", "FF7F00",
+      "FF7D7D", "FF7DFF", "FF00FE", "FF007F", "FF0000", "7F0000", "0A0A00", "F6FDFF", "E9F7FF",
+      "CFE6FE", "AAC7FE", "77B3FE", "1E74FD", "0046AA", "2F4476", "003052", "0E0E25", "EEF5F0",
+      "D6E5DE", "ACD8B9", "6CADC6", "42A9AF", "007F7F", "49675C", "2E4E4E", "1D3239", "0F1C21",
+      "D8FFF4", "B8F4F5", "AECCB5", "76C578", "358757", "409B68", "468768", "1F512B", "2A3C37",
+      "122E1D", "EFFFC9", "E6F385", "BCF51C", "D4DC18", "82D322", "5C7F00", "59932B", "297F00",
+      "004320", "1C3322", "00FF7F", "00FF00", "7DFF7D", "7DFFFF", "00FFFF", "7D7DFF", "7F00FF",
+      "0000FF", "3F007F", "00007F"};
+
+  ToolSettings *ts = scene->toolsettings;
+  if (ts->gp_paint->paint.palette != nullptr) {
+    return;
+  }
+
+  /* Try to find the default palette. */
+  const char *palette_id = "Palette";
+  Palette *palette = static_cast<Palette *>(
+      BLI_findstring(&bmain->palettes, palette_id, offsetof(ID, name) + 2));
+
+  if (palette == nullptr) {
+    /* Fall back to the first palette. */
+    palette = bmain->palettes.first();
+  }
+
+  if (palette == nullptr) {
+    /* Fall back to creating a palette. */
+    palette = BKE_palette_add(bmain, palette_id);
+    id_us_min(&palette->id);
+
+    /* Create Colors. */
+    for (int i = 0; i < ARRAY_SIZE(hexcol); i++) {
+      PaletteColor *palcol = BKE_palette_color_add(palette);
+      hex_to_rgb(hexcol[i], palcol->color, palcol->color + 1, palcol->color + 2);
+      IMB_colormanagement_srgb_to_scene_linear_v3(palcol->color, palcol->color);
+    }
+  }
+
+  BLI_assert(palette != nullptr);
+  BKE_paint_palette_set(&ts->gp_paint->paint, palette);
+  BKE_paint_palette_set(&ts->gp_vertexpaint->paint, palette);
+}
+
 /** \} */
 
 /* ------------------------------------------------------------------- */
@@ -3131,6 +3552,12 @@ MutableSpan<GreasePencilDrawingBase *> GreasePencil::drawings()
 
 static void delete_drawing(GreasePencilDrawingBase *drawing_base)
 {
+  /* Unknown types from corrupt files, only the base struct was read. */
+  if (!ELEM(drawing_base->type, GP_DRAWING, GP_DRAWING_REFERENCE)) {
+    MEM_delete(drawing_base);
+    return;
+  }
+
   switch (GreasePencilDrawingType(drawing_base->type)) {
     case GP_DRAWING: {
       GreasePencilDrawing *drawing = reinterpret_cast<GreasePencilDrawing *>(drawing_base);
@@ -3267,7 +3694,7 @@ bool GreasePencil::insert_duplicate_frame(bke::greasepencil::Layer &layer,
    * If we want to make an instance of the source frame, the drawing index gets copied from the
    * source frame. Otherwise, we set the drawing index to the size of the drawings array, since we
    * are going to add a new drawing copied from the source drawing. */
-  const int duration = layer.get_frame_duration_at(src_frame_number);
+  const int duration = 0 /* layer.get_frame_duration_at(src_frame_number) */;
   GreasePencilFrame *dst_frame = layer.add_frame(dst_frame_number, duration);
   if (dst_frame == nullptr) {
     return false;
@@ -3338,9 +3765,7 @@ bool GreasePencil::remove_frames(bke::greasepencil::Layer &layer, Span<int> fram
     return true;
   }
 #ifndef NDEBUG
-  else {
-    this->validate_drawing_user_counts();
-  }
+  this->validate_drawing_user_counts();
 #endif
   return false;
 }
@@ -3578,7 +4003,7 @@ void GreasePencil::move_duplicate_frames(bke::greasepencil::Layer &layer,
     if (!src_frame) {
       continue;
     }
-    const int duration = src_layer_frames_durations.lookup_default(src_frame_number, 0);
+    const int duration = 0 /* src_layer_frames_durations.lookup_default(src_frame_number, 0) */;
 
     /* Add and overwrite the frame at the destination number. */
     if (layer.frames().contains(dst_frame_number)) {
@@ -4005,7 +4430,7 @@ bke::greasepencil::Layer &GreasePencil::duplicate_layer(
   this->attribute_storage.wrap().resize(bke::AttrDomain::Layer, numLayers + 1);
   bke::MutableAttributeAccessor attributes = this->attributes_for_write();
   attributes.foreach_attribute([&](const bke::AttributeIter &iter) {
-    if (iter.storage_type == bke::AttrStorageType::Single) {
+    if (iter.storage_type == bke::GList::StorageType::Single) {
       return;
     }
     bke::GSpanAttributeWriter attr = attributes.lookup_for_write_span(iter.name);
@@ -4019,7 +4444,7 @@ bke::greasepencil::Layer &GreasePencil::duplicate_layer(
   new_layer->frames_for_write().clear();
   if (duplicate_frames) {
     for (auto [frame_number, frame] : duplicate_layer.frames().items()) {
-      const int duration = duplicate_layer.get_frame_duration_at(frame_number);
+      const int duration = 0 /* duplicate_layer.get_frame_duration_at(frame_number) */;
       bke::greasepencil::Drawing *dst_drawing = this->insert_frame(
           *new_layer, frame_number, duration, eBezTriple_KeyframeType(frame.type));
       if (duplicate_drawings) {
@@ -4080,16 +4505,14 @@ static void reorder_attribute_domain(bke::AttributeStorage &data,
     }
     const CPPType &type = bke::attribute_type_to_cpp_type(attr.data_type());
     switch (attr.storage_type()) {
-      case bke::AttrStorageType::Array: {
-        const auto &data = std::get<bke::Attribute::ArrayData>(attr.data());
-        auto new_data = bke::Attribute::ArrayData::from_constructed(type, new_by_old_map.size());
-        bke::attribute_math::gather(GSpan(type, data.data, data.size),
-                                    new_by_old_map,
-                                    GMutableSpan(type, new_data.data, new_data.size));
-        attr.assign_data(std::move(new_data));
+      case bke::GList::StorageType::Array: {
+        GArray<> new_data(type, new_by_old_map.size());
+        array_utils::gather(
+            std::get<GSpan>(attr.data().values()), new_by_old_map, new_data.as_mutable_span());
+        attr.assign_data(bke::GList(std::move(new_data)));
         break;
       }
-      case bke::AttrStorageType::Single: {
+      case bke::GList::StorageType::Single: {
         break;
       }
     }
@@ -4359,7 +4782,12 @@ void GreasePencil::rename_node(Main &bmain,
 
   /* Update layer name dependencies. */
   if (node.is_layer()) {
-    BKE_animdata_fix_paths_rename_all(&this->id, "layers", old_name.c_str(), node.name().c_str());
+    BKE_animdata_fix_paths(this->id,
+                           "layers",
+                           RNA_path_name_to_infix(old_name),
+                           RNA_path_name_to_infix(node.name()),
+                           /*verify_paths=*/true,
+                           bmain);
     /* Update names in layer masks. */
     for (bke::greasepencil::Layer *layer : this->layers_for_write()) {
       for (GreasePencilLayerMask &mask : layer->masks) {
@@ -4378,22 +4806,19 @@ void GreasePencil::rename_node(Main &bmain,
 
     /* Update the layer name of the influence data of the modifiers. */
     for (ModifierData &md : object.modifiers) {
-      char *dst_layer_name = nullptr;
-      size_t dst_layer_name_maxncpy = 0;
+      MutableCStr dst_layer_name;
       /* LineArt doesn't use the `GreasePencilModifierInfluenceData` struct. */
       if (md.type == eModifierType_GreasePencilLineart) {
         auto *lmd = reinterpret_cast<GreasePencilLineartModifierData *>(&md);
-        dst_layer_name = lmd->target_layer;
-        dst_layer_name_maxncpy = sizeof(lmd->target_layer);
+        dst_layer_name = MutableCStr(lmd->target_layer);
       }
       else if (GreasePencilModifierInfluenceData *influence_data = influence_data_from_modifier(
                    &md))
       {
-        dst_layer_name = influence_data->layer_name;
-        dst_layer_name_maxncpy = sizeof(influence_data->layer_name);
+        dst_layer_name = MutableCStr(influence_data->layer_name);
       }
-      if (dst_layer_name && STREQ(dst_layer_name, old_name.c_str())) {
-        BLI_strncpy(dst_layer_name, node.name().c_str(), dst_layer_name_maxncpy);
+      if (!dst_layer_name.is_empty() && STREQ(dst_layer_name.data(), old_name.c_str())) {
+        STRNCPY(dst_layer_name, node.name().c_str());
       }
     }
   }
@@ -4409,19 +4834,20 @@ static void shrink_attribute_storage(bke::AttributeStorage &storage,
   for (bke::Attribute &attr : storage) {
     const CPPType &type = bke::attribute_type_to_cpp_type(attr.data_type());
     switch (attr.storage_type()) {
-      case bke::AttrStorageType::Array: {
-        const auto &data = std::get<bke::Attribute::ArrayData>(attr.data());
+      case bke::GList::StorageType::Array: {
+        const GSpan data = std::get<GSpan>(attr.data().values());
 
-        auto new_data = bke::Attribute::ArrayData::from_uninitialized(type, size - 1);
-        type.copy_construct_n(data.data, new_data.data, range_before.size());
-        type.copy_construct_n(POINTER_OFFSET(data.data, type.size * range_after.start()),
-                              POINTER_OFFSET(new_data.data, type.size * index_to_remove),
+        GArray<> new_data(type, size - 1, NoInitialization());
+        type.copy_construct_n(data.data(), new_data.data(), range_before.size());
+        type.copy_construct_n(POINTER_OFFSET(data.data(), type.size * range_after.start()),
+                              POINTER_OFFSET(new_data.data(), type.size * index_to_remove),
                               range_after.size());
 
-        attr.assign_data(std::move(new_data));
+        attr.assign_data(bke::GList(std::move(new_data)));
         break;
       }
-      case bke::AttrStorageType::Single: {
+      case bke::GList::StorageType::Single: {
+        attr.data().resize(size - 1);
         break;
       }
     }
@@ -4490,7 +4916,7 @@ void GreasePencil::remove_group(bke::greasepencil::LayerGroup &group, const bool
   if (&group.as_node() == this->get_active_node()) {
     /* If we keep the children and there is at least one child, make it the active node. */
     if (keep_children && !group.is_empty()) {
-      this->set_active_node(reinterpret_cast<TreeNode *>(group.children.last));
+      this->set_active_node(reinterpret_cast<TreeNode *>(group.children.last()));
     }
     else {
       update_active_node_from_node_to_remove(*this, group.as_node());
@@ -4514,7 +4940,7 @@ void GreasePencil::remove_group(bke::greasepencil::LayerGroup &group, const bool
           BLI_assert_unreachable();
       }
     }
-    BLI_assert(BLI_listbase_is_empty(&group.children));
+    BLI_assert(group.children.is_empty());
   }
 
   /* Unlink then delete active group node. */
@@ -4574,14 +5000,36 @@ bke::MutableAttributeAccessor GreasePencil::attributes_for_write()
 /** \name Drawing array read/write functions
  * \{ */
 
+static size_t drawing_struct_size(const GreasePencilDrawingType type)
+{
+  switch (type) {
+    case GP_DRAWING:
+      return sizeof(GreasePencilDrawing);
+    case GP_DRAWING_REFERENCE:
+      return sizeof(GreasePencilDrawingReference);
+  }
+  return sizeof(GreasePencilDrawingBase);
+}
+
 static void read_drawing_array(GreasePencil &grease_pencil, BlendDataReader *reader)
 {
-  BLO_read_pointer_array(reader,
-                         grease_pencil.drawing_array_num,
-                         reinterpret_cast<void **>(&grease_pencil.drawing_array));
+  BLO_read_pointer_array_and_validate_size(
+      reader, &grease_pencil.drawing_array, &grease_pencil.drawing_array_num);
   for (int i = 0; i < grease_pencil.drawing_array_num; i++) {
-    BLO_read_struct(reader, GreasePencilDrawingBase, &grease_pencil.drawing_array[i]);
+    BLO_read_struct_with_type_size<GreasePencilDrawingBase>(
+        reader, &grease_pencil.drawing_array[i], [](const GreasePencilDrawingBase &drawing) {
+          return drawing_struct_size(GreasePencilDrawingType(drawing.type));
+        });
     GreasePencilDrawingBase *drawing_base = grease_pencil.drawing_array[i];
+
+    /* Replace drawings that failed to read from corrupt files by an empty drawing, since further
+     * reading code expects valid drawings. */
+    if (drawing_base == nullptr) {
+      grease_pencil.drawing_array[i] = reinterpret_cast<GreasePencilDrawingBase *>(
+          MEM_new<bke::greasepencil::Drawing>(__func__));
+      continue;
+    }
+
     switch (GreasePencilDrawingType(drawing_base->type)) {
       case GP_DRAWING: {
         GreasePencilDrawing *drawing = reinterpret_cast<GreasePencilDrawing *>(drawing_base);
@@ -4610,14 +5058,17 @@ static void write_drawing_array(GreasePencil &grease_pencil,
         drawing_copy = *reinterpret_cast<GreasePencilDrawing *>(drawing_base);
         bke::CurvesGeometry &curves = drawing_copy.geometry.wrap();
 
-        bke::CurvesGeometry::BlendWriteData write_data(scope);
-        curves.blend_write_prepare(write_data, !BLO_write_is_undo(writer));
+        bke::CurvesGeometry::BlendWriteData write_data(writer, scope);
+        curves.blend_write_prepare(write_data, !writer->is_undo());
         drawing_copy.runtime = nullptr;
 
-        BLO_write_shared_tag(writer, curves.curve_offsets);
-        BLO_write_shared_tag(writer, curves.custom_knots);
-
-        writer->write_struct_at_address_cast<GreasePencilDrawing>(drawing_base, &drawing_copy);
+        writer->write_struct_at_address_cast<GreasePencilDrawing>(
+            drawing_base,
+            &drawing_copy,
+            [](BlendStructWriter<GreasePencilDrawing> &struct_writer) {
+              struct_writer.generated_ptr(
+                  offsetof(GreasePencilDrawing, geometry.attribute_storage.dna_attributes));
+            });
         curves.blend_write(*writer, grease_pencil.id, write_data);
         break;
       }
@@ -4652,9 +5103,14 @@ static void read_layer(BlendDataReader *reader,
   BLO_read_string(reader, &node->viewlayername);
 
   /* Read frames storage. */
-  BLO_read_int32_array(reader, node->frames_storage.num, &node->frames_storage.keys);
-  BLO_read_struct_array(
-      reader, GreasePencilFrame, node->frames_storage.num, &node->frames_storage.values);
+  {
+    bool ok = true;
+    ok &= BLO_read_array(reader, &node->frames_storage.keys, node->frames_storage.num);
+    ok &= BLO_read_array(reader, &node->frames_storage.values, node->frames_storage.num);
+    if (!ok) {
+      node->frames_storage.num = 0;
+    }
+  }
 
   /* Read layer masks. */
   BLO_read_struct_list(reader, GreasePencilLayerMask, &node->masks);
@@ -4669,6 +5125,17 @@ static void read_layer(BlendDataReader *reader,
   node->wrap().update_from_dna_read();
 }
 
+static size_t layer_tree_node_struct_size(const GreasePencilLayerTreeNodeType type)
+{
+  switch (type) {
+    case GP_LAYER_TREE_LEAF:
+      return sizeof(GreasePencilLayer);
+    case GP_LAYER_TREE_GROUP:
+      return sizeof(GreasePencilLayerTreeGroup);
+  }
+  return sizeof(GreasePencilLayerTreeNode);
+}
+
 static void read_layer_tree_group(BlendDataReader *reader,
                                   GreasePencilLayerTreeGroup *node,
                                   GreasePencilLayerTreeGroup *parent)
@@ -4676,7 +5143,10 @@ static void read_layer_tree_group(BlendDataReader *reader,
   BLO_read_string(reader, &node->base.name);
   node->base.parent = parent;
   /* Read list of children. */
-  BLO_read_struct_list(reader, GreasePencilLayerTreeNode, &node->children);
+  BLO_read_struct_list_with_type_size<GreasePencilLayerTreeNode>(
+      reader, &node->children, [](const GreasePencilLayerTreeNode &child) {
+        return layer_tree_node_struct_size(child.type);
+      });
   for (GreasePencilLayerTreeNode &child : node->children) {
     switch (child.type) {
       case GP_LAYER_TREE_LEAF: {
@@ -4707,9 +5177,9 @@ static void read_layer_tree(GreasePencil &grease_pencil, BlendDataReader *reader
     grease_pencil.set_active_node(nullptr);
     return;
   }
-  /* Read active layer. */
-  BLO_read_struct(reader, GreasePencilLayerTreeNode, &grease_pencil.active_node);
   read_layer_tree_group(reader, grease_pencil.root_group_ptr, nullptr);
+  /* Read active layer after the tree, so it is null if its node failed to read. */
+  BLO_read_struct(reader, GreasePencilLayerTreeNode, &grease_pencil.active_node);
 
   grease_pencil.root_group_ptr->wrap().update_from_dna_read();
 }
@@ -4755,5 +5225,7 @@ static void write_layer_tree(GreasePencil &grease_pencil, BlendWriter *writer)
   grease_pencil.root_group_ptr->wrap().prepare_for_dna_write();
   write_layer_tree_group(writer, grease_pencil.root_group_ptr);
 }
+
+/** \} */
 
 }  // namespace blender

@@ -56,11 +56,12 @@
 
 /* This little block needed for linking to Blender... */
 #ifdef WIN32
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #endif
 
 /* This list includes only data type definitions */
 #include "BKE_armature.hh"
+#include "BKE_attribute.h" /* BKE_id_attributes_active_color_name */
 #include "BKE_context.hh"
 #include "BKE_layer.hh"
 #include "BKE_main.hh"
@@ -70,7 +71,7 @@
 #include "BKE_mesh_tangent.hh"
 #include "BKE_object.hh"
 #include "BKE_scene.hh"
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_actuator_types.h"
 #include "DNA_meshdata_types.h"
@@ -248,7 +249,7 @@ SCA_IInputDevice::SCA_EnumInputs BL_ConvertKeyCode(int key_code)
 
 static void BL_GetUvRgba(const RAS_MeshObject::LayerList &layers,
                          unsigned int loop,
-                         MT_Vector2 uvs[RAS_Texture::MaxUnits],
+                         MT_Vector2 uvs[BL_Texture::MaxUnits],
                          unsigned int rgba[RAS_IVertex::MAX_UNIT],
                          unsigned short uvLayers,
                          unsigned short colorLayers)
@@ -257,22 +258,14 @@ static void BL_GetUvRgba(const RAS_MeshObject::LayerList &layers,
 
   for (const RAS_MeshObject::Layer &layer : layers) {
     const unsigned short index = layer.index;
-    if (layer.color) {
-      const MLoopCol &col = layer.color[loop];
-
-      union Convert {
-        // Color isn't swapped in MLoopCol.
-        MLoopCol col;
-        unsigned int val;
-      };
-      Convert con;
-      con.col = col;
-
-      rgba[index] = con.val;
+    if (!layer.color.is_empty()) {
+      const blender::ColorGeometry4b &col = layer.color[loop];
+      rgba[index] = static_cast<unsigned int>(col.r) | (static_cast<unsigned int>(col.g) << 8) |
+                    (static_cast<unsigned int>(col.b) << 16) | (static_cast<unsigned int>(col.a) << 24);
     }
-    else if (layer.luvs) {
-      const float *uv = &layer.luvs[loop][0];
-      uvs[index].setValue(uv);
+    else if (!layer.luvs.is_empty()) {
+      const blender::float2 uv = layer.luvs[loop];
+      uvs[index].setValue(uv.x, uv.y);
     }
   }
 
@@ -304,9 +297,7 @@ static KX_BlenderMaterial *BL_ConvertMaterial(blender::Material *mat,
   KX_BlenderMaterial *kx_blmat = new KX_BlenderMaterial(rasty,
                                                         scene,
                                                         mat,
-                                                        name,
-                                                        lightlayer,
-                                                        converting_during_runtime);
+                                                        name);
 
   return kx_blmat;
 }
@@ -379,41 +370,56 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
 
   /* Extract available layers.
    * Get the active color and uv layer. */
-  const short activeUv = CustomData_get_active_layer(&final_me->corner_data, CD_PROP_FLOAT2);
-  const short activeColor = CustomData_get_active_layer(&final_me->corner_data,
-                                                        CD_PROP_BYTE_COLOR);
+  const bke::AttributeAccessor attributes = final_me->attributes();
+
+  // UV maps: iterate all via modern API
+  const VectorSet<StringRefNull> uv_names = final_me->uv_map_names();
+  const unsigned short uvLayers = (unsigned short)uv_names.size();
+
+  // Active UV index for tangent calculation
+  StringRefNull active_uv_name = final_me->active_uv_map_name();
+  unsigned short activeUv = 0;
+  if (uvLayers > 0) {
+    const int active_uv_index = uv_names.index_of(active_uv_name);
+    activeUv = static_cast<unsigned short>(active_uv_index >= 0 ? active_uv_index : 0);
+  }
+
+  // Color attribute: only take the active one (no color_names() API)
+  std::optional<StringRef> active_color_opt = BKE_id_attributes_active_color_name((blender::ID *)final_me);
+  unsigned short colorLayers = active_color_opt.has_value() ? 1 : 0;
 
   RAS_MeshObject::LayersInfo layersInfo;
-  layersInfo.activeUv = (activeUv == -1) ? 0 : activeUv;
-  layersInfo.activeColor = (activeColor == -1) ? 0 : activeColor;
+  layersInfo.activeUv = activeUv;
+  layersInfo.activeColor = 0;
 
-  const unsigned short uvLayers = CustomData_number_of_layers(&final_me->corner_data,
-                                                              CD_PROP_FLOAT2);
-  const unsigned short colorLayers = CustomData_number_of_layers(&final_me->corner_data,
-                                                                 CD_PROP_BYTE_COLOR);
-
-  // Extract UV loops.
-  for (unsigned short i = 0; i < uvLayers; ++i) {
-    const std::string name = CustomData_get_layer_name(&final_me->corner_data, CD_PROP_FLOAT2, i);
-    const float(*uv)[2] = (const float(*)[2])CustomData_get_layer_n(
-        &final_me->corner_data, CD_PROP_FLOAT2, i);
-    layersInfo.layers.push_back({uv, nullptr, i, name});
-  }
-  // Extract color loops.
-  for (unsigned short i = 0; i < colorLayers; ++i) {
-    const std::string name = CustomData_get_layer_name(
-        &final_me->corner_data, CD_PROP_BYTE_COLOR, i);
-    blender::MLoopCol *col = (blender::MLoopCol *)CustomData_get_layer_n(
-        &final_me->corner_data, CD_PROP_BYTE_COLOR, i);
-    layersInfo.layers.push_back({nullptr, col, i, name});
+  // Extract UV loops using modern attribute API.
+  unsigned short uv_index = 0;
+  for (StringRefNull name : uv_names) {
+    if (auto uv_attr = attributes.lookup<float2>(name, bke::AttrDomain::Corner)) {
+      RAS_MeshObject::Layer layer{};
+      layer.luvs = uv_attr.varray;
+      layer.index = uv_index;
+      layer.name = std::string(name);
+      layersInfo.layers.push_back(std::move(layer));
+    }
+    ++uv_index;
   }
 
-  const bke::AttributeAccessor attributes = final_me->attributes();
+  // Extract color loop (active only).
+  if (colorLayers > 0) {
+    StringRef color_name = *active_color_opt;
+    if (auto col_attr = attributes.lookup<ColorGeometry4b>(color_name, bke::AttrDomain::Corner)) {
+      RAS_MeshObject::Layer layer{};
+      layer.color = col_attr.varray;
+      layer.index = 0;
+      layer.name = std::string(color_name);
+      layersInfo.layers.push_back(std::move(layer));
+    }
+  }
 
   Array<Array<float4>> tangent = {};
   if (uvLayers > 0) {
-    const StringRef active_uv_map = CustomData_get_active_layer_name(&final_me->corner_data, CD_PROP_FLOAT2);
-    const VArraySpan uv_map = *attributes.lookup<float2>(active_uv_map, bke::AttrDomain::Corner);
+    const VArraySpan uv_map = *attributes.lookup<float2>(active_uv_name, bke::AttrDomain::Corner);
     const VArray<bool> sharp_faces =
         attributes.lookup_or_default<bool>("sharp_face", bke::AttrDomain::Face, false).varray;
     tangent = bke::mesh::calc_uv_tangents(positions,
@@ -439,10 +445,6 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
   struct ConvertedMaterial {
     blender::Material *ma;
     RAS_MeshMaterial *meshmat;
-    bool visible;
-    bool twoside;
-    bool collider;
-    bool wire;
   };
 
   const unsigned short totmat = max_ii(final_me->totcol, 1);
@@ -467,18 +469,14 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
     RAS_MeshMaterial *meshmat = meshobj->AddMaterial(bucket, i, vertformat);
 
     convertedMats[i] = {ma,
-                        meshmat,
-                        ((ma->game.flag & GEMAT_INVISIBLE) == 0),
-                        ((ma->game.flag & GEMAT_BACKCULL) == 0),
-                        ((ma->game.flag & GEMAT_NOPHYSICS) == 0),
-                        bucket->IsWire()};
+                        meshmat};
   }
 
   const VArray<int> material_indices = *attributes.lookup_or_default<int>(
       "material_index", bke::AttrDomain::Face, 0);
 
-  const bool *sharp_faces = static_cast<const bool *>(
-      CustomData_get_layer_named(&final_me->face_data, CD_PROP_BOOL, "sharp_face"));
+  const VArray<bool> sharp_faces =
+      attributes.lookup_or_default<bool>("sharp_face", bke::AttrDomain::Face, false).varray;
 
   const Span<float3> vertex_normals = final_me->vert_normals();
   const Span<float3> face_normals = final_me->face_normals();
@@ -509,7 +507,7 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
         const MT_Vector3 pt(vp);
 
         // Normal: flat or smooth
-        const bool flat = (sharp_faces && sharp_faces[face_i]);
+        const bool flat = !sharp_faces.is_empty() && sharp_faces[face_i];
         const float3 normal = flat ? face_normals[face_i] : vertex_normals[vert_i];
         const MT_Vector3 no(normal.x, normal.y, normal.z);
 
@@ -521,10 +519,9 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
           const float4 &t = tangent[tangent_layer][vert_i];
           tan = MT_Vector4(t.x, t.y, t.z, t.w);
         }
-        MT_Vector2 uvs[RAS_Texture::MaxUnits];
-        unsigned int rgba[RAS_Texture::MaxUnits];
-
-        BL_GetUvRgba(layersInfo.layers, vert_i, uvs, rgba, uvLayers, colorLayers);
+        MT_Vector2 uvs[BL_Texture::MaxUnits];
+        unsigned int rgba[BL_Texture::MaxUnits];
+        BL_GetUvRgba(layersInfo.layers, corner, uvs, rgba, uvLayers, colorLayers);
 
         vertices[vert_i] = meshobj->AddVertex(meshmat, pt, uvs, tan, rgba, no, flat, vert_i);
       }
@@ -532,7 +529,7 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
     }
 
     // Add the triangle
-    meshobj->AddPolygon(meshmat, 3, tri_indices, mat.visible, mat.collider, mat.twoside);
+    meshobj->AddPolygon(meshmat, 3, tri_indices);
   }
 
   // keep meshobj->m_sharedvertex_map for reinstance phys mesh.
@@ -854,27 +851,6 @@ static KX_GameObject *BL_gameobject_from_blenderobject(blender::Object *ob,
 
       break;
     }
-
-    case OB_EMPTY:
-    case OB_LIGHTPROBE:
-    case OB_MBALL:
-    case OB_SURF:
-    case OB_GREASE_PENCIL:
-    case OB_POINTCLOUD:
-    case OB_VOLUME:
-    case OB_CURVES:
-    case OB_SPEAKER: {
-#ifdef WITH_PYTHON
-      gameobj = BL_gameobject_from_customobject(ob, &KX_GameObject::Type, kxscene);
-#endif
-
-      if (!gameobj) {
-        gameobj = new KX_EmptyObject();
-      }
-      // set transformation
-      break;
-    }
-
     case OB_FONT: {
       /* font objects have no bounding box */
       KX_FontObject *fontobj = nullptr;
@@ -889,33 +865,35 @@ static KX_GameObject *BL_gameobject_from_blenderobject(blender::Object *ob,
         fontobj = new KX_FontObject();
       }
 
-      fontobj->SetRasterizer(rasty);
-
       gameobj = fontobj;
 
       kxscene->GetFontList()->Add(CM_AddRef(fontobj));
       break;
     }
-
-#ifdef THREADED_DAG_WORKAROUND
-    case OB_CURVES_LEGACY: {
-      /*blender::bContext *C = KX_GetActiveEngine()->GetContext();
-      if (ob->runtime.curve_cache == nullptr) {
-        blender::Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
-        BKE_displist_make_curveTypes(
-            depsgraph, blenderscene, DEG_get_evaluated_object(depsgraph, ob), false, false);
-      }*/
-      // eevee add curves to scene.objects list
+    case OB_EMPTY:
+    case OB_LIGHTPROBE:
+    case OB_MBALL:
+    case OB_SURF:
+    case OB_GREASE_PENCIL:
+    case OB_GPENCIL_LEGACY:
+    case OB_CURVES_LEGACY:
+    case OB_POINTCLOUD:
+    case OB_LATTICE:
+    case OB_VOLUME:
+    case OB_CURVES:
+    case OB_SPEAKER: {
 #ifdef WITH_PYTHON
       gameobj = BL_gameobject_from_customobject(ob, &KX_GameObject::Type, kxscene);
 #endif
+
       if (!gameobj) {
         gameobj = new KX_EmptyObject();
       }
       // set transformation
       break;
     }
-#endif
+    default:
+      break;
   }
 
   if (gameobj) {
@@ -954,7 +932,7 @@ struct BL_parentChildLink {
   SG_Node *m_gamechildnode;
 };
 
-static blender::ListBase *BL_GetActiveConstraint(blender::Object *ob)
+static blender::ListBaseT<blender::bConstraint> *BL_GetActiveConstraint(blender::Object *ob)
 {
   if (!ob)
     return nullptr;
@@ -965,8 +943,8 @@ static blender::ListBase *BL_GetActiveConstraint(blender::Object *ob)
 static void BL_ConvertComponentsObject(KX_GameObject *gameobj, blender::Object *blenderobj)
 {
 #ifdef WITH_PYTHON
-  blender::PythonProxy *pp = (blender::PythonProxy *)blenderobj->components.first;
-  PyObject *arg_dict = NULL, *args = NULL, *mod = NULL, *cls = NULL, *pycomp = NULL, *ret = NULL;
+  blender::PythonProxy *pp = blenderobj->components.first();
+  PyObject *arg_dict = nullptr, *args = nullptr, *mod = nullptr, *cls = nullptr, *pycomp = nullptr, *ret = nullptr;
 
   if (!pp) {
     return;
@@ -1049,13 +1027,13 @@ static void BL_ConvertComponentsObject(KX_GameObject *gameobj, blender::Object *
 
 static std::vector<blender::Object *> lod_level_object_list(ViewLayer *view_layer)
 {
-  Base *base = (Base *)view_layer->object_bases.first;
+  Base *base = view_layer->object_bases.first();
   std::vector<blender::Object *> lod_objs = {};
 
   while (base) {
     blender::Object *ob = base->object;
     if (ob) {
-      for (LodLevel *level = (LodLevel *)ob->lodlevels.first; level; level = level->next) {
+      for (LodLevel *level = ob->lodlevels.first(); level; level = level->next) {
         if (level->source) {
           lod_objs.push_back(level->source);
         }
@@ -1193,7 +1171,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
                               RAS_Rasterizer *rendertools,
                               RAS_ICanvas *canvas,
                               BL_SceneConverter *converter,
-                              blender::Object *single_object,
+                              blender::Object *runtime_converted_object, // With KX_Scene::ConvertBlenderObject() or similar 2.8+ APIs
                               bool alwaysUseExpandFraming,
                               bool libloading)
 {
@@ -1231,7 +1209,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
    * and both are on the active layer. */
   EXP_ListValue<KX_GameObject> *convertedlist = new EXP_ListValue<KX_GameObject>();
 
-  if (!single_object) {
+  if (!runtime_converted_object) {
 
     if (alwaysUseExpandFraming) {
       frame_type = RAS_FrameSettings::e_frame_extend;
@@ -1290,15 +1268,15 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
   EXP_ListValue<KX_GameObject> *logicbrick_conversionlist = new EXP_ListValue<KX_GameObject>();
 
-  if (!single_object) {
+  if (!runtime_converted_object) {
     // Convert actions to actionmap
     blender::bAction *curAct;
-    for (curAct = (blender::bAction *)maggie->actions.first; curAct; curAct = (blender::bAction *)curAct->id.next) {
+    for (curAct = maggie->actions.first(); curAct; curAct = (blender::bAction *)curAct->id.next) {
       logicmgr->RegisterActionName(curAct->id.name + 2, curAct);
     }
   }
   else {
-    for (blender::bActuator *actu = (blender::bActuator *)single_object->actuators.first; actu; actu = actu->next) {
+    for (blender::bActuator *actu = runtime_converted_object->actuators.first(); actu; actu = actu->next) {
       if (actu->type == ACT_ACTION) {
         bActionActuator *actionActu = (bActionActuator *)actu->data;
         if (actionActu->act != nullptr) {
@@ -1326,8 +1304,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   std::vector<blender::Object *> lod_objects = lod_level_object_list(
       BKE_view_layer_default_view(blenderscene));
 
-  bool converting_during_runtime = single_object != nullptr;
-  bool converting_instance_col_at_runtime = single_object && single_object->instance_collection && converter->FindGameObject(single_object) == nullptr;
+  bool converting_during_runtime = runtime_converted_object != nullptr;
+  bool converting_instance_col_at_runtime = runtime_converted_object && runtime_converted_object->instance_collection && converter->FindGameObject(runtime_converted_object) == nullptr;
 
   // Let's support scene set.
   // Beware of name conflict in linked data, it will not crash but will create confusion
@@ -1337,7 +1315,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
     blender::Object *blenderobject = base->object;
 
     if (converter->FindGameObject(blenderobject) != nullptr) {
-      if (single_object && single_object == blenderobject) {
+      if (runtime_converted_object && runtime_converted_object == blenderobject) {
         CM_Warning("Attempt to convert the same blender::Object several times: " << blenderobject->id.name + 2);
       }
       continue;
@@ -1347,8 +1325,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
       continue;
     }
 
-    if (single_object) {
-      if (blenderobject != single_object) {
+    if (runtime_converted_object) {
+      if (blenderobject != runtime_converted_object) {
         continue;
       }
     }
@@ -1388,6 +1366,17 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
       if (gameobj->IsDupliGroup()) {  // Don't bother with groups during single object conversion
         grouplist.insert(blenderobject->instance_collection);
+      }
+
+      if (blenderobject->gameflag & OB_DUPLI_UPBGE && isInActiveLayer) {
+        /* When the object is an upbge dupli base (not not an upbge dupli instance),
+         * as there is not behaviour defined when this base in an active layer (visibled
+         * at conversion time), we choose, for convenience, to make this kind of blenderobject
+         * unsynced with depsgraph (for transform updates - As bge SceneGraph is already abled
+         * to handle most transforms as well as Depsgraph).
+         * Here we just mark it as an upbge dupli base.
+         */
+        gameobj->SetIsUpbgeDupliBase();
       }
 
       /* Note about memory leak issues:
@@ -1455,7 +1444,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
       CTX_wm_region_view3d(KX_GetActiveEngine()->GetContext())->persp == RV3D_CAMOB) {
     KX_Camera *gamecamera = (KX_Camera *)converter->FindGameObject(blenderscene->camera);
 
-    if (gamecamera && !single_object)
+    if (gamecamera && !runtime_converted_object)
       kxscene->SetActiveCamera(gamecamera);
   }
 
@@ -1464,7 +1453,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
   for (pcit = vec_parent_child.begin(); !(pcit == vec_parent_child.end()); ++pcit) {
 
-    if (single_object && !converting_instance_col_at_runtime) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
       /* Don't bother with object children during single object conversion */
       std::cout << "Warning: blender::Object's children are not converted during runtime" << std::endl;
       break;
@@ -1560,8 +1549,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
   // find 'root' parents (object that has not parents in SceneGraph)
   for (KX_GameObject *gameobj : sumolist) {
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (gameobj->GetBlenderObject() != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (gameobj->GetBlenderObject() != runtime_converted_object) {
         continue;
       }
     }
@@ -1571,7 +1560,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
     }
   }
 
-  if (!single_object) {
+  if (!runtime_converted_object) {
     kxscene->GetPhysicsEnvironment()->SetNumTimeSubSteps(blenderscene->gm.physubstep);
   }
 
@@ -1581,8 +1570,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
     for (KX_GameObject *gameobj : sumolist) {
       blender::Object *blenderobject = gameobj->GetBlenderObject();
 
-      if (single_object && !converting_instance_col_at_runtime) {
-        if (blenderobject != single_object) {
+      if (runtime_converted_object && !converting_instance_col_at_runtime) {
+        if (blenderobject != runtime_converted_object) {
           continue;
         }
       }
@@ -1603,18 +1592,18 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   for (KX_GameObject *gameobj : sumolist) {
     PHY_IPhysicsEnvironment *physEnv = kxscene->GetPhysicsEnvironment();
     blender::Object *blenderobject = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobject != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobject != runtime_converted_object) {
         continue;
       }
     }
-    blender::ListBase *conlist = BL_GetActiveConstraint(blenderobject);
+    blender::ListBaseT<blender::bConstraint> *conlist = BL_GetActiveConstraint(blenderobject);
     blender::bConstraint *curcon;
 
     if (!conlist)
       continue;
 
-    for (curcon = (blender::bConstraint *)conlist->first; curcon; curcon = (blender::bConstraint *)curcon->next) {
+    for (curcon = conlist->first(); curcon; curcon = (blender::bConstraint *)curcon->next) {
       if (curcon->type != CONSTRAINT_TYPE_RIGIDBODYJOINT)
         continue;
 
@@ -1649,7 +1638,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
     }
   }
 
-  if (!single_object) {
+  if (!runtime_converted_object) {
     KX_SetActiveScene(kxscene);
   }
 
@@ -1658,8 +1647,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   if (obssimulation) {
     for (KX_GameObject *gameobj : objectlist) {
       blender::Object *blenderobject = gameobj->GetBlenderObject();
-      if (single_object && !converting_instance_col_at_runtime) {
-        if (blenderobject != single_object) {
+      if (runtime_converted_object && !converting_instance_col_at_runtime) {
+        if (blenderobject != runtime_converted_object) {
           continue;
         }
       }
@@ -1672,8 +1661,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   // process navigation mesh objects
   for (KX_GameObject *gameobj : objectlist) {
     blender::Object *blenderobject = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobject != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobject != runtime_converted_object) {
         continue;
       }
     }
@@ -1687,8 +1676,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   }
   for (KX_GameObject *gameobj : inactivelist) {
     blender::Object *blenderobject = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobject != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobject != runtime_converted_object) {
         continue;
       }
     }
@@ -1701,8 +1690,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   // convert logic bricks, sensors, controllers and actuators
   for (KX_GameObject *gameobj : logicbrick_conversionlist) {
     blender::Object *blenderobj = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobj != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobj != runtime_converted_object) {
         continue;
       }
     }
@@ -1720,8 +1709,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   }
   for (KX_GameObject *gameobj : logicbrick_conversionlist) {
     blender::Object *blenderobj = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobj != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobj != runtime_converted_object) {
         continue;
       }
     }
@@ -1732,8 +1721,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   }
   for (KX_GameObject *gameobj : logicbrick_conversionlist) {
     blender::Object *blenderobj = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobj != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobj != runtime_converted_object) {
         continue;
       }
     }
@@ -1754,8 +1743,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   // apply the initial state to controllers, only on the active objects as this registers the
   // sensors
   for (KX_GameObject *gameobj : objectlist) {
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (gameobj->GetBlenderObject() != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (gameobj->GetBlenderObject() != runtime_converted_object) {
         continue;
       }
     }
@@ -1765,8 +1754,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   // Convert the python components of each object.
   for (KX_GameObject *gameobj : sumolist) {
     blender::Object *blenderobj = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobj != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobj != runtime_converted_object) {
         continue;
       }
     }
@@ -1775,8 +1764,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
   for (KX_GameObject *gameobj : objectlist) {
     blender::Object *blenderobj = gameobj->GetBlenderObject();
-    if (single_object && !converting_instance_col_at_runtime) {
-      if (blenderobj != single_object) {
+    if (runtime_converted_object && !converting_instance_col_at_runtime) {
+      if (blenderobj != runtime_converted_object) {
         continue;
       }
     }
@@ -1818,7 +1807,7 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
         gameobj->SetVisible(false, false);
 
         /* Don't bother with groups during single object conversion */
-        if (!single_object) {
+        if (!runtime_converted_object) {
           kxscene->DupliGroupRecurse(gameobj, 0);
         }
       }
@@ -1826,11 +1815,11 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   }
   else {
     /* If we are converting instance collections during runtime only */
-    if (single_object) {
+    if (runtime_converted_object) {
       /* If we are converting an instance collection at runtime, don't loop through
        * all objects in active layer to avoid creating again previously created
        * dupligroups */
-      KX_GameObject *gameobj = converter->FindGameObject(single_object);
+      KX_GameObject *gameobj = converter->FindGameObject(runtime_converted_object);
       /* If instance collection is in an Active layer */
       if (gameobj->GetLayer() == 1) {
         gameobj->SetVisible(false, false);

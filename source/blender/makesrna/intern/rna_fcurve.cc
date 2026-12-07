@@ -191,9 +191,9 @@ static const EnumPropertyItem rna_enum_driver_target_context_property_items[] = 
 
 #  include "DNA_scene_types.h"
 
-#  include "BLI_listbase.h"
-#  include "BLI_string.h"
-#  include "BLI_string_utf8.h"
+#  include "BLI_listbase.hh"
+#  include "BLI_string.hh"
+#  include "BLI_string_utf8.hh"
 
 #  include "ANIM_action.hh"
 #  include "ANIM_fcurve.hh"
@@ -327,12 +327,11 @@ static void rna_DriverTarget_update_data(Main *bmain, Scene *scene, PointerRNA *
   DriverTarget *dtar = static_cast<DriverTarget *>(ptr->data);
   FCurve *fcu = rna_FCurve_find_driver_by_target(ptr->owner_id, dtar);
   BLI_assert(fcu); /* This hints at an internal error, data may be corrupt. */
-  if (UNLIKELY(fcu == nullptr)) {
+  if (fcu == nullptr) [[unlikely]] {
     return;
   }
   /* Find function ensures it's never nullptr. */
   ChannelDriver *driver = fcu->driver;
-  fcu->flag &= ~FCURVE_DISABLED;
   rna_ChannelDriver_update_data_impl(bmain, scene, ptr->owner_id, driver);
 }
 
@@ -341,12 +340,11 @@ static void rna_DriverVariable_update_name(Main *bmain, Scene *scene, PointerRNA
   DriverVar *dvar = static_cast<DriverVar *>(ptr->data);
   FCurve *fcu = rna_FCurve_find_driver_by_variable(ptr->owner_id, dvar);
   BLI_assert(fcu); /* This hints at an internal error, data may be corrupt. */
-  if (UNLIKELY(fcu == nullptr)) {
+  if (fcu == nullptr) [[unlikely]] {
     return;
   }
   /* Find function ensures it's never nullptr. */
   ChannelDriver *driver = fcu->driver;
-  fcu->flag &= ~FCURVE_DISABLED;
   rna_ChannelDriver_update_data_impl(bmain, scene, ptr->owner_id, driver);
   BKE_driver_invalidate_expression(driver, false, true);
 }
@@ -356,12 +354,11 @@ static void rna_DriverVariable_update_data(Main *bmain, Scene *scene, PointerRNA
   DriverVar *dvar = static_cast<DriverVar *>(ptr->data);
   FCurve *fcu = rna_FCurve_find_driver_by_variable(ptr->owner_id, dvar);
   BLI_assert(fcu); /* This hints at an internal error, data may be corrupt. */
-  if (UNLIKELY(fcu == nullptr)) {
+  if (fcu == nullptr) [[unlikely]] {
     return;
   }
   /* Find function ensures it's never nullptr. */
   ChannelDriver *driver = fcu->driver;
-  fcu->flag &= ~FCURVE_DISABLED;
   rna_ChannelDriver_update_data_impl(bmain, scene, ptr->owner_id, driver);
 }
 
@@ -370,12 +367,17 @@ static void rna_DriverVariable_update_data(Main *bmain, Scene *scene, PointerRNA
 void rna_DriverTarget_id_set(PointerRNA *ptr, PointerRNA value, struct ReportList * /*reports*/)
 {
   DriverTarget *data = ptr->data_as<DriverTarget>();
+
+  /* Note that value.owner_id may be nullptr, for example when called from #button_string_set() in
+   * interface.cc. This path is hit when a linked datablock is selected from a drop-down selector,
+   * for example in the Driver editor's variable definition UI. This means that `value` should not
+   * be passed as-is to other code. */
   ID *id = value.data_as<ID>();
+
   if (!id) {
     data->id = nullptr;
     return;
   }
-  BLI_assert(id == value.owner_id);
   if (ptr->owner_id && !BKE_id_can_use_id(*ptr->owner_id, *id)) {
     return;
   }
@@ -475,7 +477,7 @@ static void rna_DriverVariable_type_set(PointerRNA *ptr, int value)
   DriverVar *dvar = static_cast<DriverVar *>(ptr->data);
 
   /* call the API function for this */
-  driver_change_variable_type(dvar, value);
+  driver_change_variable_type(dvar, eDriverVar_Types(value));
 }
 
 void rna_DriverVariable_name_set(PointerRNA *ptr, const char *value)
@@ -594,6 +596,26 @@ static std::optional<std::string> rna_FCurve_path(const PointerRNA *ptr)
 
   animrig::Action &action = reinterpret_cast<bAction *>(ptr->owner_id)->wrap();
 
+  if (std::optional<AncestorPointerRNA> channelbag_ancestor_ptr =
+          RNA_struct_search_closest_ancestor_by_type(ptr, RNA_ActionChannelbag))
+  {
+    /* Pass the FCurve ancestors to the Channelbag pointer as well, to give the
+     * rna_Channelbag_path() direct access to the containing ActionLayer. */
+    const PointerRNA channelbag_ptr = {
+        &action.id, channelbag_ancestor_ptr->type, channelbag_ancestor_ptr->data, ptr->ancestors};
+    BLI_assert_msg(channelbag_ptr.has_data(), "PointerRNA ancestors should not be nullptr");
+
+    const animrig::Channelbag *channelbag = channelbag_ptr.data_as<animrig::Channelbag>();
+    std::optional<std::string> channelbag_path = rna_Channelbag_path(&channelbag_ptr);
+    BLI_assert_msg(channelbag_path, "ActionChannelbag instances should have an RNA path");
+
+    /* Find the F-Curve index. */
+    const int64_t index = channelbag->fcurves().first_index(fcurve);
+    if (index >= 0) {
+      return fmt::format("{}.fcurves[{}]", *channelbag_path, index);
+    }
+  }
+
   for (animrig::Layer *layer : action.layers()) {
     for (animrig::Strip *strip : layer->strips()) {
       if (strip->type() != animrig::Strip::Type::Keyframe) {
@@ -604,8 +626,12 @@ static std::optional<std::string> rna_FCurve_path(const PointerRNA *ptr)
       for (animrig::Channelbag *channelbag : strip_data.channelbags()) {
         const int fcurve_index = channelbag->fcurves().first_index_try(fcurve);
         if (fcurve_index != -1) {
-          PointerRNA channelbag_ptr = RNA_pointer_create_discrete(
-              &action.id, RNA_ActionChannelbag, channelbag);
+          const PointerRNA layer_ptr = RNA_pointer_create_id_subdata(
+              action.id, RNA_ActionLayer, layer);
+          const PointerRNA strip_ptr = RNA_pointer_create_with_parent(
+              layer_ptr, RNA_ActionStrip, strip);
+          const PointerRNA channelbag_ptr = RNA_pointer_create_with_parent(
+              layer_ptr, RNA_ActionChannelbag, channelbag);
           const std::optional<std::string> channelbag_path = rna_Channelbag_path(&channelbag_ptr);
           return fmt::format("{}.fcurves[{}]", *channelbag_path, fcurve_index);
         }
@@ -620,38 +646,24 @@ static void rna_FCurve_RnaPath_get(PointerRNA *ptr, char *value)
 {
   FCurve *fcu = static_cast<FCurve *>(ptr->data);
 
-  if (fcu->rna_path) {
-    strcpy(value, fcu->rna_path);
-  }
-  else {
-    value[0] = '\0';
-  }
+  strcpy(value, fcu->rna_path().c_str());
 }
 
 static int rna_FCurve_RnaPath_length(PointerRNA *ptr)
 {
   FCurve *fcu = static_cast<FCurve *>(ptr->data);
-
-  if (fcu->rna_path) {
-    return strlen(fcu->rna_path);
-  }
-  return 0;
+  return fcu->rna_path().size();
 }
 
 static void rna_FCurve_RnaPath_set(PointerRNA *ptr, const char *value)
 {
   FCurve *fcu = static_cast<FCurve *>(ptr->data);
 
-  if (fcu->rna_path) {
-    MEM_delete(fcu->rna_path);
-  }
-
   if (value[0]) {
-    fcu->rna_path = BLI_strdup(value);
-    fcu->flag &= ~FCURVE_DISABLED;
+    fcu->rna_path_set(value);
   }
   else {
-    fcu->rna_path = nullptr;
+    fcu->rna_path_set("");
   }
 }
 
@@ -669,7 +681,7 @@ static void rna_FCurve_group_set(PointerRNA *ptr, PointerRNA value, ReportList *
            vid);
     return;
   }
-  if (value.data && (pid != vid)) {
+  if (value && (pid != vid)) {
     /* ids differ, can't do this, should raise an error */
     printf("ERROR: IDs differ - ptr=%p vs value=%p\n", pid, vid);
     return;
@@ -711,7 +723,7 @@ static void rna_FCurve_group_set(PointerRNA *ptr, PointerRNA value, ReportList *
     printf(
         "ERROR: F-Curve (datapath: '%s') doesn't belong to the same channel bag as "
         "channel group '%s'\n",
-        fcu->rna_path,
+        fcu->rna_path().c_str(),
         group->name);
     return;
   }
@@ -721,6 +733,32 @@ static void rna_FCurve_group_set(PointerRNA *ptr, PointerRNA value, ReportList *
 static void rna_FCurve_range(FCurve *fcu, float range[2])
 {
   BKE_fcurve_calc_range(fcu, range, range + 1, false);
+}
+
+static bool has_shown_is_valid_warning = false;
+
+static void rna_FCurve_is_valid_warn()
+{
+  if (!has_shown_is_valid_warning) {
+    /* This function comes from a time where the FCurve stored a flag that determined if it's path
+     * can be resolved. Conceptually that is not the correct approach since an FCurve can be used
+     * by 2 different objects and it may resolve only on one of them. The flag has since been
+     * removed, but the property is kept around for compatibility reasons. */
+    printf("WARNING: `is_valid` is deprecated and will always return true\n");
+    has_shown_is_valid_warning = true;
+  }
+}
+
+static bool rna_FCurve_is_valid_get(PointerRNA * /* ptr */)
+{
+  rna_FCurve_is_valid_warn();
+  return true;
+}
+
+/* No-op, so scripts setting it to re-enable an F-Curve keep working. */
+static void rna_FCurve_is_valid_set(PointerRNA * /* ptr */, bool /* value */)
+{
+  rna_FCurve_is_valid_warn();
 }
 
 static bool rna_FCurve_is_empty_get(PointerRNA *ptr)
@@ -764,8 +802,8 @@ static void rna_FCurve_update_data_relations(Main *bmain, Scene * /*scene*/, Poi
   DEG_relations_tag_update(bmain);
 }
 
-/* RNA update callback for F-Curves to indicate that there are copy-on-evaluation tagging/flushing
- * needed (e.g. for properties that affect how animation gets evaluated).
+/* RNA update callback for F-Curves to indicate that there are copy-on-evaluation
+ * tagging/flushing needed (e.g. for properties that affect how animation gets evaluated).
  */
 static void rna_FCurve_update_eval(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
 {
@@ -1194,15 +1232,12 @@ static FCM_EnvelopeData *rna_FModifierEnvelope_points_add(
       return nullptr;
     }
 
-    /* realloc memory for extra point */
-    env->data = static_cast<FCM_EnvelopeData *>(MEM_realloc_uninitialized(
-        (void *)env->data, (env->totvert + 1) * sizeof(FCM_EnvelopeData)));
-
-    /* move the points after the added point */
-    if (i < env->totvert) {
-      memmove(env->data + i + 1, env->data + i, (env->totvert - i) * sizeof(FCM_EnvelopeData));
-    }
-
+    /* Allocate memory for extra point, leaving space for it at index i. */
+    FCM_EnvelopeData *new_data = MEM_new_array<FCM_EnvelopeData>(env->totvert + 1, __func__);
+    std::copy_n(env->data, i, new_data);
+    std::copy(env->data + i, env->data + env->totvert, new_data + i + 1);
+    MEM_delete(env->data);
+    env->data = new_data;
     env->totvert++;
   }
   else {
@@ -1233,16 +1268,13 @@ static void rna_FModifierEnvelope_points_remove(
   rna_tag_animation_update(bmain, id);
 
   if (env->totvert > 1) {
-    /* move data after the removed point */
-
-    memmove(env->data + index,
-            env->data + (index + 1),
-            sizeof(FCM_EnvelopeData) * ((env->totvert - index) - 1));
-
-    /* realloc smaller array */
+    /* Copy the data around the removed point to a smaller array. */
+    FCM_EnvelopeData *new_data = MEM_new_array<FCM_EnvelopeData>(env->totvert - 1, __func__);
+    std::copy_n(env->data, index, new_data);
+    std::copy(env->data + index + 1, env->data + env->totvert, new_data + index);
+    MEM_delete(env->data);
+    env->data = new_data;
     env->totvert--;
-    env->data = static_cast<FCM_EnvelopeData *>(
-        MEM_realloc_uninitialized((void *)env->data, (env->totvert) * sizeof(FCM_EnvelopeData)));
   }
   else {
     /* just free array, since the only vert was deleted */
@@ -1369,7 +1401,7 @@ static void rna_def_fmodifier_function_generator(BlenderRNA *brna)
   prop = RNA_def_property(srna, "phase_multiplier", PROP_FLOAT, PROP_NONE);
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_ui_text(
-      prop, "Phase Multiple", "Scale factor determining the 'speed' of the function");
+      prop, "Phase Multiplier", "Scale factor determining the 'speed' of the function");
   RNA_def_property_update(prop, NC_ANIMATION | ND_KEYFRAME | NA_EDITED, "rna_FModifier_update");
   RNA_def_property_float_default(prop, 1.0);
 
@@ -1468,6 +1500,7 @@ static void rna_def_fmodifier_envelope_control_points(BlenderRNA *brna, Property
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_pointer(
       func, "point", "FModifierEnvelopeControlPoint", "", "Newly created control-point");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   func = RNA_def_function(srna, "remove", "rna_FModifierEnvelope_points_remove");
@@ -2200,6 +2233,7 @@ static void rna_def_channeldriver_variables(BlenderRNA *brna, PropertyRNA *cprop
   RNA_def_function_ui_description(func, "Add a new variable for the driver");
   /* return type */
   parm = RNA_def_pointer(func, "var", "DriverVariable", "", "Newly created Driver Variable");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
   RNA_def_function_return(func, parm);
 
   /* remove variable */
@@ -2686,18 +2720,29 @@ static void rna_def_fcurve(BlenderRNA *brna)
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", FCURVE_PROTECTED);
   RNA_def_property_ui_text(prop, "Lock", "F-Curve's settings cannot be edited");
   RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, nullptr);
+  RNA_def_property_ui_icon(prop, ICON_UNLOCKED, 1);
 
   prop = RNA_def_property(srna, "mute", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", FCURVE_MUTED);
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_ui_text(prop, "Muted", "Disable F-Curve evaluation");
   RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, "rna_FCurve_update_eval");
+  RNA_def_property_ui_icon(prop, ICON_CHECKBOX_HLT, -1);
+
+  prop = RNA_def_property(srna, "use_modifiers", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", FCURVE_MOD_OFF);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_ui_text(
+      prop, "Use Modifiers", "Enable F-Curve modifier evaluation for the whole F-Curve");
+  RNA_def_property_update(prop, NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, "rna_FCurve_update_eval");
+  RNA_def_property_ui_icon(prop, ICON_MODIFIER_ON, -1);
 
   prop = RNA_def_property(srna, "hide", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", FCURVE_VISIBLE);
   RNA_def_property_ui_text(
       prop, "Hide", "F-Curve and its keyframes are hidden in the Graph Editor graphs");
   RNA_def_property_update(prop, NC_SPACE | ND_SPACE_GRAPH, nullptr);
+  RNA_def_property_ui_icon(prop, ICON_HIDE_ON, -1);
 
   prop = RNA_def_property(srna, "auto_smoothing", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_items(prop, rna_enum_fcurve_auto_smoothing_items);
@@ -2707,13 +2752,9 @@ static void rna_def_fcurve(BlenderRNA *brna)
 
   /* State Info (for Debugging) */
   prop = RNA_def_property(srna, "is_valid", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", FCURVE_DISABLED);
+  RNA_def_property_boolean_funcs(prop, "rna_FCurve_is_valid_get", "rna_FCurve_is_valid_set");
   RNA_def_property_ui_text(
-      prop,
-      "Valid",
-      "False when F-Curve could not be evaluated in past, so should be skipped "
-      "when evaluating");
-  RNA_def_property_update(prop, NC_ANIMATION | ND_KEYFRAME_PROP, nullptr);
+      prop, "Valid", "Deprecated, always true (resolve the data path to check if it is valid)");
 
   prop = RNA_def_property(srna, "is_empty", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_funcs(prop, "rna_FCurve_is_empty_get", nullptr);

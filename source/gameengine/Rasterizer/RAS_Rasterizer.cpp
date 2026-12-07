@@ -39,8 +39,8 @@
 #include "RAS_OpenGLRasterizer.h"
 #include "RAS_Polygon.h"
 
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
 #include "GPU_framebuffer.hh"
 #include "GPU_immediate.hh"
 #include "GPU_matrix.hh"
@@ -67,8 +67,8 @@ RAS_Rasterizer::FrameBuffers::~FrameBuffers()
 
 inline void RAS_Rasterizer::FrameBuffers::Update(RAS_ICanvas *canvas)
 {
-  const unsigned int width = canvas->GetWidth() + 1;
-  const unsigned int height = canvas->GetHeight() + 1;
+  const unsigned int width = canvas->GetWidth();
+  const unsigned int height = canvas->GetHeight();
 
   if (width == m_width && height == m_height) {
     // No resize detected.
@@ -89,10 +89,6 @@ inline RAS_FrameBuffer *RAS_Rasterizer::FrameBuffers::GetFrameBuffer(FrameBuffer
 {
   if (!m_frameBuffers[fbtype]) {
     // The offscreen need to be created now.
-
-    // Check if the off screen type can support samples.
-    //    const bool sampleofs = fbtype == RAS_FRAMEBUFFER_EYE_LEFT0 ||
-    //                           fbtype == RAS_FRAMEBUFFER_EYE_RIGHT0;
 
     /* Some GPUs doesn't support high multisample value with GL_RGBA16F or GL_RGBA32F.
      * To avoid crashing we check if the off screen was created and if not decremente
@@ -131,106 +127,31 @@ RAS_Rasterizer::FrameBufferType RAS_Rasterizer::NextFilterFrameBuffer(FrameBuffe
 RAS_Rasterizer::FrameBufferType RAS_Rasterizer::NextRenderFrameBuffer(FrameBufferType type)
 {
   switch (type) {
-    case RAS_FRAMEBUFFER_EYE_LEFT0: {
-      return RAS_FRAMEBUFFER_EYE_LEFT1;
+    case RAS_FRAMEBUFFER_RENDER0: {
+      return RAS_FRAMEBUFFER_RENDER1;
     }
-    case RAS_FRAMEBUFFER_EYE_LEFT1: {
-      return RAS_FRAMEBUFFER_EYE_LEFT0;
+    case RAS_FRAMEBUFFER_RENDER1: {
+      return RAS_FRAMEBUFFER_RENDER0;
     }
-    case RAS_FRAMEBUFFER_EYE_RIGHT0: {
-      return RAS_FRAMEBUFFER_EYE_RIGHT1;
-    }
-    case RAS_FRAMEBUFFER_EYE_RIGHT1: {
-      return RAS_FRAMEBUFFER_EYE_RIGHT0;
-    }
-    // Passing a non-eye frame buffer is disallowed.
+    // Passing a non-render frame buffer is disallowed.
     default: {
       BLI_assert(false);
-      return RAS_FRAMEBUFFER_EYE_LEFT0;
+      return RAS_FRAMEBUFFER_RENDER0;
     }
   }
 }
 
 RAS_Rasterizer::RAS_Rasterizer()
-    : m_fogenabled(false),
-      m_time(0.0f),
-      m_ambient(0.0f, 0.0f, 0.0f),
+    : m_time(0.0f),
       m_campos(0.0f, 0.0f, 0.0f),
       m_camortho(false),
-      m_camnegscale(false),
-      m_stereomode(RAS_STEREO_NOSTEREO),
-      m_curreye(RAS_STEREO_LEFTEYE),
-      m_eyeseparation(0.0f),
-      m_focallength(0.0f),
-      m_setfocallength(false),
-      m_noOfScanlines(32),
-      m_clientobject(nullptr),
-      m_auxilaryClientInfo(nullptr),
-      m_shadowMode(RAS_SHADOW_NONE),
-      m_invertFrontFace(false),
-      m_last_frontface(true)
+      m_camnegscale(false)
 {
   m_impl.reset(new RAS_OpenGLRasterizer(this));
 }
 
 RAS_Rasterizer::~RAS_Rasterizer()
 {
-}
-
-void RAS_Rasterizer::InitScreenShaders()
-{
-  /*static int zero = 0;
-  static int one = 1;
-
-  {
-    DRWShadingGroup *shgrp =
-  DRW_shgroup_create(GPU_shader_get_builtin_shader(GPU_SHADER_DRAW_FRAME_BUFFER), nullptr);
-    DRW_shgroup_uniform_int(shgrp, "colortex", &zero, 1);
-
-    m_screenShaders.normal = shgrp;
-  }
-
-  {
-    DRWShadingGroup *shgrp =
-  DRW_shgroup_create(GPU_shader_get_builtin_shader(GPU_SHADER_STEREO_ANAGLYPH), nullptr);
-    DRW_shgroup_uniform_int(shgrp, "lefteyetex", &zero, 1);
-    DRW_shgroup_uniform_int(shgrp, "righteyetex", &one, 1);
-
-    m_screenShaders.anaglyph = shgrp;
-  }
-
-  {
-    DRWShadingGroup *shgrp =
-  DRW_shgroup_create(GPU_shader_get_builtin_shader(GPU_SHADER_STEREO_STIPPLE), nullptr);
-    DRW_shgroup_uniform_int(shgrp, "lefteyetex", &zero, 1);
-    DRW_shgroup_uniform_int(shgrp, "righteyetex", &one, 1);
-    DRW_shgroup_uniform_int(shgrp, "stippleid", &one, 1);
-
-    m_screenShaders.interlace = shgrp;
-  }
-
-  {
-    DRWShadingGroup *shgrp =
-  DRW_shgroup_create(GPU_shader_get_builtin_shader(GPU_SHADER_STEREO_STIPPLE), nullptr);
-    DRW_shgroup_uniform_int(shgrp, "lefteyetex", &zero, 1);
-    DRW_shgroup_uniform_int(shgrp, "righteyetex", &one, 1);
-    DRW_shgroup_uniform_int(shgrp, "stippleid", &zero, 1);
-
-    m_screenShaders.vinterlace = shgrp;
-  }*/
-}
-
-void RAS_Rasterizer::ExitScreenShaders()
-{
-  /*DRW_shgroup_free(m_screenShaders.normal);
-  DRW_shgroup_free(m_screenShaders.anaglyph);
-  DRW_shgroup_free(m_screenShaders.interlace);
-  DRW_shgroup_free(m_screenShaders.vinterlace);*/
-}
-
-void RAS_Rasterizer::SetAmbientColor(const MT_Vector3 &color)
-{
-  m_ambient = color;
 }
 
 void RAS_Rasterizer::Init(RAS_ICanvas *canvas)
@@ -248,48 +169,22 @@ void RAS_Rasterizer::Init(RAS_ICanvas *canvas)
 
 void RAS_Rasterizer::Exit()
 {
-  // SetClearDepth(1.0f);
-  // SetColorMask(true, true, true, true);
   GPU_color_mask(true, true, true, true);
   GPU_apply_state();
-
-  // SetClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-
-  // Clear(RAS_COLOR_BUFFER_BIT | RAS_DEPTH_BUFFER_BIT);
   GPU_framebuffer_clear_color_depth(GPU_framebuffer_active_get(), {0.0, 0.0, 0.0, 0.0}, 1.0f);
 }
 
 void RAS_Rasterizer::BeginFrame(double time)
 {
   m_time = time;
-
   GPU_matrix_reset();
-
-  // SetFrontFace(true);
-
   m_impl->BeginFrame();
-
-  // Render Tools
-  m_clientobject = nullptr;
-  m_lastlightlayer = -1;
-  m_lastauxinfo = nullptr;
-  m_lastlighting = true; /* force disable in DisableLights() */
 }
 
 void RAS_Rasterizer::EndFrame()
 {
   GPU_color_mask(true, true, true, true);
   GPU_apply_state();
-}
-
-void RAS_Rasterizer::SetShadowMode(RAS_Rasterizer::ShadowType shadowmode)
-{
-  m_shadowMode = shadowmode;
-}
-
-RAS_Rasterizer::ShadowType RAS_Rasterizer::GetShadowMode()
-{
-  return m_shadowMode;
 }
 
 unsigned int *RAS_Rasterizer::MakeScreenshot(int x, int y, int width, int height)
@@ -363,193 +258,16 @@ void RAS_Rasterizer::DrawFrameBuffer(RAS_ICanvas *canvas, RAS_FrameBuffer *frame
   DrawFrameBuffer(frameBuffer, nullptr);
 }
 
-void RAS_Rasterizer::DrawStereoFrameBuffer(RAS_ICanvas *canvas,
-                                           RAS_FrameBuffer *leftFb,
-                                           RAS_FrameBuffer *rightFb)
-{
-  //	//if (leftFb->GetSamples() > 0) {
-  //	//	// Then leftFb == RAS_FrameBuffer_EYE_LEFT0.
-  //	//	leftFb = leftFb->Blit(GetFrameBuffer(RAS_FrameBuffer_EYE_LEFT1), true, false);
-  //	//}
-  //
-  //	//if (rightFb->GetSamples() > 0) {
-  //	//	// Then rightFb == RAS_FrameBuffer_EYE_RIGHT0.
-  //	//	rightFb = rightFb->Blit(GetFrameBuffer(RAS_FrameBuffer_EYE_RIGHT1), true, false);
-  //	//}
-  //
-  //	const RAS_Rect& viewport = canvas->GetViewportArea();
-  //	SetViewport(viewport.GetLeft(), viewport.GetBottom(), viewport.GetWidth() + 1,
-  // viewport.GetHeight() + 1); 	SetScissor(viewport.GetLeft(), viewport.GetBottom(),
-  // viewport.GetWidth() + 1, viewport.GetHeight() + 1);
-  //
-  //// 	Disable(RAS_CULL_FACE);
-  //// 	SetDepthFunc(RAS_ALWAYS);
-  //
-  //	GPU_framebuffer_restore();
-  //	GPU_texture_bind(GPU_framebuffer_color_texture(leftFb->GetFrameBuffer()), 0);
-  //	GPU_texture_bind(GPU_framebuffer_color_texture(rightFb->GetFrameBuffer()), 1);
-  //
-  //	switch (m_stereomode) {
-  //		case RAS_STEREO_INTERLACED:
-  //		{
-  //			DRW_bind_shader_shgroup(m_screenShaders.interlace/*, (DRWState)(DRW_STATE_WRITE_COLOR |
-  // DRW_STATE_DEPTH_ALWAYS)*/); 			break;
-  //		}
-  //		case RAS_STEREO_VINTERLACE:
-  //		{
-  //			DRW_bind_shader_shgroup(m_screenShaders.interlace/*, (DRWState)(DRW_STATE_WRITE_COLOR |
-  // DRW_STATE_DEPTH_ALWAYS)*/); 			break;
-  //		}
-  //		case RAS_STEREO_ANAGLYPH:
-  //		{
-  //			DRW_bind_shader_shgroup(m_screenShaders.anaglyph/*, (DRWState)(DRW_STATE_WRITE_COLOR |
-  // DRW_STATE_DEPTH_ALWAYS)*/); 			break;
-  //		}
-  //		default:
-  //		{
-  //			BLI_assert(false);
-  //		}
-  //	}
-  //
-  //	DrawOverlayPlane();
-  //
-  //	GPU_texture_unbind(GPU_framebuffer_color_texture(leftFb->GetFrameBuffer()));
-  //	GPU_texture_unbind(GPU_framebuffer_color_texture(rightFb->GetFrameBuffer()));
-  //
-  //// 	SetDepthFunc(RAS_LEQUAL);
-  //// 	Enable(RAS_CULL_FACE);
-}
-
-RAS_Rect RAS_Rasterizer::GetRenderArea(RAS_ICanvas *canvas, StereoEye eye)
+RAS_Rect RAS_Rasterizer::GetRenderArea(RAS_ICanvas *canvas)
 {
   RAS_Rect area;
-  // only above/below stereo method needs viewport adjustment
-  switch (m_stereomode) {
-    case RAS_STEREO_ABOVEBELOW: {
-      switch (eye) {
-        case RAS_STEREO_LEFTEYE: {
-          // upper half of window
-          area.SetLeft(0);
-          area.SetBottom(canvas->GetHeight() - int(canvas->GetHeight() - m_noOfScanlines) / 2);
-
-          area.SetRight(int(canvas->GetWidth()));
-          area.SetTop(int(canvas->GetHeight()));
-          break;
-        }
-        case RAS_STEREO_RIGHTEYE: {
-          // lower half of window
-          area.SetLeft(0);
-          area.SetBottom(0);
-          area.SetRight(int(canvas->GetWidth()));
-          area.SetTop(int(canvas->GetHeight() - m_noOfScanlines) / 2);
-          break;
-        }
-      }
-      break;
-    }
-    case RAS_STEREO_3DTVTOPBOTTOM: {
-      switch (eye) {
-        case RAS_STEREO_LEFTEYE: {
-          // upper half of window
-          area.SetLeft(0);
-          area.SetBottom(canvas->GetHeight() - canvas->GetHeight() / 2);
-
-          area.SetRight(canvas->GetWidth());
-          area.SetTop(canvas->GetHeight());
-          break;
-        }
-        case RAS_STEREO_RIGHTEYE: {
-          // lower half of window
-          area.SetLeft(0);
-          area.SetBottom(0);
-          area.SetRight(canvas->GetWidth());
-          area.SetTop(canvas->GetHeight() / 2);
-          break;
-        }
-      }
-      break;
-    }
-    case RAS_STEREO_SIDEBYSIDE: {
-      switch (eye) {
-        case RAS_STEREO_LEFTEYE: {
-          // Left half of window
-          area.SetLeft(0);
-          area.SetBottom(0);
-          area.SetRight(canvas->GetWidth() / 2);
-          area.SetTop(canvas->GetHeight());
-          break;
-        }
-        case RAS_STEREO_RIGHTEYE: {
-          // Right half of window
-          area.SetLeft(canvas->GetWidth() / 2);
-          area.SetBottom(0);
-          area.SetRight(canvas->GetWidth());
-          area.SetTop(canvas->GetHeight());
-          break;
-        }
-      }
-      break;
-    }
-    default: {
-      // every available pixel
-      area.SetLeft(0);
-      area.SetBottom(0);
-      area.SetRight(int(canvas->GetWidth()));
-      area.SetTop(int(canvas->GetHeight()));
-      break;
-    }
-  }
+  // every available pixel
+  area.SetLeft(0);
+  area.SetBottom(0);
+  area.SetRight(int(canvas->GetWidth()));
+  area.SetTop(int(canvas->GetHeight()));
 
   return area;
-}
-
-void RAS_Rasterizer::SetStereoMode(const StereoMode stereomode)
-{
-  m_stereomode = stereomode;
-}
-
-RAS_Rasterizer::StereoMode RAS_Rasterizer::GetStereoMode()
-{
-  return m_stereomode;
-}
-
-bool RAS_Rasterizer::Stereo()
-{
-  if (m_stereomode > RAS_STEREO_NOSTEREO)  // > 0
-    return true;
-  else
-    return false;
-}
-
-void RAS_Rasterizer::SetEye(const StereoEye eye)
-{
-  m_curreye = eye;
-}
-
-RAS_Rasterizer::StereoEye RAS_Rasterizer::GetEye()
-{
-  return m_curreye;
-}
-
-void RAS_Rasterizer::SetEyeSeparation(const float eyeseparation)
-{
-  m_eyeseparation = eyeseparation;
-}
-
-float RAS_Rasterizer::GetEyeSeparation()
-{
-  return m_eyeseparation;
-}
-
-void RAS_Rasterizer::SetFocalLength(const float focallength)
-{
-  m_focallength = focallength;
-  m_setfocallength = true;
-}
-
-float RAS_Rasterizer::GetFocalLength()
-{
-  return m_focallength;
 }
 
 const MT_Matrix4x4 &RAS_Rasterizer::GetViewMatrix() const
@@ -582,8 +300,7 @@ const MT_Matrix4x4 &RAS_Rasterizer::GetPersInvMatrix() const
   return m_matrices.persinv;
 }
 
-MT_Matrix4x4 RAS_Rasterizer::GetFrustumMatrix(StereoEye eye,
-                                              float left,
+MT_Matrix4x4 RAS_Rasterizer::GetFrustumMatrix(float left,
                                               float right,
                                               float bottom,
                                               float top,
@@ -592,37 +309,6 @@ MT_Matrix4x4 RAS_Rasterizer::GetFrustumMatrix(StereoEye eye,
                                               float focallength,
                                               bool perspective)
 {
-  // correction for stereo
-  if (Stereo()) {
-    // if Rasterizer.setFocalLength is not called we use the camera focallength
-    if (!m_setfocallength) {
-      // if focallength is null we use a value known to be reasonable
-      m_focallength = (focallength == 0.0f) ? m_eyeseparation * 30.0f : focallength;
-    }
-
-    const float near_div_focallength = frustnear / m_focallength;
-    const float offset = 0.5f * m_eyeseparation * near_div_focallength;
-    switch (eye) {
-      case RAS_STEREO_LEFTEYE: {
-        left += offset;
-        right += offset;
-        break;
-      }
-      case RAS_STEREO_RIGHTEYE: {
-        left -= offset;
-        right -= offset;
-        break;
-      }
-    }
-    // leave bottom and top untouched
-    if (m_stereomode == RAS_STEREO_3DTVTOPBOTTOM) {
-      // restore the vertical frustum because the 3DTV will
-      // expand the top and bottom part to the full size of the screen
-      bottom *= 2.0f;
-      top *= 2.0f;
-    }
-  }
-
   float mat[4][4];
   perspective_m4(mat, left, right, bottom, top, frustnear, frustfar);
 
@@ -636,51 +322,6 @@ MT_Matrix4x4 RAS_Rasterizer::GetOrthoMatrix(
   orthographic_m4(mat, left, right, bottom, top, frustnear, frustfar);
 
   return MT_Matrix4x4(&mat[0][0]);
-}
-
-// next arguments probably contain redundant info, for later...
-MT_Matrix4x4 RAS_Rasterizer::GetViewMatrix(StereoEye eye,
-                                           const MT_Transform &camtrans,
-                                           bool perspective)
-{
-  // correction for stereo
-  if (Stereo() && perspective) {
-    static const MT_Vector3 unitViewDir(
-        0.0f, -1.0f, 0.0f);  // minus y direction, Blender convention
-    static const MT_Vector3 unitViewupVec(0.0f, 0.0f, 1.0f);
-
-    const MT_Matrix3x3 &camOrientMat3x3 = camtrans.getBasis().transposed();
-    // actual viewDir
-    const MT_Vector3 viewDir =
-        camOrientMat3x3 * unitViewDir;  // this is the moto convention, vector on right hand side
-    // actual viewup vec
-    const MT_Vector3 viewupVec = camOrientMat3x3 * unitViewupVec;
-
-    // vector between eyes
-    const MT_Vector3 eyeline = viewDir.cross(viewupVec);
-
-    MT_Transform trans = camtrans;
-    switch (eye) {
-      case RAS_STEREO_LEFTEYE: {
-        // translate to left by half the eye distance
-        MT_Transform transform = MT_Transform::Identity();
-        transform.translate(-(eyeline * m_eyeseparation / 2.0f));
-        trans *= transform;
-        break;
-      }
-      case RAS_STEREO_RIGHTEYE: {
-        // translate to right by half the eye distance
-        MT_Transform transform = MT_Transform::Identity();
-        transform.translate(eyeline * m_eyeseparation / 2.0f);
-        trans *= transform;
-        break;
-      }
-    }
-
-    return trans.toMatrix();
-  }
-
-  return camtrans.toMatrix();
 }
 
 void RAS_Rasterizer::SetMatrix(const MT_Matrix4x4 &viewmat,
@@ -713,11 +354,6 @@ void RAS_Rasterizer::SetMatrix(const MT_Matrix4x4 &viewmat,
   m_camortho = (m_matrices.pers[3][3] != 0.0f);
 }
 
-ViewPortMatrices RAS_Rasterizer::GetAllMatrices()
-{
-  return m_matrices;
-}
-
 const MT_Vector3 &RAS_Rasterizer::GetCameraPosition()
 {
   return m_campos;
@@ -731,177 +367,6 @@ bool RAS_Rasterizer::GetCameraOrtho()
 double RAS_Rasterizer::GetTime()
 {
   return m_time;
-}
-
-bool RAS_Rasterizer::RayHit(struct KX_ClientObjectInfo *client,
-                            KX_RayCast *result,
-                            RayCastTranform *raytransform)
-{
-  if (result->m_hitMesh) {
-    RAS_Polygon *poly = result->m_hitMesh->GetPolygon(result->m_hitPolygon);
-    if (!poly->IsVisible()) {
-      return false;
-    }
-
-    float *origmat = raytransform->origmat;
-    float *mat = raytransform->mat;
-    const MT_Vector3 &scale = raytransform->scale;
-    const MT_Vector3 &point = result->m_hitPoint;
-    MT_Vector3 resultnormal(result->m_hitNormal);
-    MT_Vector3 left(&origmat[0]);
-    MT_Vector3 dir = -(left.cross(resultnormal)).safe_normalized();
-    left = (dir.cross(resultnormal)).safe_normalized();
-    // for the up vector, we take the 'resultnormal' returned by the physics
-
-    // we found the "ground", but the cast matrix doesn't take
-    // scaling in consideration, so we must apply the object scale
-    left *= scale[0];
-    dir *= scale[1];
-    resultnormal *= scale[2];
-
-    float tmpmat[16] = {
-        left[0],
-        left[1],
-        left[2],
-        0.0f,
-        dir[0],
-        dir[1],
-        dir[2],
-        0.0f,
-        resultnormal[0],
-        resultnormal[1],
-        resultnormal[2],
-        0.0f,
-        point[0],
-        point[1],
-        point[2],
-        1.0f,
-    };
-    memcpy(mat, tmpmat, sizeof(float) * 16);
-
-    return true;
-  }
-  else {
-    return false;
-  }
-}
-
-bool RAS_Rasterizer::NeedRayCast(KX_ClientObjectInfo */*info*/, void */*data*/)
-{
-  return true;
-}
-
-void RAS_Rasterizer::GetTransform(float *origmat, int objectdrawmode, float mat[16])
-{
-  if (objectdrawmode & RAS_IPolyMaterial::BILLBOARD_SCREENALIGNED ||
-      objectdrawmode & RAS_IPolyMaterial::BILLBOARD_AXISALIGNED) {
-    // rotate the billboard/halo
-    // page 360/361 3D Game Engine Design, David Eberly for a discussion
-    // on screen aligned and axis aligned billboards
-    // assumed is that the preprocessor transformed all billboard polygons
-    // so that their normal points into the positive x direction (1.0f, 0.0f, 0.0f)
-    // when new parenting for objects is done, this rotation
-    // will be moved into the object
-
-    MT_Vector3 left;
-    if (m_camortho) {
-      left = m_matrices.view[2].to3d().safe_normalized();
-    }
-    else {
-      const MT_Vector3 objpos(&origmat[12]);
-      const MT_Vector3 &campos = GetCameraPosition();
-      left = (campos - objpos).safe_normalized();
-    }
-
-    MT_Vector3 up = MT_Vector3(&origmat[8]).safe_normalized();
-
-    // get scaling of halo object
-    const MT_Vector3 &scale = MT_Vector3(
-        len_v3(&origmat[0]), len_v3(&origmat[4]), len_v3(&origmat[8]));
-
-    if (objectdrawmode & RAS_IPolyMaterial::BILLBOARD_SCREENALIGNED) {
-      up = (up - up.dot(left) * left).safe_normalized();
-    }
-    else {
-      left = (left - up.dot(left) * up).safe_normalized();
-    }
-
-    MT_Vector3 dir = (up.cross(left)).normalized();
-
-    // we have calculated the row vectors, now we keep
-    // local scaling into account:
-
-    left *= scale[0];
-    dir *= scale[1];
-    up *= scale[2];
-
-    const float tmpmat[16] = {
-        left[0],
-        left[1],
-        left[2],
-        0.0f,
-        dir[0],
-        dir[1],
-        dir[2],
-        0.0f,
-        up[0],
-        up[1],
-        up[2],
-        0.0f,
-        origmat[12],
-        origmat[13],
-        origmat[14],
-        1.0f,
-    };
-    memcpy(mat, tmpmat, sizeof(float) * 16);
-  }
-  else if (objectdrawmode & RAS_IPolyMaterial::SHADOW) {
-    // shadow must be cast to the ground, physics system needed here!
-    const MT_Vector3 frompoint(&origmat[12]);
-    KX_GameObject *gameobj = KX_GameObject::GetClientObject((KX_ClientObjectInfo *)m_clientobject);
-    MT_Vector3 direction = MT_Vector3(0.0f, 0.0f, -1.0f);
-
-    direction.normalize();
-    direction *= 100000.0f;
-
-    const MT_Vector3 topoint = frompoint + direction;
-
-    KX_Scene *kxscene = (KX_Scene *)m_auxilaryClientInfo;
-    PHY_IPhysicsEnvironment *physics_environment = kxscene->GetPhysicsEnvironment();
-    PHY_IPhysicsController *physics_controller = gameobj->GetPhysicsController();
-
-    KX_GameObject *parent = gameobj->GetParent();
-    if (!physics_controller && parent) {
-      physics_controller = parent->GetPhysicsController();
-    }
-
-    RayCastTranform raytransform;
-    raytransform.origmat = origmat;
-    // On success mat is written in the ray test.
-    raytransform.mat = mat;
-    raytransform.scale = gameobj->NodeGetWorldScaling();
-
-    KX_RayCast::Callback<RAS_Rasterizer, RayCastTranform> callback(
-        this, physics_controller, &raytransform);
-    if (!KX_RayCast::RayTest(physics_environment, frompoint, topoint, callback)) {
-      // couldn't find something to cast the shadow on...
-      memcpy(mat, origmat, sizeof(float) * 16);
-    }
-  }
-  else {
-    // 'normal' object
-    memcpy(mat, origmat, sizeof(float) * 16);
-  }
-}
-
-void RAS_Rasterizer::SetClientObject(void *obj)
-{
-  m_clientobject = obj;
-}
-
-void RAS_Rasterizer::SetAuxilaryClientInfo(void *inf)
-{
-  m_auxilaryClientInfo = inf;
 }
 
 void RAS_Rasterizer::PrintHardwareInfo()

@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #include "NOD_geometry_nodes_lazy_function.hh"
 
 #include "BKE_compute_contexts.hh"
@@ -13,6 +17,7 @@
 #include "BLT_translation.hh"
 
 #include "BLI_array_utils.hh"
+#include "BLI_lazy_threading.hh"
 
 #include "DEG_depsgraph_query.hh"
 
@@ -199,7 +204,9 @@ class LazyFunctionForRepeatZone : public LazyFunction {
 
     /* Number of iterations to evaluate. */
     const int iterations = std::max<int>(
-        0, params.get_input<SocketValueVariant>(zone_info_.indices.inputs.main[0]).get<int>());
+        0,
+        params.get_input<SocketValueVariant>(zone_info_.indices.inputs.main[0])
+            .ensure_type<int>());
 
     if (iterations >= 10) {
       /* Constructing and running the repeat zone has some overhead so that it's probably worth
@@ -210,8 +217,7 @@ class LazyFunctionForRepeatZone : public LazyFunction {
     /* Show a warning when the inspection index is out of range. */
     if (node_storage.inspection_index > 0) {
       if (node_storage.inspection_index >= iterations) {
-        if (geo_eval_log::GeoTreeLogger *tree_logger = local_user_data.try_get_tree_logger(
-                user_data))
+        if (eval_log::NodeTreeLogger *tree_logger = local_user_data.try_get_tree_logger(user_data))
         {
           tree_logger->node_warnings.append(
               *tree_logger->allocator,
@@ -261,7 +267,7 @@ class LazyFunctionForRepeatZone : public LazyFunction {
       eval_storage.index_values.reinitialize(iterations);
       threading::parallel_for(IndexRange(iterations), 1024, [&](const IndexRange range) {
         for (const int i : range) {
-          eval_storage.index_values[i].set(i);
+          eval_storage.index_values[i].emplace<int>(i);
         }
       });
     }

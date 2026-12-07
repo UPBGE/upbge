@@ -8,12 +8,14 @@
 
 #include "DNA_brush_types.h"
 #include "DNA_mask_types.h"
+#include "DNA_mesh_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_rect.h"
+#include "BLI_listbase.hh"
+#include "BLI_rect.hh"
 
+#include "BKE_attribute.hh"
 #include "BKE_colortools.hh"
 #include "BKE_context.hh"
 #include "BKE_editmesh.hh"
@@ -22,6 +24,7 @@
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
+#include "BKE_mesh.hh"
 #include "BKE_paint.hh"
 #include "BKE_scene.hh"
 
@@ -52,6 +55,7 @@ void ED_space_image_set(Main *bmain, SpaceImage *sima, Image *ima, bool automati
     sima->pin = true;
   }
 
+  const bool image_changed = sima->image != ima;
   sima->image = ima;
 
   if (ima == nullptr || ima->type == IMA_TYPE_R_RESULT || ima->type == IMA_TYPE_COMPOSITE) {
@@ -62,6 +66,11 @@ void ED_space_image_set(Main *bmain, SpaceImage *sima, Image *ima, bool automati
 
   if (sima->image) {
     BKE_image_signal(bmain, sima->image, &sima->iuser, IMA_SIGNAL_USER_NEW_IMAGE);
+
+    /* The stored frame belongs to the previous image. */
+    if (image_changed) {
+      sima->iuser.flag |= IMA_NEED_FRAME_RECALC;
+    }
   }
 
   id_us_ensure_real(id_cast<ID *>(sima->image));
@@ -77,7 +86,7 @@ void ED_space_image_set(Main *bmain, SpaceImage *sima, Image *ima, bool automati
 
 void ED_space_image_sync(Main *bmain, Image *image, bool ignore_render_viewer)
 {
-  wmWindowManager *wm = static_cast<wmWindowManager *>(bmain->wm.first);
+  wmWindowManager *wm = bmain->wm.first();
   for (wmWindow &win : wm->windows) {
     const bScreen *screen = WM_window_get_active_screen(&win);
     for (ScrArea &area : screen->areabase) {
@@ -100,6 +109,25 @@ void ED_space_image_sync(Main *bmain, Image *image, bool ignore_render_viewer)
   }
 }
 
+static std::optional<int> mesh_active_face_material_index_get(const Mesh &mesh)
+{
+  if (const BMesh *bm = BKE_editmesh_bmesh_get(&mesh)) {
+    const BMFace *efa = BM_mesh_active_face_get(const_cast<BMesh *>(bm), true, false);
+    if (efa == nullptr) {
+      return std::nullopt;
+    }
+    return efa->mat_nr;
+  }
+
+  const std::optional<int> face = bke::mesh_active_face_get(mesh, true, false);
+  if (!face) {
+    return std::nullopt;
+  }
+  const VArray<int> material_indices = *mesh.attributes().lookup_or_default<int>(
+      "material_index", bke::AttrDomain::Face, 0);
+  return material_indices[*face];
+}
+
 void ED_space_image_auto_set(const bContext *C, SpaceImage *sima)
 {
   if (sima->mode != SI_MODE_UV || sima->pin) {
@@ -112,15 +140,14 @@ void ED_space_image_auto_set(const bContext *C, SpaceImage *sima)
     return;
   }
 
-  BMEditMesh *em = BKE_editmesh_from_object(ob);
-  BMesh *bm = em->bm;
-  BMFace *efa = BM_mesh_active_face_get(bm, true, false);
-  if (efa == nullptr) {
+  const std::optional<int> mat_nr = mesh_active_face_material_index_get(
+      *id_cast<Mesh *>(ob->data));
+  if (!mat_nr) {
     return;
   }
 
   Image *ima = nullptr;
-  ED_object_get_active_image(ob, efa->mat_nr + 1, &ima, nullptr, nullptr, nullptr);
+  ED_object_get_active_image(ob, *mat_nr + 1, &ima, nullptr, nullptr, nullptr);
 
   if (ima != sima->image) {
     sima->image = ima;
@@ -128,6 +155,7 @@ void ED_space_image_auto_set(const bContext *C, SpaceImage *sima)
     if (sima->image) {
       Main *bmain = CTX_data_main(C);
       BKE_image_signal(bmain, sima->image, &sima->iuser, IMA_SIGNAL_USER_NEW_IMAGE);
+      sima->iuser.flag |= IMA_NEED_FRAME_RECALC;
       WM_main_add_notifier(NC_SPACE | ND_SPACE_IMAGE, sima);
     }
   }
@@ -184,7 +212,7 @@ ImBuf *ED_space_image_acquire_buffer(SpaceImage *sima,
         return ibuf;
       }
 
-      if (ibuf->byte_buffer.data || ibuf->float_buffer.data || ibuf->gpu.texture) {
+      if (ibuf->byte_data() || ibuf->float_data() || ibuf->gpu.texture) {
         return ibuf;
       }
       BKE_image_release_ibuf(sima->image, ibuf, *r_lock);
@@ -404,7 +432,7 @@ bool ED_image_slot_cycle(Image *image, int direction)
 
   BLI_assert(ELEM(direction, -1, 1));
 
-  int num_slots = BLI_listbase_count(&image->renderslots);
+  int num_slots = image->renderslots.count();
   for (i = 1; i < num_slots; i++) {
     slot = (cur + ((direction == -1) ? -i : i)) % num_slots;
     if (slot < 0) {
@@ -425,9 +453,6 @@ bool ED_image_slot_cycle(Image *image, int direction)
     image->render_slot = ((cur == 1) ? 0 : 1);
   }
 
-  if (cur != image->render_slot) {
-    BKE_image_partial_update_mark_full_update(image);
-  }
   return (cur != image->render_slot);
 }
 
@@ -492,12 +517,7 @@ bool ED_space_image_show_uvedit(const SpaceImage *sima, Object *obedit)
   }
 
   if (obedit && obedit->type == OB_MESH) {
-    BMEditMesh *em = BKE_editmesh_from_object(obedit);
-    bool ret;
-
-    ret = EDBM_uv_check(em);
-
-    return ret;
+    return EDBM_uv_check(id_cast<const Mesh *>(obedit->data));
   }
 
   return false;
@@ -578,6 +598,15 @@ bool ED_space_image_cursor_poll(bContext *C)
 {
   return ED_operator_uvedit_space_image(C) || ED_space_image_maskedit_poll(C) ||
          ED_space_image_paint_curve(C);
+}
+
+bool ED_space_image_region_cursor_poll(bContext *C)
+{
+  const ARegion *region = CTX_wm_region(C);
+  if (!(region && region->regiontype == RGN_TYPE_WINDOW)) {
+    return false;
+  }
+  return ED_space_image_cursor_poll(C);
 }
 
 }  // namespace blender

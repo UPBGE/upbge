@@ -8,19 +8,21 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "MEM_guardedalloc.h"
 
 #include "DNA_userdef_types.h"
 
-#include "BLI_fileops.h"
+#include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 
 #include "BLT_translation.hh"
 
 #include "BKE_appdir.hh"
+#include "BKE_blender_project.hh"
 #include "BKE_context.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
@@ -58,7 +60,7 @@ static wmOperatorStatus buttons_start_filter_exec(bContext *C, wmOperator * /*op
   ScrArea *area = CTX_wm_area(C);
   ARegion *region = BKE_area_find_region_type(area, RGN_TYPE_HEADER);
 
-  ui::textbutton_activate_rna(C, region, space, "search_filter");
+  ED_region_activate_rna_prop(C, area, region, space, "search_filter");
 
   return OPERATOR_FINISHED;
 }
@@ -196,6 +198,28 @@ static bool file_browse_operator_relative_paths_supported(wmOperator *op)
   return true;
 }
 
+static void file_browse_apply_path_templates(const Main *bmain,
+                                             PropertyRNA *prop,
+                                             std::string &path)
+{
+  if (!(RNA_property_flag(prop) & PROP_PATH_SUPPORTS_TEMPLATES)) {
+    return;
+  }
+
+  /* Store paths in project settings relative to the project root. */
+  if (RNA_property_path_template_type(prop) == PROP_VARIABLES_PROJECT) {
+    const bool path_is_template = false;
+    path = BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
+      return project ? BKE_blender_project_path_make_relative(path, path_is_template, *project) :
+                       BKE_path_template_escape(path);
+    });
+    return;
+  }
+
+  /* Escape the path's curly braces. */
+  path = BKE_path_template_escape(path);
+}
+
 static wmOperatorStatus file_browse_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
@@ -212,7 +236,7 @@ static wmOperatorStatus file_browse_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
-  path = RNA_string_get_alloc(op->ptr, path_prop, nullptr, 0, nullptr);
+  path = RNA_string_get_alloc(op->ptr, path_prop, std::nullopt, nullptr);
 
   if (path[0]) {
     /* Check relative paths are supported here as this option will be hidden
@@ -237,7 +261,7 @@ static wmOperatorStatus file_browse_exec(bContext *C, wmOperator *op)
       }
 
       if (prop_subtype == PROP_DIRPATH) {
-        BLI_path_slash_ensure(path_buf, sizeof(path_buf));
+        BLI_path_slash_ensure(path_buf);
       }
 
       if (make_relative) {
@@ -247,9 +271,13 @@ static wmOperatorStatus file_browse_exec(bContext *C, wmOperator *op)
     }
   }
 
-  RNA_property_string_set(&fbo->ptr, fbo->prop, path);
-  RNA_property_update(C, &fbo->ptr, fbo->prop);
+  std::string path_str = path;
   MEM_delete(path);
+
+  file_browse_apply_path_templates(bmain, fbo->prop, path_str);
+
+  RNA_property_string_set(&fbo->ptr, fbo->prop, path_str.c_str());
+  RNA_property_update(C, &fbo->ptr, fbo->prop);
 
   if (fbo->is_undo) {
     const char *undostr = RNA_property_identifier(fbo->prop);
@@ -304,7 +332,7 @@ static wmOperatorStatus file_browse_invoke(bContext *C, wmOperator *op, const wm
     return OPERATOR_CANCELLED;
   }
 
-  path = RNA_property_string_get_alloc(&ptr, prop, nullptr, 0, nullptr);
+  path = RNA_property_string_get_alloc(&ptr, prop, std::nullopt, nullptr);
 
   if ((RNA_property_flag(prop) & PROP_PATH_SUPPORTS_TEMPLATES) != 0) {
     const std::optional<bke::path_templates::VariableMap> variables =
@@ -320,12 +348,21 @@ static wmOperatorStatus file_browse_invoke(bContext *C, wmOperator *op, const wm
     }
   }
 
-  /* Useful yet irritating feature, Shift+Click to open the file
-   * Alt+Click to browse a folder in the OS's browser. */
-  if (event->modifier & (KM_SHIFT | KM_ALT)) {
+  /* Alternative behaviors:
+   * - Shift+Click opens the file.
+   * - Alt+Click (or normal click for uneditable paths) opens the containing
+   *   folder in the OS's browser.
+   */
+  if (event->modifier & (KM_SHIFT | KM_ALT) || !RNA_property_editable(&ptr, prop)) {
     wmOperatorType *ot = WM_operatortype_find("WM_OT_path_open", true);
 
-    if (event->modifier & KM_ALT) {
+    const bool do_open_directory = event->modifier & KM_ALT ||
+                                   (!(event->modifier & KM_SHIFT) &&
+                                    !RNA_property_editable(&ptr, prop));
+
+    /* We only do this for PROP_FILEPATH because PROP_DIRPATH properties are
+     * already a path to a directory. */
+    if (do_open_directory && RNA_property_subtype(prop) == PROP_FILEPATH) {
       char *lslash = const_cast<char *>(BLI_path_slash_rfind(path));
       if (lslash) {
         *lslash = '\0';
@@ -339,20 +376,6 @@ static wmOperatorStatus file_browse_invoke(bContext *C, wmOperator *op, const wm
 
     MEM_delete(path);
     return OPERATOR_CANCELLED;
-  }
-
-  {
-    const char *info;
-    if (!RNA_property_editable_info(&ptr, prop, &info)) {
-      if (info[0]) {
-        BKE_reportf(op->reports, RPT_ERROR, "Property is not editable: %s", info);
-      }
-      else {
-        BKE_report(op->reports, RPT_ERROR, "Property is not editable");
-      }
-      MEM_delete(path);
-      return OPERATOR_CANCELLED;
-    }
   }
 
   PropertyRNA *prop_relpath;
@@ -378,7 +401,7 @@ static wmOperatorStatus file_browse_invoke(bContext *C, wmOperator *op, const wm
         is_relative = BLI_path_is_rel(path);
       }
 
-      if (UNLIKELY(ptr.data == &U || is_userdef)) {
+      if (ptr.data == &U || is_userdef) [[unlikely]] {
         is_relative = false;
       }
 
@@ -403,10 +426,10 @@ static wmOperatorStatus file_browse_invoke(bContext *C, wmOperator *op, const wm
         STRNCPY(fonts_path, U.fontdir);
         /* The file selector will expand the blend-file relative prefix. */
       }
-      else if (!BKE_appdir_font_folder_default(fonts_path, ARRAY_SIZE(fonts_path))) {
+      else if (!BKE_appdir_font_folder_default(fonts_path)) {
         STRNCPY(fonts_path, BKE_appdir_folder_default_or_root());
       }
-      BLI_path_slash_ensure(fonts_path, ARRAY_SIZE(fonts_path));
+      BLI_path_slash_ensure(fonts_path);
       MEM_delete(path);
       path = BLI_strdup(fonts_path);
     }
@@ -416,7 +439,7 @@ static wmOperatorStatus file_browse_invoke(bContext *C, wmOperator *op, const wm
     /* Find a reasonable folder to start in if none found. */
     char default_path[FILE_MAX] = {0};
     STRNCPY(default_path, BKE_appdir_folder_default_or_root());
-    BLI_path_slash_ensure(default_path, ARRAY_SIZE(default_path));
+    BLI_path_slash_ensure(default_path);
     MEM_delete(path);
     path = BLI_strdup(default_path);
   }
@@ -454,7 +477,7 @@ static bool file_browse_poll_property(const bContext * /*C*/,
 void BUTTONS_OT_file_browse(wmOperatorType *ot)
 {
   /* Identifiers. */
-  ot->name = "Accept";
+  ot->name = "Select File";
   ot->description =
       "Open a file browser, hold Shift to open the file, Alt to browse containing directory";
   ot->idname = "BUTTONS_OT_file_browse";
@@ -486,7 +509,7 @@ void BUTTONS_OT_file_browse(wmOperatorType *ot)
 void BUTTONS_OT_directory_browse(wmOperatorType *ot)
 {
   /* identifiers */
-  ot->name = "Accept";
+  ot->name = "Select Directory";
   ot->description =
       "Open a directory browser, hold Shift to open the file, Alt to browse containing directory";
   ot->idname = "BUTTONS_OT_directory_browse";

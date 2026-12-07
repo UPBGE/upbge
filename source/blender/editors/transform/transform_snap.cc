@@ -7,11 +7,11 @@
  */
 
 #include "BLI_bounds.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
-#include "BLI_time.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_time.hh"
 
 #include "DNA_userdef_types.h"
 
@@ -19,7 +19,6 @@
 #include "GPU_matrix.hh"
 #include "GPU_state.hh"
 
-#include "BKE_editmesh.hh"
 #include "BKE_layer.hh"
 #include "BKE_object.hh"
 #include "BKE_scene.hh"
@@ -120,7 +119,9 @@ bool validSnap(const TransInfo *t)
 void transform_snap_flag_from_modifiers_set(TransInfo *t)
 {
   if (ELEM(t->spacetype, SPACE_ACTION, SPACE_NLA)) {
-    /* Those space-types define their own invert behavior instead of toggling it on/off. */
+    /* These space-types define their own invert behavior (invert button swaps between frames and
+     * seconds snapping). However, we still want toggle behavior, so set that flag here. */
+    SET_FLAG_FROM_TEST(t->tsnap.flag, t->modifiers & MOD_SNAP, SCE_SNAP);
     return;
   }
   if (t->spacetype == SPACE_GRAPH) {
@@ -223,7 +224,7 @@ void drawSnapping(TransInfo *t)
     ui::theme::get_color_3ubv(TH_SEQ_ACTIVE, col);
     col[3] = 128;
   }
-  else if (t->spacetype != SPACE_IMAGE) {
+  else {
     ui::theme::get_color_3ubv(TH_TRANSFORM, col);
     col[3] = 128;
 
@@ -241,7 +242,7 @@ void drawSnapping(TransInfo *t)
     GPU_depth_test(GPU_DEPTH_NONE);
 
     RegionView3D *rv3d = static_cast<RegionView3D *>(t->region->regiondata);
-    if (!BLI_listbase_is_empty(&t->tsnap.points)) {
+    if (!t->tsnap.points.is_empty()) {
       /* Draw snap points. */
 
       float size = 2.0f * ui::theme::get_value_f(TH_VERTEX_SIZE);
@@ -253,7 +254,7 @@ void drawSnapping(TransInfo *t)
 
       immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
 
-      if (!BLI_listbase_is_empty(&t->tsnap.points)) {
+      if (!t->tsnap.points.is_empty()) {
         for (TransSnapPoint &p : t->tsnap.points) {
           if (&p == t->tsnap.selectedPoint) {
             immUniformColor4ubv(selectedCol);
@@ -301,22 +302,41 @@ void drawSnapping(TransInfo *t)
   else if (t->spacetype == SPACE_IMAGE) {
     uint pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
 
+    GPU_matrix_push_projection();
+    wmOrtho2_region_pixelspace(t->region);
+    float radius = 2.5f * ui::theme::get_value_f(TH_VERTEX_SIZE) * U.pixelsize;
+    GPU_blend(GPU_BLEND_ALPHA);
+
+    if (!t->tsnap.points.is_empty()) {
+      immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
+      for (TransSnapPoint &p : t->tsnap.points) {
+        if (&p == t->tsnap.selectedPoint) {
+          immUniformColor4ubv(selectedCol);
+        }
+        else {
+          immUniformColor4ubv(col);
+        }
+        float x, y;
+        const float2 snap_point = float2(p.co) / float2(t->aspect);
+        ui::view2d_view_to_region_fl(&t->region->v2d, snap_point.x, snap_point.y, &x, &y);
+        imm_draw_circle_wire_2d(pos, x, y, radius, 8);
+      }
+      immUnbindProgram();
+    }
+
     float x, y;
     const float snap_point[2] = {
         t->tsnap.snap_target[0] / t->aspect[0],
         t->tsnap.snap_target[1] / t->aspect[1],
     };
     ui::view2d_view_to_region_fl(&t->region->v2d, UNPACK2(snap_point), &x, &y);
-    float radius = 2.5f * ui::theme::get_value_f(TH_VERTEX_SIZE) * U.pixelsize;
-
-    GPU_matrix_push_projection();
-    wmOrtho2_region_pixelspace(t->region);
 
     immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
     immUniformColor3ub(255, 255, 255);
     imm_draw_circle_wire_2d(pos, x, y, radius, 8);
     immUnbindProgram();
 
+    GPU_blend(GPU_BLEND_NONE);
     GPU_matrix_pop_projection();
   }
   else if (t->spacetype == SPACE_SEQ) {
@@ -324,7 +344,7 @@ void drawSnapping(TransInfo *t)
     GPU_blend(GPU_BLEND_ALPHA);
     uint pos = GPU_vertformat_attr_add(immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
     immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
-    float pixelx = BLI_rctf_size_x(&region->v2d.cur) / BLI_rcti_size_x(&region->v2d.mask);
+    float pixelx = ui::view2d_pixel_size_get_x(&region->v2d);
 
     const float target_x = t->tsnap.snap_target[0];
     const float target_y = t->tsnap.snap_target[1];
@@ -392,6 +412,10 @@ static bool applyFaceProject(TransInfo *t,
                              TransData *td,
                              TransDataExtension *td_ext)
 {
+  if (t->spacetype != SPACE_VIEW3D) [[unlikely]] {
+    return false;
+  }
+
   float iloc[3], loc[3], no[3];
   float mval_fl[2];
 
@@ -565,7 +589,7 @@ static bool transform_snap_mixed_is_active(const TransInfo *t)
   return (t->tsnap.mode &
           (SCE_SNAP_TO_VERTEX | SCE_SNAP_TO_EDGE | SCE_SNAP_TO_FACE | SCE_SNAP_TO_FACE_MIDPOINT |
            SCE_SNAP_TO_VOLUME | SCE_SNAP_TO_EDGE_MIDPOINT | SCE_SNAP_TO_EDGE_PERPENDICULAR |
-           SCE_SNAP_TO_GRID)) != 0;
+           SCE_SNAP_TO_GRID | SCE_SNAP_TO_ORIGIN)) != 0;
 }
 
 void transform_snap_mixed_apply(TransInfo *t, float *vec)
@@ -627,35 +651,8 @@ bool validSnappingNormal(const TransInfo *t)
   return false;
 }
 
-static bool bm_edge_is_snap_target(BMEdge *e, void * /*user_data*/)
-{
-  if (BM_elem_flag_test(e, BM_ELEM_SELECT | BM_ELEM_HIDDEN) ||
-      BM_elem_flag_test(e->v1, BM_ELEM_SELECT) || BM_elem_flag_test(e->v2, BM_ELEM_SELECT))
-  {
-    return false;
-  }
-
-  return true;
-}
-
-static bool bm_face_is_snap_target(BMFace *f, void * /*user_data*/)
-{
-  if (BM_elem_flag_test(f, BM_ELEM_SELECT | BM_ELEM_HIDDEN)) {
-    return false;
-  }
-
-  BMLoop *l_iter, *l_first;
-  l_iter = l_first = BM_FACE_FIRST_LOOP(f);
-  do {
-    if (BM_elem_flag_test(l_iter->v, BM_ELEM_SELECT)) {
-      return false;
-    }
-  } while ((l_iter = l_iter->next) != l_first);
-
-  return true;
-}
-
-short *transform_snap_flag_from_spacetype_ptr(TransInfo *t, const PropertyRNA **r_prop = nullptr)
+eSnapFlag *transform_snap_flag_from_spacetype_ptr(TransInfo *t,
+                                                  const PropertyRNA **r_prop = nullptr)
 {
   ToolSettings *ts = t->settings;
   switch (t->spacetype) {
@@ -686,7 +683,7 @@ short *transform_snap_flag_from_spacetype_ptr(TransInfo *t, const PropertyRNA **
       }
       return &ts->snap_flag_anim;
     case SPACE_GRAPH: {
-      SpaceGraph *graph_editor = static_cast<SpaceGraph *>(t->area->spacedata.first);
+      SpaceGraph *graph_editor = t->area->spacedata.first_as<SpaceGraph>();
       switch (graph_editor->mode) {
         case SIPO_MODE_DRIVERS:
           /* The driver editor has a separate snapping flag so it can be kept disabled while
@@ -712,13 +709,13 @@ short *transform_snap_flag_from_spacetype_ptr(TransInfo *t, const PropertyRNA **
 
 static eSnapFlag snap_flag_from_spacetype(TransInfo *t)
 {
-  if (short *snap_flag = transform_snap_flag_from_spacetype_ptr(t)) {
-    return eSnapFlag(*snap_flag);
+  if (eSnapFlag *snap_flag = transform_snap_flag_from_spacetype_ptr(t)) {
+    return *snap_flag;
   }
 
   /* #SPACE_EMPTY.
    * It can happen when the operator is called via a handle in `bpy.app.handlers`. */
-  return eSnapFlag(0);
+  return eSnapFlag{};
 }
 
 static eSnapMode snap_mode_from_spacetype(TransInfo *t)
@@ -750,7 +747,7 @@ static eSnapMode snap_mode_from_spacetype(TransInfo *t)
   }
 
   if (t->spacetype == SPACE_GRAPH) {
-    SpaceGraph *graph_editor = static_cast<SpaceGraph *>(t->area->spacedata.first);
+    SpaceGraph *graph_editor = t->area->spacedata.first_as<SpaceGraph>();
     switch (graph_editor->mode) {
       case SIPO_MODE_DRIVERS:
         /* Snapping to full values is the only mode that currently makes
@@ -839,24 +836,13 @@ static eSnapTargetOP snap_target_select_from_spacetype_and_tool_settings(TransIn
 
 static void snap_object_context_init(TransInfo *t)
 {
-  if (t->data_type == &TransConvertType_Mesh) {
-    /* Ignore elements being transformed. */
-    ed::transform::snap_object_context_set_editmesh_callbacks(
-        t->tsnap.object_context,
-        reinterpret_cast<bool (*)(BMVert *, void *)>(BM_elem_cb_check_hflag_disabled),
-        bm_edge_is_snap_target,
-        bm_face_is_snap_target,
-        POINTER_FROM_UINT(BM_ELEM_SELECT | BM_ELEM_HIDDEN));
-  }
-  else {
-    /* Ignore hidden geometry in the general case. */
-    ed::transform::snap_object_context_set_editmesh_callbacks(
-        t->tsnap.object_context,
-        reinterpret_cast<bool (*)(BMVert *, void *)>(BM_elem_cb_check_hflag_disabled),
-        reinterpret_cast<bool (*)(BMEdge *, void *)>(BM_elem_cb_check_hflag_disabled),
-        reinterpret_cast<bool (*)(BMFace *, void *)>(BM_elem_cb_check_hflag_disabled),
-        POINTER_FROM_UINT(BM_ELEM_HIDDEN));
-  }
+  /* When editing a mesh, the selected elements are the ones being transformed, so snapping to
+   * them is meaningless. */
+  ed::transform::snap_object_context_set_editmesh_target(
+      t->tsnap.object_context,
+      t->data_type == &TransConvertType_Mesh ?
+          ed::transform::SnapEditMeshTarget::VisibleUnselected :
+          ed::transform::SnapEditMeshTarget::Visible);
 }
 
 static void initSnappingMode(TransInfo *t)
@@ -895,25 +881,28 @@ void transform_snap_grid_init(const TransInfo *t, float r_snap[3], float *r_snap
 
   if (t->spacetype == SPACE_VIEW3D) {
     /* Used by incremental snap. */
-    if (t->region->regiontype == RGN_TYPE_WINDOW) {
-      View3D *v3d = static_cast<View3D *>(t->area->spacedata.first);
+    if (t->region && t->region->regiontype == RGN_TYPE_WINDOW) {
+      View3D *v3d = t->area->spacedata.first_as<View3D>();
       r_snap[0] = r_snap[1] = r_snap[2] = ED_view3d_grid_view_scale(
           t->scene, v3d, t->region, nullptr);
     }
   }
   else if (t->spacetype == SPACE_IMAGE) {
-    SpaceImage *sima = static_cast<SpaceImage *>(t->area->spacedata.first);
-    const View2D *v2d = &t->region->v2d;
-    int grid_size = SI_GRID_STEPS_LEN;
-    float zoom_factor = ED_space_image_zoom_level(v2d, grid_size);
-    float grid_steps_x[SI_GRID_STEPS_LEN];
-    float grid_steps_y[SI_GRID_STEPS_LEN];
+    if (t->region && t->region->regiontype == RGN_TYPE_WINDOW) {
+      SpaceImage *sima = t->area->spacedata.first_as<SpaceImage>();
+      const View2D *v2d = &t->region->v2d;
+      int grid_size = SI_GRID_STEPS_LEN;
+      float zoom_factor = ED_space_image_zoom_level(v2d, grid_size);
+      float grid_steps_x[SI_GRID_STEPS_LEN];
+      float grid_steps_y[SI_GRID_STEPS_LEN];
 
-    ED_space_image_grid_steps(sima, grid_steps_x, grid_steps_y, grid_size);
-    /* Snapping value based on what type of grid is used (adaptive-subdividing or custom-grid). */
-    r_snap[0] = ED_space_image_increment_snap_value(grid_size, grid_steps_x, zoom_factor);
-    r_snap[1] = ED_space_image_increment_snap_value(grid_size, grid_steps_y, zoom_factor);
-    *r_snap_precision = 0.5f;
+      ED_space_image_grid_steps(sima, grid_steps_x, grid_steps_y, grid_size);
+      /* Snapping value based on what type of grid is used (adaptive-subdividing or custom-grid).
+       */
+      r_snap[0] = ED_space_image_increment_snap_value(grid_size, grid_steps_x, zoom_factor);
+      r_snap[1] = ED_space_image_increment_snap_value(grid_size, grid_steps_y, zoom_factor);
+      *r_snap_precision = 0.5f;
+    }
   }
   else if (t->spacetype == SPACE_CLIP) {
     r_snap[0] = r_snap[1] = 0.125f;
@@ -948,7 +937,7 @@ void transform_snap_reset_from_mode(TransInfo *t, wmOperator *op)
     if ((prop = RNA_struct_find_property(op->ptr, "snap_elements")) &&
         RNA_property_is_set(op->ptr, prop))
     {
-      t->tsnap.mode = eSnapMode(RNA_property_enum_get(op->ptr, prop));
+      t->tsnap.mode = RNA_property_enum_get<eSnapMode>(op->ptr, prop);
     }
 
     /* TODO(@gfxcoder): Rename `snap_target` to `snap_source` to avoid previous ambiguity of
@@ -957,7 +946,7 @@ void transform_snap_reset_from_mode(TransInfo *t, wmOperator *op)
     if ((prop = RNA_struct_find_property(op->ptr, "snap_target")) &&
         RNA_property_is_set(op->ptr, prop))
     {
-      snap_source = eSnapSourceOP(RNA_property_enum_get(op->ptr, prop));
+      snap_source = RNA_property_enum_get<eSnapSourceOP>(op->ptr, prop);
     }
 
     if ((prop = RNA_struct_find_property(op->ptr, "snap_point")) &&
@@ -1097,7 +1086,7 @@ static void setSnappingCallback(TransInfo *t)
     t->tsnap.snap_target_fn = snap_target_view3d_fn;
   }
   else if (t->spacetype == SPACE_IMAGE) {
-    SpaceImage *sima = static_cast<SpaceImage *>(t->area->spacedata.first);
+    SpaceImage *sima = t->area->spacedata.first_as<SpaceImage>();
     BKE_view_layer_synced_ensure(*t->bmain, t->scene, t->view_layer);
     Object *obact = BKE_view_layer_active_object_get(t->view_layer);
 
@@ -1152,8 +1141,7 @@ static void setSnappingCallback(TransInfo *t)
 
 void addSnapPoint(TransInfo *t)
 {
-  /* Currently only 3D viewport works for snapping points. */
-  if (t->tsnap.status & SNAP_TARGET_FOUND && t->spacetype == SPACE_VIEW3D) {
+  if (t->tsnap.status & SNAP_TARGET_FOUND && ELEM(t->spacetype, SPACE_VIEW3D, SPACE_IMAGE)) {
     TransSnapPoint *p = MEM_new_zeroed<TransSnapPoint>("SnapPoint");
 
     t->tsnap.selectedPoint = p;
@@ -1178,9 +1166,22 @@ eRedrawFlag updateSelectedSnapPoint(TransInfo *t)
     for (TransSnapPoint &p : t->tsnap.points) {
       float dist_sq;
 
-      if (ED_view3d_project_float_global(t->region, p.co, screen_loc, V3D_PROJ_TEST_NOP) !=
-          V3D_PROJ_RET_OK)
-      {
+      if (t->spacetype == SPACE_VIEW3D) {
+        if (ED_view3d_project_float_global(t->region, p.co, screen_loc, V3D_PROJ_TEST_NOP) !=
+            V3D_PROJ_RET_OK)
+        {
+          continue;
+        }
+      }
+      else if (t->spacetype == SPACE_IMAGE) {
+        float x, y;
+        const float2 snap_point = float2(p.co) / float2(t->aspect);
+        ui::view2d_view_to_region_fl(&t->region->v2d, snap_point.x, snap_point.y, &x, &y);
+        screen_loc[0] = x;
+        screen_loc[1] = y;
+      }
+      else {
+        BLI_assert_unreachable();
         continue;
       }
 
@@ -1212,7 +1213,7 @@ void removeSnapPoint(TransInfo *t)
     if (t->tsnap.selectedPoint) {
       BLI_freelinkN(&t->tsnap.points, t->tsnap.selectedPoint);
 
-      if (BLI_listbase_is_empty(&t->tsnap.points)) {
+      if (t->tsnap.points.is_empty()) {
         t->tsnap.status &= ~SNAP_MULTI_POINTS;
       }
 
@@ -1223,13 +1224,13 @@ void removeSnapPoint(TransInfo *t)
 
 void getSnapPoint(const TransInfo *t, float vec[3])
 {
-  if (t->tsnap.points.first) {
+  if (t->tsnap.points.first_) {
     TransSnapPoint *p;
     int total = 0;
 
     vec[0] = vec[1] = vec[2] = 0;
 
-    for (p = static_cast<TransSnapPoint *>(t->tsnap.points.first); p; p = p->next, total++) {
+    for (p = t->tsnap.points.first(); p; p = p->next, total++) {
       add_v3_v3(vec, p->co);
     }
 
@@ -1248,7 +1249,7 @@ void getSnapPoint(const TransInfo *t, float vec[3])
 static void snap_multipoints_free(TransInfo *t)
 {
   if (t->tsnap.status & SNAP_MULTI_POINTS) {
-    BLI_freelistN(&t->tsnap.points);
+    t->tsnap.points.free_no_destruct();
     t->tsnap.status &= ~SNAP_MULTI_POINTS;
     t->tsnap.selectedPoint = nullptr;
   }
@@ -1313,7 +1314,7 @@ static void snap_target_view3d_fn(TransInfo *t, float * /*vec*/)
   eSnapMode snap_elem = SCE_SNAP_TO_NONE;
   float dist_px = SNAP_MIN_DISTANCE; /* Use a user defined value here. */
 
-  if (t->tsnap.mode & (SCE_SNAP_TO_GEOM | SCE_SNAP_TO_GRID)) {
+  if (t->tsnap.mode & (SCE_SNAP_TO_GEOM | SCE_SNAP_TO_GRID | SCE_SNAP_TO_ORIGIN)) {
     zero_v3(no); /* objects won't set this */
     snap_elem = snapObjectsTransform(t, t->mval, &dist_px, loc, no);
     found = (snap_elem != SCE_SNAP_TO_NONE);
@@ -1658,9 +1659,9 @@ bool peelObjectsTransform(TransInfo *t,
                                               false,
                                               &depths_peel);
 
-  if (!BLI_listbase_is_empty(&depths_peel)) {
+  if (!depths_peel.is_empty()) {
     /* At the moment we only use the hits of the first object. */
-    SnapObjectHitDepth *hit_min = static_cast<SnapObjectHitDepth *>(depths_peel.first);
+    SnapObjectHitDepth *hit_min = depths_peel.first();
     for (SnapObjectHitDepth *iter = hit_min->next; iter; iter = iter->next) {
       if (iter->depth < hit_min->depth) {
         hit_min = iter;

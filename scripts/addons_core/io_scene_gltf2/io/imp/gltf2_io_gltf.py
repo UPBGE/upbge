@@ -1,10 +1,11 @@
-# SPDX-FileCopyrightText: 2018-2021 The glTF-Blender-IO authors
+# SPDX-FileCopyrightText: 2018-2026 The glTF-Blender-IO authors
 #
 # SPDX-License-Identifier: Apache-2.0
 
 from ...io.com.path import uri_to_path
 from ..com.gltf2_io import gltf_from_dict
 from ..com.debug import Log
+from .user_extensions import MutatingArgument, import_user_extensions as import_user_extensions_fn
 import logging
 import json
 import struct
@@ -29,7 +30,7 @@ class glTFImporter():
         self.accessor_cache = {}
         self.decode_accessor_cache = {}
         self.import_user_extensions = import_settings['import_user_extensions']
-        self.variant_mapping = {}  # Used to map between mgltf material idx and blender material, for Variants
+        self.variant_mapping = {}  # Used to map between glTF material idx and Blender material, for variants
 
         if 'loglevel' not in self.import_settings.keys():
             self.import_settings['loglevel'] = logging.CRITICAL
@@ -44,6 +45,8 @@ class glTFImporter():
             'KHR_texture_transform',
             'KHR_materials_clearcoat',
             'KHR_mesh_quantization',
+            'EXT_meshopt_compression',
+            'KHR_meshopt_compression',
             'EXT_mesh_gpu_instancing',
             'KHR_draco_mesh_compression',
             'KHR_materials_variants',
@@ -55,7 +58,12 @@ class glTFImporter():
             'KHR_animation_pointer',
             'KHR_materials_volume',
             'EXT_texture_webp',
-            'KHR_materials_anisotropy'
+            "KHR_texture_basisu",
+            'KHR_materials_anisotropy',
+            'KHR_materials_dispersion',
+            'KHR_materials_iridescence',
+            'KHR_node_visibility',
+            'KHR_gaussian_splatting',
         ]
 
         # Add extensions required supported by custom import extensions
@@ -169,16 +177,21 @@ class glTFImporter():
         """Load buffer."""
         buffer = self.data.buffers[buffer_idx]
 
-        if buffer.uri:
-            data = self.load_uri(buffer.uri)
-            if data is None:
-                raise ImportError("Missing resource, '" + buffer.uri + "'.")
-            self.buffers[buffer_idx] = data
+        data = MutatingArgument(None)
+        import_user_extensions_fn('load_buffer_before_hook', self, buffer, data)
 
-        else:
-            # GLB-stored buffer
-            if buffer_idx == 0 and self.glb_buffer is not None:
-                self.buffers[buffer_idx] = self.glb_buffer
+        if data.value is None:
+            if buffer.uri:
+                data.value = self.load_uri(buffer.uri)
+                if data.value is None:
+                    raise ImportError("Missing resource, '" + buffer.uri + "'.")
+            else:
+                # GLB-stored buffer
+                if buffer_idx == 0 and self.glb_buffer is not None:
+                    data.value = self.glb_buffer
+
+        import_user_extensions_fn('load_buffer_after_hook', self, buffer, data)
+        self.buffers[buffer_idx] = data.value
 
     def load_uri(self, uri):
         """Loads a URI."""

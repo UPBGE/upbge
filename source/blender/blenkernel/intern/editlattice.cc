@@ -14,8 +14,8 @@
 #include "DNA_meshdata_types.h"
 #include "DNA_object_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "BKE_deform.hh"
 #include "BKE_key.hh"
@@ -110,9 +110,7 @@ void BKE_editlattice_load(Object *obedit)
     /* active key: vertices */
     tot = editlt->pntsu * editlt->pntsv * editlt->pntsw;
 
-    if (actkey->data) {
-      MEM_delete_void(actkey->data);
-    }
+    MEM_delete(static_cast<float3 *>(actkey->data));
 
     fp = static_cast<float *>(
         actkey->data = MEM_new_array_zeroed(tot, size_t(lt->key->elemsize), "actkey->data"));

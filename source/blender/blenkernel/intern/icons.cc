@@ -17,20 +17,20 @@
 #include "DNA_ID.h"
 #include "DNA_gpencil_legacy_types.h"
 
-#include "BLI_fileops.h"
-#include "BLI_linklist_lockfree.h"
+#include "BLI_fileops.hh"
+#include "BLI_linklist_lockfree.hh"
 #include "BLI_map.hh"
 #include "BLI_mutex.hh"
 #include "BLI_span.hh"
-#include "BLI_threads.h"
-#include "BLI_utildefines.h"
+#include "BLI_threads.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_global.hh" /* only for G.background test */
 #include "BKE_icons.hh"
 #include "BKE_preview_image.hh"
 #include "BKE_studiolight.h"
 
-#include "BLI_sys_types.h" /* for intptr_t support */
+#include "BLI_sys_types.hh" /* for intptr_t support */
 
 #include "IMB_imbuf.hh"
 #include "IMB_imbuf_types.hh"
@@ -96,8 +96,9 @@ static void icon_free(void *val)
   if (icon->drawinfo_free) {
     icon->drawinfo_free(icon->drawinfo);
   }
-  else if (icon->drawinfo) {
-    MEM_delete_void(icon->drawinfo);
+  else {
+    /* Draw info is owned by the editor, which must provide a callback to free it. */
+    BLI_assert(icon->drawinfo == nullptr);
   }
   MEM_delete(icon);
 }
@@ -462,10 +463,10 @@ std::optional<IconBufferRef> BKE_icon_get_buffer(const int icon_id, const eIconS
   switch (icon->obj_type) {
     case ICON_DATA_IMBUF: {
       const ImBuf *ibuf = static_cast<ImBuf *>(icon->obj);
-      if (ibuf->byte_buffer.data == nullptr) {
+      if (!ibuf->byte_data()) {
         return std::nullopt;
       }
-      return construct_icon_buffer(ibuf->x, ibuf->y, ibuf->channels, ibuf->byte_buffer.data);
+      return construct_icon_buffer(ibuf->x, ibuf->y, ibuf->channels, ibuf->byte_data());
     }
     case ICON_DATA_ID: {
       const ID *id = static_cast<ID *>(icon->obj);
@@ -572,7 +573,7 @@ bool BKE_icon_delete_unmanaged(const int icon_id)
 
   Icon *icon = gIcons.pop_default(icon_id, nullptr);
   if (icon) {
-    if (UNLIKELY(icon->flag & ICON_FLAG_MANAGED)) {
+    if (icon->flag & ICON_FLAG_MANAGED) [[unlikely]] {
       gIcons.add(icon_id, icon);
       return false;
     }
@@ -600,22 +601,20 @@ int BKE_icon_geom_ensure(Icon_Geom *geom)
   geom->icon_id = get_next_free_id();
 
   icon_create(geom->icon_id, ICON_DATA_GEOM, geom);
-  /* Not managed for now, we may want this to be configurable per icon). */
+  /* Not managed for now, we may want this to be configurable per icon. */
 
   return geom->icon_id;
 }
 
-Icon_Geom *BKE_icon_geom_from_memory(uchar *data, size_t data_len)
+Icon_Geom *BKE_icon_geom_from_memory(const Span<uchar> data)
 {
   BLI_assert(BLI_thread_is_main());
-  if (data_len <= 8) {
+  if (data.size() <= 8) {
     return nullptr;
   }
-  /* Wrapper for RAII early exit cleanups. */
-  std::unique_ptr<uchar> data_wrapper(std::move(data));
 
   /* Skip the header. */
-  data_len -= 8;
+  const int64_t data_len = data.size() - 8;
   const int div = 3 * 2 * 3;
   const int coords_len = data_len / div;
   if (coords_len * div != data_len) {
@@ -623,11 +622,13 @@ Icon_Geom *BKE_icon_geom_from_memory(uchar *data, size_t data_len)
   }
 
   const uchar header[4] = {'V', 'C', 'O', 0};
-  uchar *p = data_wrapper.get();
-  if (memcmp(p, header, ARRAY_SIZE(header)) != 0) {
+  if (memcmp(data.data(), header, ARRAY_SIZE(header)) != 0) {
     return nullptr;
   }
-  p += 4;
+
+  uchar *mem = MEM_new_array_uninitialized<uchar>(data.size(), __func__);
+  memcpy(mem, data.data(), data.size());
+  uchar *p = mem + 4;
 
   Icon_Geom *geom = MEM_new_uninitialized<Icon_Geom>(__func__);
   geom->coords_range[0] = int(*p++);
@@ -639,20 +640,18 @@ Icon_Geom *BKE_icon_geom_from_memory(uchar *data, size_t data_len)
   geom->coords = reinterpret_cast<decltype(geom->coords)>(p);
   geom->colors = reinterpret_cast<decltype(geom->colors)>(p + (data_len / 3));
   geom->icon_id = 0;
-  /* Move buffer ownership to C buffer. */
-  geom->mem = data_wrapper.release();
+  geom->mem = mem;
   return geom;
 }
 
 Icon_Geom *BKE_icon_geom_from_file(const char *filename)
 {
   BLI_assert(BLI_thread_is_main());
-  size_t data_len;
-  uchar *data = static_cast<uchar *>(BLI_file_read_binary_as_mem(filename, 0, &data_len));
-  if (data == nullptr) {
+  const std::optional<Vector<char>> data = BLI_file_read_binary_as_mem(filename);
+  if (!data) {
     return nullptr;
   }
-  return BKE_icon_geom_from_memory(data, data_len);
+  return BKE_icon_geom_from_memory(data->as_span().cast<uchar>());
 }
 
 /** \} */

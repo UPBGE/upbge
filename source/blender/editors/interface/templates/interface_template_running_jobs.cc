@@ -8,15 +8,18 @@
 
 #include <fmt/format.h>
 
+#include "AS_asset_library.hh"
+#include "AS_remote_library.hh"
+
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_main.hh"
 
-#include "BLI_listbase.h"
-#include "BLI_string_utf8.h"
-#include "BLI_time.h"
+#include "BLI_listbase.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_time.hh"
 
-#include "BLI_timecode.h"
+#include "BLI_timecode.hh"
 #include "BLT_translation.hh"
 
 #include "ED_screen.hh"
@@ -47,11 +50,11 @@ static std::string progress_tooltip_func(bContext * /*C*/, void *argN, const Str
   char elapsed_str[32];
   char remaining_str[32];
   const double elapsed = BLI_time_now_seconds() - WM_jobs_starttime(wm, owner);
-  BLI_timecode_string_from_time_simple(elapsed_str, sizeof(elapsed_str), elapsed);
+  BLI_timecode_string_from_time_simple(elapsed_str, elapsed);
 
   if (progress) {
     const double remaining = (elapsed / double(progress)) - elapsed;
-    BLI_timecode_string_from_time_simple(remaining_str, sizeof(remaining_str), remaining);
+    BLI_timecode_string_from_time_simple(remaining_str, remaining);
   }
 
   return fmt::format(fmt::runtime(TIP_("Time Remaining: {}\n"
@@ -87,7 +90,7 @@ void template_running_jobs(Layout *layout, bContext *C)
 
   /* another scene can be rendering too, for example via compositor */
   for (Scene &scene : bmain->scenes) {
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_ANY)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_ANY)) {
       cancel_fn = set_global_break;
       icon = ICON_NONE;
       owner = &scene;
@@ -96,43 +99,43 @@ void template_running_jobs(Layout *layout, bContext *C)
       continue;
     }
 
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_SEQ_BUILD_PROXY)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_SEQ_BUILD_PROXY)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_SEQUENCE;
       owner = &scene;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_SEQ_BUILD_PREVIEW)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_SEQ_BUILD_PREVIEW)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_SEQUENCE;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_SEQ_DRAW_THUMBNAIL)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_SEQ_DRAW_THUMBNAIL)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_SEQUENCE;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_CLIP_BUILD_PROXY)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_CLIP_BUILD_PROXY)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_TRACKER;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_CLIP_PREFETCH)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_CLIP_PREFETCH)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_TRACKER;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_CLIP_TRACK_MARKERS)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_CLIP_TRACK_MARKERS)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_TRACKER;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_CLIP_SOLVE_CAMERA)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_CLIP_SOLVE_CAMERA)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_TRACKER;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_RENDER)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_RENDER)) {
       cancel_fn = set_global_break;
       icon = ICON_SCENE;
       if (U.render_display_type != USER_RENDER_DISPLAY_NONE) {
@@ -141,18 +144,16 @@ void template_running_jobs(Layout *layout, bContext *C)
       }
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_COMPOSITE)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_COMPOSITE)) {
       cancel_fn = cancel_all_scene_jobs;
       icon = ICON_RENDERLAYERS;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_OBJECT_BAKE_TEXTURE) ||
-        WM_jobs_test(wm, &scene, WM_JOB_TYPE_OBJECT_BAKE))
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_OBJECT_BAKE_TEXTURE) ||
+        WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_OBJECT_BAKE))
     {
-      /* Skip bake jobs in compositor to avoid compo header displaying
-       * progress bar which is not being updated (bake jobs only need
-       * to update NC_IMAGE context.
-       */
+      /* Skip bake jobs in compositor to avoid compo header displaying progress bar
+       * which is not being updated (bake jobs only need to update NC_IMAGE context). */
       if (area->spacetype != SPACE_NODE) {
         cancel_fn = set_global_break;
         icon = ICON_IMAGE;
@@ -160,24 +161,29 @@ void template_running_jobs(Layout *layout, bContext *C)
       }
       continue;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_DPAINT_BAKE)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_DPAINT_BAKE)) {
       cancel_fn = set_global_break;
       icon = ICON_MOD_DYNAMICPAINT;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_POINTCACHE)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_POINTCACHE)) {
       cancel_fn = set_global_break;
       icon = ICON_PHYSICS;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_OBJECT_SIM_FLUID)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_OBJECT_SIM_FLUID)) {
       cancel_fn = set_global_break;
       icon = ICON_MOD_FLUIDSIM;
       break;
     }
-    if (WM_jobs_test(wm, &scene, WM_JOB_TYPE_OBJECT_SIM_OCEAN)) {
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_OBJECT_SIM_OCEAN)) {
       cancel_fn = set_global_break;
       icon = ICON_MOD_OCEAN;
+      break;
+    }
+    if (WM_jobs_progress_test(wm, &scene, WM_JOB_TYPE_SOUND_MIXDOWN)) {
+      cancel_fn = set_global_break;
+      icon = ICON_FILE_SOUND;
       break;
     }
   }
@@ -188,22 +194,29 @@ void template_running_jobs(Layout *layout, bContext *C)
         if (area.spacetype != SPACE_FILE) {
           continue;
         }
-        const SpaceFile *sfile = static_cast<SpaceFile *>(area.spacedata.first);
-        auto tmp_cancel_fn = [sfile](bContext &C) {
-          WM_jobs_stop_all_from_owner(CTX_wm_manager(&C), sfile->files);
-        };
+        const SpaceFile *sfile = area.spacedata.first_as<SpaceFile>();
 
-        if (WM_jobs_test(wm, sfile->files, WM_JOB_TYPE_FILESEL_READDIR)) {
+        if (WM_jobs_progress_test(wm, sfile->files, WM_JOB_TYPE_FILESEL_READDIR)) {
           icon = ICON_FILEBROWSER;
           owner = sfile->files;
-          cancel_fn = tmp_cancel_fn;
+          cancel_fn = [sfile](bContext &C) {
+            WM_jobs_stop_all_from_owner(CTX_wm_manager(&C), sfile->files);
+          };
           break;
         }
 
-        if (WM_jobs_test(wm, sfile->files, WM_JOB_TYPE_ASSET_LIBRARY_LOAD)) {
+        if (WM_jobs_progress_test(wm, sfile->files, WM_JOB_TYPE_ASSET_LIBRARY_LOAD)) {
+          const bool needs_cancelling_online_assets =
+              sfile->asset_params && asset_system::is_or_contains_remote_libraries(
+                                         sfile->asset_params->asset_library_ref);
           icon = ICON_ASSET_MANAGER;
           owner = sfile->files;
-          cancel_fn = tmp_cancel_fn;
+          cancel_fn = [sfile, needs_cancelling_online_assets](bContext &C) {
+            WM_jobs_stop_all_from_owner(CTX_wm_manager(&C), sfile->files);
+            if (needs_cancelling_online_assets) {
+              asset_system::remote_library_cancel_all_listing_downloads(C);
+            }
+          };
           break;
         }
       }
@@ -215,7 +228,7 @@ void template_running_jobs(Layout *layout, bContext *C)
 
   /* Blend file wide jobs. */
   if (owner == nullptr) {
-    if (WM_jobs_test(wm, bmain, WM_JOB_TYPE_GENERATE_TEXTURE_CACHE)) {
+    if (WM_jobs_progress_test(wm, bmain, WM_JOB_TYPE_GENERATE_TEXTURE_CACHE)) {
       owner = bmain;
       cancel_fn = set_global_break;
       icon = ICON_TEXTURE;
@@ -285,7 +298,7 @@ void template_running_jobs(Layout *layout, bContext *C)
                            nullptr));
 
       but_progress->progress_factor = progress;
-      button_func_tooltip_set(but_progress, progress_tooltip_func, tip_arg, MEM_delete_void);
+      button_func_tooltip_set(but_progress, progress_tooltip_func, tip_arg);
     }
 
     if (cancel_fn && !wm->runtime->is_interface_locked) {
@@ -306,7 +319,7 @@ void template_running_jobs(Layout *layout, bContext *C)
   if (ED_screen_animation_no_scrub(wm)) {
     Button *but = uiDefIconTextBut(block,
                                    ButtonType::But,
-                                   ICON_CANCEL,
+                                   ICON_STATUS_ERROR_FILLED,
                                    IFACE_("Anim Player"),
                                    0,
                                    0,
@@ -318,6 +331,54 @@ void template_running_jobs(Layout *layout, bContext *C)
       WM_operator_name_call(
           &C, "SCREEN_OT_animation_play", wm::OpCallContext::InvokeScreen, nullptr, nullptr);
     });
+  }
+
+  /* Not using the jobs system, but should be shown everywhere where jobs are shown too. */
+  if (asset_system::remote_library_has_unfinished_asset_downloads()) {
+    uiDefIconTextBut(block,
+                     ButtonType::Label,
+                     ICON_ASSET_MANAGER,
+                     IFACE_("Downloading Assets"),
+                     0,
+                     0,
+                     UI_UNIT_X,
+                     UI_UNIT_Y,
+                     nullptr,
+                     "");
+
+    Layout *row = &layout->row(false);
+    block = row->block();
+    row = &layout->row(true);
+
+    const float progress = asset_system::remote_library_total_asset_downloads_progress();
+    char text[8];
+    SNPRINTF_UTF8(text, "%d%%", int(progress * 100));
+
+    ButtonProgress *but_progress = static_cast<ButtonProgress *>(
+        uiDefIconTextBut(block,
+                         ButtonType::Progress,
+                         ICON_NONE,
+                         text,
+                         UI_UNIT_X,
+                         0,
+                         UI_UNIT_X * 6.0f,
+                         UI_UNIT_Y,
+                         nullptr,
+                         nullptr));
+    but_progress->progress_factor = progress;
+
+    Button *but = uiDefIconTextBut(block,
+                                   ButtonType::But,
+                                   ICON_PANEL_CLOSE,
+                                   "",
+                                   0,
+                                   0,
+                                   UI_UNIT_X,
+                                   UI_UNIT_Y,
+                                   nullptr,
+                                   TIP_("Cancel all asset downloads"));
+    button_func_set(
+        but, [](bContext &C) { asset_system::remote_library_cancel_all_asset_downloads(C); });
   }
 }
 

@@ -40,6 +40,8 @@
 #include "DRW_gpu_wrapper.hh"
 #include "GPU_batch_utils.hh"
 
+#include "draw_meshlet.hh"
+
 #include "eevee_sync.hh"
 #include "eevee_volume_shared.hh"
 
@@ -57,6 +59,7 @@ class VolumeModule {
   Instance &inst_;
 
   bool enabled_;
+  bool viewport_sampling_is_reset_ = false;
   bool use_reprojection_;
   bool use_lights_;
 
@@ -117,7 +120,7 @@ class VolumeModule {
   /* Must be set to false on every event that makes the history invalid to sample. */
   bool valid_history_ = false;
 
-  gpu::Batch *cube_batch_ = GPU_batch_unit_cube();
+  BatchPtr cube_batch_ = make_batch(GPU_batch_unit_cube());
 
  public:
   VolumeModule(Instance &inst, VolumesInfoData &data) : inst_(inst), data_(data)
@@ -127,11 +130,6 @@ class VolumeModule {
     dummy_transmit_tx_.ensure_3d(
         gpu::TextureFormat::UNORM_8_8_8_8, int3(1), GPU_TEXTURE_USAGE_SHADER_READ, float4(1.0f));
   };
-
-  ~VolumeModule()
-  {
-    GPU_BATCH_DISCARD_SAFE(cube_batch_);
-  }
 
   bool needs_shadow_tagging() const
   {
@@ -152,9 +150,9 @@ class VolumeModule {
     return data_.tex_size;
   }
 
-  gpu::Batch *unit_cube_batch_get()
+  draw::Batch *unit_cube_batch_get()
   {
-    return cube_batch_;
+    return cube_batch_.get();
   }
 
   void init();
@@ -167,7 +165,9 @@ class VolumeModule {
 
   void end_sync();
 
-  /* Render material properties. */
+  void set_view(View &main_view, int2 render_extent);
+
+  /* Render material properties. Needs to be called after `set_view`. */
   void draw_prepass(View &main_view);
   /* Compute scattering and integration. */
   void draw_compute(View &main_view, int2 extent);

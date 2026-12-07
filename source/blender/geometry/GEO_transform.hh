@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup geo
+ */
+
 #pragma once
 
 #include <optional>
@@ -29,6 +33,12 @@ std::optional<TransformGeometryErrors> transform_geometry(bke::GeometrySet &geom
                                                           const float4x4 &transform);
 
 void translate_geometry(bke::GeometrySet &geometry, const float3 translation);
+
+/**
+ * This is similar to #translate_geometry but only translates point and instance positions. It does
+ * not affect volumes, layer transforms etc.
+ */
+void translate_points_and_instances(bke::GeometrySet &geometry, const float3 translation);
 
 }  // namespace geometry
 }  // namespace blender

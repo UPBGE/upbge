@@ -19,11 +19,11 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 
-#include "BLI_dynstr.h"
+#include "BLI_dynstr.hh"
 #include "BLI_hash_mm3.hh"
-#include "BLI_listbase.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
 
 #include "RE_pipeline.h"
 
@@ -57,7 +57,7 @@ struct CryptomatteSession {
 
 CryptomatteSession::CryptomatteSession(const Main *bmain)
 {
-  if (!BLI_listbase_is_empty(&bmain->objects)) {
+  if (!bmain->objects.is_empty()) {
     bke::cryptomatte::CryptomatteLayer &objects = add_layer(RE_PASSNAME_CRYPTOMATTE_OBJECT);
     for (Object &object : bmain->objects) {
       objects.add_ID(object.id);
@@ -72,7 +72,7 @@ CryptomatteSession::CryptomatteSession(const Main *bmain)
       assets.add_ID(asset_object->id);
     }
   }
-  if (!BLI_listbase_is_empty(&bmain->materials)) {
+  if (!bmain->materials.is_empty()) {
     bke::cryptomatte::CryptomatteLayer &materials = add_layer(RE_PASSNAME_CRYPTOMATTE_MATERIAL);
     for (Material &material : bmain->materials) {
       materials.add_ID(material.id);
@@ -265,15 +265,14 @@ float BKE_cryptomatte_hash_to_float(uint32_t cryptomatte_hash)
 
 bool BKE_cryptomatte_find_name(const CryptomatteSession *session,
                                const float encoded_hash,
-                               char *r_name,
-                               int name_maxncpy)
+                               MutableCStr r_name)
 {
   std::optional<std::string> name = (*session)[encoded_hash];
   if (!name) {
     return false;
   }
 
-  BLI_strncpy_utf8(r_name, name->c_str(), name_maxncpy);
+  STRNCPY_UTF8(r_name, name->c_str());
   return true;
 }
 
@@ -300,7 +299,7 @@ char *BKE_cryptomatte_entries_to_matte_id(NodeCryptomatte *node_storage)
 
 void BKE_cryptomatte_matte_id_to_entries(NodeCryptomatte *node_storage, const char *matte_id)
 {
-  BLI_freelistN(&node_storage->entries);
+  node_storage->entries.free_no_destruct();
 
   if (matte_id == nullptr) {
     MEM_SAFE_DELETE(node_storage->matte_id);
@@ -321,7 +320,7 @@ void BKE_cryptomatte_matte_id_to_entries(NodeCryptomatte *node_storage, const ch
     std::string token;
     getline(ss, token, ',');
     /* Ignore empty tokens. */
-    if (token.length() > 0) {
+    if (!token.empty()) {
       size_t first = token.find_first_not_of(' ');
       size_t last = token.find_last_not_of(' ');
       if (first == std::string::npos || last == std::string::npos) {
@@ -613,8 +612,7 @@ StringRef CryptomatteStampDataCallbackData::extract_layer_hash(StringRefNull key
 
 void CryptomatteStampDataCallbackData::extract_layer_names(void *_data,
                                                            const char *propname,
-                                                           char *propvalue,
-                                                           int /*propvalue_maxncpy*/)
+                                                           MutableCStr propvalue)
 {
   CryptomatteStampDataCallbackData *data = static_cast<CryptomatteStampDataCallbackData *>(_data);
 
@@ -626,13 +624,12 @@ void CryptomatteStampDataCallbackData::extract_layer_names(void *_data,
     return;
   }
   StringRef layer_hash = extract_layer_hash(key);
-  data->hash_to_layer_name.add(layer_hash, propvalue);
+  data->hash_to_layer_name.add(layer_hash, propvalue.data());
 }
 
 void CryptomatteStampDataCallbackData::extract_layer_manifest(void *_data,
                                                               const char *propname,
-                                                              char *propvalue,
-                                                              int /*propvalue_maxncpy*/)
+                                                              MutableCStr propvalue)
 {
   CryptomatteStampDataCallbackData *data = static_cast<CryptomatteStampDataCallbackData *>(_data);
 
@@ -650,7 +647,7 @@ void CryptomatteStampDataCallbackData::extract_layer_manifest(void *_data,
 
   StringRef layer_name = data->hash_to_layer_name.lookup(layer_hash);
   bke::cryptomatte::CryptomatteLayer &layer = data->session->add_layer(layer_name);
-  bke::cryptomatte::manifest::from_manifest(layer, propvalue);
+  bke::cryptomatte::manifest::from_manifest(layer, propvalue.data());
 }
 
 const Vector<std::string> &BKE_cryptomatte_layer_names_get(const CryptomatteSession &session)

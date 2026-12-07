@@ -276,8 +276,17 @@ vector<DeviceInfo> Device::available_devices(const uint mask)
 #ifdef WITH_OPTIX
   if (mask & DEVICE_MASK_OPTIX) {
     if (!(devices_initialized_mask & DEVICE_MASK_OPTIX)) {
-      if (device_optix_init()) {
+      bool meets_nvidia_driver_requirement = true;
+      if (device_optix_init(&meets_nvidia_driver_requirement) || !meets_nvidia_driver_requirement)
+      {
         device_optix_info(cuda_devices(), optix_devices());
+        for (DeviceInfo &info : optix_devices()) {
+          info.meets_driver_requirement &= meets_nvidia_driver_requirement;
+        }
+      }
+      else {
+        /* `device_optix_init` has failed but not because of the driver being too old.
+         * Nothing to do in this case. */
       }
       devices_initialized_mask |= DEVICE_MASK_OPTIX;
     }
@@ -290,8 +299,29 @@ vector<DeviceInfo> Device::available_devices(const uint mask)
 #ifdef WITH_HIP
   if (mask & DEVICE_MASK_HIP) {
     if (!(devices_initialized_mask & DEVICE_MASK_HIP)) {
-      if (device_hip_init()) {
+      bool meets_amd_driver_requirement = true;
+      if (device_hip_init(&meets_amd_driver_requirement)) {
         device_hip_info(hip_devices());
+        for (DeviceInfo &info : hip_devices()) {
+          info.meets_driver_requirement = meets_amd_driver_requirement;
+        }
+      }
+      else if (meets_amd_driver_requirement == false) {
+        /* If we are here, then hipewInit has failed with HIPEW_ERROR_OLD_DRIVER. */
+        /* It is unclear if proper device info can be collected at this point, so we create
+         * a placeholder device to communicate the need to upgrade the driver, as presumably
+         * the hardware is available. */
+        DeviceInfo info = DeviceInfo();
+        info.type = DEVICE_HIP;
+        info.description = "Unknown AMD device";
+        info.id = "unknown_amd_device_with_outdated_driver";
+        info.num = 0;
+        info.meets_driver_requirement = false;
+        hip_devices().push_back(info);
+      }
+      else {
+        /* `device_hip_init` has failed but not because of the driver being too old.
+         * Nothing to do in this case. */
       }
       devices_initialized_mask |= DEVICE_MASK_HIP;
     }
@@ -429,7 +459,7 @@ DeviceInfo Device::get_multi_device(const vector<DeviceInfo> &subdevices,
   info.num = 0;
 
   info.has_nanovdb = true;
-  info.has_mnee = true;
+  info.has_mnee_ = true;
   info.has_osl = true;
   info.has_guiding = true;
   info.has_profiling = true;
@@ -478,7 +508,7 @@ DeviceInfo Device::get_multi_device(const vector<DeviceInfo> &subdevices,
 
     /* Accumulate device info. */
     info.has_nanovdb &= device.has_nanovdb;
-    info.has_mnee &= device.has_mnee;
+    info.has_mnee_ &= device.has_mnee_;
     info.has_osl &= device.has_osl;
     info.has_guiding &= device.has_guiding;
     info.has_profiling &= device.has_profiling;
@@ -551,6 +581,23 @@ void Device::host_free(const MemoryType /*type*/, void *host_pointer, const size
   util_aligned_free(host_pointer, size);
 }
 
+void Device::mem_or_from_device(device_memory &mem)
+{
+  /* Note that we always accumulate into the host buffer without zeroing, as CPU and unified
+   * memory write into the host buffer and we need to combine with those flags. */
+  const size_t size = mem.memory_size();
+  vector<uint8_t> tmp(size);
+  uint8_t *combined = static_cast<uint8_t *>(mem.host_pointer);
+  mem.host_pointer = tmp.data();
+  mem_copy_from(
+      mem, 0, mem.data_width, (mem.data_height == 0) ? 1 : mem.data_height, sizeof(uint8_t));
+  const uint8_t *src = (const uint8_t *)mem.host_pointer;
+  for (size_t i = 0; i < size; i++) {
+    combined[i] |= src[i];
+  }
+  mem.host_pointer = combined;
+}
+
 device_ptr Device::mem_device_ptr(const device_memory &mem, Device *sub_device)
 {
   assert(sub_device == this);
@@ -564,22 +611,53 @@ bool GPUDevice::load_image_info(DeviceQueue *queue)
 {
   /* Note image_info is never host mapped, and load_image_info() should only
    * be called right before kernel enqueue when all memory operations have completed. */
-  if (need_image_info) {
-    /* If the host buffer was grown with host_only_resize() while a kernel was reading the old
-     * device buffer, we now free and reallocate it. */
-    if (image_info.device_size < image_info.memory_size()) {
-      generic_free(image_info);
-    }
-    if (queue) {
-      queue->copy_to_device(image_info);
-    }
-    else {
-      image_info.copy_to_device();
+
+  /* Guard against concurrent #GPUDevice::image_info_update() resizes. */
+  const thread_scoped_lock resize_lock(image_info_resize_mutex);
+
+  {
+    /* Clear the flag before copying and under a lock, multiple GPU host threads
+     * may call this function in parallel. */
+    const thread_scoped_lock lock(image_info_mutex);
+    if (!need_image_info) {
+      return false;
     }
     need_image_info = false;
-    return true;
   }
-  return false;
+
+  /* If the host buffer was grown with host_only_resize() while a kernel was reading the old
+   * device buffer, we now free and reallocate it. */
+  if (image_info.device_size < image_info.memory_size()) {
+    generic_free(image_info);
+  }
+  if (queue) {
+    queue->copy_to_device(image_info);
+  }
+  else {
+    image_info.copy_to_device();
+  }
+  return true;
+}
+
+void GPUDevice::image_info_update(const uint image_info_id, const KernelImageInfo &info)
+{
+  thread_scoped_lock lock(image_info_mutex);
+
+  if (image_info_id >= image_info.size()) {
+    /* Wait for GPUDevice::load_image_info() to finish copying. */
+    lock.unlock();
+    const thread_scoped_lock resize_lock(image_info_resize_mutex);
+    lock.lock();
+
+    if (image_info_id >= image_info.size()) {
+      /* Geometric growth to amortize reallocation cost. */
+      const size_t new_size = max(size_t(image_info_id) + 128, image_info.size() * 2);
+      image_info.host_only_resize(new_size);
+    }
+  }
+
+  image_info[image_info_id] = info;
+  need_image_info = true;
 }
 
 void GPUDevice::init_host_memory(const size_t preferred_texture_headroom,
@@ -653,7 +731,7 @@ void GPUDevice::move_textures_to_host(size_t size, const size_t headroom, const 
       const bool is_image = is_texture && (mem.data_height > 1);
 
       /* Can't move this type of memory. */
-      if (!is_texture || cmem->array) {
+      if (!is_texture || cmem->array || (mem.flags & MEM_FLAG_NO_HOST_FALLBACK)) {
         continue;
       }
 
@@ -710,7 +788,7 @@ GPUDevice::Mem *GPUDevice::generic_alloc(device_memory &mem, const size_t pitch_
    * an exception for image info. It is small and frequently accessed,
    * so treat it as working memory.
    *
-   * If there is not enough room for working memory, we will try to move
+   * If there is not enough room for other working memory, we will try to move
    * textures to host memory, assuming the performance impact would have
    * been worse for working memory. */
   const bool is_texture = (mem.type == MEM_IMAGE_TEXTURE || mem.type == MEM_GLOBAL) &&
@@ -719,21 +797,29 @@ GPUDevice::Mem *GPUDevice::generic_alloc(device_memory &mem, const size_t pitch_
 
   const size_t headroom = (is_texture) ? device_image_headroom : device_working_headroom;
 
-  /* Move textures to host memory if needed. */
-  if (!mem.move_to_host && !is_image && can_map_host) {
-    move_textures_to_host(size, headroom, is_texture);
-  }
+  const bool no_host_fallback = (mem.type == MEM_DEVICE_ONLY) ||
+                                ((mem.flags & MEM_FLAG_NO_HOST_FALLBACK) && !mem.move_to_host);
 
-  size_t total = 0;
-  size_t free = 0;
-  get_device_memory_info(total, free);
+  if (!mem.move_to_host) {
+    /* Move textures to host memory if needed.
+     *
+     * Not for image_info, it's reallocated right before kernel enqueue while
+     * other devices may be using the textures. Without host fallback it may use
+     * the working memory headroom, which is much larger than image_info. */
+    if (!is_image && can_map_host && &mem != &image_info) {
+      move_textures_to_host(size, headroom, is_texture);
+    }
 
-  /* Allocate in device memory. */
-  if ((!mem.move_to_host && (size + headroom) < free) || (mem.type == MEM_DEVICE_ONLY)) {
-    mem_alloc_result = alloc_device(device_pointer, size);
-    if (mem_alloc_result) {
-      device_mem_in_use += size;
-      status = " in device memory";
+    size_t total = 0;
+    size_t free = 0;
+    get_device_memory_info(total, free);
+
+    /* Allocate in device memory. */
+    if ((size + headroom) < free || no_host_fallback) {
+      mem_alloc_result = alloc_device(device_pointer, size);
+      if (mem_alloc_result) {
+        status = " in device memory";
+      }
     }
   }
 
@@ -741,7 +827,7 @@ GPUDevice::Mem *GPUDevice::generic_alloc(device_memory &mem, const size_t pitch_
 
   void *shared_pointer = nullptr;
 
-  if (!mem_alloc_result && can_map_host && mem.type != MEM_DEVICE_ONLY) {
+  if (!mem_alloc_result && can_map_host && !no_host_fallback) {
     if (mem.shared_pointer) {
       /* Another device already allocated host memory. */
       mem_alloc_result = true;
@@ -763,7 +849,7 @@ GPUDevice::Mem *GPUDevice::generic_alloc(device_memory &mem, const size_t pitch_
   }
 
   if (!mem_alloc_result) {
-    if (mem.type == MEM_DEVICE_ONLY) {
+    if (no_host_fallback) {
       status = " failed, out of device memory";
       set_error("System is out of GPU memory");
     }
@@ -834,7 +920,7 @@ void GPUDevice::generic_free(device_memory &mem)
         mem.host_pointer = mem.host_alloc(size);
         memcpy(mem.host_pointer, mem.shared_pointer, size);
       }
-      shared_free(mem.shared_pointer);
+      shared_free(mem.shared_pointer, mem.device_size);
       mem.shared_pointer = nullptr;
     }
     map_host_used -= mem.device_size;
@@ -842,7 +928,6 @@ void GPUDevice::generic_free(device_memory &mem)
   else {
     /* Free device memory. */
     free_device((void *)mem.device_pointer);
-    device_mem_in_use -= mem.device_size;
   }
 
   stats.mem_free(mem.device_size);

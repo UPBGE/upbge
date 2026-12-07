@@ -2,12 +2,16 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 #include "node_util.hh"
 
 #include "BKE_texture.h"
 
-#include "BLI_math_constants.h"
+#include "BLI_math_constants.hh"
 #include "BLI_math_vector.hh"
 
 #include "NOD_multi_function.hh"
@@ -22,9 +26,13 @@ namespace nodes::node_shader_tex_gradient_cc {
 static void sh_node_tex_gradient_declare(NodeDeclarationBuilder &b)
 {
   b.is_function_node();
-  b.add_input<decl::Vector>("Vector"_ustr)
-      .hide_value()
-      .implicit_field(NODE_DEFAULT_INPUT_POSITION_FIELD);
+
+  const bool is_compositor = b.tree_or_null() && b.tree_or_null()->type == NTREE_COMPOSIT;
+  const NodeDefaultInputType default_input_type =
+      is_compositor ? NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES :
+                      NODE_DEFAULT_INPUT_POSITION_FIELD;
+  b.add_input<decl::Vector>("Vector"_ustr).default_input_type(default_input_type);
+
   b.add_output<decl::Color>("Color"_ustr).no_muted_links();
   b.add_output<decl::Float>("Factor"_ustr, "Fac"_ustr).no_muted_links();
 }
@@ -145,6 +153,13 @@ class GradientFunction : public mf::MultiFunction {
           [&](const int64_t i) { r_color[i] = ColorGeometry4f(fac[i], fac[i], fac[i], 1.0f); });
     }
   }
+
+  void hash_unique(UniqueHashBytes &hash) const override
+  {
+    static constexpr int8_t id = 0;
+    hash.add(&id);
+    hash.add(gradient_type_);
+  }
 };
 
 static void sh_node_gradient_tex_build_multi_function(NodeMultiFunctionBuilder &builder)
@@ -206,7 +221,7 @@ void register_node_type_sh_tex_gradient()
 
   static bke::bNodeType ntype;
 
-  common_node_type_base(&ntype, "ShaderNodeTexGradient", SH_NODE_TEX_GRADIENT);
+  common_node_type_base(&ntype, "ShaderNodeTexGradient"_ustr, SH_NODE_TEX_GRADIENT);
   ntype.ui_name = "Gradient Texture";
   ntype.ui_description =
       "Generate interpolated color and intensity values based on the input vector";
@@ -215,8 +230,10 @@ void register_node_type_sh_tex_gradient()
   ntype.declare = file_ns::sh_node_tex_gradient_declare;
   ntype.draw_buttons = file_ns::node_shader_buts_tex_gradient;
   ntype.initfunc = file_ns::node_shader_init_tex_gradient;
-  bke::node_type_storage(
-      ntype, "NodeTexGradient", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTexGradient",
+                         node_free_standard_storage<NodeTexGradient>,
+                         node_copy_standard_storage<NodeTexGradient>);
   ntype.gpu_fn = file_ns::node_shader_gpu_tex_gradient;
   ntype.build_multi_function = file_ns::sh_node_gradient_tex_build_multi_function;
   ntype.materialx_fn = file_ns::node_shader_materialx;

@@ -69,6 +69,157 @@ def _test_flat_buffer_protocol(self, ty, n):
         view[0] = 1
 
 
+class GenericSliceMixIn:
+    """
+    Slice get/set tests parameterized by ``generic_len``
+    (the length of the slice-target sequence).
+    Sub-classes must:
+    - Set ``generic_len``.
+    - Implement ``generic_make(values)`` returning a fresh instance whose
+      contents equal ``values``. Required because some types (e.g. ``MatrixAccess``) can't be constructed by type.
+    - Inherit ``unittest.TestCase``.
+    """
+    generic_len = 0
+
+    def generic_make(self, values):
+        raise NotImplementedError
+
+    def test_slice_get(self):
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        self.assertIsInstance(obj[:], tuple)
+        # Step 1.
+        self.assertEqual(obj[:], base)
+        self.assertEqual(obj[1:], base[1:])
+        self.assertEqual(obj[:-1], base[:-1])
+        self.assertEqual(obj[-1:], base[-1:])
+        self.assertEqual(obj[1:1], ())
+        # Stepped.
+        self.assertEqual(obj[::2], base[::2])
+        self.assertEqual(obj[::-1], base[::-1])
+        self.assertEqual(obj[::-2], base[::-2])
+        self.assertEqual(obj[1:1:-1], ())
+
+    def test_slice_set(self):
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        # Forward full overwrite (fast path).
+        obj = self.generic_make(base)
+        new_full = tuple(10.0 * (i + 1) for i in range(self.generic_len))
+        obj[:] = new_full
+        self.assertEqual(tuple(obj), new_full)
+        # Reverse full overwrite (fast path).
+        obj[::-1] = base
+        self.assertEqual(tuple(obj), base[::-1])
+        # Partial step-1 (slow path).
+        obj = self.generic_make(base)
+        new_tail = tuple(50.0 * (i + 1) for i in range(self.generic_len - 1))
+        obj[1:] = new_tail
+        self.assertEqual(tuple(obj), (base[0],) + new_tail)
+        # Stepped partial (slow path).
+        obj = self.generic_make(base)
+        every_other = base[::2]
+        new_every_other = tuple(99.0 + i for i in range(len(every_other)))
+        obj[::2] = new_every_other
+        expected = list(base)
+        for i, v in zip(range(0, self.generic_len, 2), new_every_other):
+            expected[i] = v
+        self.assertEqual(tuple(obj), tuple(expected))
+        # Empty extended slice with empty seq is a no-op.
+        obj = self.generic_make(base)
+        obj[5:2:1] = ()
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_length_mismatch(self):
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        with self.assertRaises(ValueError):
+            obj[:] = base[:-1]
+        with self.assertRaises(ValueError):
+            obj[::2] = base
+        with self.assertRaises(ValueError):
+            obj[5:2:1] = (1.0,)
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_frozen(self):
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        obj.freeze()
+        # Fast path (full overwrite, frozen check only).
+        with self.assertRaises(TypeError):
+            obj[:] = base
+        # Slow path (partial, frozen check inside `ReadCallback_ForWrite`).
+        with self.assertRaises(TypeError):
+            obj[::2] = base[::2]
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_self_aliased_reverse(self):
+        # `obj[::-1] = obj` must reverse in place. Exercises the parse-through-seq
+        # sync path that silently undoes the `is_subset=false` fast-path skip.
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        obj[::-1] = obj
+        self.assertEqual(tuple(obj), base[::-1])
+
+    def test_slice_set_self_aliased_full(self):
+        # `obj[:] = obj` writes original values back; effectively a no-op.
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        obj[:] = obj
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_type_error_atomic(self):
+        # A bad element in seq must raise TypeError without partially mutating the object.
+        # Catches a future "optimization" that drops atomicity.
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        # `obj[-2:]` is `slice_length=2` for any `generic_len >= 2`,
+        # so the parse failure is uniformly on the bad element rather
+        # than depending on whether a length-mismatch check fires first.
+        with self.assertRaises(TypeError):
+            obj[-2:] = [99.0, "not_a_float"]
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_identity_preserved(self):
+        # In-place slice assignment must not replace the underlying object.
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        original_id = id(obj)
+        obj[:] = base
+        self.assertEqual(id(obj), original_id)
+        obj[::2] = base[::2]
+        self.assertEqual(id(obj), original_id)
+
+    def test_slice_set_seq_longer_than_slice(self):
+        # Assigning a sequence longer than the slice must raise ValueError,
+        # not silently truncate to the slice length.
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        # `obj[0:1]` is a 1-length slice; pass 2 elements.
+        with self.assertRaises(ValueError):
+            obj[0:1] = [99.0, 98.0]
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_nonempty_seq_into_empty_slice(self):
+        # Assigning a non-empty sequence to an empty slice must raise ValueError,
+        # not silently no-op.
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        with self.assertRaises(ValueError):
+            obj[1:1] = [99.0]
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_empty_slice_empty_seq(self):
+        # Empty slice with an empty sequence is a no-op.
+        base = tuple(float(i + 1) for i in range(self.generic_len))
+        obj = self.generic_make(base)
+        obj[0:0] = ()
+        self.assertEqual(tuple(obj), base)
+        obj[1:1] = ()
+        self.assertEqual(tuple(obj), base)
+        obj[-1:-1] = ()
+        self.assertEqual(tuple(obj), base)
+
+
 class MatrixTesting(unittest.TestCase):
 
     def assertAlmostEqualMatrix(self, first, second, size, *, places=6, msg=None, delta=None):
@@ -299,6 +450,19 @@ class MatrixTesting(unittest.TestCase):
         with self.assertRaises(TypeError):
             mat[0][0] = 0.0
 
+    def test_matrix_freeze_iter(self):
+        rows = (
+            (1.0, 2.0, 3.0),
+            (4.0, 5.0, 6.0),
+            (7.0, 8.0, 9.0),
+        )
+        cols = tuple(zip(*rows))
+        mat = Matrix(rows)
+        mat.freeze()
+        self.assertEqual(tuple(tuple(v) for v in mat), rows)
+        self.assertEqual(tuple(tuple(v) for v in mat.row), rows)
+        self.assertEqual(tuple(tuple(v) for v in mat.col), cols)
+
     def test_buffer_protocol(self):
         expected = [list(range(i * 4, (i * 4) + 4)) for i in range(4)]
         m = Matrix(expected)
@@ -307,6 +471,188 @@ class MatrixTesting(unittest.TestCase):
         self.assertEqual(view.shape, (4, 4))
         self.assertEqual(view.format, "f")
         self.assertEqual(view.tolist(), expected)
+
+
+class MatrixSliceMixIn:
+    """
+    Slice get/set tests for the ``Matrix`` row sequence.
+    Items are row ``Vector`` of length ``matrix_size``.
+
+    ``matrix_access_attr`` selects which sequence is being sliced:
+    ``""`` for the matrix itself (``mat[i:j]``), or ``"row"`` / ``"col"``
+    for the ``MatrixAccess`` wrappers (``mat.row[i:j]`` / ``mat.col[i:j]``).
+    """
+    matrix_size = 0
+    matrix_access_attr = ""
+
+    def _make_value(self, seed):
+        """
+        A distinct ``Vector`` value for the given integer seed.
+        """
+        return Vector(tuple(float(seed * 100 + j) for j in range(self.matrix_size)))
+
+    def _make_obj(self, values):
+        """
+        Build a `Matrix` whose rows or columns equal ``values``,
+        and return ``(mat, accessor)`` where ``accessor`` is the
+        sequence being sliced (the matrix itself, or ``mat.row`` / ``mat.col``).
+        """
+        n = self.matrix_size
+        if self.matrix_access_attr == "col":
+            rows = tuple(
+                tuple(values[c][r] for c in range(n))
+                for r in range(n)
+            )
+        else:
+            assert self.matrix_access_attr in {"", "row"}
+            rows = tuple(tuple(v) for v in values)
+        mat = Matrix(rows)
+        accessor = mat if self.matrix_access_attr == "" else getattr(mat, self.matrix_access_attr)
+        return mat, accessor
+
+    def test_slice_set_type_error_atomic(self):
+        # A non-sequence element must raise TypeError without mutating the matrix.
+        # `99.0` isn't a row/col-sequence so the parse fails on it.
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        _mat, obj = self._make_obj(base)
+        # `obj[-2:]` is `slice_length=2` for any `generic_len >= 2`,
+        # so the parse failure is uniformly on the bad element rather
+        # than depending on whether a length-mismatch check fires first.
+        with self.assertRaises(TypeError):
+            obj[-2:] = [99.0, "not_a_float"]
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_get(self):
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        _mat, obj = self._make_obj(base)
+        self.assertIsInstance(obj[:], tuple)
+        # Step 1.
+        self.assertEqual(obj[:], base)
+        self.assertEqual(obj[1:], base[1:])
+        self.assertEqual(obj[:-1], base[:-1])
+        self.assertEqual(obj[-1:], base[-1:])
+        self.assertEqual(obj[1:1], ())
+        # Stepped.
+        self.assertEqual(obj[::2], base[::2])
+        self.assertEqual(obj[::-1], base[::-1])
+        self.assertEqual(obj[::-2], base[::-2])
+        self.assertEqual(obj[1:1:-1], ())
+
+    def test_slice_set(self):
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        # Forward full overwrite (fast path).
+        _mat, obj = self._make_obj(base)
+        new_full = tuple(self._make_value(10 * (i + 1)) for i in range(n))
+        obj[:] = new_full
+        self.assertEqual(tuple(obj), new_full)
+        # Reverse full overwrite (fast path).
+        obj[::-1] = base
+        self.assertEqual(tuple(obj), base[::-1])
+        # Partial step-1 (slow path).
+        _mat, obj = self._make_obj(base)
+        new_tail = tuple(self._make_value(50 * (i + 1)) for i in range(n - 1))
+        obj[1:] = new_tail
+        self.assertEqual(tuple(obj), (base[0],) + new_tail)
+        # Stepped partial (slow path).
+        _mat, obj = self._make_obj(base)
+        every_other = base[::2]
+        new_every_other = tuple(self._make_value(99 + i) for i in range(len(every_other)))
+        obj[::2] = new_every_other
+        expected = list(base)
+        for i, v in zip(range(0, n, 2), new_every_other):
+            expected[i] = v
+        self.assertEqual(tuple(obj), tuple(expected))
+        # Empty extended slice with empty seq is a no-op.
+        _mat, obj = self._make_obj(base)
+        obj[5:2:1] = ()
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_length_mismatch(self):
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        _mat, obj = self._make_obj(base)
+        with self.assertRaises(ValueError):
+            obj[:] = base[:-1]
+        with self.assertRaises(ValueError):
+            obj[::2] = base
+        with self.assertRaises(ValueError):
+            obj[5:2:1] = (self._make_value(1),)
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_frozen(self):
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        mat, obj = self._make_obj(base)
+        # `MatrixAccess` has no `freeze()`; freezing the matrix is enough either way.
+        mat.freeze()
+        # Fast path (full overwrite, frozen check only).
+        with self.assertRaises(TypeError):
+            obj[:] = base
+        # Slow path (partial, frozen check inside ReadCallback_ForWrite).
+        with self.assertRaises(TypeError):
+            obj[::2] = base[::2]
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_self_aliased_reverse(self):
+        # `obj[::-1] = obj` reverses rows/cols in place.
+        # Atomicity comes from staging all parsed rows/cols before assigning.
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        _mat, obj = self._make_obj(base)
+        obj[::-1] = obj
+        self.assertEqual(tuple(obj), base[::-1])
+
+    def test_slice_set_self_aliased_full(self):
+        # `obj[:] = obj` writes original values back; effectively a no-op.
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        _mat, obj = self._make_obj(base)
+        obj[:] = obj
+        self.assertEqual(tuple(obj), base)
+
+    def test_slice_set_identity_preserved(self):
+        # Slice assignment must not replace the matrix or its `MatrixAccess` wrapper.
+        n = self.matrix_size
+        base = tuple(self._make_value(i + 1) for i in range(n))
+        _mat, obj = self._make_obj(base)
+        original_id = id(obj)
+        obj[:] = base
+        self.assertEqual(id(obj), original_id)
+        obj[::2] = base[::2]
+        self.assertEqual(id(obj), original_id)
+
+
+class Matrix3x3TestingSlice(MatrixSliceMixIn, unittest.TestCase):
+    matrix_size = 3
+    matrix_access_attr = ""
+
+
+class Matrix4x4TestingSlice(MatrixSliceMixIn, unittest.TestCase):
+    matrix_size = 4
+    matrix_access_attr = ""
+
+
+class MatrixAccess3x3RowTestingSlice(MatrixSliceMixIn, unittest.TestCase):
+    matrix_size = 3
+    matrix_access_attr = "row"
+
+
+class MatrixAccess3x3ColTestingSlice(MatrixSliceMixIn, unittest.TestCase):
+    matrix_size = 3
+    matrix_access_attr = "col"
+
+
+class MatrixAccess4x4RowTestingSlice(MatrixSliceMixIn, unittest.TestCase):
+    matrix_size = 4
+    matrix_access_attr = "row"
+
+
+class MatrixAccess4x4ColTestingSlice(MatrixSliceMixIn, unittest.TestCase):
+    matrix_size = 4
+    matrix_access_attr = "col"
 
 
 class VectorTesting(unittest.TestCase):
@@ -360,6 +706,22 @@ class VectorTesting(unittest.TestCase):
         vec *= 2
         self.assertEqual(vec, prod2)
 
+    def test_vector_resized(self):
+        vec = Vector((1, 2))
+        self.assertEqual(vec.resized(4), Vector((1, 2, 0, 0)))
+        # Large enough that the result isn't allocated by Python's small object allocator.
+        vec = Vector(range(2000))
+        self.assertEqual(vec.resized(200), Vector(range(200)))
+
+    def test_vector_swizzle_set(self):
+        vec = Vector((1, 2, 3))
+        vec.zx = (10, 30)
+        self.assertEqual(vec, Vector((30, 2, 10)))
+        # Vectors with more than 4 dimensions.
+        vec = Vector(range(10))
+        vec.yx = (10, 20)
+        self.assertEqual(vec, Vector([20, 10] + list(range(2, 10))))
+
     def test_vector_freeze_is_read_only(self):
         vec = Vector((1, 3, 5))
 
@@ -371,6 +733,34 @@ class VectorTesting(unittest.TestCase):
 
     def test_buffer_protocol(self):
         _test_flat_buffer_protocol(self, Vector, 10)
+
+
+class VectorTestingSlice2(GenericSliceMixIn, unittest.TestCase):
+    generic_len = 2
+
+    def generic_make(self, values):
+        return Vector(values)
+
+
+class VectorTestingSlice3(GenericSliceMixIn, unittest.TestCase):
+    generic_len = 3
+
+    def generic_make(self, values):
+        return Vector(values)
+
+
+class VectorTestingSlice4(GenericSliceMixIn, unittest.TestCase):
+    generic_len = 4
+
+    def generic_make(self, values):
+        return Vector(values)
+
+
+class VectorTestingSlice10(GenericSliceMixIn, unittest.TestCase):
+    generic_len = 10
+
+    def generic_make(self, values):
+        return Vector(values)
 
 
 class QuaternionTesting(unittest.TestCase):
@@ -405,16 +795,37 @@ class QuaternionTesting(unittest.TestCase):
         _test_flat_buffer_protocol(self, Quaternion, 4)
 
 
+class QuaternionTestingSlice(GenericSliceMixIn, unittest.TestCase):
+    generic_len = 4
+
+    def generic_make(self, values):
+        return Quaternion(values)
+
+
 class EulerTesting(unittest.TestCase):
 
     def test_buffer_protocol(self):
         _test_flat_buffer_protocol(self, Euler, 3)
 
 
+class EulerTestingSlice(GenericSliceMixIn, unittest.TestCase):
+    generic_len = 3
+
+    def generic_make(self, values):
+        return Euler(values)
+
+
 class ColorTesting(unittest.TestCase):
 
     def test_buffer_protocol(self):
         _test_flat_buffer_protocol(self, Color, 3)
+
+
+class ColorTestingSlice(GenericSliceMixIn, unittest.TestCase):
+    generic_len = 3
+
+    def generic_make(self, values):
+        return Color(values)
 
 
 # Test features of `mathutils` types.
@@ -610,19 +1021,16 @@ class TypeTesting(unittest.TestCase):
 
 class KDTreeTesting(unittest.TestCase):
     @staticmethod
-    def kdtree_create_grid_3d_data(tot):
-        index = 0
+    def kdtree_create_grid_data(tot, dimensions):
+        import itertools
         mul = 1.0 / (tot - 1)
-        for x in range(tot):
-            for y in range(tot):
-                for z in range(tot):
-                    yield (x * mul, y * mul, z * mul), index
-                    index += 1
+        for index, co in enumerate(itertools.product(range(tot), repeat=dimensions)):
+            yield tuple(axis * mul for axis in co), index
 
     @staticmethod
-    def kdtree_create_grid_3d(tot, *, filter_fn=None):
-        k = kdtree.KDTree(tot * tot * tot)
-        for co, index in KDTreeTesting.kdtree_create_grid_3d_data(tot):
+    def kdtree_create_grid(tot, dimensions, *, filter_fn=None):
+        k = kdtree.KDTree(tot ** dimensions, dimensions=dimensions)
+        for co, index in KDTreeTesting.kdtree_create_grid_data(tot, dimensions):
             if (filter_fn is not None) and (not filter_fn(co, index)):
                 continue
             k.insert(co, index)
@@ -634,13 +1042,15 @@ class KDTreeTesting(unittest.TestCase):
         self.assertAlmostEqual(first[1], second[1], places=places, msg=msg, delta=delta)
         self.assertAlmostEqual(first[2], second[2], places=places, msg=msg, delta=delta)
 
-    def test_kdtree_single(self):
-        co = (0,) * 3
+    def _test_kdtree_single_test_impl(self, dimensions):
+        # Use a different value for each axis to detect axis mix-ups.
+        co = tuple(range(5, 5 + dimensions))
         index = 2
 
-        k = kdtree.KDTree(1)
+        k = kdtree.KDTree(1, dimensions=dimensions)
         k.insert(co, index)
         k.balance()
+        self.assertEqual(k.dimensions, dimensions)
 
         co_found, index_found, dist_found = k.find(co)
 
@@ -648,10 +1058,16 @@ class KDTreeTesting(unittest.TestCase):
         self.assertEqual(index_found, index)
         self.assertEqual(dist_found, 0.0)
 
-    def test_kdtree_empty(self):
-        co = (0,) * 3
+    def test_kdtree_single_2d(self):
+        self._test_kdtree_single_test_impl(dimensions=2)
 
-        k = kdtree.KDTree(0)
+    def test_kdtree_single_3d(self):
+        self._test_kdtree_single_test_impl(dimensions=3)
+
+    def _test_kdtree_empty_test_impl(self, dimensions):
+        co = (0,) * dimensions
+
+        k = kdtree.KDTree(0, dimensions=dimensions)
         k.balance()
 
         co_found, index_found, dist_found = k.find(co)
@@ -660,94 +1076,133 @@ class KDTreeTesting(unittest.TestCase):
         self.assertIsNone(index_found)
         self.assertIsNone(dist_found)
 
-    def test_kdtree_line(self):
+    def test_kdtree_empty_2d(self):
+        self._test_kdtree_empty_test_impl(dimensions=2)
+
+    def test_kdtree_empty_3d(self):
+        self._test_kdtree_empty_test_impl(dimensions=3)
+
+    def _test_kdtree_line_test_impl(self, dimensions):
         tot = 10
 
-        k = kdtree.KDTree(tot)
+        k = kdtree.KDTree(tot, dimensions=dimensions)
 
         for i in range(tot):
-            k.insert((i,) * 3, i)
+            k.insert((i,) * dimensions, i)
 
         k.balance()
 
-        co_found, index_found, dist_found = k.find((-1,) * 3)
-        self.assertEqual(tuple(co_found), (0,) * 3)
+        # The nearest point is one unit away on every axis.
+        dist_expect = math.sqrt(dimensions)
 
-        co_found, index_found, dist_found = k.find((tot,) * 3)
-        self.assertEqual(tuple(co_found), (tot - 1,) * 3)
+        co_found, index_found, dist_found = k.find((-1,) * dimensions)
+        self.assertEqual(tuple(co_found), (0,) * dimensions)
+        self.assertEqual(index_found, 0)
+        self.assertAlmostEqual(dist_found, dist_expect)
 
-    def test_kdtree_grid(self):
+        co_found, index_found, dist_found = k.find((tot,) * dimensions)
+        self.assertEqual(tuple(co_found), (tot - 1,) * dimensions)
+        self.assertEqual(index_found, tot - 1)
+        self.assertAlmostEqual(dist_found, dist_expect)
+
+    def test_kdtree_line_2d(self):
+        self._test_kdtree_line_test_impl(dimensions=2)
+
+    def test_kdtree_line_3d(self):
+        self._test_kdtree_line_test_impl(dimensions=3)
+
+    def _test_kdtree_grid_test_impl(self, dimensions):
         size = 10
-        k = self.kdtree_create_grid_3d(size)
+        k = self.kdtree_create_grid(size, dimensions)
+        self.assertEqual(k.dimensions, dimensions)
 
         # find_range
-        ret = k.find_range((0.5,) * 3, 2.0)
-        self.assertEqual(len(ret), size * size * size)
+        ret = k.find_range((0.5,) * dimensions, 2.0)
+        self.assertEqual(len(ret), size ** dimensions)
+        self.assertEqual(len(ret[0][0]), dimensions)
 
-        ret = k.find_range((1.0,) * 3, 1.0 / size)
+        ret = k.find_range((1.0,) * dimensions, 1.0 / size)
         self.assertEqual(len(ret), 1)
 
-        ret = k.find_range((1.0,) * 3, 2.0 / size)
-        self.assertEqual(len(ret), 8)
+        ret = k.find_range((1.0,) * dimensions, 2.0 / size)
+        self.assertEqual(len(ret), 2 ** dimensions)
 
-        ret = k.find_range((10,) * 3, 0.5)
+        ret = k.find_range((10,) * dimensions, 0.5)
         self.assertEqual(len(ret), 0)
 
         # find_n
         tot = 0
-        ret = k.find_n((1.0,) * 3, tot)
+        ret = k.find_n((1.0,) * dimensions, tot)
         self.assertEqual(len(ret), tot)
 
         tot = 10
-        ret = k.find_n((1.0,) * 3, tot)
+        ret = k.find_n((1.0,) * dimensions, tot)
         self.assertEqual(len(ret), tot)
+        self.assertEqual(len(ret[0][0]), dimensions)
         self.assertEqual(ret[0][2], 0.0)
 
-        tot = size * size * size
-        ret = k.find_n((1.0,) * 3, tot)
+        tot = size ** dimensions
+        ret = k.find_n((1.0,) * dimensions, tot)
         self.assertEqual(len(ret), tot)
 
-    def test_kdtree_grid_filter_simple(self):
+    def test_kdtree_grid_2d(self):
+        self._test_kdtree_grid_test_impl(dimensions=2)
+
+    def test_kdtree_grid_3d(self):
+        self._test_kdtree_grid_test_impl(dimensions=3)
+
+    def _test_kdtree_grid_filter_simple_test_impl(self, dimensions):
         size = 10
-        k = self.kdtree_create_grid_3d(size)
+        k = self.kdtree_create_grid(size, dimensions)
 
         # filter exact index
-        ret_regular = k.find((1.0,) * 3)
-        ret_filter = k.find((1.0,) * 3, filter=lambda i: i == ret_regular[1])
+        ret_regular = k.find((1.0,) * dimensions)
+        ret_filter = k.find((1.0,) * dimensions, filter=lambda i: i == ret_regular[1])
         self.assertEqual(ret_regular, ret_filter)
-        ret_filter = k.find((-1.0,) * 3, filter=lambda i: i == ret_regular[1])
+        ret_filter = k.find((-1.0,) * dimensions, filter=lambda i: i == ret_regular[1])
         self.assertEqual(ret_regular[:2], ret_filter[:2])  # ignore distance
 
-    def test_kdtree_grid_filter_pairs(self):
+    def test_kdtree_grid_filter_simple_2d(self):
+        self._test_kdtree_grid_filter_simple_test_impl(dimensions=2)
+
+    def test_kdtree_grid_filter_simple_3d(self):
+        self._test_kdtree_grid_filter_simple_test_impl(dimensions=3)
+
+    def _test_kdtree_grid_filter_pairs_test_impl(self, dimensions):
+        import itertools
         size = 10
-        k_all = self.kdtree_create_grid_3d(size)
-        k_odd = self.kdtree_create_grid_3d(size, filter_fn=lambda co, i: (i % 2) == 1)
-        k_evn = self.kdtree_create_grid_3d(size, filter_fn=lambda co, i: (i % 2) == 0)
+        k_all = self.kdtree_create_grid(size, dimensions)
+        k_odd = self.kdtree_create_grid(size, dimensions, filter_fn=lambda co, i: (i % 2) == 1)
+        k_evn = self.kdtree_create_grid(size, dimensions, filter_fn=lambda co, i: (i % 2) == 0)
 
         samples = 5
         mul = 1 / (samples - 1)
-        for x in range(samples):
-            for y in range(samples):
-                for z in range(samples):
-                    co = (x * mul, y * mul, z * mul)
+        for co_grid in itertools.product(range(samples), repeat=dimensions):
+            co = tuple(axis * mul for axis in co_grid)
 
-                    ret_regular = k_odd.find(co)
-                    self.assertEqual(ret_regular[1] % 2, 1)
-                    ret_filter = k_all.find(co, filter=lambda i: (i % 2) == 1)
-                    self.assertAlmostEqualVector(ret_regular, ret_filter)
+            ret_regular = k_odd.find(co)
+            self.assertEqual(ret_regular[1] % 2, 1)
+            ret_filter = k_all.find(co, filter=lambda i: (i % 2) == 1)
+            self.assertAlmostEqualVector(ret_regular, ret_filter)
 
-                    ret_regular = k_evn.find(co)
-                    self.assertEqual(ret_regular[1] % 2, 0)
-                    ret_filter = k_all.find(co, filter=lambda i: (i % 2) == 0)
-                    self.assertAlmostEqualVector(ret_regular, ret_filter)
+            ret_regular = k_evn.find(co)
+            self.assertEqual(ret_regular[1] % 2, 0)
+            ret_filter = k_all.find(co, filter=lambda i: (i % 2) == 0)
+            self.assertAlmostEqualVector(ret_regular, ret_filter)
 
         # filter out all values (search odd tree for even values and the reverse)
-        co = (0,) * 3
+        co = (0,) * dimensions
         ret_filter = k_odd.find(co, filter=lambda i: (i % 2) == 0)
         self.assertEqual(ret_filter[1], None)
 
         ret_filter = k_evn.find(co, filter=lambda i: (i % 2) == 1)
         self.assertEqual(ret_filter[1], None)
+
+    def test_kdtree_grid_filter_pairs_2d(self):
+        self._test_kdtree_grid_filter_pairs_test_impl(dimensions=2)
+
+    def test_kdtree_grid_filter_pairs_3d(self):
+        self._test_kdtree_grid_filter_pairs_test_impl(dimensions=3)
 
     def test_kdtree_invalid_size(self):
         with self.assertRaises(ValueError):
@@ -761,6 +1216,21 @@ class KDTreeTesting(unittest.TestCase):
         k.insert(co, index)
         k.balance()
         k.insert(co, index)
+        with self.assertRaises(RuntimeError):
+            k.find(co)
+
+    def test_kdtree_without_balance(self):
+        co = (0,) * 3
+
+        k = kdtree.KDTree(1)
+        k.insert(co, 1)
+        with self.assertRaises(RuntimeError):
+            k.find(co)
+
+    def test_kdtree_without_balance_and_insert(self):
+        co = (0,) * 3
+
+        k = kdtree.KDTree(1)
         with self.assertRaises(RuntimeError):
             k.find(co)
 
@@ -779,7 +1249,7 @@ class KDTreeTesting(unittest.TestCase):
             k.find((0,) * 3, filter=lambda i: None)
 
 
-class TesselatePolygon(unittest.TestCase):
+class TessellatePolygon(unittest.TestCase):
     def test_empty(self):
         self.assertEqual([], geometry.tessellate_polygon([]))
 

@@ -21,6 +21,10 @@ class CameraButtonsPanel:
         return context.camera and (engine in cls.COMPAT_ENGINES)
 
 
+def camera_dof_panorama_unsupported(context, cam):
+    return context.engine == 'BLENDER_EEVEE' and cam.type == 'PANO'
+
+
 class CAMERA_PT_presets(PresetPanel, Panel):
     bl_label = "Camera Presets"
     preset_subdir = "camera"
@@ -131,7 +135,7 @@ class DATA_PT_lens(CameraButtonsPanel, Panel):
 
         elif cam.type == 'PANO':
             engine = context.engine
-            if engine == 'CYCLES':
+            if engine in {'CYCLES', 'BLENDER_EEVEE'}:
                 col.prop(cam, "panorama_type")
                 if cam.panorama_type == 'FISHEYE_EQUIDISTANT':
                     col.prop(cam, "fisheye_fov")
@@ -310,7 +314,9 @@ class DATA_PT_camera_dof(CameraButtonsPanel, Panel):
     def draw_header(self, context):
         cam = context.camera
         dof = cam.dof
-        self.layout.prop(dof, "use_dof", text="")
+        layout = self.layout
+        layout.enabled = not camera_dof_panorama_unsupported(context, cam)
+        layout.prop(dof, "use_dof", text="")
 
     def draw(self, context):
         layout = self.layout
@@ -318,7 +324,12 @@ class DATA_PT_camera_dof(CameraButtonsPanel, Panel):
 
         cam = context.camera
         dof = cam.dof
-        layout.active = dof.use_dof
+        dof_unsupported = camera_dof_panorama_unsupported(context, cam)
+
+        if dof_unsupported:
+            layout.label(text="Panoramic Depth of Field is not supported yet", icon='ERROR')
+
+        layout.active = dof.use_dof and not dof_unsupported
 
         col = layout.column()
         col.prop(dof, "focus_object", text="Focus on Object")
@@ -351,7 +362,7 @@ class DATA_PT_camera_dof_aperture(CameraButtonsPanel, Panel):
 
         cam = context.camera
         dof = cam.dof
-        layout.active = dof.use_dof
+        layout.active = dof.use_dof and not camera_dof_panorama_unsupported(context, cam)
 
         flow = layout.grid_flow(row_major=True, columns=0, even_columns=True, even_rows=False, align=False)
 
@@ -527,28 +538,29 @@ class DATA_PT_camera_display_composition_guides(CameraButtonsPanel, Panel):
     }
 
     def draw(self, context):
-        layout = self.layout
+        self.draw_panel(self.layout, context.camera)
+
+    @classmethod
+    def draw_panel(cls, layout, camera):
         layout.use_property_split = True
 
-        cam = context.camera
-
-        layout.prop(cam, "show_composition_thirds")
+        layout.prop(camera, "show_composition_thirds")
 
         col = layout.column(heading="Center", align=True)
-        col.prop(cam, "show_composition_center")
-        col.prop(cam, "show_composition_center_diagonal", text="Diagonal")
+        col.prop(camera, "show_composition_center")
+        col.prop(camera, "show_composition_center_diagonal", text="Diagonal")
 
         col = layout.column(heading="Golden", align=True)
-        col.prop(cam, "show_composition_golden", text="Ratio")
-        col.prop(cam, "show_composition_golden_tria_a", text="Triangle A")
-        col.prop(cam, "show_composition_golden_tria_b", text="Triangle B")
+        col.prop(camera, "show_composition_golden", text="Ratio")
+        col.prop(camera, "show_composition_golden_tria_a", text="Triangle A")
+        col.prop(camera, "show_composition_golden_tria_b", text="Triangle B")
 
         col = layout.column(heading="Harmony", align=True)
-        col.prop(cam, "show_composition_harmony_tri_a", text="Triangle A")
-        col.prop(cam, "show_composition_harmony_tri_b", text="Triangle B")
+        col.prop(camera, "show_composition_harmony_tri_a", text="Triangle A")
+        col.prop(camera, "show_composition_harmony_tri_b", text="Triangle B")
 
         col = layout.column()
-        col.prop(cam, "composition_guide_color", text="Color")
+        col.prop(camera, "composition_guide_color", text="Color")
 
 
 class DATA_PT_camera_safe_areas(CameraButtonsPanel, Panel):

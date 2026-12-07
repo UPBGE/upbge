@@ -7,13 +7,15 @@
  */
 
 #include "AS_asset_representation.hh"
+#include "AS_essentials_library.hh"
 
-#include "BLI_fnmatch.h"
-#include "BLI_listbase.h"
+#include "BLI_fnmatch.hh"
+#include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_string_search.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
+#include "BLI_uuid.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_idtype.hh"
@@ -180,6 +182,10 @@ bool is_filtered_asset(FileListInternEntry *file, FileListFilter *filter)
   asset_system::AssetRepresentation *asset = file->get_asset();
   const AssetMetaData &asset_data = asset->get_metadata();
 
+  if (asset->is_hidden()) {
+    return false;
+  }
+
   /* Not used yet for the asset view template. */
   if (filter->asset_catalog_filter &&
       !file_is_asset_visible_in_catalog_filter_settings(filter->asset_catalog_filter, &asset_data))
@@ -187,7 +193,14 @@ bool is_filtered_asset(FileListInternEntry *file, FileListFilter *filter)
     return false;
   }
 
-  if (((filter->flags & FLF_ASSETS_HIDE_ONLINE) != 0) && asset->is_online()) {
+  const bool is_online = asset->is_online_only();
+  if (((filter->flags & FLF_ASSETS_HIDE_ONLINE) != 0) && is_online) {
+    return false;
+  }
+  if (((filter->flags & FLF_ASSETS_HIDE_OFFLINE) != 0) && !is_online) {
+    return false;
+  }
+  if (asset_system::skip_experimental_asset_catalog(asset_data.catalog_id)) {
     return false;
   }
 
@@ -260,7 +273,7 @@ static void filelist_filter_and_sort_assets(FileList *filelist,
 
   /* `filter->filter_search` contains "*the search text*". */
   char filter_search_buf[sizeof(FileListFilter::filter_search)];
-  const size_t string_length = STRNCPY_RLEN(filter_search_buf, filter.filter_search);
+  const size_t string_length = STRNCPY_UTF8_RLEN(filter_search_buf, filter.filter_search);
 
   /* When doing a name comparison, get rid of the leading/trailing asterisks. */
   filter_search_buf[string_length - 1] = '\0';
@@ -313,6 +326,10 @@ void filelist_filter(FileList *filelist)
   if (!(filelist->flags & FL_NEED_FILTERING)) {
     /* Assume it has already been filtered, nothing else to do! */
     return;
+  }
+
+  if (filelist->flags & FL_NEED_RESET_GLOB) {
+    filelist_reset_glob(filelist);
   }
 
   filelist->filter_data.flags &= ~FLF_HIDE_LIB_DIR;
@@ -369,7 +386,7 @@ void filelist_setfilter_options(FileList *filelist,
                                 const uint64_t filter_id,
                                 const bool filter_assets_only,
                                 const bool filter_assets_hide_online,
-                                const char *filter_glob,
+                                const bool filter_assets_hide_offline,
                                 const char *filter_search)
 {
   bool update = false;
@@ -396,6 +413,12 @@ void filelist_setfilter_options(FileList *filelist,
     filelist->filter_data.flags ^= FLF_ASSETS_HIDE_ONLINE;
     update = true;
   }
+  if (((filelist->filter_data.flags & FLF_ASSETS_HIDE_OFFLINE) != 0) !=
+      (filter_assets_hide_offline != 0))
+  {
+    filelist->filter_data.flags ^= FLF_ASSETS_HIDE_OFFLINE;
+    update = true;
+  }
   if (filelist->filter_data.filter != filter) {
     filelist->filter_data.filter = filter;
     update = true;
@@ -405,15 +428,8 @@ void filelist_setfilter_options(FileList *filelist,
     filelist->filter_data.filter_id = new_filter_id;
     update = true;
   }
-  if (!STREQ(filelist->filter_data.filter_glob, filter_glob)) {
-    STRNCPY_UTF8(filelist->filter_data.filter_glob, filter_glob);
-    update = true;
-  }
   if (BLI_strcmp_ignore_pad(filelist->filter_data.filter_search, filter_search, '*') != 0) {
-    BLI_strncpy_ensure_pad(filelist->filter_data.filter_search,
-                           filter_search,
-                           '*',
-                           sizeof(filelist->filter_data.filter_search));
+    BLI_strncpy_ensure_pad(filelist->filter_data.filter_search, filter_search, '*');
     update = true;
   }
 

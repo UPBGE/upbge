@@ -12,6 +12,7 @@
 
 #include "BKE_customdata.hh"
 #include "BKE_editmesh.hh"
+#include "BKE_image_gpu.hh"
 #include "BKE_mask.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_types.hh"
@@ -47,11 +48,8 @@ class Meshes : Overlay {
  private:
   PassSimple edit_mesh_normals_ps_ = {"Normals"};
   PassSimple::Sub *face_normals_ = nullptr;
-  PassSimple::Sub *face_normals_subdiv_ = nullptr;
   PassSimple::Sub *loop_normals_ = nullptr;
-  PassSimple::Sub *loop_normals_subdiv_ = nullptr;
   PassSimple::Sub *vert_normals_ = nullptr;
-  PassSimple::Sub *vert_normals_subdiv_ = nullptr;
 
   PassSimple edit_mesh_analysis_ps_ = {"Mesh Analysis"};
   PassSimple edit_mesh_weight_ps_ = {"Edit Weight"};
@@ -181,15 +179,12 @@ class Meshes : Overlay {
       face_normals_ = loop_normals_ = vert_normals_ = nullptr;
 
       if (show_face_nor) {
-        face_normals_subdiv_ = shader_pass(res.shaders->mesh_face_normal_subdiv.get(), "SubdFNor");
         face_normals_ = shader_pass(res.shaders->mesh_face_normal.get(), "FaceNor");
       }
       if (show_loop_nor) {
-        loop_normals_subdiv_ = shader_pass(res.shaders->mesh_loop_normal_subdiv.get(), "SubdLNor");
         loop_normals_ = shader_pass(res.shaders->mesh_loop_normal.get(), "LoopNor");
       }
       if (show_vert_nor) {
-        vert_normals_subdiv_ = shader_pass(res.shaders->mesh_vert_normal_subdiv.get(), "SubdVNor");
         vert_normals_ = shader_pass(res.shaders->mesh_vert_normal.get(), "VertexNor");
       }
     }
@@ -202,17 +197,13 @@ class Meshes : Overlay {
       pass.init();
       pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL | DRW_STATE_WRITE_DEPTH,
                      state.clipping_plane_count);
-      pass.shader_set(shadeless ? res.shaders->paint_weight.get() :
-                                  res.shaders->paint_weight_fake_shading.get());
+      pass.shader_set(res.shaders->paint_weight.get());
       pass.bind_ubo(OVERLAY_GLOBALS_SLOT, &res.globals_buf);
       pass.bind_ubo(DRW_CLIPPING_UBO_SLOT, &res.clip_planes_buf);
-      pass.bind_texture("colorramp", &res.weight_ramp_tx);
+      pass.bind_texture("color_ramp", &res.weight_ramp_tx);
       pass.push_constant("draw_contours", false);
+      pass.push_constant("shadeless", shadeless);
       pass.push_constant("opacity", state.overlay.weight_paint_mode_opacity);
-      if (!shadeless) {
-        /* Arbitrary light to give a hint of the geometry behind the weights. */
-        pass.push_constant("light_dir", math::normalize(float3(0.0f, 0.5f, 0.86602f)));
-      }
     }
     {
       auto &pass = edit_mesh_analysis_ps_;
@@ -220,6 +211,8 @@ class Meshes : Overlay {
       pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL | DRW_STATE_BLEND_ALPHA,
                      state.clipping_plane_count);
       pass.shader_set(res.shaders->mesh_analysis.get());
+      pass.bind_ubo(OVERLAY_GLOBALS_SLOT, &res.globals_buf);
+      pass.bind_ubo(DRW_CLIPPING_UBO_SLOT, &res.clip_planes_buf);
       pass.bind_texture("weight_tx", res.weight_ramp_tx);
     }
 
@@ -311,66 +304,60 @@ class Meshes : Overlay {
 
     Object *ob = ob_ref.object;
     Mesh &mesh = DRW_object_get_data_for_drawing<Mesh>(*ob);
-    /* WORKAROUND: GPU subdiv uses a different normal format. Remove this once GPU subdiv is
-     * refactored. */
-    const bool use_gpu_subdiv = BKE_subsurf_modifier_has_gpu_subdiv(&mesh);
     const bool draw_as_solid = (ob->dt > OB_WIRE) && !state.xray_enabled;
     const bool has_edit_cage = mesh_has_edit_cage(ob);
 
     if (show_retopology_) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_triangles(mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_triangles(mesh);
       edit_mesh_prepass_ps_.draw(geom, res_handle);
     }
     if (draw_as_solid && !state.is_render_depth_available) {
-      gpu::Batch *geom = DRW_cache_mesh_surface_get(ob);
+      Batch *geom = DRW_cache_mesh_surface_get(ob);
       edit_mesh_prepass_ps_.draw(geom, res_handle);
     }
 
     if (show_mesh_analysis_) {
-      gpu::Batch *geom = DRW_cache_mesh_surface_mesh_analysis_get(ob);
+      Batch *geom = DRW_cache_mesh_surface_mesh_analysis_get(ob);
       edit_mesh_analysis_ps_.draw(geom, res_handle);
     }
 
     if (show_weight_) {
-      gpu::Batch *geom = DRW_cache_mesh_surface_weights_get(ob);
+      Batch *geom = DRW_cache_mesh_surface_weights_get(ob);
       edit_mesh_weight_ps_.draw(geom, res_handle);
     }
 
     if (face_normals_) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_facedots(mesh);
-      (use_gpu_subdiv && !has_edit_cage ? face_normals_subdiv_ : face_normals_)
-          ->draw_expand(geom, GPU_PRIM_LINES, 1, 1, res_handle);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_facedots(mesh);
+      face_normals_->draw_expand(geom, GPU_PRIM_LINES, 1, 1, res_handle);
     }
     if (loop_normals_) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_loop_normals(mesh);
-      (use_gpu_subdiv && !has_edit_cage ? loop_normals_subdiv_ : loop_normals_)
-          ->draw_expand(geom, GPU_PRIM_LINES, 1, 1, res_handle);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_loop_normals(mesh);
+      loop_normals_->draw_expand(geom, GPU_PRIM_LINES, 1, 1, res_handle);
     }
     if (vert_normals_) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_vert_normals(mesh);
-      ((use_gpu_subdiv && !has_edit_cage) ? vert_normals_subdiv_ : vert_normals_)
-          ->draw_expand(geom, GPU_PRIM_LINES, 1, 1, res_handle);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_vert_normals(mesh);
+      vert_normals_->draw_expand(geom, GPU_PRIM_LINES, 1, 1, res_handle);
     }
 
     {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_edges(mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_edges(mesh);
       edit_mesh_edges_ps_.draw_expand(geom, GPU_PRIM_TRIS, 2, 1, res_handle);
     }
     {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_triangles(mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_triangles(mesh);
       (has_edit_cage ? &edit_mesh_cages_ps_ : &edit_mesh_faces_ps_)->draw(geom, res_handle);
     }
     if (select_vert_) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_vertices(mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_vertices(mesh);
       edit_mesh_verts_ps_.draw(geom, res_handle);
     }
     if (select_face_dots_) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_facedots(mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_facedots(mesh);
       edit_mesh_facedots_ps_.draw(geom, res_handle);
     }
 
     if (mesh_has_skin_roots(ob)) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_edit_skin_roots(mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_edit_skin_roots(mesh);
       edit_mesh_skin_roots_ps_.draw_expand(geom, GPU_PRIM_LINES, 15, 1, res_handle);
     }
     if (state.show_text && (state.overlay.edit_flag & overlay_edit_text)) {
@@ -412,7 +399,7 @@ class Meshes : Overlay {
     GPU_debug_group_end();
   }
 
-  void draw_color_only(Framebuffer &framebuffer, Manager &manager, View &view) final
+  void draw_line_only(Framebuffer &framebuffer, Manager &manager, View &view) final
   {
     if (!enabled_) {
       return;
@@ -430,7 +417,7 @@ class Meshes : Overlay {
       return;
     }
 
-    GPU_debug_group_begin("Mesh Edit Color Only");
+    GPU_debug_group_begin("Mesh Edit Line Only");
 
     GPU_framebuffer_bind(framebuffer);
     manager.submit(edit_mesh_normals_ps_, view);
@@ -471,11 +458,23 @@ class Meshes : Overlay {
 
   static bool mesh_has_skin_roots(const Object *ob)
   {
-    Mesh &mesh = DRW_object_get_data_for_drawing<Mesh>(*ob);
-    if (BMEditMesh *em = mesh.runtime->edit_mesh.get()) {
-      return CustomData_get_offset(&em->bm->vdata, CD_MVERT_SKIN) != -1;
+    /* The skin data is edited on the original mesh, the evaluated mesh may not have it. */
+    const Mesh *mesh_orig = BKE_object_get_pre_modified_mesh(ob);
+    if (!mesh_orig) {
+      return false;
     }
-    return false;
+    if (const BMesh *bm = BKE_editmesh_bmesh_get(mesh_orig)) {
+      if (CustomData_get_offset_named(&bm->vdata, CD_PROP_FLOAT2, "skin_modifier_radius") == -1) {
+        return false;
+      }
+      if (CustomData_get_offset_named(&bm->vdata, CD_PROP_BOOL, "skin_modifier_root") == -1) {
+        return false;
+      }
+      return true;
+    }
+    const bke::AttributeAccessor attributes = mesh_orig->attributes();
+    return attributes.contains("skin_modifier_radius") &&
+           attributes.contains("skin_modifier_root");
   }
 };
 
@@ -674,11 +673,16 @@ class MeshUVs : Overlay {
       pass.init();
       pass.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_LESS_EQUAL |
                      DRW_STATE_BLEND_ALPHA);
-      pass.shader_set(res.shaders->uv_wireframe.get());
+      gpu::Shader *sh = res.shaders->uv_wireframe.get();
+      pass.specialize_constant(sh, "use_edge_select", false);
+      pass.shader_set(sh);
       pass.bind_ubo(OVERLAY_GLOBALS_SLOT, &res.globals_buf);
       pass.bind_ubo(DRW_CLIPPING_UBO_SLOT, &res.clip_planes_buf);
       pass.push_constant("alpha", space_image->uv_edge_opacity);
       pass.push_constant("do_smooth_wire", do_smooth_wire);
+      pass.push_constant("line_style", int(OVERLAY_UV_LINE_STYLE_SHADOW));
+      pass.push_constant("dash_length", 1.0f); /* Not use by this style. */
+      pass.push_constant("use_edge_select", false);
     }
 
     if (show_uv_edit_) {
@@ -763,6 +767,7 @@ class MeshUVs : Overlay {
       pass.push_constant("aspect", state.image_uv_aspect);
       pass.push_constant("stretch_opacity", space_image->stretch_opacity);
       pass.push_constant("total_area_ratio", &total_area_ratio_);
+      pass.bind_texture("weight_tx", &res.default_ramp_tx);
     }
 
     per_mesh_area_3d_.clear();
@@ -793,11 +798,11 @@ class MeshUVs : Overlay {
     ResourceHandleRange res_handle = manager.unique_handle(ob_ref);
 
     if (show_wireframe_ && has_active_object_uvmap) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_all_uv_wireframe(*ob, mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_all_uv_wireframe(*ob, mesh);
       wireframe_ps_.draw_expand(geom, GPU_PRIM_TRIS, 2, 1, res_handle);
     }
     if (show_face_overlay_ && has_active_object_uvmap && space_image->uv_face_opacity > 0.0f) {
-      gpu::Batch *geom = DRW_mesh_batch_cache_get_uv_faces(*ob, mesh);
+      Batch *geom = DRW_mesh_batch_cache_get_uv_faces(*ob, mesh);
       faces_ps_.draw(geom, res_handle);
     }
   }
@@ -816,6 +821,7 @@ class MeshUVs : Overlay {
 
     const Object *ob_orig = DEG_get_original(ob_ref.object);
     const Mesh &mesh_orig = ob_orig->type == OB_MESH ? *id_cast<Mesh *>(ob_orig->data) : mesh;
+    const BMesh *bm = BKE_editmesh_bmesh_get(&mesh_orig);
 
     const SpaceImage *space_image = reinterpret_cast<const SpaceImage *>(state.space_data);
     const bool is_edit_object = DRW_object_is_in_edit_mode(&ob);
@@ -831,33 +837,38 @@ class MeshUVs : Overlay {
         active_uv_map);
     const bool has_active_object_uvmap = bke::mesh::is_uv_map(meta_data);
 
-    const bool has_active_edit_uvmap = is_edit_object && CustomData_has_layer_named(
-                                                             &mesh.runtime->edit_mesh->bm->ldata,
-                                                             CD_PROP_FLOAT2,
-                                                             active_uv_map);
+    const bool has_active_edit_uvmap = [&]() {
+      if (!is_edit_object) {
+        return false;
+      }
+      if (bm) {
+        return CustomData_has_layer_named(&bm->ldata, CD_PROP_FLOAT2, active_uv_map);
+      }
+      return bke::mesh::is_uv_map(mesh_orig.attributes().lookup_meta_data(active_uv_map));
+    }();
 
     ResourceHandleRange res_handle = manager.unique_handle(ob_ref);
 
     /* Fully editable UVs in the UV Editor. */
     if (has_active_edit_uvmap && is_uv_editable) {
       if (show_uv_edit_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_edituv_edges(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_edituv_edges(ob, mesh);
         edges_ps_.draw_expand(geom, GPU_PRIM_TRIS, 2, 1, res_handle);
       }
       if (select_vert_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_edituv_verts(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_edituv_verts(ob, mesh);
         verts_ps_.draw(geom, res_handle);
       }
       if (select_face_dots_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_edituv_facedots(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_edituv_facedots(ob, mesh);
         facedots_ps_.draw(geom, res_handle);
       }
       if (show_face_overlay_ || select_face_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_edituv_faces(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_edituv_faces(ob, mesh);
         faces_ps_.draw(geom, res_handle);
       }
       if (show_wireframe_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_edituv_wireframe(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_edituv_wireframe(ob, mesh);
         wireframe_ps_.draw_expand(geom, GPU_PRIM_TRIS, 2, 1, res_handle);
       }
 
@@ -868,7 +879,7 @@ class MeshUVs : Overlay {
           index_2d = per_mesh_area_2d_.append_and_get_index(nullptr);
         }
 
-        gpu::Batch *geom =
+        Batch *geom =
             mesh_analysis_type_ == SI_UVDT_STRETCH_ANGLE ?
                 DRW_mesh_batch_cache_get_edituv_faces_stretch_angle(ob, mesh) :
                 DRW_mesh_batch_cache_get_edituv_faces_stretch_area(
@@ -882,11 +893,11 @@ class MeshUVs : Overlay {
     /* Selectable faces in 3D viewport that sync with image editor paint mode. */
     if ((has_active_object_uvmap || has_active_edit_uvmap) && is_face_selectable) {
       if (show_wireframe_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_uv_wireframe(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_uv_wireframe(ob, mesh);
         wireframe_ps_.draw_expand(geom, GPU_PRIM_TRIS, 2, 1, res_handle);
       }
       if ((show_face_overlay_ && space_image->uv_face_opacity > 0.0f) || select_face_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_uv_faces(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_uv_faces(ob, mesh);
         faces_ps_.draw(geom, res_handle);
       }
       return;
@@ -897,11 +908,11 @@ class MeshUVs : Overlay {
         !is_face_selectable)
     {
       if (show_wireframe_) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_all_uv_wireframe(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_all_uv_wireframe(ob, mesh);
         wireframe_ps_.draw_expand(geom, GPU_PRIM_TRIS, 2, 1, res_handle);
       }
       if (show_face_overlay_ && space_image->uv_face_opacity > 0.0f) {
-        gpu::Batch *geom = DRW_mesh_batch_cache_get_uv_faces(ob, mesh);
+        Batch *geom = DRW_mesh_batch_cache_get_uv_faces(ob, mesh);
         faces_ps_.draw(geom, res_handle);
       }
     }
@@ -994,8 +1005,10 @@ class MeshUVs : Overlay {
 
       const ImagePaintSettings &image_paint_settings = tool_setting->imapaint;
       blender::Image *stencil_image = image_paint_settings.clone;
+      gpu::Texture *stencil_gpu_texture = BKE_image_acquire_gpu_texture(stencil_image, nullptr);
+      DRW_manager_get()->hold_texture(stencil_gpu_texture);
       TextureRef stencil_texture;
-      stencil_texture.wrap(BKE_image_get_gpu_texture(stencil_image, nullptr));
+      stencil_texture.wrap(stencil_gpu_texture);
 
       if (stencil_texture.is_valid()) {
         float2 size_image;

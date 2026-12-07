@@ -41,15 +41,16 @@
 #include "BKE_global.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
-#include "BLI_math_base.h"
+#include "BLI_math_base.hh"
 #include "BKE_mball.hh"
 #include "BKE_modifier.hh"
 #include "BKE_object.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_task.h"
+#include "BLI_listbase.hh"
+#include "BLI_hash_c.hh"
+#include "BLI_math_matrix.hh"
+#include "BLI_task.hh"
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_camera_types.h"
@@ -61,6 +62,7 @@
 #include "ED_screen.hh"
 #include "ED_view3d.hh"
 #include "GPU_context.hh"
+#include "GPU_matrix.hh"
 #include "GPU_state.hh"
 #include "GPU_viewport.hh"
 #include "wm_draw.hh"
@@ -106,36 +108,6 @@
 
 using namespace blender;
 
-static void bge_dupli_provider(DEGObjectIterData *data)
-{
-  KX_KetsjiEngine *engine = KX_GetActiveEngine();
-  if (!engine || !engine->CurrentScenes()) {
-    return;
-  }
-
-  KX_Scene *kx_scene = engine->CurrentScenes()->GetFront();
-  const std::vector<KX_GameObject *> &dupli_list = kx_scene->GetDupliListVector();
-  blender::bContext *C = KX_GetActiveEngine()->GetContext();
-  blender::Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
-
-  for (KX_GameObject *game_obj : dupli_list) {
-    if (game_obj && game_obj->IsDupliInstance()) {
-      if (!game_obj->GetVisible()) {
-        continue;
-      }
-      blender::Object *blender_obj = DEG_get_evaluated(depsgraph, game_obj->GetBlenderObject());
-      float mat[4][4];
-      game_obj->NodeGetWorldTransform().getValue(&mat[0][0]);
-
-      if (blender_obj) {
-        float color[4];
-        game_obj->GetObjectColor().getValue(color);
-        add_bge_object(data, blender_obj, mat, color);
-      }
-    }
-  }
-}
-
 static void *KX_SceneReplicationFunc(SG_Node *node, void *gameobj, void *scene)
 {
   KX_GameObject *replica =
@@ -180,7 +152,6 @@ KX_Scene::KX_Scene(SCA_IInputDevice *inputDevice,
       m_currentGPUViewport(nullptr),          // eevee
       m_overlayCamera(nullptr),               // eevee (For overlay collections)
       m_sceneConverter(nullptr),              // eevee
-      m_isPythonMainLoop(false),              // eevee
       m_collectionRemap(false),               // eevee (to uncheck viewport restrictflag)
       m_keyboardmgr(nullptr),
       m_mousemgr(nullptr),
@@ -191,8 +162,7 @@ KX_Scene::KX_Scene(SCA_IInputDevice *inputDevice,
       m_ueberExecutionPriority(0),
       m_blenderScene(scene),
       m_isActivedHysteresis(false),
-      m_lodHysteresisValue(0),
-      m_isRuntime(true)  // eevee
+      m_lodHysteresisValue(0)
 {
 
   m_dbvt_culling = false;
@@ -206,7 +176,6 @@ KX_Scene::KX_Scene(SCA_IInputDevice *inputDevice,
   m_inactivelist = new EXP_ListValue<KX_GameObject>();
   m_cameralist = new EXP_ListValue<KX_Camera>();
   m_fontlist = new EXP_ListValue<KX_FontObject>();
-  m_duplilist.clear();
 
   m_filterManager = new KX_2DFilterManager();
   m_logicmgr = new SCA_LogicManager();
@@ -304,6 +273,9 @@ KX_Scene::KX_Scene(SCA_IInputDevice *inputDevice,
   defaultCamBase->flag |= BASE_HIDDEN;
   DEG_relations_tag_update(bmain);
 
+  RegionView3D *rv3d = CTX_wm_region_view3d(C);
+  m_rv3d_prevpersp = rv3d->persp;
+
   m_overlay_collections = {};
   m_imageRenderCameraList = {};
   m_idsToUpdateInAllRenderPasses = {};
@@ -315,7 +287,7 @@ KX_Scene::KX_Scene(SCA_IInputDevice *inputDevice,
   /* Configure Shading types and overlays according to
    * (viewport render or not) and (blenderplayer or not)
    */
-  CTX_wm_view3d(C)->shading.type = KX_GetActiveEngine()->ShadingTypeRuntime();
+  CTX_wm_view3d(C)->shading.type = eDrawType(KX_GetActiveEngine()->ShadingTypeRuntime());
 
   if (!KX_GetActiveEngine()->UseViewportRender()) {
     /* We want to indicate that we are in bge runtime. The flag can be used in draw code but in
@@ -325,8 +297,6 @@ KX_Scene::KX_Scene(SCA_IInputDevice *inputDevice,
   else {
     scene->flag |= SCE_INTERACTIVE_VIEWPORT;
   }
-
-  DEG_register_bge_object_provider(bge_dupli_provider);
 
   /* Fix black shading issue with addObject https://github.com/UPBGE/upbge/issues/1354 */
   GPU_shader_force_unbind();
@@ -341,9 +311,6 @@ KX_Scene::~KX_Scene()
 #endif  // WITH_PYTHON
 
   /* EEVEE INTEGRATION */
-
-  m_isRuntime = false;  // eevee
-
   ReinitBlenderContextVariables();
 
   blender::Scene *scene = GetBlenderScene();
@@ -411,6 +378,8 @@ KX_Scene::~KX_Scene()
     m_gameDefaultCamera = nullptr;
     DEG_relations_tag_update(bmain);
   }
+  RegionView3D *rv3d = CTX_wm_region_view3d(C);
+  rv3d->persp = m_rv3d_prevpersp;
 
   if (m_parentlist)
     m_parentlist->Release();
@@ -429,7 +398,6 @@ KX_Scene::~KX_Scene()
     m_fontlist->Release();
   }
 
-  m_duplilist.clear();
 
   if (m_filterManager) {
     delete m_filterManager;
@@ -451,9 +419,8 @@ KX_Scene::~KX_Scene()
     delete m_sceneConverter;
   }
 
-  DEG_unregister_bge_object_provider();
-
   RestoreVisibilityFlag();
+  RestoreUpbgeDupliBaseFlags();
 
   BKE_scene_view_layers_synced_ensure(*bmain, scene);
   // Flush depsgraph updates a last time at ge exit
@@ -477,35 +444,211 @@ KX_Scene::~KX_Scene()
 
 /*******************EEVEE INTEGRATION******************/
 
-void KX_Scene::AddDupliObjectToList(KX_GameObject *gameobj)
+void KX_Scene::RegisterUpbgeDupliInstance(blender::Object *base_orig,
+                                          KX_GameObject *instance)
 {
-  auto it = std::find(m_duplilist.begin(), m_duplilist.end(), gameobj);
-  if (it == m_duplilist.end()) {
-    m_duplilist.push_back(gameobj);
+  if (!base_orig || !instance) {
+    return;
+  }
+
+  blender::DupliObject *dob = instance->GetUpbgeDupliObject();
+  if (!dob) {
+    return;
+  }
+
+  int &next_id = m_upbgeDupliNextId[base_orig];
+  if (next_id == INT_MAX) {
+    CM_Warning("Unable to allocate a persistent ID for UPBGE dupli instance");
+    return;
+  }
+  const int persistent_id = next_id++;
+  m_upbgeDupliByBase[base_orig].push_back(instance);
+
+  *dob = {};
+  dob->ob = base_orig;
+  dob->ob_data = nullptr;
+  dob->type = 0;
+  dob->no_draw = false;
+  dob->level = 0;
+  dob->preview_base_geometry = nullptr;
+  dob->preview_instance_index = -1;
+  dob->persistent_id[0] = persistent_id;
+  for (int i = 1; i < MAX_DUPLI_RECUR; i++) {
+    dob->persistent_id[i] = INT_MAX;
+  }
+  dob->random_id = BLI_hash_int_2d(BLI_hash_string(base_orig->id.name + 2),
+                                   uint(persistent_id));
+  dob->particle_system = nullptr;
+  for (float &value : dob->upbge_color) {
+    value = 1.0f;
+  }
+
+  blender::bContext *C = KX_GetActiveEngine()->GetContext();
+  if (C) {
+    blender::Depsgraph *depsgraph = CTX_data_depsgraph_pointer(C);
+    if (depsgraph) {
+      dob->ob = DEG_get_evaluated(depsgraph, base_orig);
+    }
+  }
+  //UpdateUpbgeDupliTransforms(nullptr, true);
+}
+
+void KX_Scene::UnregisterUpbgeDupliInstance(blender::Object *base_orig,
+                                            KX_GameObject *instance)
+{
+  if (!base_orig || !instance) {
+    return;
+  }
+  base_orig = DEG_get_original(base_orig);
+
+  auto instances_it = m_upbgeDupliByBase.find(base_orig);
+  if (instances_it != m_upbgeDupliByBase.end()) {
+    auto instance_it = std::find(instances_it->second.begin(), instances_it->second.end(), instance);
+    if (instance_it != instances_it->second.end()) {
+      instances_it->second.erase(instance_it);
+    }
+    if (instances_it->second.empty()) {
+      m_upbgeDupliByBase.erase(instances_it);
+    }
+  }
+
+}
+
+void KX_Scene::UpdateUpbgeDupliTransforms(blender::Depsgraph *depsgraph, bool is_last_render_pass)
+{
+  if (!depsgraph) {
+    blender::bContext *C = KX_GetActiveEngine() ? KX_GetActiveEngine()->GetContext() : nullptr;
+    depsgraph = C ? CTX_data_depsgraph_pointer(C) : nullptr;
+  }
+
+  for (auto &[base_orig, instances] : m_upbgeDupliByBase) {
+    blender::Object *base_eval = depsgraph ? DEG_get_evaluated(depsgraph, base_orig) :
+                                             base_orig;
+    for (KX_GameObject *instance : instances) {
+      if (!instance || !instance->IsUpbgeDupliInstance()) {
+        continue;
+      }
+      blender::DupliObject *dob = instance->GetUpbgeDupliObject();
+      if (!dob) {
+        continue;
+      }
+
+      dob->ob = base_eval;
+
+      /* Extract evaluated data from geometry_set_eval (same logic as old BGEObjectData).
+       * This is needed because DEG_iterator_temp_object_from_dupli does a shallow_copy of
+       * dupli->ob, which has the original data. If ob_data != ob->data, it calls
+       * BKE_object_replace_data_on_shallow_copy to use the evaluated data instead.
+       * Without this, modifiers on the base would be lost in the dupli instances.
+       *
+       * When there's no geometry_set_eval (simple mesh without modifiers), we set ob_data
+       * to base_eval->data so that the test (dupli->ob->data != dupli->ob_data) is false
+       * and no data replacement is performed. */
+      if (base_eval->runtime->geometry_set_eval) {
+        bke::GeometrySet *geom_set = (bke::GeometrySet *)
+            base_eval->runtime->geometry_set_eval;
+        ID *data = (ID *)geom_set->get_mesh();
+        if (!data) {
+          data = (ID *)geom_set->get_curves();
+        }
+        if (!data) {
+          data = (ID *)geom_set->get_pointcloud();
+        }
+        if (!data) {
+          data = (ID *)geom_set->get_volume();
+        }
+        if (!data) {
+          data = (ID *)geom_set->get_grease_pencil();
+        }
+        dob->ob_data = data;
+      }
+      else {
+        /* No modifiers: use the evaluated object's data directly.
+         * This ensures DEG_iterator_temp_object_from_dupli won't replace the data. */
+        dob->ob_data = base_eval->data;
+      }
+      if (is_last_render_pass) {
+        if (instance->GetSGNode()->IsDirty(SG_Node::DIRTY_RENDER)) {
+          /* Draw/EEVEE tracks transform updates through the prototype object's runtime. */
+          DEG_bump_update_count(depsgraph);
+          base_eval->runtime->last_update_transform = DEG_get_update_count(depsgraph);
+          instance->NodeGetWorldTransform().getValue(&dob->mat[0][0]);
+          instance->GetSGNode()->ClearDirty(SG_Node::DIRTY_RENDER);
+        }
+      }
+      float color[4];
+      instance->GetObjectColor().getValue(color);
+      copy_v4_v4(dob->upbge_color, color);
+    }
   }
 }
 
-void KX_Scene::RemoveDupliObjectFromList(KX_GameObject *gameobj)
+void KX_Scene::RequestTaaReset()
 {
-  auto it = std::find(m_duplilist.begin(), m_duplilist.end(), gameobj);
-  if (it != m_duplilist.end()) {
-    m_duplilist.erase(it);
-  }
+  m_taaResetRequested = true;
 }
+
+namespace blender {
+std::map<Object *, std::vector<DupliObject *>> bge_get_upbge_duplis(Depsgraph *depsgraph)
+{
+  std::map<Object *, std::vector<DupliObject *>> r_duplis;
+  KX_KetsjiEngine *engine = KX_GetActiveEngine();
+  if (!engine) {
+    return r_duplis;
+  }
+
+  EXP_ListValue<KX_Scene> *scenes = engine->CurrentScenes();
+  if (!scenes || scenes->GetCount() == 0) {
+    return r_duplis;
+  }
+
+  blender::Scene *input_scene = DEG_get_input_scene(depsgraph);
+  if (!input_scene) {
+    return r_duplis;
+  }
+
+  for (KX_Scene *kx_scene : *scenes) {
+    if (DEG_get_original(kx_scene->GetBlenderScene()) != DEG_get_original(input_scene)) {
+      continue;
+    }
+    const std::map<blender::Object *, std::vector<KX_GameObject *>> &by_base =
+        kx_scene->GetUpbgeDupliByBase();
+    for (const auto &kvp : by_base) {
+      blender::Object *base_orig = kvp.first;
+      blender::Object *base_eval = base_orig ? DEG_get_evaluated(depsgraph, base_orig) : nullptr;
+      if (!base_eval) {
+        continue;
+      }
+
+      std::vector<blender::DupliObject *> &base_duplis = r_duplis[base_eval];
+      for (KX_GameObject *instance : kvp.second) {
+        if (instance && instance->GetVisible()) {
+          blender::DupliObject *dupli = instance->GetUpbgeDupliObject();
+          if (dupli) {
+            base_duplis.push_back(dupli);
+          }
+        }
+      }
+    }
+  }
+  return r_duplis;
+}
+
+}  // namespace blender
 
 void KX_Scene::ReinitBlenderContextVariables()
 {
   blender::bContext *C = KX_GetActiveEngine()->GetContext();
   blender::wmWindowManager *wm = CTX_wm_manager(C);
-  blender::wmWindow *win = (blender::wmWindow *)wm->windows.first;
+  blender::wmWindow *win = wm->windows.first();
   blender::bScreen *screen = WM_window_get_active_screen(win);
 
-  for (blender::ScrArea *sa = (blender::ScrArea *)screen->areabase.first; sa; sa = sa->next) {
+  for (blender::ScrArea *sa = screen->areabase.first(); sa; sa = sa->next) {
     /* We choose the biggest blender::ScrArea to match the behaviour in WM_init_game */
     if (sa->spacetype == SPACE_VIEW3D &&
         sa == BKE_screen_find_big_area(screen, SPACE_VIEW3D, 0)) {
-      blender::ListBase *regionbase = &sa->regionbase;
-      for (blender::ARegion *region = (blender::ARegion *)regionbase->first; region; region = region->next) {
+      blender::ListBaseT<blender::ARegion> *regionbase = &sa->regionbase;
+      for (blender::ARegion *region = regionbase->first(); region; region = region->next) {
         if (region->regiontype == RGN_TYPE_WINDOW) {
           if (region->regiondata) {
             CTX_wm_window_set(C, win);
@@ -593,7 +736,7 @@ void KX_Scene::RemoveOverlayCollection(blender::Collection *collection)
     /* Handle the case of replicas added */
     for (KX_GameObject *gameobj : GetObjectList()) {
       if (BKE_collection_has_object(collection, gameobj->GetBlenderObject())) {
-        if (gameobj->IsReplica() || gameobj->IsDupliInstance()) {
+        if (gameobj->IsReplica() || gameobj->IsUpbgeDupliInstance()) {
           if (gameobj->IsReplica()) {
             blender::bContext *C = KX_GetActiveEngine()->GetContext();
             blender::Main *bmain = CTX_data_main(C);
@@ -699,13 +842,13 @@ bool KX_Scene::CameraIsInactive(KX_Camera *cam)
 }
 
 static RAS_Rasterizer::FrameBufferType r = RAS_Rasterizer::RAS_FRAMEBUFFER_FILTER0;
-static RAS_Rasterizer::FrameBufferType s = RAS_Rasterizer::RAS_FRAMEBUFFER_EYE_LEFT0;
+static RAS_Rasterizer::FrameBufferType s = RAS_Rasterizer::RAS_FRAMEBUFFER_RENDER0;
 
 void KX_Scene::PrepareGPUViewport(KX_Camera *cam)
 {
   bool useViewportRender = KX_GetActiveEngine()->UseViewportRender();
   if (!useViewportRender) {  // Custom bge render loop only
-    SetCurrentGPUViewport(cam->GetGPUViewport());
+    SetCurrentGPUViewport(cam->GetOrCreateGPUViewport());
   }
 }
 
@@ -768,7 +911,7 @@ void KX_Scene::UpdateDepsgraph(blender::Main *bmain,
     }
     m_cullingGate.FlushDeferredTags(slot, table);
     m_cullingGate.MarkTagged(slot, table);
-    gameobj->TagForTransformUpdate(is_overlay_pass, is_last_render_pass);
+    gameobj->TagForTransformUpdate(is_overlay_pass);
   }
 
   /* Notify depsgraph for other changes */
@@ -787,6 +930,13 @@ void KX_Scene::UpdateDepsgraph(blender::Main *bmain,
   DEG_game_set_incremental_flush(depsgraph, true);
   BKE_scene_graph_update_tagged(depsgraph, bmain);
 
+  UpdateUpbgeDupliTransforms(depsgraph, is_last_render_pass);
+
+  if (m_taaResetRequested) {
+    DEG_bump_update_count(depsgraph);
+    m_taaResetRequested = false;
+  }
+
   /* Update evaluated object object_to_world according to SceneGraph. New
    * objects enter the culling gate here, once their evaluated copy exists.
    * The same loop lists the objects the main pass draws: what the gate culled is not even
@@ -801,9 +951,13 @@ void KX_Scene::UpdateDepsgraph(blender::Main *bmain,
     const int slot = gameobj->GetCullingSlot();
     const uint8_t table = gameobj->GetCullingTable();
     if (m_cullingGate.ShouldEvaluate(slot, table)) {
-      gameobj->TagForTransformUpdateEvaluated(false, depsgraph);
+      gameobj->TagForTransformUpdateEvaluated(is_last_render_pass, false, depsgraph);
     }
-    if (m_useDrawList && m_cullingGate.ShouldDraw(slot, table)) {
+    /* UPBGE dupli instances share the object of their base and are drawn from its
+     * DupliObjects: only the base is listed. */
+    if (m_useDrawList && !gameobj->IsUpbgeDupliInstance() &&
+        m_cullingGate.ShouldDraw(slot, table))
+    {
       blender::Object *ob_orig = gameobj->GetBlenderObject();
       blender::Object *ob_eval = ob_orig ? DEG_get_evaluated(depsgraph, ob_orig) : nullptr;
       if (ob_eval && ob_eval != ob_orig) {
@@ -860,6 +1014,7 @@ bool KX_Scene::ViewportRender(KX_Camera *cam,
           wm_xr_events_handle(CTX_wm_manager(C));
           // wm_event_do_handlers(C);   // TODO: Find more specific XR code
           wm_event_do_notifiers(C);  // TODO: Find more specific XR code
+          ReinitBlenderContextVariables();
         }
       }
 #endif
@@ -910,16 +1065,16 @@ void KX_Scene::RenderAfterCameraSetup(KX_Camera *cam,
   if (cam && cam->GetViewport() && cam != GetOverlayCamera()) {
     v[0] = viewport.GetLeft();
     v[1] = viewport.GetBottom();
-    v[2] = viewport.GetWidth() + 1;
-    v[3] = viewport.GetHeight() + 1;
+    v[2] = viewport.GetWidth();
+    v[3] = viewport.GetHeight();
     window = {0, viewport.GetWidth(), 0, viewport.GetHeight()};
   }
   /* blender::Main cam (when it has no custom viewport), overlay cam */
   else {
     v[0] = 0;
     v[1] = 0;
-    v[2] = canvas->GetWidth() + 1;
-    v[3] = canvas->GetHeight() + 1;
+    v[2] = canvas->GetWidth();
+    v[3] = canvas->GetHeight();
     window = {0, canvas->GetWidth(), 0, canvas->GetHeight()};
   }
 
@@ -939,15 +1094,20 @@ void KX_Scene::RenderAfterCameraSetup(KX_Camera *cam,
     float winmat[4][4];
     cam->GetProjectionMatrix().getValue(&winmat[0][0]);
     CTX_wm_view3d(C)->camera = cam->GetBlenderObject();
-    ED_view3d_draw_setup_view(CTX_wm_manager(C),
-                              CTX_wm_window(C),
-                              CTX_data_expect_evaluated_depsgraph(C),
-                              CTX_data_scene(C),
-                              CTX_wm_region(C),
-                              CTX_wm_view3d(C),
-                              NULL,
-                              winmat,
-                              NULL);
+    ARegion *region = CTX_wm_region(C);
+    ED_view3d_update_viewmat(CTX_data_expect_evaluated_depsgraph(C),
+                             CTX_data_scene(C),
+                             CTX_wm_view3d(C),
+                             region,
+                             nullptr,
+                             winmat,
+                             &window,
+                             true);  // Offscreen = True
+
+    /* Set for GPU drawing. */
+    RegionView3D *rv3d = (RegionView3D *)region->regiondata;
+    GPU_matrix_projection_set(rv3d->winmat);
+    GPU_matrix_set(rv3d->viewmat);
 
     UpdateObjectLods(cam);
   }
@@ -1008,9 +1168,9 @@ void KX_Scene::RenderAfterCameraSetup(KX_Camera *cam,
   if (background_fb) {
     /* Draw this camera render into background framebuffer */
     GPU_framebuffer_bind(background_fb->GetFrameBuffer());
-    GPU_viewport(v[0], v[1], v[2], v[3]);
+    GPU_viewport(v[0], v[1], v[2] + 1, v[3] + 1);
     GPU_scissor_test(true);
-    GPU_scissor(v[0], v[1], v[2], v[3]);
+    GPU_scissor(v[0], v[1], v[2] + 1, v[3] + 1);
     rasty->DrawFrameBuffer(f, background_fb);
   }
 
@@ -1019,7 +1179,7 @@ void KX_Scene::RenderAfterCameraSetup(KX_Camera *cam,
   GPU_blend(GPU_BLEND_NONE);
 }
 
-void KX_Scene::RenderAfterCameraSetupImageRender(KX_Camera *cam, const blender::rcti *window)
+void KX_Scene::RenderAfterCameraSetupImageRender(KX_Camera *cam, GPUViewport *targetViewport, const blender::rcti *window)
 {
   blender::bContext *C = KX_GetActiveEngine()->GetContext();
   blender::Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
@@ -1031,21 +1191,26 @@ void KX_Scene::RenderAfterCameraSetupImageRender(KX_Camera *cam, const blender::
   float winmat[4][4];
   cam->GetProjectionMatrix().getValue(&winmat[0][0]);
   CTX_wm_view3d(C)->camera = cam->GetBlenderObject();
-  ED_view3d_draw_setup_view(CTX_wm_manager(C),
-                            CTX_wm_window(C),
-                            CTX_data_expect_evaluated_depsgraph(C),
-                            CTX_data_scene(C),
-                            CTX_wm_region(C),
-                            CTX_wm_view3d(C),
-                            NULL,
-                            winmat,
-                            NULL);
+  ARegion *region = CTX_wm_region(C);
+  ED_view3d_update_viewmat(CTX_data_expect_evaluated_depsgraph(C),
+                           CTX_data_scene(C),
+                           CTX_wm_view3d(C),
+                           region,
+                           nullptr,
+                           winmat,
+                           window,
+                           true); // Offscreen = True
 
   if (m_useCullingGate && !KX_GetActiveEngine()->UseViewportRender()) {
     m_cullingGate.ApplyAuxView(cam, GetBlenderScene(), depsgraph);
   }
 
-  DRW_game_render_loop(C, cam->GetGPUViewport(), depsgraph, window, false);
+  /* Set for GPU drawing. */
+  RegionView3D *rv3d = (RegionView3D *)region->regiondata;
+  GPU_matrix_projection_set(rv3d->winmat);
+  GPU_matrix_set(rv3d->viewmat);
+
+  DRW_game_render_loop(C, targetViewport, depsgraph, window, false);
 }
 
 void KX_Scene::SetBlenderSceneConverter(BL_SceneConverter *sc_converter)
@@ -1284,11 +1449,6 @@ void KX_Scene::ConvertBlenderAction(blender::bAction *action)
   }
 }
 
-void KX_Scene::SetIsPythonMainLoop(bool isPythonMainLoop)
-{
-  m_isPythonMainLoop = isPythonMainLoop;
-}
-
 void KX_Scene::AddObjToLodObjList(KX_GameObject *gameobj)
 {
   std::vector<KX_GameObject *>::iterator it = std::find(
@@ -1318,7 +1478,7 @@ void KX_Scene::RestoreVisibilityFlag()
        it != m_obVisibilityFlag.end();
        it++) {
     blender::Object *ob = it->first;
-    ob->visibility_flag = it->second;
+    ob->visibility_flag = eObject_VisibilityFlag(it->second);
     DEG_id_tag_update(&ob->id, ID_RECALC_SYNC_TO_EVAL);
   }
   blender::bContext *C = KX_GetActiveEngine()->GetContext();
@@ -1326,6 +1486,20 @@ void KX_Scene::RestoreVisibilityFlag()
   DEG_relations_tag_update(bmain);
   BKE_main_collection_sync_remap(bmain);
   m_obVisibilityFlag.clear();
+}
+
+void KX_Scene::BackupUpbgeDupliBaseFlag(blender::Object *ob)
+{
+  m_upbgeDupliBaseFlagsToRestore.insert(ob);
+}
+
+void KX_Scene::RestoreUpbgeDupliBaseFlags()
+{
+  for (blender::Object *ob : m_upbgeDupliBaseFlagsToRestore) {
+    ob->gameflag &= ~OB_DUPLI_UPBGE;
+    DEG_id_tag_update(&ob->id, ID_RECALC_SYNC_TO_EVAL);
+  }
+  m_upbgeDupliBaseFlagsToRestore.clear();
 }
 
 void KX_Scene::TagForCollectionRemap()
@@ -1513,18 +1687,50 @@ void KX_Scene::TagBlenderPhysicsObject(blender::Scene *scene, blender::Object *o
   }
 }
 
+void KX_Scene::ApplyLifespan(KX_GameObject *replica, float lifespan)
+{
+  if (lifespan > 0.0f) {
+    // for now, convert between so called frames and realtime
+    m_tempObjectList.push_back(replica);
+    // this convert the life from frames to sort-of seconds, hard coded 0.016666667 that assumes we have
+    // 60 frames per second if you change this value, make sure you change it in
+    // KX_GameObject::pyattr_get_life property too
+    EXP_Value *fval = new EXP_FloatValue(lifespan * 0.016666667f);
+    replica->SetProperty("::timebomb", fval);
+    fval->Release();
+  }
+}
+
+void KX_Scene::ApplyReferenceTransform(KX_GameObject *replica, KX_GameObject *reference)
+{
+  if (!reference) {
+    return;
+  }
+
+  MT_Vector3 newpos = reference->NodeGetWorldPosition();
+  replica->NodeSetLocalPosition(newpos);
+
+  MT_Matrix3x3 newori = reference->NodeGetWorldOrientation();
+  replica->NodeSetLocalOrientation(newori);
+
+  // get the rootnode's scale
+  MT_Vector3 newscale = reference->GetSGNode()->GetRootSGParent()->GetLocalScale();
+  // set the replica's relative scale with the rootnode's scale
+  replica->NodeSetRelativeScale(newscale);
+}
+
 KX_GameObject *KX_Scene::AddFullCopyObject(KX_GameObject *gameobj,
                                            KX_GameObject *reference,
                                            float lifespan)
 {
   blender::Object *ob = gameobj->GetBlenderObject();
   if (ob && (ob->gameflag & OB_DUPLI_UPBGE)) {
-    CM_Warning("Full duplication of an UPBGE dupli base is not supported");
+    CM_Warning("Full Copy of an UPBGE dupli base is not supported");
     return nullptr;
   }
   if (ob) {
     if (ob->instance_collection) {
-      CM_Warning("Full duplication of an instance collection is not supported: " << ob->id.name + 2);
+      CM_Warning("Full Copy of an instance collection is not supported: " << ob->id.name + 2);
       return nullptr;
     }
     blender::bContext *C = KX_GetActiveEngine()->GetContext();
@@ -1546,45 +1752,34 @@ KX_GameObject *KX_Scene::AddFullCopyObject(KX_GameObject *gameobj,
       basen->object->visibility_flag &= ~OB_HIDE_VIEWPORT;
       BKE_main_collection_sync_remap(bmain);
 
+      /* Pre-position the duplicated Blender object at the reference transform before physics
+       * conversion, so that softbody and other physics objects are initialised at the correct
+       * location without requiring any post-conversion fixup. */
+      if (reference) {
+        MT_Vector3 newpos = reference->NodeGetWorldPosition();
+        basen->object->loc[0] = newpos[0];
+        basen->object->loc[1] = newpos[1];
+        basen->object->loc[2] = newpos[2];
+
+        float rotmat[3][3];
+        reference->NodeGetWorldOrientation().getValue3x3((float *)rotmat);
+        BKE_object_mat3_to_rot(basen->object, rotmat, false);
+
+        MT_Vector3 newscale = reference->GetSGNode()->GetRootSGParent()->GetLocalScale();
+        basen->object->scale[0] = newscale[0];
+        basen->object->scale[1] = newscale[1];
+        basen->object->scale[2] = newscale[2];
+      }
+
       DEG_relations_tag_update(bmain);
       // BKE_scene_graph_update_tagged(depsgraph, bmain);
       ConvertBlenderObject(basen->object);
 
       KX_GameObject *replica = m_sceneConverter->FindGameObject(basen->object);
 
-      // add a timebomb to this object
-      // lifespan of zero means 'this object lives forever'
-      if (lifespan > 0.0f) {
-        // for now, convert between so called frames and realtime
-        m_tempObjectList.push_back(replica);
-        // this convert the life from frames to sort-of seconds, hard coded 0.02 that assumes we
-        // have 50 frames per second if you change this value, make sure you change it in
-        // KX_GameObject::pyattr_get_life property too
-        EXP_Value *fval = new EXP_FloatValue(lifespan * 0.02f);
-        replica->SetProperty("::timebomb", fval);
-        fval->Release();
-      }
+      ApplyLifespan(replica, lifespan);
 
-      if (reference) {
-        MT_Vector3 oldpos = replica->NodeGetWorldPosition();
-        MT_Vector3 newpos = reference->NodeGetWorldPosition();
-        replica->NodeSetLocalPosition(newpos);
-
-        MT_Matrix3x3 newori = reference->NodeGetWorldOrientation();
-        replica->NodeSetLocalOrientation(newori);
-
-        // get the rootnode's scale
-        MT_Vector3 newscale = reference->GetSGNode()->GetRootSGParent()->GetLocalScale();
-        // set the replica's relative scale with the rootnode's scale
-        replica->NodeSetRelativeScale(newscale);
-
-        PHY_IPhysicsController *ctrl = replica->GetPhysicsController();
-
-        /* Hack to fix softbody transform after conversion */
-        if (ctrl) {
-          ctrl->SetSoftBodyTransform(newpos - oldpos, newori);
-        }
-      }
+      ApplyReferenceTransform(replica, reference);
 
       replica->GetSGNode()->UpdateWorldData(0);
 
@@ -1690,7 +1885,7 @@ void KX_Scene::AddObjectDebugProperties(class KX_GameObject *gameobj)
     return;
   }
 
-  bProperty *prop = (bProperty *)blenderobject->prop.first;
+  bProperty *prop = blenderobject->prop.first();
 
   while (prop) {
     if (prop->flag & PROP_DEBUG)
@@ -1982,6 +2177,8 @@ void KX_Scene::DupliGroupRecurse(KX_GameObject *groupobj, int level)
     }
 
     gameobj->SetBlenderGroupObject(blgroupobj);
+    /* Mark gameobj as base for upbge DupliObject (we use our own DupliObject, not blender ones (hidden)) */
+    gameobj->SetIsUpbgeDupliBase();
     m_groupGameObjects.insert(gameobj);
   }
   FOREACH_COLLECTION_OBJECT_RECURSIVE_END;
@@ -2108,18 +2305,9 @@ KX_GameObject *KX_Scene::AddReplicaObject(KX_GameObject *originalobject,
 
   // add a timebomb to this object
   // lifespan of zero means 'this object lives forever'
-  if (lifespan > 0.0f) {
-    // for now, convert between so called frames and realtime
-    m_tempObjectList.push_back(replica);
-    // this convert the life from frames to sort-of seconds, hard coded 0.016666667 that assumes we have
-    // 60 frames per second if you change this value, make sure you change it in
-    // KX_GameObject::pyattr_get_life property too
-    EXP_Value *fval = new EXP_FloatValue(lifespan * 0.016666667f);
-    replica->SetProperty("::timebomb", fval);
-    fval->Release();
-  }
+  ApplyLifespan(replica, lifespan);
 
-  // add to 'rootparent' list (this is the list of top hierarchy objects, updated each frame)
+  // add to 'rootparent' list
   m_parentlist->Add(CM_AddRef(replica));
 
   // recurse replication into children nodes
@@ -2136,16 +2324,7 @@ KX_GameObject *KX_Scene::AddReplicaObject(KX_GameObject *originalobject,
   if (referenceobj) {
     // At this stage all the objects in the hierarchy have been duplicated,
     // we can update the scenegraph, we need it for the duplication of logic
-    MT_Vector3 newpos = referenceobj->NodeGetWorldPosition();
-    replica->NodeSetLocalPosition(newpos);
-
-    MT_Matrix3x3 newori = referenceobj->NodeGetWorldOrientation();
-    replica->NodeSetLocalOrientation(newori);
-
-    // get the rootnode's scale
-    MT_Vector3 newscale = referenceobj->GetSGNode()->GetRootSGParent()->GetLocalScale();
-    // set the replica's relative scale with the rootnode's scale
-    replica->NodeSetRelativeScale(newscale);
+    ApplyReferenceTransform(replica, referenceobj);
   }
 
   replica->GetSGNode()->UpdateWorldData(0);
@@ -2950,8 +3129,8 @@ PyMethodDef KX_Scene::Methods[] = {
     EXP_PYMETHODTABLE(KX_Scene, replace),
     EXP_PYMETHODTABLE(KX_Scene, drawObstacleSimulation),
     EXP_PYMETHODTABLE(KX_Scene, convertBlenderObject),
-    EXP_PYMETHODTABLE(KX_Scene, convertBlenderObjectsList),
-    EXP_PYMETHODTABLE(KX_Scene, convertBlenderCollection),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_Scene, convertBlenderObjectsList),
+    EXP_PYMETHODTABLE_KEYWORDS(KX_Scene, convertBlenderCollection),
     EXP_PYMETHODTABLE(KX_Scene, convertBlenderAction),
     EXP_PYMETHODTABLE(KX_Scene, unregisterBlenderAction),
     EXP_PYMETHODTABLE(KX_Scene, addOverlayCollection),
@@ -3136,10 +3315,10 @@ PyObject *KX_Scene::pyattr_get_active_camera(EXP_PyObjectPlus *self_v,
 {
   KX_Scene *self = static_cast<KX_Scene *>(self_v);
   KX_Camera *cam = self->GetActiveCamera();
-  if (cam)
+  if (cam) {
     return self->GetActiveCamera()->GetProxy();
-  else
-    Py_RETURN_NONE;
+  }
+  Py_RETURN_NONE;
 }
 
 int KX_Scene::pyattr_set_active_camera(EXP_PyObjectPlus *self_v,
@@ -3335,7 +3514,7 @@ PyAttributeDef KX_Scene::Attributes[] = {
 
 EXP_PYMETHODDEF_DOC(KX_Scene,
                     addObject,
-                    "addObject(object, other, time=0, dupli=0)\n"
+                    "addObject(object, other, time=0, fullCopy=0)\n"
                     "Returns the added object.\n")
 {
   PyObject *pyob, *pyreference = Py_None;
@@ -3344,9 +3523,9 @@ EXP_PYMETHODDEF_DOC(KX_Scene,
   float time = 0.0f;
 
   // Full duplication of ob->data
-  int duplicate = 0;
+  int fullCopy = 0;
 
-  if (!PyArg_ParseTuple(args, "O|Ofi:addObject", &pyob, &pyreference, &time, &duplicate))
+  if (!PyArg_ParseTuple(args, "O|Ofi:addObject", &pyob, &pyreference, &time, &fullCopy))
     return nullptr;
 
   if (!ConvertPythonToGameObject(
@@ -3354,24 +3533,24 @@ EXP_PYMETHODDEF_DOC(KX_Scene,
           pyob,
           &ob,
           false,
-          "scene.addObject(object, reference, time, dupli): KX_Scene (first argument)") ||
+          "scene.addObject(object, reference, time, fullCopy): KX_Scene (first argument)") ||
       !ConvertPythonToGameObject(
           m_logicmgr,
           pyreference,
           &reference,
           true,
-          "scene.addObject(object, reference, time, dupli): KX_Scene (second argument)"))
+          "scene.addObject(object, reference, time, fullCopy): KX_Scene (second argument)"))
     return nullptr;
 
   if (!m_inactivelist->SearchValue(ob)) {
     PyErr_Format(
         PyExc_ValueError,
-        "scene.addObject(object, reference, time, dupli): KX_Scene (first argument): object "
+        "scene.addObject(object, reference, time, fullCopy): KX_Scene (first argument): object "
         "must be in an inactive layer");
     return nullptr;
   }
-  bool dupli = duplicate == 1;
-  KX_GameObject *replica = !dupli ? AddReplicaObject(ob, reference, time) :
+  bool deepCopy = fullCopy == 1;
+  KX_GameObject *replica = !deepCopy ? AddReplicaObject(ob, reference, time) :
                                     AddFullCopyObject(ob, reference, time);
 
   /* Can happen when trying to Duplicate an instance_collection */
@@ -3381,7 +3560,7 @@ EXP_PYMETHODDEF_DOC(KX_Scene,
 
   // release here because AddReplicaObject AddRef's
   // the object is added to the scene so we don't want python to own a reference
-  if (!dupli) {
+  if (!deepCopy) {
     replica->Release();
   }
   return replica->GetProxy();
@@ -3680,7 +3859,7 @@ EXP_PYMETHODDEF_DOC(KX_Scene,
   blender::Object *ob = (blender::Object *)id;
   if (ob) {
     KX_GameObject *gameobj = GetGameObjectFromObject(ob);
-    if (gameobj->IsDupliInstance()) {
+    if (gameobj->IsUpbgeDupliInstance()) {
       PyErr_Format(PyExc_ValueError,
                    "getGameObjectFromObject: Can't be used with a dupli instance of dupli Base %s: ",
                    ob->id.name + 2);

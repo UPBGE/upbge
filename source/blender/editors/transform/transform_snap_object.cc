@@ -8,10 +8,10 @@
 
 #include <algorithm>
 
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
+#include "BLI_listbase.hh"
 #include "BLI_math_matrix.hh"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "DNA_screen_types.h"
 
@@ -318,7 +318,8 @@ void SnapData::register_result(SnapObjectContext *sctx,
 
   /* Global space. */
   sctx->ret.loc = math::transform_point(obmat, sctx->ret.loc);
-  sctx->ret.no = math::normalize(math::transform_direction(obmat, sctx->ret.no));
+  sctx->ret.no = math::normalize(
+      math::transform_direction_transposed(math::invert(float3x3(obmat)), sctx->ret.no));
 
 #ifndef NDEBUG
   /* Make sure this is only called once. */
@@ -341,7 +342,8 @@ void SnapData::register_result_raycast(SnapObjectContext *sctx,
   const float depth_max = is_in_front ? sctx->ret.ray_depth_max_in_front : sctx->ret.ray_depth_max;
   if (hit->dist <= depth_max) {
     float3 co = math::transform_point(obmat, float3(hit->co));
-    float3 no = math::normalize(math::transform_direction(obmat, float3(hit->no)));
+    float3 no = math::normalize(
+        math::transform_direction_transposed(math::invert(float3x3(obmat)), float3(hit->no)));
 
     sctx->ret.loc = co;
     sctx->ret.no = no;
@@ -518,6 +520,7 @@ static eSnapMode iter_snap_objects(SnapObjectContext *sctx, IterSnapObjsCallback
 
     const bool is_object_active = (&base == base_act);
     Object *obj_eval = DEG_get_evaluated(sctx->runtime.depsgraph, base.object);
+
     if (obj_eval->transflag & OB_DUPLI || bke::object_has_geometry_set_instances(*obj_eval)) {
       object_duplilist(sctx->runtime.depsgraph, obj_eval, nullptr, duplilist);
       for (DupliObject &dupli_ob : duplilist) {
@@ -679,8 +682,8 @@ static eSnapMode raycast_obj_fn(SnapObjectContext *sctx,
  * Read/Write Args
  * ---------------
  *
- * \param ray_depth: maximum depth allowed for r_co,
- * elements deeper than this value will be ignored.
+ * - `ray_depth`: maximum depth allowed for r_co,
+ *   elements deeper than this value will be ignored.
  */
 static bool raycastObjects(SnapObjectContext *sctx)
 {
@@ -807,10 +810,10 @@ static eSnapMode nearest_world_object_fn(SnapObjectContext *sctx,
  *
  * Walks through all objects in the scene to find the nearest location on target surface.
  *
- * \param sctx: Snap context to store data.
- * \param params: Settings for snapping.
- * \param init_co: Initial location of source point.
- * \param prev_co: Current location of source point after transformation but before snapping.
+ * - `sctx`: Snap context to store data.
+ * - `params`: Settings for snapping.
+ * - `init_co`: Initial location of source point.
+ * - `prev_co`: Current location of source point after transformation but before snapping.
  */
 static bool nearestWorldObjects(SnapObjectContext *sctx)
 {
@@ -916,24 +919,25 @@ eSnapMode snap_object_center(SnapObjectContext *sctx,
                              const float4x4 &obmat,
                              eSnapMode snap_to_flag)
 {
-  /* May extend later (for now just snaps to empty or camera center). */
 
-  if (ob_eval->transflag & OB_DUPLI) {
-    return SCE_SNAP_TO_NONE;
+  eSnapMode retval = SCE_SNAP_TO_NONE;
+  if ((snap_to_flag & SCE_SNAP_TO_POINT) && ELEM(ob_eval->type, OB_EMPTY, OB_LAMP, OB_CAMERA)) {
+    retval = SCE_SNAP_TO_POINT;
   }
-
-  /* For now only vertex supported. */
-  if ((snap_to_flag & SCE_SNAP_TO_POINT) == 0) {
+  else if (snap_to_flag & SCE_SNAP_TO_ORIGIN) {
+    retval = SCE_SNAP_TO_ORIGIN;
+  }
+  else {
     return SCE_SNAP_TO_NONE;
   }
 
   SnapData nearest2d(sctx, obmat);
 
-  nearest2d.clip_planes_enable(sctx, ob_eval);
+  nearest2d.clip_planes_enable(sctx, ob_eval, true);
 
   if (nearest2d.snap_point(float3(0.0f))) {
     nearest2d.register_result(sctx, ob_eval, static_cast<const ID *>(ob_eval->data));
-    return SCE_SNAP_TO_POINT;
+    return retval;
   }
 
   return SCE_SNAP_TO_NONE;
@@ -949,12 +953,19 @@ static eSnapMode snap_obj_fn(SnapObjectContext *sctx,
                              bool is_object_active,
                              bool use_hide)
 {
-  if (ob_data == nullptr && (ob_eval->type == OB_MESH)) {
-    return snap_object_editmesh(
-        sctx, ob_eval, nullptr, obmat, sctx->runtime.snap_to_flag, use_hide);
-  }
+
+  eSnapMode retval = SCE_SNAP_TO_NONE;
 
   if (ob_data == nullptr) {
+    if (ob_eval->type == OB_MESH) {
+      retval = snap_object_editmesh(
+          sctx, ob_eval, nullptr, obmat, sctx->runtime.snap_to_flag, use_hide);
+
+      if (retval != SCE_SNAP_TO_NONE) {
+        return retval;
+      }
+    }
+
     return snap_object_center(sctx, ob_eval, obmat, sctx->runtime.snap_to_flag);
   }
 
@@ -970,18 +981,20 @@ static eSnapMode snap_obj_fn(SnapObjectContext *sctx,
     {
       /* The final Curves geometry is generated as a Mesh. Skip this Mesh if the target is not
        * #SNAP_GEOM_FINAL. */
-      return SCE_SNAP_TO_NONE;
+      retval = SCE_SNAP_TO_NONE;
     }
-    return snap_object_mesh(sctx, ob_eval, ob_data, obmat, sctx->runtime.snap_to_flag, use_hide);
+    else {
+      retval = snap_object_mesh(
+          sctx, ob_eval, ob_data, obmat, sctx->runtime.snap_to_flag, use_hide);
+    }
   }
 
-  eSnapMode retval = SCE_SNAP_TO_NONE;
   switch (ob_eval->type) {
-    case OB_MESH: {
-      break;
-    }
     case OB_ARMATURE:
       retval = snapArmature(sctx, ob_eval, obmat, is_object_active);
+      break;
+    case OB_LATTICE:
+      retval = snapLattice(sctx, ob_eval, obmat);
       break;
     case OB_CURVES_LEGACY:
     case OB_SURF:
@@ -989,16 +1002,16 @@ static eSnapMode snap_obj_fn(SnapObjectContext *sctx,
         retval = snapCurve(sctx, ob_eval, obmat);
       }
       break;
-    case OB_FONT: {
-      break;
-    }
-    case OB_EMPTY:
-    case OB_LAMP:
-      retval = snap_object_center(sctx, ob_eval, obmat, sctx->runtime.snap_to_flag);
-      break;
     case OB_CAMERA:
-      retval = snapCamera(sctx, ob_eval, obmat, sctx->runtime.snap_to_flag);
+      retval = snapCamera(sctx, ob_eval, obmat);
       break;
+    /* TODO: Add remaining specific handling of objects (grease pencil, meta-ball, ...). */
+    default:
+      break;
+  }
+
+  if (retval == SCE_SNAP_TO_NONE) {
+    return snap_object_center(sctx, ob_eval, obmat, sctx->runtime.snap_to_flag);
   }
 
   return retval;
@@ -1015,7 +1028,7 @@ static eSnapMode snap_obj_fn(SnapObjectContext *sctx,
  * Read/Write Args
  * ---------------
  *
- * \param dist_px: Maximum threshold distance (in pixels).
+ * - `dist_px`: Maximum threshold distance (in pixels).
  */
 static eSnapMode snapObjectsRay(SnapObjectContext *sctx)
 {
@@ -1086,33 +1099,17 @@ void snap_object_context_destroy(SnapObjectContext *sctx)
   MEM_delete(sctx);
 }
 
-void snap_object_context_set_editmesh_callbacks(SnapObjectContext *sctx,
-                                                bool (*test_vert_fn)(BMVert *, void *user_data),
-                                                bool (*test_edge_fn)(BMEdge *, void *user_data),
-                                                bool (*test_face_fn)(BMFace *, void *user_data),
-                                                void *user_data)
+void snap_object_context_set_editmesh_target(SnapObjectContext *sctx,
+                                             const SnapEditMeshTarget target)
 {
-  bool is_cache_dirty = false;
-  if (sctx->callbacks.edit_mesh.test_vert_fn != test_vert_fn) {
-    sctx->callbacks.edit_mesh.test_vert_fn = test_vert_fn;
-    is_cache_dirty = true;
+  if (sctx->editmesh_target == target) {
+    return;
   }
-  if (sctx->callbacks.edit_mesh.test_edge_fn != test_edge_fn) {
-    sctx->callbacks.edit_mesh.test_edge_fn = test_edge_fn;
-    is_cache_dirty = true;
-  }
-  if (sctx->callbacks.edit_mesh.test_face_fn != test_face_fn) {
-    sctx->callbacks.edit_mesh.test_face_fn = test_face_fn;
-    is_cache_dirty = true;
-  }
-  if (sctx->callbacks.edit_mesh.user_data != user_data) {
-    sctx->callbacks.edit_mesh.user_data = user_data;
-    is_cache_dirty = true;
-  }
+  sctx->editmesh_target = target;
 
-  if (is_cache_dirty) {
-    sctx->editmesh_caches.clear();
-  }
+  /* Rebuild the meshes too, as they are not checked for updates during transform. When snapping
+   * to the base, the selection is restored to its original positions. */
+  sctx->editmesh_caches.clear();
 }
 
 static bool snap_object_context_runtime_init(SnapObjectContext *sctx,
@@ -1186,7 +1183,7 @@ static bool snap_object_context_runtime_init(SnapObjectContext *sctx,
                         sctx->runtime.clip_planes[0],
                         sctx->runtime.clip_planes[1]);
 
-    if (rv3d->rflag & RV3D_CLIPPING) {
+    if ((rv3d->rflag & RV3D_CLIPPING) && (rv3d->clipbb != nullptr)) {
       sctx->runtime.clip_planes.extend_unchecked(reinterpret_cast<const float4 *>(rv3d->clip), 4);
     }
 
@@ -1408,7 +1405,7 @@ eSnapMode snap_object_project_view3d_ex(SnapObjectContext *sctx,
                                     sctx->runtime.ray_start,
                                     ray_end);
 
-    if (rv3d->rflag & RV3D_CLIPPING) {
+    if ((rv3d->rflag & RV3D_CLIPPING) && (rv3d->clipbb != nullptr)) {
       if (clip_segment_v3_plane_n(
               sctx->runtime.ray_start, ray_end, rv3d->clip, 6, sctx->runtime.ray_start, ray_end))
       {
@@ -1447,7 +1444,8 @@ eSnapMode snap_object_project_view3d_ex(SnapObjectContext *sctx,
 
   snap_to_flag = sctx->runtime.snap_to_flag;
 
-  BLI_assert(snap_to_flag & (SCE_SNAP_TO_GEOM | SCE_SNAP_TO_GRID | SCE_SNAP_INDIVIDUAL_NEAREST));
+  BLI_assert(snap_to_flag & (SCE_SNAP_TO_GEOM | SCE_SNAP_TO_GRID | SCE_SNAP_INDIVIDUAL_NEAREST |
+                             SCE_SNAP_TO_ORIGIN));
 
   bool has_hit = false;
 
@@ -1475,7 +1473,9 @@ eSnapMode snap_object_project_view3d_ex(SnapObjectContext *sctx,
     }
   }
 
-  if (snap_to_flag & (SCE_SNAP_TO_POINT | SNAP_TO_EDGE_ELEMENTS | SCE_SNAP_TO_FACE_MIDPOINT)) {
+  if (snap_to_flag &
+      (SCE_SNAP_TO_POINT | SNAP_TO_EDGE_ELEMENTS | SCE_SNAP_TO_FACE_MIDPOINT | SCE_SNAP_TO_ORIGIN))
+  {
     eSnapMode elem_test, elem = SCE_SNAP_TO_NONE;
 
     /* Remove what has already been computed. */
@@ -1624,7 +1624,7 @@ bool object_project_all_view3d_ex(SnapObjectContext *sctx,
     return false;
   }
 
-  if ((rv3d->rflag & RV3D_CLIPPING) &&
+  if (((rv3d->rflag & RV3D_CLIPPING) != 0) && (rv3d->clipbb != nullptr) &&
       clip_segment_v3_plane_n(ray_start, ray_end, rv3d->clip, 6, ray_start, ray_end))
   {
     float ray_depth_max = math::dot(ray_end - ray_start, ray_normal);

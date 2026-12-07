@@ -16,12 +16,13 @@
 #include <Python.h>
 #include <cstddef>
 
-#include "BLI_linklist.h"
+#include "BLI_linklist.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 
+#include "BKE_asset.hh"
 #include "BKE_blender_version.h"
 #include "BKE_blendfile_link_append.hh"
 #include "BKE_context.hh"
@@ -72,6 +73,53 @@ static uint32_t bool_flag_pair_as_flag(const BoolFlagPair *bool_flags, int bool_
 }
 
 /** \} */
+
+/* Named tuple to store BLODataBlockInfo::Library data. */
+static PyTypeObject bpy_lib_LibraryType;
+
+static PyStructSequence_Field bpy_lib_LibraryType_fields[] = {
+    {"filepath",
+     "Filepath to the library file, may be relative to the blendfile being loaded"
+     "\n\n:type: str"},
+    {"is_archive",
+     "Whether the Library data-block is an archive one (used as namespace for packed linked "
+     "data-blocks)"
+     "\n\n:type: bool"},
+    {nullptr},
+};
+
+static PyStructSequence_Desc bpy_lib_LibraryType_desc = {
+    /*name*/ "bpy_lib_library",
+    /*doc*/ "Contains information about libraries present in the loaded blendfile",
+    /*fields*/ bpy_lib_LibraryType_fields,
+    /*n_in_sequence*/ ARRAY_SIZE(bpy_lib_LibraryType_fields) - 1,
+};
+
+static PyObject *make_library_info(BLODataBlockInfo &id_info)
+{
+  PyObject *library_info;
+  int pos = 0;
+
+  library_info = PyStructSequence_New(&bpy_lib_LibraryType);
+  if (library_info == nullptr) {
+    return nullptr;
+  }
+
+  PyStructSequence_SET_ITEM(
+      library_info, pos++, PyC_UnicodeFromBytes(id_info.library_data.filepath));
+  PyStructSequence_SET_ITEM(
+      library_info,
+      pos++,
+      PyBool_FromLong((id_info.library_data.flag & LIBRARY_FLAG_IS_ARCHIVE) != 0));
+
+  BLI_assert(pos == bpy_lib_LibraryType_desc.n_in_sequence);
+
+  if (PyErr_Occurred()) [[unlikely]] {
+    Py_DECREF(library_info);
+    return nullptr;
+  }
+  return library_info;
+}
 
 /**
  * The size to pre-allocate #BPy_Library::dict Add +1 for the "version".
@@ -212,6 +260,7 @@ PyDoc_STRVAR(
     "relative=False, "
     "set_fake=False, "
     "recursive=False, "
+    "allow_local_references=False, "
     "reuse_local_id=False, "
     "assets_only=False, "
     "clear_asset_data=False, "
@@ -219,15 +268,61 @@ PyDoc_STRVAR(
     "reuse_liboverrides=False, "
     "create_liboverrides_runtime=False)\n"
     "\n"
-    "   Returns a context manager which exposes 2 library objects on entering.\n"
-    "   Each object has attributes matching bpy.data which are lists of strings to be linked.\n"
+    "   Returns a context manager which exposes a pair of library objects (input and output)\n"
+    "   on entering.\n"
+    "\n"
+    "   The input contains the data-blocks available in the loaded blend-file library and should\n"
+    "   be treated as read-only.\n"
+    "   Data-block names added to the output are linked/appended when the context exits.\n"
+    "\n"
+    "   Each library object contains:\n"
+    "      - Attributes matching ``bpy.data``, which are lists of strings representing linkable\n"
+    "        data-blocks.\n"
+    "      - A ``libraries`` attribute, which for the input is a list of all other libraries\n"
+    "        used by the loaded one, as named tuples (``filepath``, ``is_archive``). The\n"
+    "        filepath may be absolute, or relative to the loaded blend-file. The output\n"
+    "        ``libraries`` attribute is always ``None``.\n"
+    "      - A ``version`` attribute, representing the version of the loaded library blend-file\n"
+    "        (for the input) or the version of the current Blender (for the output).\n"
+    "\n"
+    "   .. note::\n"
+    "\n"
+    "      - Not all data-block types are linkable (e.g. WindowManager, Library, ...).\n"
+    "      - Packed linked data-blocks are not linkable and are not listed in the input\n"
+    "        ``libraries`` attribute.\n"
+    "\n"
+    "   .. important::\n"
+    "\n"
+    "      **Beware Of Circular Dependencies**\n"
+    "\n"
+    "      Blender does not allow linked data to reference local data. This can become an issue\n"
+    "      when there are circular dependencies between libraries::\n"
+    "\n"
+    "              ---------------------------------------------\n"
+    "             ↓                      ↑                      ↑\n"
+    "         LibA.blend ----------→ LibB.blend ----------→ LibC.blend\n"
+    "\n"
+    "      In this example, both ``LibB.blend`` and ``LibC.blend`` are linking data from\n"
+    "      ``LibA.blend``. When opening ``LibA``, linked data from ``LibB`` and (indirectly)\n"
+    "      ``LibC`` will get their references to data from ``LibA`` set to ``None``.\n"
+    "\n"
+    "      The same will happen if data from ``LibB`` is appended in ``LibA``, by default (this\n"
+    "      is the historic behavior).\n"
+    "\n"
+    "      If ``allow_local_references`` is set to ``True``, the references to ``LibA`` data\n"
+    "      from ``LibB`` will be preserved in the appended (localized) data. However, data from\n"
+    "      ``LibC`` remains linked, and its references to ``LibA`` data are set to ``None``.\n"
+    "\n"
+    "      If both ``recursive`` and ``allow_local_references`` are set to ``True``, the\n"
+    "      references to ``LibA`` data from ``LibB`` and ``LibC`` will be preserved in the\n"
+    "      appended (localized) data.\n"
     "\n"
     "   :param filepath: The path to a blend file.\n"
     "   :type filepath: str | bytes\n"
     "   :param link: When False reference to the original file is lost.\n"
     "   :type link: bool\n"
-    "   :param pack: If True, and ``link`` is also True, pack linked data-blocks into the current "
-    "blend-file.\n"
+    "   :param pack: If True, and ``link`` is also True,\n"
+    "      pack linked data-blocks into the current blend-file.\n"
     "   :type pack: bool\n"
     "   :param relative: When True the path is stored relative to the open blend file.\n"
     "   :type relative: bool\n"
@@ -235,13 +330,17 @@ PyDoc_STRVAR(
     "   :type set_fake: bool\n"
     "   :param recursive: If True, also make indirect dependencies of appended libraries local.\n"
     "   :type recursive: bool\n"
-    "   :param reuse_local_id: If True,"
-    "try to re-use previously appended matching ID on new append.\n"
+    "   :param allow_local_references: If True,\n"
+    "      allow newly linked data to temporarily reference current loaded blendfile data.\n"
+    "      Only for append usages (will error if used with ``link`` parameter set to True).\n"
+    "   :type allow_local_references: bool\n"
+    "   :param reuse_local_id: If True,\n"
+    "      try to re-use previously appended matching ID on new append.\n"
     "   :type reuse_local_id: bool\n"
     "   :param assets_only: If True, only list data-blocks marked as assets.\n"
     "   :type assets_only: bool\n"
-    "   :param clear_asset_data: If True, "
-    "clear the asset data on append (it is always kept for linked data).\n"
+    "   :param clear_asset_data: If True, clear the asset data on append (it is always kept for\n"
+    "      linked data).\n"
     "   :type clear_asset_data: bool\n"
     "   :param create_liboverrides: If True and ``link`` is True, liboverrides will\n"
     "      be created for linked data.\n"
@@ -270,6 +369,7 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
     BoolFlagPair is_relative = {false, FILE_RELPATH};
     BoolFlagPair set_fake = {false, BLO_LIBLINK_APPEND_SET_FAKEUSER};
     BoolFlagPair recursive = {false, BLO_LIBLINK_APPEND_RECURSIVE};
+    BoolFlagPair allow_local_references = {false, BLO_LIBLINK_ALLOW_LOCAL_ID_REFERENCES};
     BoolFlagPair reuse_local_id = {false, BLO_LIBLINK_APPEND_LOCAL_ID_REUSE};
     BoolFlagPair assets_only = {false, FILE_ASSETS_ONLY};
     BoolFlagPair clear_asset_data = {false, BLO_LIBLINK_APPEND_ASSET_DATA_CLEAR};
@@ -290,6 +390,7 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
       "relative",
       "set_fake",
       "recursive",
+      "allow_local_references",
       "reuse_local_id",
       "assets_only",
       "clear_asset_data",
@@ -300,13 +401,14 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
   };
   static _PyArg_Parser _parser = {
       "O&" /* `filepath` */
-      /* Optional keyword only arguments. */
+      /* Optional, keyword only arguments. */
       "|$"
       "O&" /* `link` */
       "O&" /* `pack` */
       "O&" /* `relative` */
-      "O&" /* `recursive` */
       "O&" /* `set_fake` */
+      "O&" /* `recursive` */
+      "O&" /* `allow_local_references` */
       "O&" /* `reuse_local_id` */
       "O&" /* `assets_only` */
       "O&" /* `clear_asset_data` */
@@ -329,9 +431,11 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
                                         PyC_ParseBool,
                                         &flag_vars.is_relative,
                                         PyC_ParseBool,
+                                        &flag_vars.set_fake,
+                                        PyC_ParseBool,
                                         &flag_vars.recursive,
                                         PyC_ParseBool,
-                                        &flag_vars.set_fake,
+                                        &flag_vars.allow_local_references,
                                         PyC_ParseBool,
                                         &flag_vars.reuse_local_id,
                                         PyC_ParseBool,
@@ -382,6 +486,11 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
     }
     if (flag_vars.recursive.value) {
       PyErr_SetString(PyExc_ValueError, "`link` must be False if `recursive` is True");
+      return nullptr;
+    }
+    if (flag_vars.allow_local_references.value) {
+      PyErr_SetString(PyExc_ValueError,
+                      "`link` must be False if `allow_local_references` is True");
       return nullptr;
     }
     if (flag_vars.reuse_local_id.value) {
@@ -451,19 +560,31 @@ static PyObject *bpy_lib_load(BPy_PropertyRNA *self, PyObject *args, PyObject *k
   return reinterpret_cast<PyObject *>(ret);
 }
 
-static PyObject *_bpy_names(BPy_Library *self, int blocktype)
+static PyObject *_bpy_ids_info(BPy_Library *self, int blocktype)
 {
-  int names_num;
-  LinkNode *names = BLO_blendhandle_get_datablock_names(
-      self->blo_handle, blocktype, (self->flag & FILE_ASSETS_ONLY) != 0, &names_num);
-  PyObject *list = PyList_New(names_num);
+  int ids_info_num;
+  LinkNode *ids_info = BLO_blendhandle_get_datablock_info(
+      self->blo_handle, blocktype, (self->flag & FILE_ASSETS_ONLY) != 0, &ids_info_num);
+  PyObject *list = PyList_New(ids_info_num);
 
-  if (names) {
+  if (ids_info) {
     int i = 0;
-    for (LinkNode *l = names; l; l = l->next, i++) {
-      PyList_SET_ITEM(list, i, PyUnicode_FromString((char *)l->link));
+    for (LinkNode *l = ids_info; l; l = l->next, i++) {
+      BLODataBlockInfo *id_info = static_cast<BLODataBlockInfo *>(l->link);
+      if (blocktype == ID_LI) {
+        PyList_SET_ITEM(list, i, make_library_info(*id_info));
+        continue;
+      }
+      PyList_SET_ITEM(list, i, PyUnicode_FromString(id_info->name));
     }
-    BLI_linklist_freeN(names); /* free linklist *and* each node's data */
+    /* free linklist *and* each node's data */
+    BLI_linklist_free(ids_info, [](void *link) -> void {
+      BLODataBlockInfo *id_info = static_cast<BLODataBlockInfo *>(link);
+      if (id_info->free_asset_data) {
+        BKE_asset_metadata_free(&id_info->asset_data);
+      }
+      MEM_delete(id_info);
+    });
   }
 
   return list;
@@ -471,6 +592,14 @@ static PyObject *_bpy_names(BPy_Library *self, int blocktype)
 
 static PyObject *bpy_lib_enter(BPy_Library *self)
 {
+  /* The dummy returned as `data_from` has no `bmain` to link into.
+   * A non-null `blo_handle` means this context is already entered, re-entering
+   * would leak the handle. */
+  if ((self->bmain == nullptr) || (self->blo_handle != nullptr)) [[unlikely]] {
+    PyErr_SetString(PyExc_RuntimeError, "This context manager cannot be entered");
+    return nullptr;
+  }
+
   ReportList *reports = &self->reports;
   BlendFileReadReport *bf_reports = &self->bf_reports;
 
@@ -493,7 +622,8 @@ static PyObject *bpy_lib_enter(BPy_Library *self)
 
   int i = 0, code;
   while ((code = BKE_idtype_idcode_iter_step(&i))) {
-    if (!BKE_idtype_idcode_is_linkable(code)) {
+    const bool is_library = (code == ID_LI);
+    if (!is_library && !BKE_idtype_idcode_is_linkable(code)) {
       dict_num_offset += 1;
       continue;
     }
@@ -501,9 +631,15 @@ static PyObject *bpy_lib_enter(BPy_Library *self)
     PyObject *str = PyUnicode_FromString(name_plural);
     PyObject *item;
 
-    PyDict_SetItem(dict_dst, str, item = PyList_New(0));
-    Py_DECREF(item);
-    PyDict_SetItem(dict_src, str, item = _bpy_names(self, code));
+    /* Do not add 'libraries' entry in output data, this would make no sense currently. */
+    if (is_library) {
+      PyDict_SetItem(dict_dst, str, Py_None);
+    }
+    else {
+      PyDict_SetItem(dict_dst, str, item = PyList_New(0));
+      Py_DECREF(item);
+    }
+    PyDict_SetItem(dict_src, str, item = _bpy_ids_info(self, code));
     Py_DECREF(item);
 
     Py_DECREF(str);
@@ -536,6 +672,8 @@ static PyObject *bpy_lib_enter(BPy_Library *self)
     Py_DECREF(identifier);
   }
 
+  self_src->bmain = nullptr;
+  self_src->bmain_is_temp = false;
   self_src->blo_handle = nullptr;
   self_src->flag = 0;
   self_src->create_liboverrides = false;
@@ -656,6 +794,12 @@ static bool bpy_lib_exit_lapp_context_items_cb(BlendfileLinkAppendContext *lapp_
 
 static PyObject *bpy_lib_exit(BPy_Library *self, PyObject * /*args*/)
 {
+  /* Members used below are only initialized by `__enter__`. */
+  if (self->blo_handle == nullptr) [[unlikely]] {
+    PyErr_SetString(PyExc_RuntimeError, "Context manager not entered");
+    return nullptr;
+  }
+
   Main *bmain = self->bmain;
   const bool do_pack = ((self->flag & BLO_LIBLINK_PACK) != 0);
   const bool do_append = ((self->flag & FILE_LINK) == 0);
@@ -819,6 +963,8 @@ int BPY_library_load_type_ready()
   if (PyType_Ready(&bpy_lib_Type) < 0) {
     return -1;
   }
+
+  PyStructSequence_InitType(&bpy_lib_LibraryType, &bpy_lib_LibraryType_desc);
 
   return 0;
 }

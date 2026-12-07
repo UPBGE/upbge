@@ -19,8 +19,11 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Points"_ustr)
       .supported_type(GeometryComponent::Type::PointCloud)
       .description("Points that are converted to vertices in a mesh");
-  b.add_input<decl::Bool>("Selection"_ustr).default_value(true).field_on_all().hide_value();
-  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all();
+  b.add_input<decl::Bool>("Selection"_ustr)
+      .default_value(true)
+      .evaluated_geometry_field()
+      .hide_value();
+  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry();
 }
 
 /* One improvement would be to move the attribute arrays directly to the mesh when possible. */
@@ -75,10 +78,12 @@ static void geometry_set_points_to_vertices(GeometrySet &geometry_set,
       dst_attributes.add(dst_name, AttrDomain::Point, data_type, init);
     }
     else {
-      GSpanAttributeWriter dst = dst_attributes.lookup_or_add_for_write_only_span(
-          dst_name, AttrDomain::Point, data_type);
-      array_utils::gather(src.varray, selection, dst.span);
-      dst.finish();
+      if (GSpanAttributeWriter dst = dst_attributes.lookup_or_add_for_write_only_span(
+              dst_name, AttrDomain::Point, data_type))
+      {
+        array_utils::gather(src.varray, selection, dst.span);
+        dst.finish();
+      }
     }
   });
 
@@ -106,7 +111,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodePointsToVertices", GEO_NODE_POINTS_TO_VERTICES);
+  geo_node_type_base(&ntype, "GeometryNodePointsToVertices"_ustr, GEO_NODE_POINTS_TO_VERTICES);
   ntype.ui_name = "Points to Vertices";
   ntype.ui_description = "Generate a mesh vertex for each point cloud point";
   ntype.enum_name_legacy = "POINTS_TO_VERTICES";

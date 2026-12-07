@@ -17,7 +17,7 @@
 #include "DNA_space_types.h"
 #include "DNA_view3d_types.h"
 
-#include "BLI_math_vector.h"
+#include "BLI_math_vector_c.hh"
 
 #include "BLT_translation.hh"
 
@@ -43,7 +43,7 @@
 namespace blender {
 
 #define PAINT_CURVE_SELECT_THRESHOLD 40.0f
-#define PAINT_CURVE_POINT_SELECT(pcp, i) (*(&pcp->bez.f1 + i) = SELECT)
+#define PAINT_CURVE_POINT_SELECT(pcp, i) (*(&pcp->bez.f1 + i) = BEZT_FLAG_SELECT)
 
 bool paint_curve_poll(bContext *C)
 {
@@ -51,7 +51,7 @@ bool paint_curve_poll(bContext *C)
   RegionView3D *rv3d = CTX_wm_region_view3d(C);
   SpaceImage *sima;
 
-  if (rv3d && !(ob && ((ob->mode & (OB_MODE_ALL_PAINT | OB_MODE_SCULPT_CURVES)) != 0))) {
+  if (rv3d && !(ob && ((ob->mode & (OB_MODE_ALL_PAINT_MESH | OB_MODE_SCULPT_CURVES)) != 0))) {
     return false;
   }
 
@@ -229,24 +229,24 @@ static void paintcurve_point_add(bContext *C, wmOperator *op, const int loc[2])
 
   /* last step, clear selection from all bezier handles expect the next */
   for (int i = 0; i < pc->tot_points; i++) {
-    pcp[i].bez.f1 = pcp[i].bez.f2 = pcp[i].bez.f3 = 0;
+    pcp[i].bez.f1 = pcp[i].bez.f2 = pcp[i].bez.f3 = eBezTriple_Flag{};
   }
 
   BKE_paint_curve_clamp_endpoint_add_index(pc, add_index);
 
   if (pc->add_index != 0) {
-    pcp[add_index].bez.f3 = SELECT;
+    pcp[add_index].bez.f3 = BEZT_FLAG_SELECT;
     pcp[add_index].bez.h2 = HD_ALIGN;
   }
   else {
-    pcp[add_index].bez.f1 = SELECT;
+    pcp[add_index].bez.f1 = BEZT_FLAG_SELECT;
     pcp[add_index].bez.h1 = HD_ALIGN;
   }
 
   ED_paintcurve_undo_push_end(C);
   BKE_brush_tag_unsaved_changes(br);
 
-  WM_paint_cursor_tag_redraw(window, region);
+  WM_cursor_overlay_tag_redraw(window, region);
 }
 
 static wmOperatorStatus paintcurve_add_point_invoke(bContext *C,
@@ -322,7 +322,7 @@ static wmOperatorStatus paintcurve_delete_point_exec(bContext *C, wmOperator *op
 
   for (i = 0, pcp = pc->points; i < pc->tot_points; i++, pcp++) {
     if (BEZT_ISSEL_ANY(&pcp->bez)) {
-      pcp->bez.f2 |= DELETE_TAG;
+      pcp->bez.f2 |= eBezTriple_Flag(DELETE_TAG);
       tot_del++;
     }
   }
@@ -360,7 +360,7 @@ static wmOperatorStatus paintcurve_delete_point_exec(bContext *C, wmOperator *op
   ED_paintcurve_undo_push_end(C);
   BKE_brush_tag_unsaved_changes(br);
 
-  WM_paint_cursor_tag_redraw(window, region);
+  WM_cursor_overlay_tag_redraw(window, region);
 
   return OPERATOR_FINISHED;
 }
@@ -401,20 +401,22 @@ static bool paintcurve_point_select(
 
   if (toggle) {
     PaintCurvePoint *pcp;
-    char select = 0;
+    eBezTriple_Flag select = eBezTriple_Flag{};
     bool selected = false;
 
     pcp = pc->points;
 
     for (i = 0; i < pc->tot_points; i++) {
-      if (pcp[i].bez.f1 || pcp[i].bez.f2 || pcp[i].bez.f3) {
+      if ((pcp[i].bez.f1 & BEZT_FLAG_SELECT) || (pcp[i].bez.f2 & BEZT_FLAG_SELECT) ||
+          (pcp[i].bez.f3 & BEZT_FLAG_SELECT))
+      {
         selected = true;
         break;
       }
     }
 
     if (!selected) {
-      select = SELECT;
+      select = BEZT_FLAG_SELECT;
     }
 
     for (i = 0; i < pc->tot_points; i++) {
@@ -432,26 +434,26 @@ static bool paintcurve_point_select(
 
       if (selflag == SEL_F2) {
         if (extend) {
-          pcp->bez.f2 ^= SELECT;
+          pcp->bez.f2 ^= BEZT_FLAG_SELECT;
         }
         else {
-          pcp->bez.f2 |= SELECT;
+          pcp->bez.f2 |= BEZT_FLAG_SELECT;
         }
       }
       else if (selflag == SEL_F1) {
         if (extend) {
-          pcp->bez.f1 ^= SELECT;
+          pcp->bez.f1 ^= BEZT_FLAG_SELECT;
         }
         else {
-          pcp->bez.f1 |= SELECT;
+          pcp->bez.f1 |= BEZT_FLAG_SELECT;
         }
       }
       else if (selflag == SEL_F3) {
         if (extend) {
-          pcp->bez.f3 ^= SELECT;
+          pcp->bez.f3 ^= BEZT_FLAG_SELECT;
         }
         else {
-          pcp->bez.f3 |= SELECT;
+          pcp->bez.f3 |= BEZT_FLAG_SELECT;
         }
       }
     }
@@ -459,7 +461,7 @@ static bool paintcurve_point_select(
     /* clear selection for unselected points if not extending and if a point has been selected */
     if (!extend && pcp) {
       for (i = 0; i < pc->tot_points; i++) {
-        pc->points[i].bez.f1 = pc->points[i].bez.f2 = pc->points[i].bez.f3 = 0;
+        pc->points[i].bez.f1 = pc->points[i].bez.f2 = pc->points[i].bez.f3 = eBezTriple_Flag{};
 
         if ((pc->points + i) == pcp) {
           char index = paintcurve_point_co_index(selflag);
@@ -476,7 +478,7 @@ static bool paintcurve_point_select(
 
   ED_paintcurve_undo_push_end(C);
 
-  WM_paint_cursor_tag_redraw(window, region);
+  WM_cursor_overlay_tag_redraw(window, region);
 
   return true;
 }
@@ -600,7 +602,7 @@ static wmOperatorStatus paintcurve_slide_invoke(bContext *C, wmOperator *op, con
 
     /* first, clear all selection from points */
     for (i = 0; i < pc->tot_points; i++) {
-      pc->points[i].bez.f1 = pc->points[i].bez.f3 = pc->points[i].bez.f2 = 0;
+      pc->points[i].bez.f1 = pc->points[i].bez.f3 = pc->points[i].bez.f2 = eBezTriple_Flag{};
     }
 
     /* only select the active point */
@@ -609,7 +611,7 @@ static wmOperatorStatus paintcurve_slide_invoke(bContext *C, wmOperator *op, con
     BKE_brush_tag_unsaved_changes(br);
 
     WM_event_add_modal_handler(C, op);
-    WM_paint_cursor_tag_redraw(window, region);
+    WM_cursor_overlay_tag_redraw(window, region);
     return OPERATOR_RUNNING_MODAL;
   }
 
@@ -649,7 +651,7 @@ static wmOperatorStatus paintcurve_slide_modal(bContext *C, wmOperator *op, cons
           add_v2_v2v2(psd->pcp->bez.vec[opposite], psd->pcp->bez.vec[1], diff);
         }
       }
-      WM_paint_cursor_tag_redraw(window, region);
+      WM_cursor_overlay_tag_redraw(window, region);
       break;
     }
     default:
@@ -702,9 +704,6 @@ static wmOperatorStatus paintcurve_draw_exec(bContext *C, wmOperator * /*op*/)
       break;
     case PaintMode::SculptCurves:
       name = "SCULPT_CURVES_OT_brush_stroke";
-      break;
-    case PaintMode::GPencil:
-      name = "GREASE_PENCIL_OT_brush_stroke";
       break;
     default:
       return OPERATOR_PASS_THROUGH;

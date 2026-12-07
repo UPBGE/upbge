@@ -36,9 +36,9 @@
 #  include "EXP_Python.h"
 #  include "py_capi_utils.hh"  // for PyC_FileAndNum only
 
-using namespace blender;
-
 #endif  // WITH_PYTHON
+
+using namespace blender;
 
 std::ostream &_CM_PrefixWarning(std::ostream &stream)
 {
@@ -70,7 +70,7 @@ std::ostream &_CM_PythonPrefix(std::ostream &stream)
     return stream;
   }
 
-  blender::BLI_path_split_file_part(path, file, sizeof(file));
+  blender::BLI_path_split_file_part(path, file);
 
   stream << termcolor::bold << file << termcolor::reset << "(" << termcolor::bold << line
          << termcolor::reset << "), ";

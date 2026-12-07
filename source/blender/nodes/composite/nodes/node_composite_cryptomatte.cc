@@ -9,13 +9,14 @@
 
 #include "node_composite_util.hh"
 
-#include "BLI_assert.h"
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
+#include "BLI_assert.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_string_ref.hh"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
 #include "IMB_imbuf_types.hh"
@@ -45,6 +46,7 @@
 #include "NOD_node_extra_info.hh"
 
 #include "COM_node_operation.hh"
+#include "COM_realize_on_domain_operation.hh"
 #include "COM_result.hh"
 #include "COM_utilities.hh"
 
@@ -137,7 +139,7 @@ static void cryptomatte_add(bNode &node, NodeCryptomatte &node_cryptomatte, floa
   entry->encoded_hash = encoded_hash;
   bke::cryptomatte::CryptomatteSessionPtr session = cryptomatte_init_from_node(node, true);
   if (session) {
-    BKE_cryptomatte_find_name(session.get(), encoded_hash, entry->name, sizeof(entry->name));
+    BKE_cryptomatte_find_name(session.get(), encoded_hash, entry->name);
   }
 
   BLI_addtail(&node_cryptomatte.entries, entry);
@@ -177,7 +179,7 @@ void ntreeCompositCryptomatteUpdateLayerNames(bNode *node)
 {
   BLI_assert(node->type_legacy == CMP_NODE_CRYPTOMATTE);
   NodeCryptomatte *n = static_cast<NodeCryptomatte *>(node->storage);
-  BLI_freelistN(&n->runtime.layers);
+  n->runtime.layers.free_no_destruct();
 
   bke::cryptomatte::CryptomatteSessionPtr session = cryptomatte_init_from_node(*node, false);
 
@@ -190,7 +192,7 @@ void ntreeCompositCryptomatteUpdateLayerNames(bNode *node)
   }
 }
 
-void ntreeCompositCryptomatteLayerPrefix(const bNode *node, char *r_prefix, size_t prefix_maxncpy)
+void ntreeCompositCryptomatteLayerPrefix(const bNode *node, MutableCStr r_prefix)
 {
   BLI_assert(node->type_legacy == CMP_NODE_CRYPTOMATTE);
   NodeCryptomatte *node_cryptomatte = static_cast<NodeCryptomatte *>(node->storage);
@@ -204,14 +206,14 @@ void ntreeCompositCryptomatteLayerPrefix(const bNode *node, char *r_prefix, size
       }
 
       if (layer_name == node_cryptomatte->layer_name) {
-        BLI_strncpy_utf8(r_prefix, node_cryptomatte->layer_name, prefix_maxncpy);
+        STRNCPY_UTF8(r_prefix, node_cryptomatte->layer_name);
         return;
       }
     }
   }
 
   const char *cstr = first_layer_name.c_str();
-  BLI_strncpy_utf8(r_prefix, cstr, prefix_maxncpy);
+  STRNCPY_UTF8(r_prefix, cstr);
 }
 
 CryptomatteSession *ntreeCompositCryptomatteSession(bNode *node)
@@ -229,8 +231,8 @@ static void node_free_cryptomatte(bNode *node)
 
   if (nc) {
     MEM_SAFE_DELETE(nc->matte_id);
-    BLI_freelistN(&nc->runtime.layers);
-    BLI_freelistN(&nc->entries);
+    nc->runtime.layers.free_no_destruct();
+    nc->entries.free_no_destruct();
     MEM_delete(nc);
   }
 }
@@ -243,7 +245,7 @@ static void node_copy_cryptomatte(bNodeTree * /*dst_ntree*/,
   NodeCryptomatte *dest_nc = static_cast<NodeCryptomatte *>(MEM_dupalloc(src_nc));
 
   BLI_duplicatelist(&dest_nc->entries, &src_nc->entries);
-  BLI_listbase_clear(&dest_nc->runtime.layers);
+  dest_nc->runtime.layers.clear_no_delete();
   dest_nc->matte_id = static_cast<char *>(MEM_dupalloc(src_nc->matte_id));
   dest_node->storage = dest_nc;
 }
@@ -295,11 +297,10 @@ class BaseCryptoMatteOperation : public NodeOperation {
     }
 
     if (matte_output.should_compute()) {
-      matte_output.steal_data(matte);
+      matte_output.share_data(matte);
     }
-    else {
-      matte.release();
-    }
+
+    matte.release();
   }
 
   /* Computes the pick result, which is a special human-viewable image that the user can pick
@@ -530,7 +531,7 @@ class BaseCryptoMatteOperation : public NodeOperation {
     GPU_shader_bind(shader);
 
     Result &input_image = get_input_image();
-    input_image.bind_as_texture(shader, "input_tx");
+    gpu::Texture *input_texture = input_image.bind_as_texture_or_single_value(shader, "input_tx");
 
     matte.bind_as_texture(shader, "matte_tx");
 
@@ -542,7 +543,7 @@ class BaseCryptoMatteOperation : public NodeOperation {
     compute_dispatch_threads_at_least(shader, domain.data_size);
 
     GPU_shader_unbind();
-    input_image.unbind_as_texture();
+    input_image.unbind_as_texture_or_single_value(input_texture);
     matte.unbind_as_texture();
     image_output.unbind_as_image();
   }
@@ -594,17 +595,16 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Color>("Pick"_ustr).structure_type(StructureType::Dynamic);
 }
 
-static void node_init(bNodeTree * /*ntree*/, bNode *node)
+static void node_init(bNodeTree * /*node_tree*/, bNode *node)
 {
-  NodeCryptomatte *user = MEM_new<NodeCryptomatte>(__func__);
-  node->storage = user;
+  NodeCryptomatte *storage = MEM_new<NodeCryptomatte>(__func__);
+  node->storage = storage;
 }
 
-static void node_init_api(const bContext *C, PointerRNA *ptr)
+static void node_init_api(const bContext *C, PointerRNA *node_ptr)
 {
   Scene *scene = CTX_data_scene(C);
-  bNode *node = static_cast<bNode *>(ptr->data);
-  BLI_assert(node->type_legacy == CMP_NODE_CRYPTOMATTE);
+  bNode *node = node_ptr->data_as<bNode>();
   node->id = &scene->id;
   id_us_plus(node->id);
 }
@@ -626,7 +626,7 @@ static void node_extra_info(NodeExtraInfoParams &parameters)
     row.text = RPT_("Node Unsupported");
     row.tooltip = TIP_(
         "The Cryptomatte node in render mode is only supported for scene compositing");
-    row.icon = ICON_ERROR;
+    row.icon = ICON_STATUS_ERROR;
     parameters.rows.append(std::move(row));
     return;
   }
@@ -644,7 +644,7 @@ static void node_extra_info(NodeExtraInfoParams &parameters)
   NodeExtraInfoRow row;
   row.text = RPT_("Passes Not Supported");
   row.tooltip = TIP_("Render passes in the Viewport compositor are only supported in EEVEE");
-  row.icon = ICON_ERROR;
+  row.icon = ICON_STATUS_ERROR;
   parameters.rows.append(std::move(row));
 }
 
@@ -720,7 +720,7 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
           pass_result.release();
           return layers;
         }
-        layers.append(pass_result);
+        layers.append(this->realize_layer_transformation(pass_result));
       }
 
       /* The target view later was processed already, no need to check other view layers. */
@@ -794,19 +794,45 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
 
     image_user_for_layer.layer = layer_index;
     for (const std::string &pass_name : pass_names) {
-      Result pass_result = context().cache_manager().cached_images.get(
-          context(), image, &image_user_for_layer, pass_name.c_str());
+      const Result &pass_result = context().cache_manager().cached_images.get(
+          context(), *image, image_user_for_layer, pass_name.c_str());
 
       /* The layers will be released by the caller, so return a wrapper around the cached image
        * instead. */
-      Result layer_result = this->context().create_result(pass_result.type(),
-                                                          pass_result.precision());
-      layer_result.wrap_external(pass_result);
+      Result layer = this->context().create_result(pass_result.type(), pass_result.precision());
+      layer.share_data(pass_result);
 
-      layers.append(layer_result);
+      const float2 pixel_size = this->context().get_compositing_domain().pixel_size;
+      layer.domain().transformation = math::from_scale<float3x3>(pixel_size) *
+                                      layer.domain().transformation;
+      layer.domain().pixel_size = pixel_size;
+
+      layers.append(this->realize_layer_transformation(layer));
     }
 
     return layers;
+  }
+
+  Result realize_layer_transformation(Result &layer)
+  {
+    const InputDescriptor input_descriptor = {layer.type(), InputRealizationMode::OperationDomain};
+    std::unique_ptr<SimpleOperation> realization_operation(
+        RealizeOnDomainOperation::construct_if_needed(
+            this->context(), layer, input_descriptor, this->compute_domain()));
+
+    if (!realization_operation) {
+      return layer;
+    }
+
+    realization_operation->map_input_to_result(&layer);
+    realization_operation->evaluate();
+
+    Result &realized_result = realization_operation->get_result();
+    Result realized_layer = this->context().create_result(layer.type(), layer.precision());
+    realized_layer.share_data(realized_result);
+    realized_result.release();
+
+    return realized_layer;
   }
 
   /* Returns the combined name of the render layer and pass using the EXR convention of a period
@@ -826,7 +852,7 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
   std::string get_type_name()
   {
     char type_name[MAX_NAME];
-    ntreeCompositCryptomatteLayerPrefix(&node(), type_name, sizeof(type_name));
+    ntreeCompositCryptomatteLayerPrefix(&node(), type_name);
     return std::string(type_name);
   }
 
@@ -836,7 +862,7 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
   {
     switch (get_source()) {
       case CMP_NODE_CRYPTOMATTE_SOURCE_RENDER:
-        return context().get_compositing_domain();
+        return this->context().get_compositing_domain().realize_transformation();
       case CMP_NODE_CRYPTOMATTE_SOURCE_IMAGE:
         return compute_image_domain();
     }
@@ -845,8 +871,8 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
     return Domain::identity();
   }
 
-  /* In case of an image source, the domain should be centered with the same size as the source
-   * image. In case of an invalid image, fall back to the domain inferred from the input. */
+  /* In case of an image source, the domain should match that of the one returned by CacheImage. In
+   * case of an invalid image, fall back to the domain inferred from the input. */
   Domain compute_image_domain()
   {
     BLI_assert(get_source() == CMP_NODE_CRYPTOMATTE_SOURCE_IMAGE);
@@ -862,9 +888,18 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
       return NodeOperation::compute_domain();
     }
 
-    const int2 image_size = int2(image_buffer->x, image_buffer->y);
+    Domain domain = Domain(int2(image_buffer->x, image_buffer->y));
+    if (flag_is_set(image_buffer->flags, ImBufFlags::HasDisplayWindow)) {
+      domain.display_size = int2(image_buffer->display_size);
+      domain.data_offset = int2(image_buffer->data_offset);
+      domain.transform(math::from_location<float3x3>(float2(int2(image_buffer->display_offset))));
+    }
     BKE_image_release_ibuf(image, image_buffer, nullptr);
-    return Domain(image_size);
+
+    const float2 pixel_size = this->context().get_compositing_domain().pixel_size;
+    domain.transform(math::from_scale<float3x3>(pixel_size));
+    domain.pixel_size = pixel_size;
+    return domain.realize_transformation();
   }
 
   ImageUser get_image_user()
@@ -908,14 +943,14 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeCryptomatteV2", CMP_NODE_CRYPTOMATTE);
+  cmp_node_type_base(&ntype, "CompositorNodeCryptomatteV2"_ustr, CMP_NODE_CRYPTOMATTE);
   ntype.ui_name = "Cryptomatte";
   ntype.ui_description =
       "Generate matte for individual objects and materials using Cryptomatte render passes";
   ntype.enum_name_legacy = "CRYPTOMATTE_V2";
   ntype.nclass = NODE_CLASS_MATTE;
   ntype.declare = node_declare;
-  bke::node_type_size(ntype, 240, 100, 700);
+  ntype.default_width = bke::NodeWidth::_240;
   ntype.initfunc = node_init;
   ntype.initfunc_api = node_init_api;
   ntype.get_extra_info = node_extra_info;
@@ -1002,7 +1037,7 @@ class LegacyCryptoMatteOperation : public BaseCryptoMatteOperation {
         continue;
       }
 
-      const Result input = get_input(input_socket->identifier);
+      const Result &input = get_input(input_socket->identifier);
       if (input.is_single_value()) {
         /* If this Cryptomatte layer is not valid, because it is not an image, then all later
          * Cryptomatte layers can't be used even if they were valid. */
@@ -1012,9 +1047,9 @@ class LegacyCryptoMatteOperation : public BaseCryptoMatteOperation {
       /* The layers will be released by the caller, so return a wrapper around the input result
        * instead. */
       Result layer_result = this->context().create_result(input.type(), input.precision());
-      layer_result.wrap_external(input);
+      layer_result.share_data(input);
 
-      layers.append(layer_result);
+      layers.append(std::move(layer_result));
     }
     return layers;
   }
@@ -1029,7 +1064,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  cmp_node_type_base(&ntype, "CompositorNodeCryptomatte", CMP_NODE_CRYPTOMATTE_LEGACY);
+  cmp_node_type_base(&ntype, "CompositorNodeCryptomatte"_ustr, CMP_NODE_CRYPTOMATTE_LEGACY);
   ntype.ui_name = "Cryptomatte (Legacy)";
   ntype.ui_description = "Deprecated. Use Cryptomatte Node instead";
   ntype.enum_name_legacy = "CRYPTOMATTE";

@@ -57,8 +57,8 @@ static const EnumPropertyItem prop_handle_types[] = {
 };
 
 /* Used to scale the default select distance. */
-constexpr float selection_distance_factor = 0.9f;
-constexpr float selection_distance_factor_edge = 0.5f;
+constexpr float selection_distance_factor = 0.3f;
+constexpr float selection_distance_factor_edge = 0.2f;
 
 /* Used when creating a single curve from nothing. */
 constexpr float default_handle_px_distance = 16.0f;
@@ -162,40 +162,44 @@ static void pen_find_closest_handle(const PenToolOperation &ptd,
                                     ClosestElement &r_closest_element)
 {
   const Array<int> point_to_curve_map = curves.point_to_curve_map();
-  const Span<float3> handle_left = *curves.handle_positions_left();
-  const Span<float3> handle_right = *curves.handle_positions_right();
 
-  bezier_points.foreach_index([&](const int point_i) {
-    const float2 pos_proj = ptd.layer_to_screen(layer_to_object, handle_left[point_i]);
-    const float distance_squared = math::distance_squared(pos_proj, mouse_co);
+  if (const std::optional<Span<float3>> handle_left = curves.handle_positions_left()) {
+    const Span<float3> handle_left_span = *handle_left;
+    bezier_points.foreach_index([&](const int point_i) {
+      const float2 pos_proj = ptd.layer_to_screen(layer_to_object, handle_left_span[point_i]);
+      const float distance_squared = math::distance_squared(pos_proj, mouse_co);
 
-    /* Save the closest point. */
-    if (r_closest_element.is_closer(
-            distance_squared, ElementMode::HandleLeft, ptd.threshold_distance))
-    {
-      r_closest_element.curve_index = point_to_curve_map[point_i];
-      r_closest_element.point_index = point_i;
-      r_closest_element.element_mode = ElementMode::HandleLeft;
-      r_closest_element.distance_squared = distance_squared;
-      r_closest_element.drawing_index = drawing_index;
-    }
-  });
+      /* Save the closest point. */
+      if (r_closest_element.is_closer(
+              distance_squared, ElementMode::HandleLeft, ptd.threshold_distance))
+      {
+        r_closest_element.curve_index = point_to_curve_map[point_i];
+        r_closest_element.point_index = point_i;
+        r_closest_element.element_mode = ElementMode::HandleLeft;
+        r_closest_element.distance_squared = distance_squared;
+        r_closest_element.drawing_index = drawing_index;
+      }
+    });
+  }
 
-  bezier_points.foreach_index([&](const int point_i) {
-    const float2 pos_proj = ptd.layer_to_screen(layer_to_object, handle_right[point_i]);
-    const float distance_squared = math::distance_squared(pos_proj, mouse_co);
+  if (const std::optional<Span<float3>> handle_right = curves.handle_positions_right()) {
+    const Span<float3> handle_right_span = *handle_right;
+    bezier_points.foreach_index([&](const int point_i) {
+      const float2 pos_proj = ptd.layer_to_screen(layer_to_object, handle_right_span[point_i]);
+      const float distance_squared = math::distance_squared(pos_proj, mouse_co);
 
-    /* Save the closest point. */
-    if (r_closest_element.is_closer(
-            distance_squared, ElementMode::HandleRight, ptd.threshold_distance))
-    {
-      r_closest_element.curve_index = point_to_curve_map[point_i];
-      r_closest_element.point_index = point_i;
-      r_closest_element.element_mode = ElementMode::HandleRight;
-      r_closest_element.distance_squared = distance_squared;
-      r_closest_element.drawing_index = drawing_index;
-    }
-  });
+      /* Save the closest point. */
+      if (r_closest_element.is_closer(
+              distance_squared, ElementMode::HandleRight, ptd.threshold_distance))
+      {
+        r_closest_element.curve_index = point_to_curve_map[point_i];
+        r_closest_element.point_index = point_i;
+        r_closest_element.element_mode = ElementMode::HandleRight;
+        r_closest_element.distance_squared = distance_squared;
+        r_closest_element.drawing_index = drawing_index;
+      }
+    });
+  }
 }
 
 static float2 line_segment_closest_point(const float2 &pos_1,
@@ -428,7 +432,6 @@ static bool move_handles_in_curve(const PenToolOperation &ptd,
 
   MutableSpan<float3> positions = curves.positions_for_write();
   const bke::AttributeAccessor attributes = curves.attributes();
-  const Array<int> point_to_curve_map = curves.point_to_curve_map();
 
   MutableSpan<int8_t> handle_types_left = curves.handle_types_left_for_write();
   MutableSpan<int8_t> handle_types_right = curves.handle_types_right_for_write();
@@ -702,6 +705,7 @@ static void insert_point_to_curve(const PenToolOperation &ptd, bke::CurvesGeomet
 {
   const bke::AttributeAccessor src_attributes = src.attributes();
   const OffsetIndices<int> points_by_curve = src.points_by_curve();
+  const VArray<int8_t> src_curve_types = src.curve_types();
   const int old_points_num = src.points_num();
   const int src_point_index = ptd.closest_element.point_index;
   const int dst_point_index = src_point_index + 1;
@@ -754,31 +758,39 @@ static void insert_point_to_curve(const PenToolOperation &ptd, bke::CurvesGeomet
                          dst_to_src_points,
                          dst_attributes);
 
-  Span<float3> src_positions = src.positions();
+  const Span<float3> src_positions = src.positions();
   MutableSpan<float3> dst_positions = dst.positions_for_write();
-  MutableSpan<int8_t> handle_types_left = dst.handle_types_left_for_write();
-  MutableSpan<int8_t> handle_types_right = dst.handle_types_right_for_write();
-  const Span<float3> src_handles_left = *src.handle_positions_left();
-  const Span<float3> src_handles_right = *src.handle_positions_right();
-  MutableSpan<float3> dst_handles_left = dst.handle_positions_left_for_write();
-  MutableSpan<float3> dst_handles_right = dst.handle_positions_right_for_write();
-  handle_types_left[dst_point_index] = BEZIER_HANDLE_ALIGN;
-  handle_types_right[dst_point_index] = BEZIER_HANDLE_ALIGN;
 
-  const bke::curves::bezier::Insertion inserted_point = bke::curves::bezier::insert(
-      src_positions[src_point_index],
-      src_handles_right[src_point_index],
-      src_handles_left[src_point_index_2],
-      src_positions[src_point_index_2],
-      ptd.closest_element.edge_t);
+  if (src_curve_types[curve_index] == CURVE_TYPE_BEZIER) {
+    MutableSpan<int8_t> handle_types_left = dst.handle_types_left_for_write();
+    MutableSpan<int8_t> handle_types_right = dst.handle_types_right_for_write();
+    const Span<float3> src_handles_left = *src.handle_positions_left();
+    const Span<float3> src_handles_right = *src.handle_positions_right();
+    MutableSpan<float3> dst_handles_left = dst.handle_positions_left_for_write();
+    MutableSpan<float3> dst_handles_right = dst.handle_positions_right_for_write();
+    handle_types_left[dst_point_index] = BEZIER_HANDLE_ALIGN;
+    handle_types_right[dst_point_index] = BEZIER_HANDLE_ALIGN;
 
-  dst_positions[dst_point_index] = inserted_point.position;
-  dst_handles_left[dst_point_index] = inserted_point.left_handle;
-  dst_handles_right[dst_point_index] = inserted_point.right_handle;
-  dst_handles_right[dst_point_index - 1] = inserted_point.handle_prev;
-  dst_handles_left[dst_point_index_2] = inserted_point.handle_next;
-  handle_types_right[dst_point_index - 1] = BEZIER_HANDLE_FREE;
-  handle_types_left[dst_point_index_2] = BEZIER_HANDLE_FREE;
+    const bke::curves::bezier::Insertion inserted_point = bke::curves::bezier::insert(
+        src_positions[src_point_index],
+        src_handles_right[src_point_index],
+        src_handles_left[src_point_index_2],
+        src_positions[src_point_index_2],
+        ptd.closest_element.edge_t);
+
+    dst_positions[dst_point_index] = inserted_point.position;
+    dst_handles_left[dst_point_index] = inserted_point.left_handle;
+    dst_handles_right[dst_point_index] = inserted_point.right_handle;
+    dst_handles_right[dst_point_index - 1] = inserted_point.handle_prev;
+    dst_handles_left[dst_point_index_2] = inserted_point.handle_next;
+    handle_types_right[dst_point_index - 1] = BEZIER_HANDLE_FREE;
+    handle_types_left[dst_point_index_2] = BEZIER_HANDLE_FREE;
+  }
+  else {
+    dst_positions[dst_point_index] = math::interpolate(src_positions[src_point_index],
+                                                       src_positions[src_point_index_2],
+                                                       ptd.closest_element.edge_t);
+  }
 
   dst.update_curve_types();
   dst.calculate_bezier_auto_handles();
@@ -830,7 +842,7 @@ static void add_single_point_and_curve(const PenToolOperation &ptd,
 
   const int material_index = ptd.vc.obact->actcol - 1;
   if (material_index != -1) {
-    bke::SpanAttributeWriter<int> material_indexes = attributes.lookup_or_add_for_write_span<int>(
+    bke::SpanAttributeWriter<int> material_indexes = attributes.ensure_for_write_span<int>(
         "material_index", bke::AttrDomain::Curve, bke::AttributeInitValue(0));
     material_indexes.span.last() = material_index;
     material_indexes.finish();
@@ -979,6 +991,9 @@ static void invoke_curves(PenToolOperation &ptd, bContext *C, wmOperator *op, co
   std::atomic<bool> point_added = false;
   std::atomic<bool> point_removed = false;
 
+  const bool extrude_only = !ptd.select_point && !ptd.move_seg && !ptd.move_point &&
+                            ptd.extrude_point;
+
   threading::parallel_for(ptd.curves_range(), 1, [&](const IndexRange curves_range) {
     for (const int curves_index : curves_range) {
       bke::CurvesGeometry &curves = ptd.get_curves(curves_index);
@@ -988,16 +1003,18 @@ static void invoke_curves(PenToolOperation &ptd, bContext *C, wmOperator *op, co
       }
 
       if (ptd.closest_element.element_mode == ElementMode::Edge) {
-        add_single.store(false, std::memory_order_relaxed);
-        if (ptd.insert_point && ptd.closest_element.drawing_index == curves_index) {
-          insert_point_to_curve(ptd, curves);
-          ptd.tag_curve_changed(curves_index);
-          changed.store(true, std::memory_order_relaxed);
+        if (ptd.move_seg || ptd.insert_point) {
+          add_single.store(false, std::memory_order_relaxed);
+          if (ptd.insert_point && ptd.closest_element.drawing_index == curves_index) {
+            insert_point_to_curve(ptd, curves);
+            ptd.tag_curve_changed(curves_index);
+            changed.store(true, std::memory_order_relaxed);
+          }
+          continue;
         }
-        continue;
       }
 
-      if (ptd.closest_element.element_mode == ElementMode::None) {
+      if (ptd.closest_element.element_mode == ElementMode::None || extrude_only) {
         if (ptd.extrude_point) {
           IndexMaskMemory memory;
           const IndexMask editable_curves = ptd.editable_curves(curves_index, memory);
@@ -1111,7 +1128,7 @@ static IndexMask retrieve_visible_bezier_handle_points(const bke::CurvesGeometry
   if (handle_display == CURVE_HANDLE_NONE) {
     return IndexMask(0);
   }
-  else if (handle_display == CURVE_HANDLE_ALL) {
+  if (handle_display == CURVE_HANDLE_ALL) {
     return curves.points_range();
   }
   /* else handle_display == CURVE_HANDLE_SELECTED */
@@ -1242,7 +1259,7 @@ wmOperatorStatus PenToolOperation::modal(bContext *C, wmOperator *op, const wmEv
 
   std::atomic<bool> changed = false;
   this->center_of_mass_co = calculate_center_of_mass(*this, false);
-  if (event->type == MOUSEMOVE || event->type == INBETWEEN_MOUSEMOVE) {
+  if (ELEM(event->type, MOUSEMOVE, INBETWEEN_MOUSEMOVE)) {
     if (this->move_seg && this->closest_element.element_mode == ElementMode::Edge) {
       const int curves_index = this->closest_element.drawing_index;
       const float4x4 &layer_to_world = this->layer_to_world_per_curves[curves_index];
@@ -1284,20 +1301,21 @@ class CurvesPenToolOperation : public PenToolOperation {
  public:
   Vector<Curves *> all_curves;
 
-  float3 project(const float2 &screen_co) const
+  float3 project(const float2 &screen_co) const override
   {
     const float4x4 &layer_to_world = this->layer_to_world_per_curves[*this->active_drawing_index];
     return this->screen_to_layer(layer_to_world, screen_co, float3(0.0f));
   }
 
-  IndexMask all_selected_points(const int curves_index, IndexMaskMemory &memory) const
+  IndexMask all_selected_points(const int curves_index, IndexMaskMemory &memory) const override
   {
     const Curves *curves_id = this->all_curves[curves_index];
     const bke::CurvesGeometry &curves = curves_id->geometry.wrap();
     return retrieve_all_selected_points(curves, this->vc.v3d->overlay.handle_display, memory);
   }
 
-  IndexMask visible_bezier_handle_points(const int curves_index, IndexMaskMemory &memory) const
+  IndexMask visible_bezier_handle_points(const int curves_index,
+                                         IndexMaskMemory &memory) const override
   {
     const Curves *curves_id = this->all_curves[curves_index];
     const bke::CurvesGeometry &curves = curves_id->geometry.wrap();
@@ -1305,37 +1323,37 @@ class CurvesPenToolOperation : public PenToolOperation {
         curves, this->vc.v3d->overlay.handle_display, memory);
   }
 
-  IndexMask editable_curves(const int curves_index, IndexMaskMemory & /*memory*/) const
+  IndexMask editable_curves(const int curves_index, IndexMaskMemory & /*memory*/) const override
   {
     const Curves *curves_id = this->all_curves[curves_index];
     const bke::CurvesGeometry &curves = curves_id->geometry.wrap();
     return curves.curves_range();
   }
 
-  void tag_curve_changed(const int curves_index) const
+  void tag_curve_changed(const int curves_index) const override
   {
     Curves *curves_id = this->all_curves[curves_index];
     bke::CurvesGeometry &curves = curves_id->geometry.wrap();
     curves.tag_topology_changed();
   }
 
-  bke::CurvesGeometry &get_curves(const int curves_index) const
+  bke::CurvesGeometry &get_curves(const int curves_index) const override
   {
     Curves *curves_id = this->all_curves[curves_index];
     return curves_id->geometry.wrap();
   }
 
-  IndexRange curves_range() const
+  IndexRange curves_range() const override
   {
     return this->all_curves.index_range();
   }
 
-  void single_point_attributes(bke::CurvesGeometry & /*curves*/, const int /*curves_index*/) const
+  void single_point_attributes(bke::CurvesGeometry & /*curves*/,
+                               const int /*curves_index*/) const override
   {
-    return;
   }
 
-  bool can_create_new_curve(wmOperator *op) const
+  bool can_create_new_curve(wmOperator *op) const override
   {
     if (this->active_drawing_index == std::nullopt) {
       BKE_report(op->reports, RPT_ERROR, "No active Curves Object");
@@ -1345,7 +1363,7 @@ class CurvesPenToolOperation : public PenToolOperation {
     return true;
   }
 
-  void update_view(bContext *C) const
+  void update_view(bContext *C) const override
   {
     for (Curves *curves_id : this->all_curves) {
       DEG_id_tag_update(&curves_id->id, ID_RECALC_GEOMETRY);
@@ -1356,7 +1374,7 @@ class CurvesPenToolOperation : public PenToolOperation {
 
   std::optional<wmOperatorStatus> initialize(bContext *C,
                                              wmOperator * /*op*/,
-                                             const wmEvent * /*event*/)
+                                             const wmEvent * /*event*/) override
   {
     this->active_drawing_index = std::nullopt;
     VectorSet<Curves *> unique_curves;

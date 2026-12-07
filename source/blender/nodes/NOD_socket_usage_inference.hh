@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #pragma once
 
 #include <optional>
@@ -47,7 +51,8 @@ class SocketUsageInferencer {
   bool is_disabled_output(const SocketInContext &socket);
   bool is_disabled_group_output(int output_i);
 
-  /** This can be used when detecting the usage of all input sockets in a node tree, instead of
+  /**
+   * This can be used when detecting the usage of all input sockets in a node tree, instead of
    * just the inputs of the group as a whole.
    */
   void mark_top_level_node_outputs_as_used();
@@ -86,6 +91,7 @@ class SocketUsageParams {
    * Utility for the case when the socket depends on a specific menu input to have a certain value.
    */
   bool menu_input_may_be(UString identifier, int enum_value) const;
+  bool bool_input_may_be(UString identifier, bool bool_value) const;
 };
 
 /**
@@ -112,18 +118,10 @@ void infer_group_interface_usage(
     std::optional<MutableSpan<SocketUsage>> r_output_usages = std::nullopt);
 
 /**
- * Same as above, but automatically retrieves the input values from the given sockets..
- * This is used for group nodes.
- */
-void infer_group_interface_inputs_usage(const bNodeTree &group,
-                                        Span<const bNodeSocket *> input_sockets,
-                                        MutableSpan<SocketUsage> r_input_usages);
-
-/**
  * Same as above, but automatically retrieves the input values from the given properties.
- * This is used with the geometry nodes modifier and node tools.
  */
 void infer_group_interface_inputs_usage(
+    ValueInferenceContext inference_context,
     const bNodeTree &group,
     const PointerRNA &properties_ptr,
     MutableSpan<SocketUsage> r_input_usages,

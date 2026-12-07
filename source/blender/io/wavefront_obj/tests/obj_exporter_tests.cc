@@ -12,10 +12,11 @@
 
 #include "BKE_appdir.hh"
 #include "BKE_blender_version.h"
+#include "BKE_gtest_base.hh"
 #include "BKE_main.hh"
 
-#include "BLI_fileops.h"
-#include "BLI_string.h"
+#include "BLI_fileops.hh"
+#include "BLI_string.hh"
 
 #include "BLO_readfile.hh"
 
@@ -123,11 +124,8 @@ TEST(obj_exporter_utils, append_large_positive_frame_to_filename)
 static std::string read_temp_file_in_string(const std::string &file_path)
 {
   std::string res;
-  size_t buffer_len;
-  char *buffer = BLI_file_read_text_as_mem(file_path.c_str(), 0, &buffer_len);
-  if (buffer != nullptr) {
-    res.assign(buffer, buffer_len);
-    MEM_delete(buffer);
+  if (const std::optional<Vector<char>> buffer = BLI_file_read_text_as_mem(file_path.c_str())) {
+    res.assign(buffer->data(), buffer->size());
   }
   return res;
 }
@@ -297,8 +295,7 @@ class OBJExportRegressionTest : public OBJExportTest {
     STRNCPY(params.filepath, out_file_path.c_str());
     params.blen_filepath = bfile->main->filepath;
     std::string golden_file_path = tests::flags_test_asset_dir() + SEP_STR + golden_obj;
-    BLI_path_split_dir_part(
-        golden_file_path.c_str(), params.file_base_for_tests, sizeof(params.file_base_for_tests));
+    BLI_path_split_dir_part(golden_file_path.c_str(), params.file_base_for_tests);
     export_frame(depsgraph, params, out_file_path.c_str());
     std::string output_str = read_temp_file_in_string(out_file_path);
 
@@ -516,6 +513,16 @@ TEST_F(OBJExportRegressionTest, cubes_vertex_colors)
                                "cubes_vertex_colors.blend",
                                "io_tests" SEP_STR "obj" SEP_STR "cubes_vertex_colors.obj",
                                "",
+                               params);
+}
+
+TEST_F(OBJExportRegressionTest, material_shaders)
+{
+  OBJExportParams params;
+  params.path_mode = PATH_REFERENCE_STRIP;
+  compare_obj_export_to_golden("io_tests" SEP_STR "blend_scene" SEP_STR "material_shaders.blend",
+                               "io_tests" SEP_STR "obj" SEP_STR "material_shaders.obj",
+                               "io_tests" SEP_STR "obj" SEP_STR "material_shaders.mtl",
                                params);
 }
 

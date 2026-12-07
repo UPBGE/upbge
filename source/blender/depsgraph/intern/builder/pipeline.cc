@@ -2,10 +2,14 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup depsgraph
+ */
+
 #include "pipeline.h"
 
-#include "BLI_listbase.h"
-#include "BLI_time.h"
+#include "BLI_listbase.hh"
+#include "BLI_time.hh"
 
 #include "CLG_log.h"
 
@@ -138,6 +142,7 @@ void AbstractBuilderPipeline::build_step_relations()
   build_relations(*relation_builder);
   relation_builder->build_copy_on_write_relations();
   relation_builder->build_driver_relations();
+  relation_builder->build_scene_audio_cache_invalidation_relations();
 
   if (need_sanity_checks()) {
     ids_build_by_relations_builder_ = relation_builder->get_built_ids();

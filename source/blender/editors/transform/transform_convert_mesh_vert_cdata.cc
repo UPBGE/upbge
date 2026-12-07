@@ -6,8 +6,8 @@
  * \ingroup edtransform
  */
 
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "BKE_context.hh"
 #include "BKE_editmesh.hh"
@@ -25,11 +25,11 @@ namespace blender::ed::transform {
 /** \name Edit Mesh Bevel Weight and Crease Transform Creation
  * \{ */
 
-static float *mesh_cdata_transdata_center(const TransIslandData *island_data,
-                                          const int island_index,
-                                          BMVert *eve)
+static const float *mesh_cdata_transdata_center(const TransIslandData *island_data,
+                                                const int island_index,
+                                                BMVert *eve)
 {
-  if (island_data->center && island_index != -1) {
+  if (!island_data->center.is_empty() && island_index != -1) {
     return island_data->center[island_index];
   }
   return eve->co;
@@ -58,15 +58,15 @@ static void createTransMeshVertCData(bContext * /*C*/, TransInfo *t)
 {
   BLI_assert(ELEM(t->mode, TFM_BWEIGHT, TFM_VERT_CREASE));
   FOREACH_TRANS_DATA_CONTAINER (t, tc) {
-    BMEditMesh *em = BKE_editmesh_from_object(tc->obedit);
-    BMesh *bm = em->bm;
+    EditMesh *em = BKE_editmesh_from_object(tc->obedit);
+    BMesh *bm = BKE_editmesh_bmesh_ensure(tc->obedit);
     BMVert *eve;
     BMIter iter;
     float mtx[3][3], smtx[3][3];
     int a;
     const int prop_mode = (t->flag & T_PROP_EDIT) ? (t->flag & T_PROP_EDIT_ALL) : 0;
 
-    TransIslandData island_data = {nullptr};
+    TransIslandData island_data;
     TransMeshDataCrazySpace crazyspace_data = {nullptr};
 
     /* Support other objects using proportional editing to adjust these, unless connected is
@@ -121,7 +121,7 @@ static void createTransMeshVertCData(bContext * /*C*/, TransInfo *t)
       const bool calc_island_axismtx = false;
 
       transform_convert_mesh_islands_calc(
-          em, calc_single_islands, calc_island_center, calc_island_axismtx, &island_data);
+          em, bm, calc_single_islands, calc_island_center, calc_island_axismtx, &island_data);
     }
 
     copy_m3_m4(mtx, tc->obedit->object_to_world().ptr());
@@ -138,11 +138,11 @@ static void createTransMeshVertCData(bContext * /*C*/, TransInfo *t)
       if (is_island_center) {
         dists_index = MEM_new_array_uninitialized<int>(bm->totvert, __func__);
       }
-      transform_convert_mesh_connectivity_distance(em->bm, mtx, dists, dists_index);
+      transform_convert_mesh_connectivity_distance(bm, mtx, dists, dists_index);
     }
 
     /* Detect CrazySpace [tm]. */
-    transform_convert_mesh_crazyspace_detect(t, tc, em, &crazyspace_data);
+    transform_convert_mesh_crazyspace_detect(t, tc, &crazyspace_data);
 
     /* Create TransData. */
     BLI_assert(data_len >= 1);

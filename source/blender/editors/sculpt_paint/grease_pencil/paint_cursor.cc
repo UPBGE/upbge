@@ -8,7 +8,7 @@
 
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
-#include "BLI_rect.h"
+#include "BLI_rect.hh"
 
 #include "BKE_brush.hh"
 #include "BKE_grease_pencil.hh"
@@ -47,7 +47,7 @@ static int project_brush_radius_grease_pencil(ViewContext *vc,
   return math::safe_divide(scale * radius, math::length(delta));
 }
 
-static void grease_pencil_eraser_draw(PaintCursorContext &pcontext)
+static void grease_pencil_eraser_draw(PaintCursorOverlayContext &pcontext)
 {
   float radius = float(pcontext.pixel_radius);
 
@@ -74,7 +74,7 @@ static void grease_pencil_eraser_draw(PaintCursorContext &pcontext)
   imm_draw_circle_wire_2d(pcontext.pos, pcontext.mval.x, pcontext.mval.y, radius, nsegments);
 }
 
-void grease_pencil_cursor_draw(PaintCursorContext &pcontext)
+void grease_pencil_cursor_draw(PaintCursorOverlayContext &pcontext)
 {
   if (pcontext.region &&
       !BLI_rcti_isect_pt(&pcontext.region->winrct, pcontext.mval.x, pcontext.mval.y))
@@ -141,19 +141,19 @@ void grease_pencil_cursor_draw(PaintCursorContext &pcontext)
         const float3 pos = placement.project(coordinate, clipped);
         if (!clipped) {
           const float3 world_location = math::transform_point(placement.to_world_space(), pos);
-          pcontext.pixel_radius = project_brush_radius_grease_pencil(&pcontext.vc,
-                                                                     brush->unprojected_size /
-                                                                         2.0f,
-                                                                     world_location,
-                                                                     placement.to_world_space());
+          pcontext.pixel_radius = project_brush_radius_grease_pencil(
+              &pcontext.vc,
+              BKE_brush_unprojected_radius_get(paint, brush),
+              world_location,
+              placement.to_world_space());
         }
         else {
           pcontext.pixel_radius = 0;
         }
-        brush->size = std::max(pcontext.pixel_radius * 2, 1);
+        BKE_brush_size_set(paint, brush, std::max(pcontext.pixel_radius * 2, 1));
       }
       else {
-        pcontext.pixel_radius = brush->size / 2.0f;
+        pcontext.pixel_radius = BKE_brush_radius_get(paint, brush);
       }
     }
 
@@ -173,7 +173,8 @@ void grease_pencil_cursor_draw(PaintCursorContext &pcontext)
             pcontext.scene->toolsettings->gp_paint, brush);
         const bool use_vertex_color_stroke = use_vertex_color;
         if (use_vertex_color_stroke) {
-          IMB_colormanagement_scene_linear_to_srgb_v3(color, brush->color);
+          color = BKE_brush_color_get(paint, brush);
+          IMB_colormanagement_scene_linear_to_srgb_v3(color, color);
         }
         else {
           color = float4(gp_style->stroke_rgba).xyz();
@@ -186,7 +187,7 @@ void grease_pencil_cursor_draw(PaintCursorContext &pcontext)
     }
   }
   else if (pcontext.mode == PaintMode::VertexGPencil) {
-    pcontext.pixel_radius = BKE_brush_radius_get(pcontext.paint, brush);
+    pcontext.pixel_radius = BKE_brush_radius_get(paint, brush);
     color = BKE_brush_color_get(paint, brush);
     IMB_colormanagement_scene_linear_to_srgb_v3(color, color);
   }

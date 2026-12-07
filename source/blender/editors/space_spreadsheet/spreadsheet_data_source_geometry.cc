@@ -4,7 +4,7 @@
 
 #include <fmt/format.h>
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_virtual_array.hh"
 
@@ -34,10 +34,10 @@
 #include "ED_curves.hh"
 #include "ED_outliner.hh"
 
+#include "NOD_eval_log.hh"
 #include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_geometry_nodes_closure.hh"
 #include "NOD_geometry_nodes_list.hh"
-#include "NOD_geometry_nodes_log.hh"
 
 #include "BLT_translation.hh"
 
@@ -410,34 +410,60 @@ bool GeometryDataSource::has_selection_filter() const
   }
 }
 
-static IndexMask calc_mesh_selection_mask_faces(const Mesh &mesh_eval,
-                                                const Mesh &mesh_orig,
-                                                LinearAllocator<> &memory)
+static VArray<bool> orig_mesh_selection(const Mesh &mesh_orig, const bke::AttrDomain domain)
 {
-  const bke::AttributeAccessor attributes_eval = mesh_eval.attributes();
-  const IndexRange range(attributes_eval.domain_size(bke::AttrDomain::Face));
-  BMesh *bm = mesh_orig.runtime->edit_mesh->bm;
+  BMesh *bm = const_cast<BMesh *>(BKE_editmesh_bmesh_get(&mesh_orig));
+  switch (domain) {
+    case bke::AttrDomain::Point:
+      BM_mesh_elem_table_ensure(bm, BM_VERT);
+      return VArray<bool>::from_func(bm->totvert, [bm](const int64_t i) {
+        return BM_elem_flag_test_bool(BM_vert_at_index(bm, i), BM_ELEM_SELECT);
+      });
+    case bke::AttrDomain::Edge:
+      BM_mesh_elem_table_ensure(bm, BM_EDGE);
+      return VArray<bool>::from_func(bm->totedge, [bm](const int64_t i) {
+        return BM_elem_flag_test_bool(BM_edge_at_index(bm, i), BM_ELEM_SELECT);
+      });
+    default:
+      BM_mesh_elem_table_ensure(bm, BM_FACE);
+      return VArray<bool>::from_func(bm->totface, [bm](const int64_t i) {
+        return BM_elem_flag_test_bool(BM_face_at_index(bm, i), BM_ELEM_SELECT);
+      });
+  }
+}
 
-  BM_mesh_elem_table_ensure(bm, BM_FACE);
-  if (mesh_eval.faces_num == bm->totface) {
-    return IndexMask::from_predicate(range, memory, [&](const int i) {
-      const BMFace *face = BM_face_at_index(bm, i);
-      return BM_elem_flag_test_bool(face, BM_ELEM_SELECT);
-    });
+static IndexMask calc_mesh_selection_mask_domain(const Mesh &mesh_eval,
+                                                 const Mesh &mesh_orig,
+                                                 const bke::AttrDomain domain,
+                                                 const CustomData &custom_data,
+                                                 LinearAllocator<> &memory)
+{
+  const IndexRange range(mesh_eval.attributes().domain_size(domain));
+  const VArray<bool> select = orig_mesh_selection(mesh_orig, domain);
+
+  if (range.size() == select.size()) {
+    return IndexMask::from_bools(select, memory);
   }
   if (const int *orig_indices = static_cast<const int *>(
-          CustomData_get_layer(&mesh_eval.face_data, CD_ORIGINDEX)))
+          CustomData_get_layer(&custom_data, CD_ORIGINDEX)))
   {
     return IndexMask::from_predicate(range, memory, [&](const int i) {
       const int orig = orig_indices[i];
       if (orig == -1) {
         return false;
       }
-      const BMFace *face = BM_face_at_index(bm, orig);
-      return BM_elem_flag_test_bool(face, BM_ELEM_SELECT);
+      return select[orig];
     });
   }
   return range;
+}
+
+static IndexMask calc_mesh_selection_mask_faces(const Mesh &mesh_eval,
+                                                const Mesh &mesh_orig,
+                                                LinearAllocator<> &memory)
+{
+  return calc_mesh_selection_mask_domain(
+      mesh_eval, mesh_orig, bke::AttrDomain::Face, mesh_eval.face_data, memory);
 }
 
 static IndexMask calc_mesh_selection_mask(const Mesh &mesh_eval,
@@ -447,52 +473,15 @@ static IndexMask calc_mesh_selection_mask(const Mesh &mesh_eval,
 {
   const bke::AttributeAccessor attributes_eval = mesh_eval.attributes();
   const IndexRange range(attributes_eval.domain_size(domain));
-  BMesh *bm = mesh_orig.runtime->edit_mesh->bm;
 
   switch (domain) {
     case bke::AttrDomain::Point: {
-      BM_mesh_elem_table_ensure(bm, BM_VERT);
-      if (mesh_eval.verts_num == bm->totvert) {
-        return IndexMask::from_predicate(range, memory, [&](const int i) {
-          const BMVert *vert = BM_vert_at_index(bm, i);
-          return BM_elem_flag_test_bool(vert, BM_ELEM_SELECT);
-        });
-      }
-      if (const int *orig_indices = static_cast<const int *>(
-              CustomData_get_layer(&mesh_eval.vert_data, CD_ORIGINDEX)))
-      {
-        return IndexMask::from_predicate(range, memory, [&](const int i) {
-          const int orig = orig_indices[i];
-          if (orig == -1) {
-            return false;
-          }
-          const BMVert *vert = BM_vert_at_index(bm, orig);
-          return BM_elem_flag_test_bool(vert, BM_ELEM_SELECT);
-        });
-      }
-      return range;
+      return calc_mesh_selection_mask_domain(
+          mesh_eval, mesh_orig, domain, mesh_eval.vert_data, memory);
     }
     case bke::AttrDomain::Edge: {
-      BM_mesh_elem_table_ensure(bm, BM_EDGE);
-      if (mesh_eval.edges_num == bm->totedge) {
-        return IndexMask::from_predicate(range, memory, [&](const int i) {
-          const BMEdge *edge = BM_edge_at_index(bm, i);
-          return BM_elem_flag_test_bool(edge, BM_ELEM_SELECT);
-        });
-      }
-      if (const int *orig_indices = static_cast<const int *>(
-              CustomData_get_layer(&mesh_eval.edge_data, CD_ORIGINDEX)))
-      {
-        return IndexMask::from_predicate(range, memory, [&](const int i) {
-          const int orig = orig_indices[i];
-          if (orig == -1) {
-            return false;
-          }
-          const BMEdge *edge = BM_edge_at_index(bm, orig);
-          return BM_elem_flag_test_bool(edge, BM_ELEM_SELECT);
-        });
-      }
-      return range;
+      return calc_mesh_selection_mask_domain(
+          mesh_eval, mesh_orig, domain, mesh_eval.edge_data, memory);
     }
     case bke::AttrDomain::Face: {
       return calc_mesh_selection_mask_faces(mesh_eval, mesh_orig, memory);
@@ -804,12 +793,12 @@ int VolumeGridDataSource::tot_rows() const
 
 #endif
 
-ListDataSource::ListDataSource(nodes::ListPtr list) : list_(std::move(list)) {}
+ListDataSource::ListDataSource(nodes::GListPtr list) : list_(std::move(list)) {}
 
 void ListDataSource::foreach_default_column_ids(
     FunctionRef<void(const SpreadsheetColumnID &, bool is_extra)> fn) const
 {
-  if (list_->size() == 0) {
+  if (!list_ || list_->size() == 0) {
     return;
   }
 
@@ -822,6 +811,9 @@ void ListDataSource::foreach_default_column_ids(
 std::unique_ptr<ColumnValues> ListDataSource::get_column_values(
     const SpreadsheetColumnID &column_id) const
 {
+  if (!list_) {
+    return {};
+  }
   if (STREQ(column_id.name, "Value")) {
     return std::make_unique<ColumnValues>(IFACE_("Value"), list_->varray());
   }
@@ -830,6 +822,9 @@ std::unique_ptr<ColumnValues> ListDataSource::get_column_values(
 
 int ListDataSource::tot_rows() const
 {
+  if (!list_) {
+    return 0;
+  }
   return list_->size();
 }
 
@@ -910,13 +905,13 @@ void BundleDataSource::collect_flat_items(const nodes::Bundle &bundle, const Str
 {
   for (const auto &item : bundle.items()) {
     const std::string path = parent_path.is_empty() ?
-                                 item.key.string() :
-                                 nodes::Bundle::combine_path({parent_path, item.key.ref()});
+                                 item.key.ustr().string() :
+                                 nodes::Bundle::combine_path({parent_path, item.key.ustr().ref()});
     flat_item_keys_.append(path);
     flat_items_.append(&item.value);
     if (const auto *value = std::get_if<nodes::BundleItemSocketValue>(&item.value.value)) {
       if (value->value.is_single()) {
-        const GPointer ptr = value->value.get_single_ptr();
+        const GPointer ptr = value->value.get();
         if (ptr.is_type<nodes::BundlePtr>()) {
           const nodes::BundlePtr child_bundle = *ptr.get<nodes::BundlePtr>();
           if (child_bundle) {
@@ -1079,10 +1074,9 @@ int get_instance_reference_icon(const bke::InstanceReference &reference)
   return ICON_NONE;
 }
 
-const nodes::geo_eval_log::ViewerNodeLog *viewer_node_log_lookup(
-    const SpaceSpreadsheet &sspreadsheet)
+const nodes::eval_log::ViewerNodeLog *viewer_node_log_lookup(const SpaceSpreadsheet &sspreadsheet)
 {
-  return nodes::geo_eval_log::GeoNodesLog::find_viewer_node_log_for_path(
+  return nodes::eval_log::NodesEvalLog::find_viewer_node_log_for_path(
       sspreadsheet.geometry_id.viewer_path);
 }
 
@@ -1093,11 +1087,18 @@ static bke::SocketValueVariant lookup_bundle_path(const nodes::BundlePtr &bundle
     return {};
   }
   if (path.bundle_path_num == 0) {
-    return bke::SocketValueVariant::From(bundle);
+    return bke::SocketValueVariant::from(bundle);
   }
-  Vector<UString> keys;
+  Vector<nodes::BundleKey> keys;
   for (const int i : IndexRange(path.bundle_path_num)) {
-    keys.append(UString(path.bundle_path[i].identifier));
+    if (const std::optional<nodes::BundleKey> key = nodes::BundleKey::from_str(
+            path.bundle_path[i].identifier))
+    {
+      keys.append(*key);
+    }
+    else {
+      return {};
+    }
   }
   return bundle->lookup_path<bke::SocketValueVariant>(keys).value_or(bke::SocketValueVariant{});
 }
@@ -1110,44 +1111,44 @@ bke::SocketValueVariant root_display_data_get(const SpaceSpreadsheet *sspreadshe
     if (object_orig->type == OB_MESH) {
       const Mesh *mesh = id_cast<const Mesh *>(object_orig->data);
       if (object_orig->mode == OB_MODE_EDIT) {
-        if (const BMEditMesh *em = mesh->runtime->edit_mesh.get()) {
+        if (const BMesh *bm = BKE_editmesh_bmesh_get(mesh)) {
           Mesh *new_mesh = BKE_id_new_nomain<Mesh>(nullptr);
           /* This is a potentially heavy operation to do on every redraw. The best solution here
            * is to display the data directly from the bmesh without a conversion, which can be
            * implemented a bit later. */
-          BM_mesh_bm_to_me_for_eval(*em->bm, *new_mesh, nullptr);
-          return bke::SocketValueVariant::From(bke::GeometrySet::from_mesh(new_mesh));
+          BM_mesh_bm_to_me_for_eval(const_cast<BMesh &>(*bm), *new_mesh, nullptr);
+          return bke::SocketValueVariant::from(bke::GeometrySet::from_mesh(new_mesh));
         }
       }
       else {
-        return bke::SocketValueVariant::From(bke::GeometrySet::from_mesh(
+        return bke::SocketValueVariant::from(bke::GeometrySet::from_mesh(
             const_cast<Mesh *>(mesh), bke::GeometryOwnershipType::ReadOnly));
       }
     }
     else if (object_orig->type == OB_POINTCLOUD) {
       const PointCloud *pointcloud = id_cast<const PointCloud *>(object_orig->data);
-      return bke::SocketValueVariant::From(bke::GeometrySet::from_pointcloud(
+      return bke::SocketValueVariant::from(bke::GeometrySet::from_pointcloud(
           const_cast<PointCloud *>(pointcloud), bke::GeometryOwnershipType::ReadOnly));
     }
     else if (object_orig->type == OB_CURVES) {
       const Curves &curves_id = *id_cast<const Curves *>(object_orig->data);
-      return bke::SocketValueVariant::From(bke::GeometrySet::from_curves(
+      return bke::SocketValueVariant::from(bke::GeometrySet::from_curves(
           &const_cast<Curves &>(curves_id), bke::GeometryOwnershipType::ReadOnly));
     }
     else if (object_orig->type == OB_GREASE_PENCIL) {
       const GreasePencil &grease_pencil = *id_cast<const GreasePencil *>(object_orig->data);
-      return bke::SocketValueVariant::From(bke::GeometrySet::from_grease_pencil(
+      return bke::SocketValueVariant::from(bke::GeometrySet::from_grease_pencil(
           &const_cast<GreasePencil &>(grease_pencil), bke::GeometryOwnershipType::ReadOnly));
     }
     return {};
   }
 
-  if (BLI_listbase_is_single(&sspreadsheet->geometry_id.viewer_path.path)) {
-    return bke::SocketValueVariant::From(bke::object_get_evaluated_geometry_set(*object_eval));
+  if (sspreadsheet->geometry_id.viewer_path.path.is_single()) {
+    return bke::SocketValueVariant::from(bke::object_get_evaluated_geometry_set(*object_eval));
   }
 
-  const nodes::geo_eval_log::ViewerNodeLog *viewer_log =
-      nodes::geo_eval_log::GeoNodesLog::find_viewer_node_log_for_path(
+  const nodes::eval_log::ViewerNodeLog *viewer_log =
+      nodes::eval_log::NodesEvalLog::find_viewer_node_log_for_path(
           sspreadsheet->geometry_id.viewer_path);
   if (!viewer_log) {
     return {};
@@ -1169,8 +1170,8 @@ bke::SocketValueVariant root_display_data_get(const SpaceSpreadsheet *sspreadshe
       if (!prev_value.is_single()) {
         continue;
       }
-      const GPointer ptr = prev_value.get_single_ptr();
-      if (!ptr.is_type<bke::GeometrySet>()) {
+      const GPointer prev_ptr = prev_value.get();
+      if (!prev_ptr.is_type<bke::GeometrySet>()) {
         continue;
       }
       return prev_value;
@@ -1179,7 +1180,7 @@ bke::SocketValueVariant root_display_data_get(const SpaceSpreadsheet *sspreadshe
   }
 
   if (value.is_single()) {
-    const GPointer ptr = value.get_single_ptr();
+    const GPointer ptr = value.get();
     if (!ptr.is_type<nodes::BundlePtr>()) {
       return value;
     }
@@ -1202,11 +1203,11 @@ std::optional<bke::GeometrySet> root_geometry_set_get(const SpaceSpreadsheet *ss
   if (!display_data.is_single()) {
     return std::nullopt;
   }
-  const GPointer ptr = display_data.get_single_ptr();
+  const GPointer ptr = display_data.get();
   if (!ptr.is_type<bke::GeometrySet>()) {
     return std::nullopt;
   }
-  return display_data.extract<bke::GeometrySet>();
+  return std::move(*display_data.get_if<bke::GeometrySet>());
 }
 
 bke::GeometrySet get_geometry_set_for_instance_ids(const bke::GeometrySet &root_geometry,
@@ -1238,27 +1239,25 @@ static std::unique_ptr<DataSource> data_source_from_socket_value(
   if (value.is_context_dependent_field()) {
     return {};
   }
-  if (value.is_volume_grid()) {
 #ifdef WITH_OPENVDB
-    return std::make_unique<VolumeGridDataSource>(value.get<bke::GVolumeGrid>());
-#else
-    return {};
-#endif
+  if (value.is_volume_grid()) {
+    return std::make_unique<VolumeGridDataSource>(*value.get().get<bke::GVolumeGrid>());
   }
+#endif
   if (value.is_list()) {
-    return std::make_unique<ListDataSource>(value.get<nodes::ListPtr>());
+    return std::make_unique<ListDataSource>(*value.get().get<nodes::GListPtr>());
   }
   if (value.is_single()) {
-    const GPointer ptr = value.get_single_ptr();
+    const GPointer ptr = value.get();
     if (ptr.is_type<nodes::BundlePtr>()) {
-      const nodes::BundlePtr bundle_ptr = value.get<nodes::BundlePtr>();
+      const nodes::BundlePtr bundle_ptr = *value.get().get<nodes::BundlePtr>();
       if (bundle_ptr) {
         return std::make_unique<BundleDataSource>(bundle_ptr);
       }
       return {};
     }
     if (ptr.is_type<nodes::ClosurePtr>()) {
-      const nodes::ClosurePtr closure_ptr = value.get<nodes::ClosurePtr>();
+      const nodes::ClosurePtr closure_ptr = *value.get().get<nodes::ClosurePtr>();
       if (closure_ptr) {
         return std::make_unique<ClosureSignatureDataSource>(closure_ptr, closure_inout);
       }
@@ -1318,9 +1317,9 @@ std::unique_ptr<DataSource> data_source_from_geometry(const bContext *C, Object 
   bke::SocketValueVariant root_data = root_display_data_get(sspreadsheet, object_eval);
 
   if (root_data.is_single()) {
-    const GPointer ptr = root_data.get_single_ptr();
+    const GPointer ptr = root_data.get();
     if (ptr.is_type<bke::GeometrySet>()) {
-      const bke::GeometrySet root_geometry_set = root_data.extract<bke::GeometrySet>();
+      const bke::GeometrySet &root_geometry_set = *ptr.get<bke::GeometrySet>();
       const bke::GeometrySet geometry_set = get_geometry_set_for_instance_ids(
           root_geometry_set,
           Span{sspreadsheet->geometry_id.instance_ids,

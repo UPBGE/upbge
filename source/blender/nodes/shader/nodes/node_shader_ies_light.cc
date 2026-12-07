@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 #include "node_util.hh"
 
@@ -60,7 +64,7 @@ void register_node_type_sh_tex_ies()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeTexIES", SH_NODE_TEX_IES);
+  sh_node_type_base(&ntype, "ShaderNodeTexIES"_ustr, SH_NODE_TEX_IES);
   ntype.ui_name = "IES Texture";
   ntype.ui_description =
       "Match real world lights with IES files, which store the directional intensity distribution "
@@ -70,8 +74,10 @@ void register_node_type_sh_tex_ies()
   ntype.declare = file_ns::node_declare;
   ntype.draw_buttons = file_ns::node_shader_buts_ies;
   ntype.initfunc = file_ns::node_shader_init_tex_ies;
-  bke::node_type_storage(
-      ntype, "NodeShaderTexIES", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeShaderTexIES",
+                         node_free_standard_storage<NodeShaderTexIES>,
+                         node_copy_standard_storage<NodeShaderTexIES>);
 
   bke::node_register_type(ntype);
 }

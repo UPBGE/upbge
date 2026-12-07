@@ -14,6 +14,8 @@
 
 #include "GHOST_Xr-api.hh"
 
+CLG_LOGREF_DECLARE_GLOBAL(LOG_GHOST_XR, "ghost.xr");
+
 #define GHOST_XR_CAPI_CALL(call, ctx) \
   try { \
     call; \
@@ -77,6 +79,12 @@ int GHOST_XrSessionIsRunning(const GHOST_IXrContext *xr_context)
 {
   GHOST_XR_CAPI_CALL_RET(xr_context->isSessionRunning(), xr_context);
   return 0; /* Only reached if exception is thrown. */
+}
+
+void GHOST_XrSessionGetRuntimeName(GHOST_IXrContext *xr_context, char *r_runtime_name)
+{
+  GHOST_XrSession *xr_session = xr_context->getSession();
+  GHOST_XR_CAPI_CALL_RET(xr_session->getRuntimeName(r_runtime_name), xr_context);
 }
 
 void GHOST_XrGraphicsContextBindFuncs(GHOST_IXrContext *xr_context,

@@ -14,10 +14,10 @@
 
 #include "DNA_movieclip_types.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
-#include "BLI_string_utf8.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BLT_translation.hh"
 
@@ -73,7 +73,7 @@ static libmv_Tracks *libmv_tracks_new(MovieClip *clip,
   MovieTrackingTrack *track;
   libmv_Tracks *tracks = libmv_tracksNew();
 
-  track = static_cast<MovieTrackingTrack *>(tracksbase->first);
+  track = tracksbase->first();
   while (track) {
     const FCurve *weight_fcurve = id_data_find_fcurve(
         &clip->id, track, RNA_MovieTrackingTrack, "weight", 0, nullptr);
@@ -116,7 +116,7 @@ static void reconstruct_retrieve_libmv_intrinsics(MovieReconstructContext *conte
   libmv_CameraIntrinsicsOptions camera_intrinsics_options;
   libmv_cameraIntrinsicsExtractOptions(libmv_intrinsics, &camera_intrinsics_options);
 
-  tracking_trackingCameraFromIntrinscisOptions(tracking, &camera_intrinsics_options);
+  tracking_trackingCameraFromIntrinsicsOptions(tracking, &camera_intrinsics_options);
 }
 
 /* Retrieve reconstructed tracks from libmv to blender.
@@ -295,8 +295,7 @@ static int reconstruct_count_tracks_on_both_keyframes(MovieTrackingObject *track
 
 bool BKE_tracking_reconstruction_check(MovieTracking *tracking,
                                        MovieTrackingObject *tracking_object,
-                                       char *error_msg,
-                                       int error_size)
+                                       MutableCStr error_msg)
 {
   if (tracking->settings.motion_flag & TRACKING_MOTION_MODAL) {
     /* TODO: check for number of tracks? */
@@ -305,18 +304,15 @@ bool BKE_tracking_reconstruction_check(MovieTracking *tracking,
   if ((tracking->settings.reconstruction_flag & TRACKING_USE_KEYFRAME_SELECTION) == 0) {
     /* automatic keyframe selection does not require any pre-process checks */
     if (reconstruct_count_tracks_on_both_keyframes(tracking_object) < 8) {
-      BLI_strncpy_utf8(
-          error_msg,
-          N_("At least 8 common tracks on both keyframes are needed for reconstruction"),
-          error_size);
+      STRNCPY_UTF8(error_msg,
+                   N_("At least 8 common tracks on both keyframes are needed for reconstruction"));
 
       return false;
     }
   }
 
 #ifndef WITH_LIBMV
-  BLI_strncpy_utf8(
-      error_msg, N_("Blender is compiled without motion tracking library"), error_size);
+  STRNCPY_UTF8(error_msg, N_("Blender is compiled without motion tracking library"));
   return false;
 #endif
 
@@ -335,7 +331,7 @@ MovieReconstructContext *BKE_tracking_reconstruction_context_new(
   MovieReconstructContext *context = MEM_new_zeroed<MovieReconstructContext>(
       "MovieReconstructContext data");
   const float aspy = 1.0f / tracking->camera.pixel_aspect;
-  const int num_tracks = BLI_listbase_count(&tracking_object->tracks);
+  const int num_tracks = tracking_object->tracks.count();
   int sfra = INT_MAX, efra = INT_MIN;
 
   STRNCPY_UTF8(context->object_name, tracking_object->name);
@@ -344,7 +340,7 @@ MovieReconstructContext *BKE_tracking_reconstruction_context_new(
   context->select_keyframes = (tracking->settings.reconstruction_flag &
                                TRACKING_USE_KEYFRAME_SELECTION) != 0;
 
-  tracking_cameraIntrinscisOptionsFromTracking(
+  tracking_cameraIntrinsicsOptionsFromTracking(
       tracking, width, height, &context->camera_intrinsics_options);
 
   context->tracks_map = tracks_map_new(context->object_name, num_tracks);
@@ -448,8 +444,7 @@ void BKE_tracking_reconstruction_solve(MovieReconstructContext *context,
                                        bool *stop,
                                        bool *do_update,
                                        float *progress,
-                                       char *stats_message,
-                                       int message_size)
+                                       MutableCStr stats_message)
 {
   float error;
 
@@ -460,8 +455,8 @@ void BKE_tracking_reconstruction_solve(MovieReconstructContext *context,
   progressdata.stop = stop;
   progressdata.do_update = do_update;
   progressdata.progress = progress;
-  progressdata.stats_message = stats_message;
-  progressdata.message_size = message_size;
+  progressdata.stats_message = stats_message.data();
+  progressdata.message_size = stats_message.size();
 
   reconstructionOptionsFromContext(&reconstruction_options, context);
 

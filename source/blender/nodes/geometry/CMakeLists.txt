@@ -18,6 +18,7 @@ set(INC
   ../../io/common
   ../../io/csv
   ../../io/ply
+  ../../io/spz
   ../../io/stl
   ../../io/wavefront_obj
   # RNA_prototypes.hh
@@ -39,10 +40,15 @@ set(SRC
   nodes/node_geo_bounding_box.cc
   nodes/node_geo_camera_info.cc
   nodes/node_geo_closure.cc
+  nodes/node_geo_closure_to_list.cc
+  nodes/node_geo_cluster_by_connected.cc
+  nodes/node_geo_cluster_by_distance.cc
   nodes/node_geo_collection_children.cc
   nodes/node_geo_collection_info.cc
   nodes/node_geo_combine_bundle.cc
+  nodes/node_geo_combine_list.cc
   nodes/node_geo_common.cc
+  nodes/node_geo_construct_curves.cc
   nodes/node_geo_convex_hull.cc
   nodes/node_geo_cube_grid_topology.cc
   nodes/node_geo_curve_endpoint_selection.cc
@@ -72,6 +78,7 @@ set(SRC
   nodes/node_geo_curve_trim.cc
   nodes/node_geo_curves_to_grease_pencil.cc
   nodes/node_geo_deform_curves_on_surface.cc
+  nodes/node_geo_delaunay_triangulation.cc
   nodes/node_geo_delete_geometry.cc
   nodes/node_geo_distribute_points_in_grid.cc
   nodes/node_geo_distribute_points_in_volume.cc
@@ -92,19 +99,34 @@ set(SRC
   nodes/node_geo_field_to_grid.cc
   nodes/node_geo_field_to_list.cc
   nodes/node_geo_field_variance.cc
+  nodes/node_geo_filter_list.cc
   nodes/node_geo_flip_faces.cc
   nodes/node_geo_foreach_geometry_element.cc
+  nodes/node_geo_geometry_materials.cc
   nodes/node_geo_geometry_to_instance.cc
+  nodes/node_geo_get_attribute_names.cc
+  nodes/node_geo_get_bone_names.cc
   nodes/node_geo_get_bundle_item.cc
   nodes/node_geo_get_geometry_bundle.cc
+  nodes/node_geo_get_geometry_component.cc
+  nodes/node_geo_get_grid_names.cc
   nodes/node_geo_get_named_grid.cc
+  nodes/node_geo_get_nested_bundle_paths.cc
   nodes/node_geo_gizmo_dial.cc
   nodes/node_geo_gizmo_linear.cc
   nodes/node_geo_gizmo_transform.cc
+  nodes/node_geo_grease_pencil_color.cc
+  nodes/node_geo_grease_pencil_draw_time.cc
+  nodes/node_geo_grease_pencil_fill_id.cc
+  nodes/node_geo_grease_pencil_opacity.cc
+  nodes/node_geo_grease_pencil_material_info.cc
+  nodes/node_geo_grease_pencil_stroke_softness.cc
+  nodes/node_geo_grease_pencil_stroke_visibility.cc
   nodes/node_geo_grease_pencil_to_curves.cc
   nodes/node_geo_grid_advect.cc
   nodes/node_geo_grid_clip.cc
   nodes/node_geo_grid_curl.cc
+  nodes/node_geo_grid_deactivate_voxels.cc
   nodes/node_geo_grid_dilate_erode.cc
   nodes/node_geo_grid_divergence.cc
   nodes/node_geo_grid_gradient.cc
@@ -113,8 +135,10 @@ set(SRC
   nodes/node_geo_grid_mean.cc
   nodes/node_geo_grid_median.cc
   nodes/node_geo_grid_prune.cc
+  nodes/node_geo_grid_solve_poisson.cc
   nodes/node_geo_grid_to_mesh.cc
   nodes/node_geo_grid_to_points.cc
+  nodes/node_geo_grid_topology_boolean.cc
   nodes/node_geo_grid_voxelize.cc
   nodes/node_geo_image.cc
   nodes/node_geo_image_info.cc
@@ -122,6 +146,7 @@ set(SRC
   nodes/node_geo_import_csv.cc
   nodes/node_geo_import_obj.cc
   nodes/node_geo_import_ply.cc
+  nodes/node_geo_import_spz.cc
   nodes/node_geo_import_stl.cc
   nodes/node_geo_import_text.cc
   nodes/node_geo_import_vdb.cc
@@ -137,6 +162,7 @@ set(SRC
   nodes/node_geo_input_id.cc
   nodes/node_geo_input_index.cc
   nodes/node_geo_input_instance_bounds.cc
+  nodes/node_geo_input_instance_reference.cc
   nodes/node_geo_input_instance_rotation.cc
   nodes/node_geo_input_instance_scale.cc
   nodes/node_geo_input_instance_transform.cc
@@ -176,6 +202,8 @@ set(SRC
   nodes/node_geo_menu_switch.cc
   nodes/node_geo_merge_by_distance.cc
   nodes/node_geo_merge_layers.cc
+  nodes/node_geo_merge_points.cc
+  nodes/node_geo_mesh_bevel.cc
   nodes/node_geo_mesh_face_group_boundaries.cc
   nodes/node_geo_mesh_primitive_circle.cc
   nodes/node_geo_mesh_primitive_cone.cc
@@ -200,6 +228,8 @@ set(SRC
   nodes/node_geo_mesh_topology_offset_corner_in_face.cc
   nodes/node_geo_mesh_topology_vertex_of_corner.cc
   nodes/node_geo_mouse_position.cc
+  nodes/node_geo_nurbs_order.cc
+  nodes/node_geo_nurbs_weight.cc
   nodes/node_geo_object_info.cc
   nodes/node_geo_offset_point_in_curve.cc
   nodes/node_geo_points.cc
@@ -208,6 +238,7 @@ set(SRC
   nodes/node_geo_points_to_vertices.cc
   nodes/node_geo_points_to_volume.cc
   nodes/node_geo_proximity.cc
+  nodes/node_geo_rasterize_points.cc
   nodes/node_geo_raycast.cc
   nodes/node_geo_realize_instances.cc
   nodes/node_geo_remove_attribute.cc
@@ -219,6 +250,7 @@ set(SRC
   nodes/node_geo_sample_index.cc
   nodes/node_geo_sample_nearest.cc
   nodes/node_geo_sample_nearest_surface.cc
+  nodes/node_geo_sample_sound_frequencies.cc
   nodes/node_geo_sample_uv_surface.cc
   nodes/node_geo_scale_elements.cc
   nodes/node_geo_scale_instances.cc
@@ -252,12 +284,14 @@ set(SRC
   nodes/node_geo_set_nurbs_order.cc
   nodes/node_geo_set_nurbs_weight.cc
   nodes/node_geo_set_point_radius.cc
+  nodes/node_geo_set_points_type.cc
   nodes/node_geo_set_position.cc
   nodes/node_geo_set_shade_smooth.cc
   nodes/node_geo_set_spline_cyclic.cc
   nodes/node_geo_set_spline_resolution.cc
   nodes/node_geo_simulation.cc
   nodes/node_geo_sort_elements.cc
+  nodes/node_geo_sort_list.cc
   nodes/node_geo_split_to_instances.cc
   nodes/node_geo_store_bundle_item.cc
   nodes/node_geo_store_named_attribute.cc
@@ -266,12 +300,14 @@ set(SRC
   nodes/node_geo_string_to_curves.cc
   nodes/node_geo_subdivision_surface.cc
   nodes/node_geo_switch.cc
+  nodes/node_geo_tag_filter.cc
   nodes/node_geo_tool_3d_cursor.cc
   nodes/node_geo_tool_active_element.cc
   nodes/node_geo_tool_face_set.cc
   nodes/node_geo_tool_selection.cc
   nodes/node_geo_tool_set_face_set.cc
   nodes/node_geo_tool_set_selection.cc
+  nodes/node_geo_transfer_attributes.cc
   nodes/node_geo_transform_geometry.cc
   nodes/node_geo_translate_instances.cc
   nodes/node_geo_triangulate.cc
@@ -283,18 +319,23 @@ set(SRC
   nodes/node_geo_volume_cube.cc
   nodes/node_geo_volume_to_mesh.cc
   nodes/node_geo_warning.cc
+  nodes/node_geo_xpbd_solver.cc
 
   include/NOD_geo_bake.hh
   include/NOD_geo_bundle.hh
   include/NOD_geo_capture_attribute.hh
   include/NOD_geo_closure.hh
+  include/NOD_geo_closure_to_list.hh
+  include/NOD_geo_combine_list.hh
   include/NOD_geo_field_to_grid.hh
   include/NOD_geo_field_to_list.hh
   include/NOD_geo_foreach_geometry_element.hh
   include/NOD_geo_index_switch.hh
   include/NOD_geo_menu_switch.hh
+  include/NOD_geo_rasterize_points.hh
   include/NOD_geo_repeat.hh
   include/NOD_geo_simulation.hh
+  include/NOD_geo_tag_filter.hh
   include/NOD_geo_viewer.hh
 
   node_geometry_tree.cc
@@ -321,13 +362,20 @@ set(LIB
   bf_compositor
   bf_io_common
   bf_io_csv
-  PRIVATE bf::intern::atomic
   PRIVATE bf::extern::xxhash
   PRIVATE bf::render
   PRIVATE bf::windowmanager
   PRIVATE bf::dependencies::optional::gmp
   PRIVATE bf::dependencies::optional::bullet
 )
+
+if(WITH_IO_SPZ)
+  list(APPEND LIB
+    PRIVATE bf_io_common
+    PRIVATE bf_io_spz
+  )
+  add_definitions(-DWITH_IO_SPZ)
+endif()
 
 if(WITH_IO_STL)
   list(APPEND LIB
@@ -357,10 +405,6 @@ if(WITH_BULLET)
   list(APPEND INC
     ../../../../intern/rigidbody
   )
-endif()
-
-if(WITH_IMAGE_OPENEXR)
-  add_definitions(-DWITH_IMAGE_OPENEXR)
 endif()
 
 if(WITH_OPENSUBDIV)

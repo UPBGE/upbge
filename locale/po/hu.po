@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.2.0 Alpha (b'227100a72567')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'62e45a516c66')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-03-30 09:56+0000\n"
+"POT-Creation-Date: 2026-11-30 08:37+0000\n"
 "PO-Revision-Date: 2026-03-19 19:12+0000\n"
 "Last-Translator: Tamás Máté <royalpython132@gmail.com>\n"
 "Language-Team: Hungarian <https://translate.blender.org/projects/blender-ui/ui/hu/>\n"
@@ -399,10 +399,6 @@ msgid "Bottom"
 msgstr "Alulnézet"
 
 
-msgid "Show Hotkey List"
-msgstr "Gyorsbillentyűk listája mutatása"
-
-
 msgid "Action"
 msgstr "Akció"
 
@@ -659,6 +655,14 @@ msgid "Y Position"
 msgstr "Y pozíció"
 
 
+msgid "Current File"
+msgstr "Aktuális fájl"
+
+
+msgid "Custom"
+msgstr "Egyéni"
+
+
 msgid "Active Tag"
 msgstr "Aktív címke"
 
@@ -675,6 +679,10 @@ msgid "Description"
 msgstr "Leírás"
 
 
+msgid "Link"
+msgstr "Linkelés"
+
+
 msgid "Full Path"
 msgstr "Teljes elérési útvonal"
 
@@ -682,14 +690,6 @@ msgstr "Teljes elérési útvonal"
 msgctxt "ID"
 msgid "Data-block Type"
 msgstr "Adatblokk típus"
-
-
-msgid "Current File"
-msgstr "Aktuális fájl"
-
-
-msgid "Custom"
-msgstr "Egyéni"
 
 
 msgid "Actions"
@@ -838,10 +838,6 @@ msgstr "Oldallap sarka"
 
 msgid "Layer"
 msgstr "Réteg"
-
-
-msgid "Attribute on Grease Pencil layer"
-msgstr "Tulajdonság a zsírkréta rétegen"
 
 
 msgid "Name of the Attribute"
@@ -1128,6 +1124,10 @@ msgid "Collection of window managers"
 msgstr "Ablakkezelők gyűjteménye"
 
 
+msgid "Path"
+msgstr "Útvonal"
+
+
 msgid "Speed"
 msgstr "Sebesség"
 
@@ -1242,6 +1242,15 @@ msgid "Material"
 msgstr "Anyag"
 
 
+msgid "Threshold"
+msgstr "Küszöbszint"
+
+
+msgctxt "Operator"
+msgid "Poly"
+msgstr "Vonallánc"
+
+
 msgid "All"
 msgstr "Mind"
 
@@ -1252,10 +1261,6 @@ msgstr "Pontosság"
 
 msgid "Simplify"
 msgstr "Egyszerűsítés"
-
-
-msgid "Threshold"
-msgstr "Küszöbszint"
 
 
 msgid "Iterations"
@@ -1274,16 +1279,16 @@ msgid "Active Layer"
 msgstr "Aktív réteg"
 
 
+msgid "Cyclic"
+msgstr "Ciklikus"
+
+
 msgid "Keep material assigned to brush"
 msgstr "Az ecsethez rendelt anyag megtartása"
 
 
 msgid "Outline"
 msgstr "Körvonal"
-
-
-msgid "Both"
-msgstr "Mindkettő"
 
 
 msgid "Stretch"
@@ -1362,14 +1367,6 @@ msgid "Enabled"
 msgstr "Engedélyezett"
 
 
-msgid "Display"
-msgstr "Kijelző"
-
-
-msgid "Input Color Space"
-msgstr "Bemeneti színtér"
-
-
 msgid "Color space that the sequencer operates in"
 msgstr "Színtér, amiben a szekvencer működik"
 
@@ -1396,10 +1393,6 @@ msgstr "Görbék használata"
 
 msgid "Use RGB curved for pre-display transformation"
 msgstr "RGB görbék használata az előzetes-megjelenítés taranszformációhoz"
-
-
-msgid "View"
-msgstr "Nézet"
 
 
 msgid "Brightness"
@@ -1953,10 +1946,6 @@ msgstr "Y"
 
 msgid "Target Object (Curves only)"
 msgstr "Célobjektum (csak görbék)"
-
-
-msgid "Cyclic"
-msgstr "Ciklikus"
 
 
 msgid "Treat curve as cyclic curve (no clamping to curve bounding box)"
@@ -2963,6 +2952,10 @@ msgid "Plane"
 msgstr "Síklap"
 
 
+msgid "View"
+msgstr "Nézet"
+
+
 msgid "Radius"
 msgstr "Sugár"
 
@@ -3513,10 +3506,6 @@ msgid "Show text files"
 msgstr "Szövegfájlok mutatása"
 
 
-msgid "Link"
-msgstr "Linkelés"
-
-
 msgid "Matrix"
 msgstr "Mátrix"
 
@@ -3651,6 +3640,10 @@ msgstr "Maszk"
 
 msgid "Sound"
 msgstr "Hang"
+
+
+msgid "Dynamic"
+msgstr "Dinamikus"
 
 
 msgid "Freestyle Line Set"
@@ -4113,10 +4106,6 @@ msgid "Global"
 msgstr "Globális"
 
 
-msgid "Dynamic"
-msgstr "Dinamikus"
-
-
 msgid "Falloff Curve"
 msgstr "Elenyészési görbe"
 
@@ -4289,10 +4278,6 @@ msgstr "Az aktív objektum textúraterének automatikus beállítása az objektu
 
 msgid "Map Taper"
 msgstr "Hozzárendelés típusa"
-
-
-msgid "Path"
-msgstr "Útvonal"
 
 
 msgid "Text Selected"
@@ -5248,6 +5233,10 @@ msgid "Simple"
 msgstr "Egyszerű"
 
 
+msgid "Display"
+msgstr "Kijelző"
+
+
 msgid "Steps"
 msgstr "Lépések"
 
@@ -5830,22 +5819,6 @@ msgstr "Billentyű-hozzárendelési esemény és beállítási részletek mutat�
 
 msgid "Type of event"
 msgstr "Esemény típusa"
-
-
-msgid "Press"
-msgstr "Lenyomás"
-
-
-msgid "Release"
-msgstr "Felengedés"
-
-
-msgid "Click"
-msgstr "Kattintás"
-
-
-msgid "Double Click"
-msgstr "Dupla Kattintás"
 
 
 msgid "Left Handle"
@@ -6609,16 +6582,12 @@ msgid "Use Material Mask"
 msgstr "Anyagmaszk használata"
 
 
-msgid "Show/Hide"
-msgstr "Mutat/Rejt"
-
-
-msgid "Clean Up"
-msgstr "Tisztítás"
-
-
 msgid "Import"
 msgstr "Importálás"
+
+
+msgid "UV"
+msgstr "UV"
 
 
 msgid "Mirror"
@@ -6637,10 +6606,6 @@ msgid "Align View"
 msgstr "Nézet igazítása"
 
 
-msgid "UV"
-msgstr "UV"
-
-
 msgid "Metaball"
 msgstr "Meta test"
 
@@ -6651,6 +6616,14 @@ msgstr "Fényforrás"
 
 msgid "Relations"
 msgstr "Kapcsolatok"
+
+
+msgid "Keying"
+msgstr "Kulcsozás"
+
+
+msgid "Tracking"
+msgstr "Követés"
 
 
 msgid "Rigid Body"
@@ -6665,12 +6638,12 @@ msgid "Track"
 msgstr "Nyom"
 
 
-msgid "Keying"
-msgstr "Kulcsozás"
+msgid "Show/Hide"
+msgstr "Mutat/Rejt"
 
 
-msgid "Tracking"
-msgstr "Követés"
+msgid "Clean Up"
+msgstr "Tisztítás"
 
 
 msgid "Merge"
@@ -6723,6 +6696,10 @@ msgid "Physics"
 msgstr "Fizika"
 
 
+msgid "Save & Load"
+msgstr "Mentés & Betöltés"
+
+
 msgid "Effect Strip"
 msgstr "Effekt sáv"
 
@@ -6761,10 +6738,6 @@ msgstr "Lista elem"
 
 msgid "Presets"
 msgstr "Beállítások"
-
-
-msgid "Save & Load"
-msgstr "Mentés & Betöltés"
 
 
 msgctxt "Operator"
@@ -9227,14 +9200,6 @@ msgid "Color Key"
 msgstr "Szín kulcs"
 
 
-msgid "From"
-msgstr "Ettől"
-
-
-msgid "To"
-msgstr "Eddig"
-
-
 msgid "Use Material layer"
 msgstr "Anyagréteg használata"
 
@@ -9279,6 +9244,10 @@ msgid "Bake"
 msgstr "Sütés"
 
 
+msgid "Grease Pencil Opacity"
+msgstr "Zsírkréta átlátszatlanság"
+
+
 msgid "Linear interpolation"
 msgstr "Lineáris interpoláció"
 
@@ -9297,6 +9266,10 @@ msgstr "Objektum infó"
 
 msgid "Repeat Output"
 msgstr "Kimenet ismétlése"
+
+
+msgid "Both"
+msgstr "Mindkettő"
 
 
 msgid "Set Material"
@@ -9447,11 +9420,6 @@ msgstr "BVH importálása"
 
 msgid "Load a SVG file"
 msgstr "Egy SVG fájl megnyitása"
-
-
-msgctxt "Operator"
-msgid "Import SVG"
-msgstr "SVG importálása"
 
 
 msgid "Load a FBX file"
@@ -9630,6 +9598,11 @@ msgstr "Minden kijelölése"
 
 
 msgctxt "Operator"
+msgid "Select by Type"
+msgstr "Kijelölés típus alapján"
+
+
+msgctxt "Operator"
 msgid "Circle Select"
 msgstr "Kijelölés körrel"
 
@@ -9780,11 +9753,6 @@ msgstr "Ismétlés használata"
 msgctxt "Operator"
 msgid "Reset Transform"
 msgstr "Átalakítást alaphelyzetbe"
-
-
-msgctxt "Operator"
-msgid "Accept"
-msgstr "Elfogadás"
 
 
 msgid "Select the file relative to the blend file"
@@ -10016,10 +9984,6 @@ msgstr "Bőr átméretezése"
 
 msgid "Bend"
 msgstr "Hajlítás"
-
-
-msgid "Grease Pencil Opacity"
-msgstr "Zsírkréta átlátszatlanság"
 
 
 msgid "Construct a Nurbs Circle"
@@ -10442,6 +10406,11 @@ msgstr "Kulcs-képkockák tizedelése"
 
 msgid "Jump to previous/next keyframe"
 msgstr "Ugrás az előző/következő kulcskockára"
+
+
+msgctxt "Operator"
+msgid "Local View"
+msgstr "Helyi nézet"
 
 
 msgctxt "Operator"
@@ -11104,11 +11073,6 @@ msgid "Change selection of all visible objects in scene"
 msgstr "A jelenet összes látjató objektuma kijelölésének megváltoztatása (váltókapcsoló)"
 
 
-msgctxt "Operator"
-msgid "Select by Type"
-msgstr "Kijelölés típus alapján"
-
-
 msgid "Select all visible objects that are of a type"
 msgstr "Valamennyi azonos típusú látható objektum kijelölése"
 
@@ -11134,10 +11098,6 @@ msgid "From Mix"
 msgstr "Keverékből"
 
 
-msgid "Create the new shape key from the existing mix of keys"
-msgstr "Formakulcs létrehozása meglévő formakulcsok keverékéből"
-
-
 msgctxt "Operator"
 msgid "Clear Shape Keys"
 msgstr "Formakulcsok törlése"
@@ -11152,10 +11112,6 @@ msgid "Mirror Shape Key"
 msgstr "Formakulcs tükrözése"
 
 
-msgid "Mirror the current shape key along the local X axis"
-msgstr "Az aktuális formakulcs tükrözése a helyi X tengelyen"
-
-
 msgctxt "Operator"
 msgid "Move Shape Key"
 msgstr "Formakulcs mozgatása"
@@ -11164,10 +11120,6 @@ msgstr "Formakulcs mozgatása"
 msgctxt "Operator"
 msgid "Remove Shape Key"
 msgstr "Formakulcs eltávolítása"
-
-
-msgid "Remove shape key from the object"
-msgstr "Formakulcs eltávolítása az objektumról"
 
 
 msgid "Remove all shape keys"
@@ -11826,11 +11778,6 @@ msgstr "Terület széleinek mozgatása"
 
 
 msgctxt "Operator"
-msgid "Area Options"
-msgstr "Terület beállításai"
-
-
-msgctxt "Operator"
 msgid "Split Area"
 msgstr "Terület kettéosztása"
 
@@ -12079,16 +12026,20 @@ msgid "Reload strips in the sequencer"
 msgstr "Sáv(ok) újratöltése a szkvencerben"
 
 
+msgid "Markers"
+msgstr "Markerek"
+
+
 msgid "Select or deselect all strips"
 msgstr "Minden sáv kijelölése / Kijelölés megszüntetése"
 
 
+msgid "Movie"
+msgstr "Film"
+
+
 msgid "Select all strips grouped by various properties"
 msgstr "Az összes azonos típusú sáv kijelölése"
-
-
-msgid "Overlap"
-msgstr "Átfedés"
 
 
 msgid "Select all strips adjacent to the current selection"
@@ -12121,6 +12072,10 @@ msgstr "Sáv megcserélése"
 msgctxt "Operator"
 msgid "Deselect All"
 msgstr "Összes elem kijelölése (megszüntetése)"
+
+
+msgid "Add a text strip to the sequencer"
+msgstr "Egy textsáv hozzűáadása a szekvenszerhez"
 
 
 msgid "View all the strips in the sequencer"
@@ -12462,11 +12417,6 @@ msgid "Fly Navigation"
 msgstr "Repülő navigáció"
 
 
-msgctxt "Operator"
-msgid "Local View"
-msgstr "Helyi nézet"
-
-
 msgid "Toggle display of selected object(s) separately and centered in view"
 msgstr "Csak a kijelölt objektum(ok) megjelenítése, a nézet közepére helyezve"
 
@@ -12607,6 +12557,14 @@ msgid "Debug Menu"
 msgstr "Hibamegoldó menü"
 
 
+msgid "Trusted Source"
+msgstr "Megbízható forrás"
+
+
+msgid "Allow .blend file to execute scripts automatically, default available from system preferences"
+msgstr "Szkriptek automatikus futtatásának engedélyezése a .blend fájlnak, az alapértelmezés elérhető a rendszerbeállításokból"
+
+
 msgid "Include selected frames"
 msgstr "Kijelölt képkockák bevonása"
 
@@ -12629,14 +12587,6 @@ msgstr "Felhasználói felület beállítások betöltése .blend fájlokban"
 
 msgid "State"
 msgstr "Állapot"
-
-
-msgid "Trusted Source"
-msgstr "Megbízható forrás"
-
-
-msgid "Allow .blend file to execute scripts automatically, default available from system preferences"
-msgstr "Szkriptek automatikus futtatásának engedélyezése a .blend fájlnak, az alapértelmezés elérhető a rendszerbeállításokból"
 
 
 msgid "Set the active operator to its default values"
@@ -12893,10 +12843,6 @@ msgid "Keyframing Settings"
 msgstr "Kulcs-képkockázás beállításai"
 
 
-msgid "Auto Keyframing"
-msgstr "Auto kulcs-képkockázás"
-
-
 msgid "Playback"
 msgstr "Lejátszás"
 
@@ -12917,16 +12863,8 @@ msgid "Menus"
 msgstr "Menük"
 
 
-msgid "Auto Run Python Scripts"
-msgstr "Python szkriptek automatikus futtatása"
-
-
 msgid "Bone Color Sets"
 msgstr "Csont színkészletek"
-
-
-msgid "Axis & Gizmo Colors"
-msgstr "Tengelyek & kütyük színei"
 
 
 msgid "Shaded"
@@ -12959,10 +12897,6 @@ msgstr "Választógombok"
 
 msgid "Scroll Bar"
 msgstr "Görgetősáv"
-
-
-msgid "Text Style"
-msgstr "Szöveg stílus"
 
 
 msgid "User Interface"
@@ -13268,6 +13202,10 @@ msgid "Load user interface setup when loading .blend files"
 msgstr "Felhasználói felület beállítások betöltése .blend fájlok betöltésekor"
 
 
+msgid "Auto Run Python Scripts"
+msgstr "Python szkriptek automatikus futtatása"
+
+
 msgid "Allow any .blend file to run scripts automatically (unsafe with blend files from an untrusted source)"
 msgstr "Szkrptek automatikus futtatásának engedélyezése minden .blend fájlnál (nem biztonságos megbízhatatlan eredetű blend fájloknál)"
 
@@ -13502,14 +13440,6 @@ msgstr "GL textúra limit"
 
 msgid "Limit the texture size to save graphics memory"
 msgstr "Textúra méretének korlátozása, hogy grafikus memóriát spóroljon"
-
-
-msgid "Method used for displaying images on the screen"
-msgstr "A képeknek a képernyőn történő megjelenítésének módja"
-
-
-msgid "2D Texture"
-msgstr "2D Textúra"
 
 
 msgid "Ambient Color"
@@ -14116,10 +14046,6 @@ msgid "Show Source"
 msgstr "Forrás megjelenítése"
 
 
-msgid "Markers"
-msgstr "Markerek"
-
-
 msgid "Shape key in a shape keys data-block"
 msgstr "Formakulcs egy formakulcsok adatblokkban"
 
@@ -14148,16 +14074,8 @@ msgid "Slider Max"
 msgstr "Max csúszka"
 
 
-msgid "Maximum for slider"
-msgstr "A csúszka maximuma"
-
-
 msgid "Slider Min"
 msgstr "Min csúszka"
-
-
-msgid "Minimum for slider"
-msgstr "A csúszka minimuma"
 
 
 msgid "Value of shape key at the current frame"
@@ -14460,6 +14378,10 @@ msgid "Force Field"
 msgstr "Erőtér"
 
 
+msgid "Text Style"
+msgstr "Szöveg stílus"
+
+
 msgid "Color used for the surface of bones"
 msgstr "Csontok felületének színe"
 
@@ -14576,34 +14498,6 @@ msgid "Summary"
 msgstr "Összegzés"
 
 
-msgid "Shadow Size"
-msgstr "Árnyék méret"
-
-
-msgid "Shadow Alpha"
-msgstr "Árnyék alfa"
-
-
-msgid "Shadow X Offset"
-msgstr "Árnyék X eltolása"
-
-
-msgid "Shadow offset in pixels"
-msgstr "Árnyék eltolása pixelben"
-
-
-msgid "Shadow Y Offset"
-msgstr "Árnyék Y eltolása"
-
-
-msgid "Shadow Brightness"
-msgstr "Árnyék fényerő"
-
-
-msgid "Shadow color in gray value"
-msgstr "Árnyék színe szürkeértékben"
-
-
 msgid "Theme Background Color"
 msgstr "Ablak háttere"
 
@@ -14652,10 +14546,6 @@ msgid "Window Background"
 msgstr "Ablak háttere"
 
 
-msgid "Header Text Highlight"
-msgstr "Fejléc kiemelt szöveg"
-
-
 msgid "Text Highlight"
 msgstr "Kiemelt szöveg"
 
@@ -14674,6 +14564,10 @@ msgstr "Ikonok átlátszósága a kezelőfelületen, a kontraszt csökkentéséh
 
 msgid "Panel Title"
 msgstr "Panel cím"
+
+
+msgid "Shadow offset in pixels"
+msgstr "Árnyék eltolása pixelben"
 
 
 msgid "Tooltip Colors"
@@ -14924,8 +14818,20 @@ msgid "Occlude objects with the environment color as they are further away"
 msgstr "Objektumok elnyelése a környezeti szín által, minnél távolabb vannak"
 
 
+msgid "Press"
+msgstr "Lenyomás"
+
+
+msgid "Release"
+msgstr "Felengedés"
+
+
 msgid "XR Data for Window Manager Event"
 msgstr "XR adat ablakkezelő eseményhez"
+
+
+msgid "Cancel"
+msgstr "Mégsem"
 
 
 msgid "View operations (useful for keyboards without a numpad)"
@@ -15122,13 +15028,17 @@ msgid "All"
 msgstr "Mind"
 
 
-msgctxt "Operator"
-msgid "Report a Bug"
-msgstr "Hiba bejelentése"
-
-
 msgid "Object Index"
 msgstr "Objektum index"
+
+
+msgctxt "Operator"
+msgid "Clear"
+msgstr "Törlés"
+
+
+msgid "Motion"
+msgstr "Mozgás"
 
 
 msgctxt "Operator"
@@ -15171,13 +15081,13 @@ msgid "Documentation"
 msgstr "Dokumentáció"
 
 
+msgctxt "Operator"
+msgid "Report a Bug"
+msgstr "Hiba bejelentése"
+
+
 msgid "File:"
 msgstr "Fájl:"
-
-
-msgctxt "Operator"
-msgid "Apply"
-msgstr "Elfogadás"
 
 
 msgid "Options:"
@@ -15365,11 +15275,6 @@ msgid "Image Border"
 msgstr "Képkeret"
 
 
-msgctxt "Operator"
-msgid "Poly"
-msgstr "Vonallánc"
-
-
 msgid "Parent:"
 msgstr "Szülő:"
 
@@ -15382,13 +15287,12 @@ msgid "Spline:"
 msgstr "Spline:"
 
 
-msgctxt "Operator"
-msgid "Clear"
-msgstr "Törlés"
-
-
 msgid "Animation:"
 msgstr "Animáció:"
+
+
+msgid "Overlap"
+msgstr "Átfedés"
 
 
 msgid "Material Mask"
@@ -15519,11 +15423,6 @@ msgid "Slide"
 msgstr "Csúszás"
 
 
-msgctxt "Operator"
-msgid "Cleanup"
-msgstr "Tisztítás"
-
-
 msgid "Source List"
 msgstr "Forráslista"
 
@@ -15623,6 +15522,16 @@ msgstr "Létrehozás"
 
 
 msgctxt "Operator"
+msgid "Select All by Type"
+msgstr "Minden kijelölése típus alapján"
+
+
+msgctxt "Operator"
+msgid "Text"
+msgstr "Szöveg"
+
+
+msgctxt "Operator"
 msgid "Delete Keyframes..."
 msgstr "Kulcs-képkockák törlése..."
 
@@ -15645,11 +15554,6 @@ msgstr "Jobb"
 msgctxt "Operator"
 msgid "Color"
 msgstr "Szín"
-
-
-msgctxt "Operator"
-msgid "Text"
-msgstr "Szöveg"
 
 
 msgctxt "Operator"
@@ -15866,11 +15770,6 @@ msgstr "Aktív kamera igazítása a kijelölt elemhez"
 
 
 msgctxt "Operator"
-msgid "Select All by Type"
-msgstr "Minden kijelölése típus alapján"
-
-
-msgctxt "Operator"
 msgid "Sharp Edges"
 msgstr "Éles élek"
 
@@ -16050,8 +15949,17 @@ msgid "Adjust Focus Distance"
 msgstr "Fókusztávolság beállítása"
 
 
+msgctxt "Operator"
+msgid "Apply"
+msgstr "Elfogadás"
+
+
 msgid "KeyingSet"
 msgstr "Kulcskészlet"
+
+
+msgid "GP_Layer"
+msgstr "GP_Réteg"
 
 
 msgid "Const"
@@ -16067,16 +15975,17 @@ msgid "Surface"
 msgstr "Felület"
 
 
-msgid "GP_Layer"
-msgstr "GP_Réteg"
-
-
 msgid "Basis"
 msgstr "Alap"
 
 
 msgid "Key %d"
 msgstr "Kulcs %d"
+
+
+msgctxt "Key"
+msgid "Key"
+msgstr "Kulcs"
 
 
 msgid "MaskLayer"
@@ -16117,10 +16026,6 @@ msgstr "Ugyanaz a csont lett kijelölve..."
 
 msgid "Operation requires an active bone"
 msgstr "A művelet aktív csontot igényel"
-
-
-msgid "Cancel"
-msgstr "Mégsem"
 
 
 msgid "Cannot spin"
@@ -16185,10 +16090,6 @@ msgstr "Átlátszóság:"
 
 msgid "Hex"
 msgstr "Hex"
-
-
-msgid "Movie"
-msgstr "Film"
 
 
 msgid "Sort By:"
@@ -16729,10 +16630,6 @@ msgid " Named Attributes"
 msgstr " Elnevezett tulajdonságok"
 
 
-msgid "Add a text strip to the sequencer"
-msgstr "Egy textsáv hozzűáadása a szekvenszerhez"
-
-
 msgid "Add a color mix effect strip to the sequencer"
 msgstr "Egy színkeverő effektsáv hozzáadása a szekvenszerhez"
 
@@ -16757,6 +16654,10 @@ msgid "Z:"
 msgstr "Z:"
 
 
+msgid "Dimensions:"
+msgstr "Dimenziók:"
+
+
 msgid "Crease:"
 msgstr "Domborítás:"
 
@@ -16767,10 +16668,6 @@ msgstr "Sugár:"
 
 msgid "Weight:"
 msgstr "Súly:"
-
-
-msgid "Dimensions:"
-msgstr "Dimenziók:"
 
 
 msgid "Size:"
@@ -16829,11 +16726,6 @@ msgid "Image not packed"
 msgstr "Kép nincs csomagolva"
 
 
-msgctxt "Key"
-msgid "Key"
-msgstr "Kulcs"
-
-
 msgid "Modify"
 msgstr "Módosítás"
 
@@ -16860,10 +16752,6 @@ msgstr "Kiterjedés"
 
 msgid "Create Along Paths"
 msgstr "Létrehozás útvonal mentén"
-
-
-msgid "Motion"
-msgstr "Mozgás"
 
 
 msgid "Global Influence:"

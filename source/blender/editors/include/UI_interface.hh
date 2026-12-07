@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 
 #include "BLI_function_ref.hh"
 #include "BLI_string_ref.hh"
@@ -21,7 +22,7 @@
 
 namespace blender {
 
-namespace nodes::geo_eval_log {
+namespace nodes::eval_log {
 struct GeometryAttributeInfo;
 }
 
@@ -38,30 +39,9 @@ class AbstractView;
 class AbstractViewItem;
 struct Layout;
 struct SearchItems;
-}  // namespace ui
-
-namespace ui {
 
 void button_func_set(Button *but, std::function<void(bContext &)> func);
 void button_func_pushed_state_set(Button *but, std::function<bool(const Button &)> func);
-
-/**
- * Template generating a freeing callback matching the #uiButArgNFree signature, for data created
- * with #MEM_new.
- */
-template<typename T> void but_func_argN_free(void *argN)
-{
-  MEM_delete(static_cast<T *>(argN));
-}
-
-/**
- * Template generating a copying callback matching the #uiButArgNCopy signature, for data created
- * with #MEM_new.
- */
-template<typename T> void *but_func_argN_copy(const void *argN)
-{
-  return MEM_new<T>(__func__, *static_cast<const T *>(argN));
-}
 
 class AbstractGridView;
 class AbstractTreeView;
@@ -79,19 +59,24 @@ struct ContextPathItem {
   int icon_indicator_number;
 
   std::function<void(bContext &)> handle_func;
+  /* Optional drop-down menu opened by the arrow button. */
+  MenuCreateFunc menu_func;
+  void *menu_arg;
 };
 
 void context_path_add_generic(Vector<ContextPathItem> &path,
                               StructRNA &rna_type,
                               void *ptr,
                               const BIFIconID icon_override = ICON_NONE,
-                              std::function<void(bContext &)> handle_func = nullptr);
+                              std::function<void(bContext &)> handle_func = nullptr,
+                              MenuCreateFunc menu_func = nullptr,
+                              void *menu_arg = nullptr);
 
 void template_breadcrumbs(Layout &layout, Span<ContextPathItem> context_path);
 
 void attribute_search_add_items(StringRef str,
                                 bool can_create_attribute,
-                                Span<const nodes::geo_eval_log::GeometryAttributeInfo *> infos,
+                                Span<const nodes::eval_log::GeometryAttributeInfo *> infos,
                                 SearchItems *items,
                                 bool is_first);
 void grease_pencil_layer_search_add_items(StringRef str,
@@ -280,6 +265,9 @@ void uilist_filter_and_sort_items(uiList *ui_list,
  * Override this for all available view types.
  * \param idname: Used for restoring persistent state of this view, potentially written to files.
  * Must not be longer than #BKE_ST_MAXNAME (including 0 terminator).
+ * Views that persist their active item (#AbstractView::use_persistent_active_item) should
+ * compose this with #WM_uilisttype_to_full_list_id, so scripts can access it with
+ * `Region.active_item_index_get`.
  */
 AbstractGridView *block_add_view(Block &block,
                                  StringRef idname,

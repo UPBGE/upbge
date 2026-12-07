@@ -6,9 +6,13 @@
  * \ingroup gpu
  */
 
-#include "mtl_index_buffer.hh"
+#include "BKE_global.hh"
+
+#include "gpu_validation.hh"
+
 #include "mtl_context.hh"
 #include "mtl_debug.hh"
+#include "mtl_index_buffer.hh"
 #include "mtl_storage_buffer.hh"
 
 #include "BLI_span.hh"
@@ -209,8 +213,77 @@ void MTLIndexBuf::update_sub(uint32_t start, uint32_t len, const void *data)
   /* Flag buffer as incompatible with optimized/patched buffers as contents
    * have partial modifications. */
   this->flag_can_optimize(false);
+}
 
-  BLI_assert(false);
+void MTLIndexBuf::copy_sub(IndexBuf &source_buf, Span<IndexBufCopyRange> ranges)
+{
+  MTLIndexBuf &src = static_cast<MTLIndexBuf &>(source_buf);
+#ifndef NDEBUG
+  for (const IndexBufCopyRange &range : ranges) {
+    BLI_assert(!is_subrange_);
+    BLI_assert(!src.is_subrange_);
+    BLI_assert_msg(src.index_type_ == index_type_,
+                   "Index type mismatch between source and destination");
+    BLI_assert_msg(size_t(range.source_first_index) + range.index_len <= src.index_len_,
+                   "Copy source range exceeds the source index buffer bounds");
+    BLI_assert_msg(size_t(range.dest_first_index) + range.index_len <= index_len_,
+                   "Copy destination range exceeds the destination index buffer bounds");
+  }
+#endif
+
+  if (G.debug & G_DEBUG_GPU) {
+    gpu_indexbuf_validate_non_overlapping_copy_ranges(*this, source_buf, ranges);
+  }
+
+  BLI_assert(src.ibo_ != nullptr);
+  BLI_assert(ibo_ != nullptr);
+
+  MTLContext *ctx = MTLContext::get();
+  BLI_assert(ctx);
+
+  id<MTLBuffer> src_buf = src.ibo_->get_metal_buffer();
+  id<MTLBuffer> dst_buf = ibo_->get_metal_buffer();
+  BLI_assert(src_buf != nil);
+  BLI_assert(dst_buf != nil);
+
+  id<MTLBlitCommandEncoder> enc = nil;
+  for (const IndexBufCopyRange &range : ranges) {
+    const size_t src_offset = size_t(range.source_first_index) * to_bytesize(src.index_type_);
+    const size_t dst_offset = size_t(range.dest_first_index) * to_bytesize(index_type_);
+    const size_t copy_size = size_t(range.index_len) * to_bytesize(index_type_);
+
+    if (copy_size == 0) {
+      continue;
+    }
+
+    BLI_assert(src_offset + copy_size <= src.ibo_->get_size());
+    BLI_assert(dst_offset + copy_size <= ibo_->get_size());
+
+    if (enc == nil) {
+      enc = ctx->main_command_buffer.ensure_begin_blit_encoder();
+    }
+    [enc copyFromBuffer:src_buf
+             sourceOffset:src_offset
+                 toBuffer:dst_buf
+        destinationOffset:dst_offset
+                     size:copy_size];
+  }
+
+  if (enc == nil) {
+    /* No non-empty range to copy. */
+    return;
+  }
+
+  if (dst_buf.storageMode == MTLStorageModeManaged) {
+    [enc synchronizeResource:dst_buf];
+  }
+
+  /* Invalidate patched/optimized buffers. */
+  this->free_optimized_buffer();
+
+  /* Flag buffer as incompatible with optimized/patched buffers as contents
+   * have partial modifications. */
+  this->flag_can_optimize(false);
 }
 
 void MTLIndexBuf::flag_can_optimize(bool can_optimize)
@@ -228,6 +301,7 @@ void MTLIndexBuf::flag_can_optimize(bool can_optimize)
 
 /** \} */
 
+/* -------------------------------------------------------------------- */
 /** \name Index buffer optimization and topology emulation
  *
  * Index buffer optimization and emulation. Optimize index buffers by

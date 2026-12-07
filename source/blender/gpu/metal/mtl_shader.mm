@@ -6,12 +6,14 @@
  * \ingroup gpu
  */
 
+#include <fmt/ranges.h>
+
 #include "BKE_global.hh"
 
 #include "DNA_userdef_types.h"
 
-#include "BLI_string.h"
-#include "BLI_time.h"
+#include "BLI_string.hh"
+#include "BLI_time.hh"
 
 #include <algorithm>
 #include <fmt/format.h>
@@ -45,6 +47,8 @@ using namespace blender::gpu::shader;
 
 namespace blender::gpu {
 
+static CLG_LogRef LOG = {"gpu.metal"};
+
 const char *to_string(ShaderStage stage)
 {
   switch (stage) {
@@ -58,6 +62,25 @@ const char *to_string(ShaderStage stage)
       break;
   }
   return "Unknown Shader Stage";
+}
+
+std::string shader_stage_define(const ShaderStage stage)
+{
+  std::string define = "#define ";
+  switch (stage) {
+    case ShaderStage::VERTEX:
+      define += "GPU_VERTEX_SHADER";
+      break;
+    case ShaderStage::FRAGMENT:
+      define += "GPU_FRAGMENT_SHADER";
+      break;
+    case ShaderStage::COMPUTE:
+      define += "GPU_COMPUTE_SHADER";
+      break;
+    default:
+      BLI_assert_unreachable();
+  }
+  return define;
 }
 
 /* -------------------------------------------------------------------- */
@@ -151,7 +174,7 @@ const shader::ShaderCreateInfo &MTLShader::patch_create_info(
     if (patched_info_ == nullptr) {
       patched_info_ = std::make_unique<PatchedShaderCreateInfo>(original_info);
     }
-    patched_info_->info.builtins_ |= BuiltinBits::USE_SAMPLER_ARG_BUFFER;
+    patched_info_->info.builtins(BuiltinBits::USE_SAMPLER_ARG_BUFFER);
   }
 
   return patched_info_ != nullptr ? patched_info_->info : original_info;
@@ -188,11 +211,13 @@ std::string MTLShader::entry_point_name_get(const ShaderStage stage)
 
 /* Note: returns a retained object. */
 static ::MTLCompileOptions *get_compile_options(const bool use_subpass_input,
-                                                const bool use_texture_atomic)
+                                                const bool use_texture_atomic,
+                                                const bool use_ray_query,
+                                                const bool use_fast_math)
 {
   ::MTLCompileOptions *options = [[MTLCompileOptions alloc] init];
   options.languageVersion = MTLLanguageVersion2_2;
-  options.fastMathEnabled = YES;
+  options.fastMathEnabled = use_fast_math ? YES : NO;
   /* TODO(fclem): Only use this on shaders that matters. */
   options.preserveInvariance = YES;
   /* Raster order groups for tile data in struct require Metal 2.3.
@@ -201,9 +226,13 @@ static ::MTLCompileOptions *get_compile_options(const bool use_subpass_input,
   if (use_subpass_input) {
     options.languageVersion = MTLLanguageVersion2_3;
   }
+  /* Inline ray queries requires Metal 3.0. */
+  if (use_ray_query) {
+    options.languageVersion = MTLLanguageVersion3_0;
+  }
 #if defined(MAC_OS_VERSION_14_0)
-  if (@available(macOS 14.00, *)) {
-    /* Texture atomics require Metal 3.1. */
+  if (@available(macOS 14.0, *)) {
+    /* Texture atomics requires Metal 3.1. */
     if (use_texture_atomic) {
       options.languageVersion = MTLLanguageVersion3_1;
     }
@@ -222,17 +251,24 @@ id<MTLLibrary> MTLShader::create_shader_library(const shader::ShaderCreateInfo &
   std::string shader_compat;
   {
     std::stringstream ss;
+    /* Shader stage needs to be defined before the compat part. */
+    ss << shader_stage_define(stage) << "\n";
     ss << "#define MTL_WORKGROUP_SIZE_X " << info.compute_layout_.local_size_x << "\n";
     ss << "#define MTL_WORKGROUP_SIZE_Y " << info.compute_layout_.local_size_y << "\n";
     ss << "#define MTL_WORKGROUP_SIZE_Z " << info.compute_layout_.local_size_z << "\n";
-    if (flag_is_set(info.builtins_, BuiltinBits::USE_SAMPLER_ARG_BUFFER)) {
+    ss << "#define GPU_PROVOKING_VERTEX_LAST\n";
+    if (flag_is_set(info.builtins_combined(), BuiltinBits::USE_SAMPLER_ARG_BUFFER)) {
       ss << "#define MTL_USE_SAMPLER_ARGUMENT_BUFFER\n";
     }
 
-    if (flag_is_set(info.builtins_, BuiltinBits::TEXTURE_ATOMIC) &&
+    if (flag_is_set(info.builtins_combined(), BuiltinBits::TEXTURE_ATOMIC) &&
         MTLBackend::get_capabilities().supports_texture_atomics)
     {
       ss << "#define MTL_SUPPORTS_TEXTURE_ATOMICS 1\n";
+    }
+
+    if (flag_is_set(info.builtins_combined(), BuiltinBits::RAY_QUERY)) {
+      ss << "#define MTL_USE_RAY_QUERY\n";
     }
 
     shader::GeneratedSource defines_src{"gpu_shader_msl_defines.msl", {}, ss.str()};
@@ -266,9 +302,18 @@ id<MTLLibrary> MTLShader::create_shader_library(const shader::ShaderCreateInfo &
     processed_source = original_source;
   }
 
+  /* Ray-query shaders need the Metal raytracing header prepended to the final source. */
+  if (flag_is_set(info.builtins_combined(), BuiltinBits::RAY_QUERY)) {
+    processed_source = "#include <metal_raytracing>\nusing namespace metal::raytracing;\n" +
+                       processed_source;
+  }
+
   {
     ::MTLCompileOptions *options = get_compile_options(
-        !info.subpass_inputs_.is_empty(), bool(info.builtins_ & BuiltinBits::TEXTURE_ATOMIC));
+        !info.subpass_inputs_.is_empty(),
+        flag_is_set(info.builtins_combined(), BuiltinBits::TEXTURE_ATOMIC),
+        flag_is_set(info.builtins_combined(), BuiltinBits::RAY_QUERY),
+        info.with_fast_math_);
 
     NSError *error = nullptr;
     id<MTLLibrary> library = [context_->device
@@ -548,8 +593,12 @@ static uint32_t get_buffers_binding_mask(NSArray<MTLArgument *> *args)
 {
   uint32_t mask = 0u;
   for (int i = 0; i < [args count]; i++) {
-    MTLArgument *arg = [args objectAtIndex:i];
-    if ([arg type] == MTLArgumentTypeBuffer && [arg isActive] == TRUE) {
+    const MTLArgument *arg = [args objectAtIndex:i];
+    const MTLArgumentType type = [arg type];
+    /* Acceleration structures are bound inside the buffer binding space. */
+    if (ELEM(type, MTLArgumentTypeBuffer, MTLArgumentTypeInstanceAccelerationStructure) &&
+        [arg isActive] == TRUE)
+    {
       int index = [arg index];
       if (index >= 0 && index < MTL_MAX_BUFFER_BINDINGS) {
         mask |= (1 << index);
@@ -642,6 +691,7 @@ MTLRenderPipelineStateInstance *MTLShader::bake_current_pipeline_state(
   MTLRenderPipelineStateDescriptor &pipeline_descriptor = state_manager->get_pipeline_descriptor();
 
   pipeline_descriptor.num_color_attachments = 0;
+  pipeline_descriptor.color_attachment_mask = 0xFFu;
   for (int attachment = 0; attachment < GPU_FB_MAX_COLOR_ATTACHMENT; attachment++) {
     MTLAttachment color_attachment = framebuffer->get_color_attachment(attachment);
 
@@ -660,6 +710,10 @@ MTLRenderPipelineStateInstance *MTLShader::bake_current_pipeline_state(
     }
 
     pipeline_descriptor.num_color_attachments += (color_attachment.used) ? 1 : 0;
+
+    if (color_attachment.ignored) {
+      pipeline_descriptor.color_attachment_mask &= ~(1 << attachment);
+    }
   }
   MTLAttachment depth_attachment = framebuffer->get_depth_attachment();
   MTLAttachment stencil_attachment = framebuffer->get_stencil_attachment();
@@ -882,7 +936,13 @@ MTLRenderPipelineStateInstance *MTLShader::bake_graphic_pipeline_state(
     if (pixel_format != MTLPixelFormatInvalid) {
       bool format_supports_blending = mtl_format_supports_blending(pixel_format);
 
-      col_attachment.writeMask = pipeline_descriptor.color_write_mask;
+      if ((pipeline_descriptor.color_attachment_mask >> color_attachment) & 1) {
+        col_attachment.writeMask = pipeline_descriptor.color_write_mask;
+      }
+      else {
+        /* Attachment was transitioned to ignored. */
+        col_attachment.writeMask = MTLColorWriteMaskNone;
+      }
       col_attachment.blendingEnabled = pipeline_descriptor.blending_enabled &&
                                        format_supports_blending;
       if (format_supports_blending && pipeline_descriptor.blending_enabled) {
@@ -895,10 +955,9 @@ MTLRenderPipelineStateInstance *MTLShader::bake_graphic_pipeline_state(
       }
       else {
         if (pipeline_descriptor.blending_enabled && !format_supports_blending) {
-          shader_debug_printf(
-              "[Warning] Attempting to Bake PSO, but MTLPixelFormat %d does not support "
-              "blending\n",
-              *((int *)&pixel_format));
+          CLOG_WARN(&LOG,
+                    "Attempting to Bake PSO, but MTLPixelFormat %d does not support blending",
+                    (int)pixel_format);
         }
       }
     }
@@ -927,12 +986,16 @@ MTLRenderPipelineStateInstance *MTLShader::bake_graphic_pipeline_state(
                                   reflection:&reflection_data
                                        error:&error];
     if (error) {
-      NSLog(@"Failed to create PSO for shader: %s error %@\n", this->name, error);
+      CLOG_ERROR(&LOG,
+                 "Failed to create PSO for shader: %s error %s",
+                 this->name,
+                 [[error localizedDescription] UTF8String]);
       BLI_assert(false);
       return nullptr;
     }
     if (!pso) {
-      NSLog(@"Failed to create PSO for shader: %s, but no error was provided!\n", this->name);
+      CLOG_ERROR(
+          &LOG, "Failed to create PSO for shader: %s, but no error was provided!", this->name);
       BLI_assert(false);
       return nullptr;
     }
@@ -954,10 +1017,10 @@ MTLRenderPipelineStateInstance *MTLShader::bake_graphic_pipeline_state(
     pso_inst->shader_pso_index = pso_cache_.size();
     pso_cache_.add(pipeline_descriptor, pso_inst);
     pso_cache_lock_.unlock();
-    shader_debug_printf(
-        "PSO CACHE: Stored new variant in PSO cache for shader '%s' Hash: '%llu'\n",
-        this->name,
-        pipeline_descriptor.hash());
+    CLOG_DEBUG(&LOG,
+               "PSO CACHE: Stored new variant in PSO cache for shader '%s' Hash: '%llu'",
+               this->name,
+               (unsigned long long)pipeline_descriptor.hash());
     return pso_inst;
   }
 }
@@ -1002,7 +1065,9 @@ MTLComputePipelineStateInstance *MTLShader::bake_compute_pipeline_state(
   [values release];
 
   if (error) {
-    NSLog(@"Compile Error - Metal Shader compute function, error %@", error);
+    CLOG_WARN(&LOG,
+              "Metal Shader compute function, error %s",
+              [[error localizedDescription] UTF8String]);
 
     /* Only exit out if genuine error and not warning */
     if ([[error localizedDescription] rangeOfString:@"Compilation succeeded"].location ==
@@ -1053,12 +1118,16 @@ MTLComputePipelineStateInstance *MTLShader::bake_compute_pipeline_state(
   [desc release];
 
   if (error) {
-    NSLog(@"Failed to create PSO for compute shader: %s error %@\n", this->name, error);
+    CLOG_ERROR(&LOG,
+               "Failed to create PSO for compute shader: %s error %s",
+               this->name,
+               [[error localizedDescription] UTF8String]);
     return nullptr;
   }
   if (!pso) {
-    NSLog(@"Failed to create PSO for compute shader: %s, but no error was provided!\n",
-          this->name);
+    CLOG_ERROR(&LOG,
+               "Failed to create PSO for compute shader: %s, but no error was provided!",
+               this->name);
     return nullptr;
   }
 

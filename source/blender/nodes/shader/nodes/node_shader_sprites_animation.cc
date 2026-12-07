@@ -71,12 +71,11 @@ void register_node_type_sh_sprites_animation()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeSpritesAnimation", SH_NODE_SPRITES_ANIMATION);
+  sh_node_type_base(&ntype, "ShaderNodeSpritesAnimation"_ustr, SH_NODE_SPRITES_ANIMATION);
   ntype.ui_name = "SpritesAnimation";
   ntype.ui_description = "To animate sprites";
   ntype.nclass = NODE_CLASS_SHADER;
   ntype.declare = file_ns::node_declare;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Middle);
   ntype.add_ui_poll = object_eevee_shader_nodes_poll;
   ntype.gpu_fn = file_ns::gpu_shader_sprites_animation;
 

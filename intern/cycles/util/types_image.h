@@ -16,6 +16,7 @@ CCL_NAMESPACE_BEGIN
 
 /* Color to use when images are not found. */
 #define IMAGE_MISSING_RGBA make_float4(1, 0, 1, 1)
+#define IMAGE_MISSING_RGB make_float3(1, 0, 1)
 
 #define KERNEL_IMAGE_NONE INT_MAX
 
@@ -55,6 +56,13 @@ ccl_device_inline bool is_nanovdb_type(int type)
   return (type >= IMAGE_DATA_TYPE_NANOVDB_FLOAT && type <= IMAGE_DATA_TYPE_NANOVDB_EMPTY);
 }
 
+ccl_device_forceinline int image_dimension_at_mip_level(int size, int miplevel)
+{
+  /* Shift to divide by power 2^miplevel. For the case where the other dimension
+   * is large, clamp so this dimension stays at 1 while the other keeps halving. */
+  return max(1, size >> miplevel);
+}
+
 /* Alpha types
  * How to treat alpha in images. */
 enum ImageAlphaType {
@@ -73,7 +81,7 @@ enum ImageFormatType {
   IMAGE_FORMAT_EQUIANGULAR,
 };
 
-/* Extension types for image.
+/* Extension types for images.
  *
  * Defines how the image is extrapolated past its original bounds. */
 enum ExtensionType {
@@ -113,13 +121,29 @@ struct KernelImageUDIM {
 
 /* Tile descriptor load status. Values lower than these mean the tile has been
  * successfully loaded, and the value encodes where the tile is stored.
- * - LOAD_NONE: Tile has never been accessed and is not in memory.
- * - LOAD_REQUEST: Kernel requests this tile to be loaded.
+ * - LOAD_NONE: Tile is not in memory.
  * - LOAD_FAILED: Tile loading failed, will not try again.
+ * - LOAD_IN_PROGRESS: A host thread is loading this tile.
  */
 #define KERNEL_TILE_LOAD_NONE 0xFFFFFFFFU
-#define KERNEL_TILE_LOAD_REQUEST (KERNEL_TILE_LOAD_NONE - 1)
-#define KERNEL_TILE_LOAD_FAILED (KERNEL_TILE_LOAD_NONE - 2)
+#define KERNEL_TILE_LOAD_FAILED (KERNEL_TILE_LOAD_NONE - 1)
+#define KERNEL_TILE_LOAD_IN_PROGRESS (KERNEL_TILE_LOAD_NONE - 2)
+
+/* Tile access state, written by the kernel and read back by the host.
+ * - NONE: Tile has not been accessed since the last clear.
+ * - REQUESTED: Kernel hit a cache miss on this tile, it needs to be loaded.
+ * - USED: Tile was accessed since the last clear.
+ *
+ * Almost all tiles will progress from REQUESTED to USED, but with dependent
+ * texture lookups it is possible a requested tile does not actually get used
+ * because the request was based on a tile that was not yet loaded and used
+ * the average color instead.
+ *
+ * This is a bitflag so we can OR these states from multiple devices.
+ */
+#define KERNEL_TILE_ACCESS_NONE 0
+#define KERNEL_TILE_ACCESS_REQUESTED (1 << 0)
+#define KERNEL_TILE_ACCESS_USED (1 << 1)
 
 /* Kernel data structure for image textures.
  *
@@ -169,7 +193,7 @@ ccl_device_inline uint kernel_tile_descriptor_offset(const KernelTileDescriptor 
 
 ccl_device_inline bool kernel_tile_descriptor_loaded(const KernelTileDescriptor tile)
 {
-  return tile < KERNEL_TILE_LOAD_FAILED;
+  return tile < KERNEL_TILE_LOAD_IN_PROGRESS;
 }
 
 #ifndef __KERNEL_GPU__

@@ -6,28 +6,35 @@
  * \ingroup bli
  */
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
-#include "BLI_math_base.h"
+#include "CLG_log.h"
+
+#include "BLI_math_base_c.hh"
 #include "BLI_mutex.hh"
-#include "BLI_string.h"
-#include "BLI_system.h"
+#include "BLI_string.hh"
+#include "BLI_system.hh"
 
 /* for backtrace and gethostname/GetComputerName */
 #if defined(WIN32)
 #  include <intrin.h>
 
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #else
 #  if defined(HAVE_EXECINFO_H)
 #    include <execinfo.h>
 #  endif
+#  include <sys/resource.h>
 #  include <unistd.h>
 #endif
 
 namespace blender {
+
+static CLG_LogRef LOG = {"system"};
 
 int BLI_cpu_support_sse2()
 {
@@ -182,18 +189,56 @@ int BLI_cpu_support_sse42()
   return 0;
 }
 
-void BLI_hostname_get(char *buffer, size_t buffer_maxncpy)
+int BLI_cpu_support_avx2()
+{
+/* For reference, also see system_cpu_capabilities_init in Cycles. */
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+  int result[4], num;
+  __cpuid(result, 0);
+  num = result[0];
+
+  if (num >= 1) {
+    __cpuid(result, 0x00000001);
+    const bool os_uses_xsave = (result[2] & (1 << 27)) != 0;
+    const bool cpu_avx = (result[2] & (1 << 28)) != 0;
+    if (os_uses_xsave && cpu_avx) {
+      unsigned int xcr_feature_mask;
+#  if defined(_WIN32)
+      xcr_feature_mask = unsigned(_xgetbv(0));
+#  elif defined(__GNUC__) || defined(__clang__)
+      int edx;
+      __asm__(".byte 0x0f, 0x01, 0xd0" : "=a"(xcr_feature_mask), "=d"(edx) : "c"(0));
+#  else
+      xcr_feature_mask = 0;
+#  endif
+      if ((xcr_feature_mask & 0x6) == 0x6 && num >= 7) {
+#  if defined(_WIN32)
+        __cpuidex(result, 7, 0);
+#  else
+        __asm__("cpuid"
+                : "=a"(result[0]), "=b"(result[1]), "=c"(result[2]), "=d"(result[3])
+                : "a"(7), "c"(0));
+#  endif
+        return (result[1] & (1 << 5)) != 0;
+      }
+    }
+  }
+#endif
+  return 0;
+}
+
+void BLI_hostname_get(MutableCStr buffer)
 {
 #ifndef WIN32
-  if (gethostname(buffer, buffer_maxncpy - 1) < 0) {
-    BLI_strncpy(buffer, "-unknown-", buffer_maxncpy);
+  if (gethostname(buffer.data(), buffer.size() - 1) < 0) {
+    STRNCPY(buffer, "-unknown-");
   }
   /* When `gethostname()` truncates, it doesn't guarantee the trailing `\0`. */
-  buffer[buffer_maxncpy - 1] = '\0';
+  buffer[buffer.size() - 1] = '\0';
 #else
-  DWORD buffer_size_in_out = buffer_maxncpy;
-  if (!GetComputerName(buffer, &buffer_size_in_out)) {
-    BLI_strncpy(buffer, "-unknown-", buffer_maxncpy);
+  DWORD buffer_size_in_out = buffer.size();
+  if (!GetComputerName(buffer.data(), &buffer_size_in_out)) {
+    STRNCPY(buffer, "-unknown-");
   }
 #endif
 }
@@ -213,6 +258,33 @@ int BLI_system_memory_max_in_megabytes_int()
   const size_t limit_megabytes = BLI_system_memory_max_in_megabytes();
   /* NOTE: The result will fit into integer. */
   return int(min_zz(limit_megabytes, size_t(INT_MAX)));
+}
+
+void BLI_system_max_open_files_ensure()
+{
+  /* The Windows maximum is documented as 8192. */
+  constexpr int max_open_files = 8192;
+  bool ok = true;
+
+#if defined(WIN32)
+  if (_getmaxstdio() < max_open_files) {
+    ok = _setmaxstdio(max_open_files) == max_open_files;
+  }
+#else
+  rlimit limit;
+  ok = getrlimit(RLIMIT_NOFILE, &limit) == 0;
+  if (ok && limit.rlim_cur < rlim_t(max_open_files)) {
+    limit.rlim_cur = std::min(rlim_t(max_open_files), limit.rlim_max);
+    ok = setrlimit(RLIMIT_NOFILE, &limit) == 0;
+  }
+#endif
+
+  if (!ok) {
+    CLOG_DEBUG(&LOG,
+               "Failed to ensure max open files is at least %d: %s",
+               max_open_files,
+               strerror(errno));
+  }
 }
 
 }  // namespace blender

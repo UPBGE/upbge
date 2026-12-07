@@ -32,8 +32,8 @@ static int gpu_shader_int(GPUMaterial *mat,
                           GPUNodeStack *out)
 {
   NodeInputInt *node_storage = static_cast<NodeInputInt *>(node->storage);
-  float integer = static_cast<float>(node_storage->integer);
-  return GPU_link(mat, "set_value", GPU_uniform(&integer), &out->link);
+  int integer = node_storage->integer;
+  return GPU_link(mat, "set_int", GPU_uniform(&integer), &out->link);
 }
 
 static void node_build_multi_function(NodeMultiFunctionBuilder &builder)
@@ -62,7 +62,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  common_node_type_base(&ntype, "FunctionNodeInputInt", FN_NODE_INPUT_INT);
+  common_node_type_base(&ntype, "FunctionNodeInputInt"_ustr, FN_NODE_INPUT_INT);
   ntype.ui_name = "Integer";
   ntype.ui_description =
       "Provide an integer value that can be connected to other nodes in the tree";
@@ -71,8 +71,10 @@ static void node_register()
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
   ntype.gpu_fn = gpu_shader_int;
-  bke::node_type_storage(
-      ntype, "NodeInputInt", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeInputInt",
+                         node_free_standard_storage<NodeInputInt>,
+                         node_copy_standard_storage<NodeInputInt>);
   ntype.build_multi_function = node_build_multi_function;
   ntype.materialx_fn = node_shader_materialx;
 

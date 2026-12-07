@@ -128,7 +128,7 @@ class KX_Camera : public KX_GameObject {
   KX_Camera();
   virtual ~KX_Camera();
 
-  blender::GPUViewport *GetGPUViewport();
+  blender::GPUViewport *GetOrCreateGPUViewport();
 
   virtual KX_PythonProxy *NewInstance();
   virtual void ProcessReplica();
@@ -178,8 +178,6 @@ class KX_Camera : public KX_GameObject {
   float GetCameraNear() const;
   /** Gets the far clip distance. */
   float GetCameraFar() const;
-  /** Gets the focal length (only used for stereo rendering) */
-  float GetFocalLength() const;
   /** Gets all camera data. */
   RAS_CameraData *GetCameraData();
 
@@ -258,7 +256,7 @@ class KX_Camera : public KX_GameObject {
 
   EXP_PYMETHOD_DOC_O(KX_Camera, getScreenPosition);
   EXP_PYMETHOD_DOC_VARARGS(KX_Camera, getScreenVect);
-  EXP_PYMETHOD_DOC_VARARGS(KX_Camera, getScreenRay);
+  EXP_PYMETHOD_DOC(KX_Camera, getScreenRay);
 
   static PyObject *pyattr_get_perspective(EXP_PyObjectPlus *self_v,
                                           const EXP_PYATTRIBUTE_DEF *attrdef);

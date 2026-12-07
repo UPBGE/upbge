@@ -2,13 +2,17 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup geo
+ */
+
 #include "BLI_math_vector.hh"
 
-#include "BLI_kdtree.hh"
+#include "BLI_kdtree_new.hh"
 #include "BLI_length_parameterize.hh"
-#include "BLI_math_matrix.h"
 #include "BLI_math_matrix.hh"
-#include "BLI_math_rotation.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
 #include "BLI_task.hh"
 
 #include "BKE_attribute_math.hh"
@@ -58,23 +62,24 @@ static void calc_straight_curve_positions(const float3 &a,
 }
 
 static void find_curve_neighbors(const Span<float3> root_positions,
-                                 const KDTree_3d &old_roots_kdtree,
+                                 const KDTree<float3> &old_roots_kdtree,
                                  Vector<int> &offset_data,
                                  Vector<int> &index_data,
                                  Vector<float> &weight_data)
 {
+  PRF_scope(ProfileCategory::Default);
   const int tot_added_curves = root_positions.size();
   Array<NeighborCurves> neighbors_per_curve(tot_added_curves);
   threading::parallel_for(IndexRange(tot_added_curves), 128, [&](const IndexRange range) {
     for (const int i : range) {
       const float3 root = root_positions[i];
-      std::array<KDTreeNearest_3d, max_neighbors> nearest_n;
-      const int found_neighbors = kdtree_3d_find_nearest_n(
-          &old_roots_kdtree, root, nearest_n.data(), max_neighbors);
+      std::array<KDTree<float3>::Nearest, max_neighbors> nearest_n;
+      const int found_neighbors = old_roots_kdtree.find_nearest_n(
+          root, std::numeric_limits<float>::max(), nearest_n);
       float tot_weight = 0.0f;
       for (const int neighbor_i : IndexRange(found_neighbors)) {
-        KDTreeNearest_3d &nearest = nearest_n[neighbor_i];
-        const float weight = 1.0f / std::max(nearest.dist, 0.00001f);
+        const KDTree<float3>::Nearest &nearest = nearest_n[neighbor_i];
+        const float weight = 1.0f / std::max(std::sqrt(nearest.distance_sq), 0.00001f);
         tot_weight += weight;
         neighbors_per_curve[i].append({nearest.index, weight});
       }
@@ -111,6 +116,7 @@ static void calc_position_without_interpolation(CurvesGeometry &curves,
                                                 const Span<float3> new_normals_su,
                                                 const float4x4 &surface_to_curves_normal_mat)
 {
+  PRF_scope(ProfileCategory::Default);
   const int added_curves_num = root_positions_cu.size();
   const OffsetIndices points_by_curve = curves.points_by_curve();
   MutableSpan<float3> positions_cu = curves.positions_for_write();
@@ -143,6 +149,7 @@ static void calc_position_with_interpolation(CurvesGeometry &curves,
                                              const ReverseUVSampler &reverse_uv_sampler,
                                              const Span<float3> corner_normals_su)
 {
+  PRF_scope(ProfileCategory::Default);
   MutableSpan<float3> positions_cu = curves.positions_for_write();
   const int added_curves_num = root_positions_cu.size();
 
@@ -238,6 +245,12 @@ static void calc_radius_without_interpolation(CurvesGeometry &curves,
                                               const IndexRange new_points_range,
                                               const float radius)
 {
+  const VArray<float> radii = curves.radius();
+  if (const std::optional<float> single = radii.get_if_single()) {
+    if (compare_ff_relative(*single, radius, FLT_EPSILON, 16)) {
+      return;
+    }
+  }
   curves.radius_for_write().slice(new_points_range).fill(radius);
   curves.tag_radii_changed();
 }
@@ -314,6 +327,7 @@ static void calc_radius_with_interpolation(CurvesGeometry &curves,
 AddCurvesOnMeshOutputs add_curves_on_mesh(CurvesGeometry &curves,
                                           const AddCurvesOnMeshInputs &inputs)
 {
+  PRF_scope(ProfileCategory::Default);
   AddCurvesOnMeshOutputs outputs;
 
   const bool use_interpolation = inputs.interpolate_length || inputs.interpolate_point_count ||

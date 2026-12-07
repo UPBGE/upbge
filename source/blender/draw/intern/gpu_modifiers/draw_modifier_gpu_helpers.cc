@@ -1,9 +1,10 @@
 #include "draw_modifier_gpu_helpers.hh"
 
 #include "BKE_image.hh"
+#include "BKE_image_gpu.hh"
 #include "BKE_mesh_gpu.hh"
 
-#include "BLI_hash.h"
+#include "BLI_hash_c.hh"
 
 #include "DEG_depsgraph_query.hh"
 
@@ -84,14 +85,13 @@ gpu::Texture *prepare_gpu_texture_and_texcoords(
     Object *deformed_eval,
     Depsgraph *depsgraph,
     Tex *tex,
-    std::vector<float3> &tex_coords,
+    std::vector<float4> &tex_coords,
     bool &r_tex_is_byte,
     bool &r_tex_is_float,
     int &r_tex_channels,
     bool &r_tex_metadata_cached,
     const std::string &key_prefix,
-    gpu::StorageBuf **r_ssbo_texcoords,
-    bool is_uv_mapping)
+    gpu::StorageBuf **r_ssbo_texcoords)
 {
 
   gpu::Texture *gpu_texture = nullptr;
@@ -111,7 +111,13 @@ gpu::Texture *prepare_gpu_texture_and_texcoords(
 
     if (ima) {
       if (is_non_color) {
-        gpu_texture = BKE_image_get_gpu_texture(ima, &iuser);
+        gpu_texture = BKE_image_acquire_gpu_texture(ima, &iuser);
+        if (gpu_texture) {
+          if (!(ima->runtime && ima->runtime->gpu_texture_override == gpu_texture)) {
+            /* decref as BKE_image_acquire_gpu_texture normally increments refcount (would need another fix, maybe later) */
+            GPU_texture_free(gpu_texture);
+          }
+        }
         if (gpu_texture && !r_tex_metadata_cached) {
           r_tex_is_float = GPU_texture_has_float_format(gpu_texture);
           r_tex_is_byte = !r_tex_is_float;
@@ -125,8 +131,14 @@ gpu::Texture *prepare_gpu_texture_and_texcoords(
                                         std::to_string(iuser.framenr);
         gpu_texture = bke::BKE_mesh_gpu_internal_texture_get(mesh_owner, key_texture);
 
-        const bool is_animated = (ima && ELEM(ima->source, IMA_SRC_SEQUENCE, IMA_SRC_MOVIE));
-        if (!gpu_texture || (is_animated && !gpu_texture)) {
+        /* For colorspaces other than non-color, the GPU texture is not shared with the image system:
+         * BKE_image_acquire_ibuf returns an already color-managed ImBuf, from which we build and
+         * cache our own GPU texture.
+         * The cache key includes iuser.framenr:
+         * - For movies and image sequences, the ImBuf acquisition and GPU texture re-creation happen every frame (performance cost).
+         * - For a simple image, ImBuf acquisition and GPU texture creation happen only once.
+         */
+        if (!gpu_texture) {
           ImBuf *ibuf = BKE_image_acquire_ibuf(ima, &iuser, nullptr);
           if (ibuf && (ibuf->float_buffer.data || ibuf->byte_buffer.data)) {
             gpu::TextureFormat format = ibuf->float_buffer.data ?
@@ -141,8 +153,8 @@ gpu::Texture *prepare_gpu_texture_and_texcoords(
                                                 GPU_TEXTURE_USAGE_SHADER_READ,
                                                 nullptr);
             if (gpu_texture) {
-              gpu::displace_upload_ibuf_to_texture(
-                  gpu_texture, ibuf, ima->colorspace_settings.name);
+              gpu::colormanaged_ibuf_to_gputexture(
+                  gpu_texture, ibuf);
               bke::BKE_mesh_gpu_internal_texture_ensure(
                   mesh_owner, deformed_eval, key_texture, gpu_texture);
 
@@ -196,23 +208,7 @@ gpu::Texture *prepare_gpu_texture_and_texcoords(
       const size_t size_texcoords = tex_coords.size() * sizeof(float4);
       ssbo_texcoords = bke::BKE_mesh_gpu_internal_ssbo_ensure(mesh_owner, deformed_eval, key_texcoords, size_texcoords);
       if (ssbo_texcoords) {
-        std::vector<float4> padded(tex_coords.size());
-
-        for (size_t i = 0; i < tex_coords.size(); ++i) {
-          /* NOTE: For UV mapping MOD_get_texture_coords() only fills
-           * the first two components (u,v) and does not initialize the z component
-           * (see MOD_util.cc -> UV lines 108/109). We are using MEM_new_array_uninitialized
-           * for texco allocation, then tex_coords[i].z can contain garbage and we need to set
-           * it to 0.0 to avoid uploading undefined values to the SSBO to avoid issues in the shader
-           * with TEX_CLIPCUBE or other things which can use .z component. (we could also use
-           * MEM_new_array_zeroed instead of MEM_new_array_uninitialized) - CPU modifier should maybe
-           * use MEM_new_array_zeroed instead of MEM_new_array_uninitialized too to avoid potential issues
-           * (MOD_wave/MOD_warp) */
-          float z = is_uv_mapping ? 0.0f : tex_coords[i].z;
-          padded[i] = float4(tex_coords[i].x, tex_coords[i].y, z, 1.0f);
-        }
-
-        GPU_storagebuf_update(ssbo_texcoords, padded.data());
+        GPU_storagebuf_update(ssbo_texcoords, tex_coords.data());
       }
     }
     *r_ssbo_texcoords = ssbo_texcoords;

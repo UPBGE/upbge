@@ -6,14 +6,14 @@
  * \ingroup bke
  */
 
-#include "BLI_math_base.h"
+#include "BLI_math_base_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_task.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_mesh.hh"
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -106,7 +106,7 @@ void BKE_mesh_merge_customdata_for_apply_modifier(Mesh *mesh)
   MutableAttributeAccessor attributes = mesh->attributes_for_write();
   Vector<SpanAttributeWriter<float2>> uv_map_attrs;
   attributes.foreach_attribute([&](const bke::AttributeIter &iter) {
-    if (iter.storage_type == bke::AttrStorageType::Single) {
+    if (iter.storage_type == bke::GList::StorageType::Single) {
       return;
     }
     if (iter.data_type != AttrType::Float2) {

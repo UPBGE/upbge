@@ -17,15 +17,17 @@
 #include "BKE_paint_types.hh"
 
 #include "BLI_math_axis_angle.hh"
-#include "BLI_math_matrix.h"
 #include "BLI_math_matrix.hh"
-#include "BLI_math_vector.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 
 #include "ED_view3d.hh"
 
 #include "GPU_immediate.hh"
 #include "GPU_matrix.hh"
 #include "GPU_state.hh"
+
+#include "PRF_profile.hh"
 
 #include "WM_api.hh"
 
@@ -88,7 +90,7 @@ static int brush_radius_project(ViewContext *vc, float radius, const float locat
   return 0;
 }
 
-static void pixel_radius_update(PaintCursorContext &pcontext)
+static void pixel_radius_update(PaintCursorOverlayContext &pcontext)
 {
   if (pcontext.is_cursor_over_mesh) {
     pcontext.pixel_radius = brush_radius_project(
@@ -109,7 +111,6 @@ static void pixel_radius_update(PaintCursorContext &pcontext)
 }
 
 /* Special actions taken when paint cursor goes over mesh */
-/* TODO: sculpt only for now. */
 /* TODO: We should not be updating data as part of the drawing callbacks. */
 static void brush_unprojected_size_update(Paint &paint,
                                           Brush &brush,
@@ -146,15 +147,15 @@ static void brush_unprojected_size_update(Paint &paint,
   }
 }
 
-void mesh_cursor_update_and_init(PaintCursorContext &pcontext)
+void mesh_cursor_update_and_init(PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Editor);
   BLI_assert(pcontext.ss != nullptr);
 
   SculptSession &ss = *pcontext.ss;
   Brush &brush = *pcontext.brush;
   bke::PaintRuntime &paint_runtime = *pcontext.paint->runtime;
   ViewContext &vc = pcontext.vc;
-  CursorGeometryInfo gi;
 
   const float2 mval_fl = {
       float(pcontext.mval.x - pcontext.region->winrct.xmin),
@@ -170,24 +171,26 @@ void mesh_cursor_update_and_init(PaintCursorContext &pcontext)
   vert_random_access_ensure(*vc.obact);
   pcontext.prev_active_vert_index = ss.active_vert_index();
   if (!paint_runtime.stroke_active) {
-    pcontext.is_cursor_over_mesh = cursor_geometry_info_update(
+    const std::optional<CursorGeometryInfo> gi = cursor_geometry_info_update(
         *pcontext.depsgraph,
         *pcontext.paint,
         pcontext.sd,
         pcontext.vc,
         pcontext.base,
-        &gi,
         mval_fl,
         (pcontext.brush->falloff_shape == PAINT_FALLOFF_SHAPE_SPHERE));
-    pcontext.location = gi.location;
-    pcontext.normal = gi.normal;
+
+    pcontext.is_cursor_over_mesh = gi.has_value();
+    const CursorGeometryInfo info = gi.value_or(CursorGeometryInfo{});
+    pcontext.location = info.location;
+    pcontext.normal = info.normal;
   }
   else {
     pcontext.is_cursor_over_mesh = paint_runtime.last_hit;
     pcontext.location = paint_runtime.last_location;
   }
 
-  if (bke::paint::supports_scene_size(pcontext.mode)) {
+  if (bke::paint::supports_scene_size(pcontext.mode, brush)) {
     pixel_radius_update(pcontext);
 
     if (BKE_brush_use_locked_size(pcontext.paint, &brush)) {
@@ -242,8 +245,9 @@ static void geometry_preview_lines_draw(const Depsgraph &depsgraph,
   }
 }
 
-void mesh_cursor_active_draw(PaintCursorContext &pcontext)
+void mesh_cursor_active_draw(PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Draw);
   BLI_assert(pcontext.ss != nullptr);
 
   SculptSession &ss = *pcontext.ss;
@@ -290,9 +294,9 @@ void mesh_cursor_active_draw(PaintCursorContext &pcontext)
       break;
     case SCULPT_BRUSH_TYPE_CLOTH: {
       if (brush.cloth_force_falloff_type == BRUSH_CLOTH_FORCE_FALLOFF_PLANE) {
-        /* By definition, the 'Plane Falloff' mode does not have drawable limits.*/
+        /* By definition, the 'Plane Falloff' mode does not have drawable limits. */
         cloth::plane_falloff_preview_draw(
-            pcontext.pos, ss, pcontext.outline_col, pcontext.outline_alpha);
+            pcontext.pos, brush, ss, pcontext.outline_col, pcontext.outline_alpha);
       }
       else if (brush.cloth_force_falloff_type == BRUSH_CLOTH_FORCE_FALLOFF_RADIAL &&
                brush.cloth_simulation_area_type == BRUSH_CLOTH_SIMULATION_AREA_LOCAL)
@@ -344,7 +348,7 @@ static void screen_space_point_draw(const uint gpuattr,
 static void tiling_preview_draw(const uint gpuattr,
                                 const ARegion *region,
                                 const float true_location[3],
-                                const Sculpt &sd,
+                                const Paint &paint,
                                 const Object &ob,
                                 const float radius)
 {
@@ -359,11 +363,11 @@ static void tiling_preview_draw(const uint gpuattr,
   int start[3];
   int end[3];
   int cur[3];
-  const float *step = sd.paint.tile_offset;
+  const float *step = paint.tile_offset;
 
   copy_v3_v3(orgLoc, true_location);
   for (int dim = 0; dim < 3; dim++) {
-    if ((sd.paint.symmetry_flags & (PAINT_TILE_X << dim)) && step[dim] > 0) {
+    if ((paint.symmetry_flags & (PAINT_TILE_X << dim)) && step[dim] > 0) {
       start[dim] = (bounds.min[dim] - orgLoc[dim] - radius) / step[dim];
       end[dim] = (bounds.max[dim] - orgLoc[dim] + radius) / step[dim];
     }
@@ -391,10 +395,11 @@ static void tiling_preview_draw(const uint gpuattr,
 }
 
 static void point_with_symmetry_draw(const PaintMode paint_mode,
+                                     const Brush &brush,
                                      const uint gpuattr,
                                      const ARegion *region,
                                      const float true_location[3],
-                                     const Sculpt *sd,
+                                     const Paint &paint,
                                      const Object &ob,
                                      const float radius)
 {
@@ -411,55 +416,68 @@ static void point_with_symmetry_draw(const PaintMode paint_mode,
       screen_space_point_draw(gpuattr, region, location, ob.object_to_world().ptr(), 3);
 
       /* Tiling. */
-      if (bke::paint::supports_symmetry_tiling(paint_mode)) {
-        BLI_assert(sd && paint_mode == PaintMode::Sculpt);
-        tiling_preview_draw(gpuattr, region, location, *sd, ob, radius);
+      if (bke::paint::supports_symmetry_tiling(paint_mode, brush)) {
+        tiling_preview_draw(gpuattr, region, location, paint, ob, radius);
       }
 
       /* Radial Symmetry. */
-      for (char raxis = 0; raxis < 3; raxis++) {
-        for (int r = 1; r < mesh->radial_symmetry[raxis]; r++) {
-          float angle = 2 * M_PI * r / mesh->radial_symmetry[int(raxis)];
-          location = symmetry_flip(true_location, ePaintSymmetryFlags(i));
-          unit_m4(symm_rot_mat);
-          rotate_m4(symm_rot_mat, raxis + 'X', angle);
-          mul_m4_v3(symm_rot_mat, location);
+      if ((mesh->symmetry & ME_SYMMETRY_RADIAL) &&
+          !(paint_mode == PaintMode::Weight && (mesh->editflag & ME_EDIT_MIRROR_VERTEX_GROUPS)))
+      {
+        for (char raxis = 0; raxis < 3; raxis++) {
+          for (int r = 1; r < mesh->radial_symmetry[raxis]; r++) {
+            float angle = 2 * M_PI * r / mesh->radial_symmetry[int(raxis)];
+            location = symmetry_flip(true_location, ePaintSymmetryFlags(i));
+            unit_m4(symm_rot_mat);
+            rotate_m4(symm_rot_mat, raxis + 'X', angle);
+            mul_m4_v3(symm_rot_mat, location);
 
-          if (bke::paint::supports_symmetry_tiling(paint_mode)) {
-            BLI_assert(sd && paint_mode == PaintMode::Sculpt);
-            tiling_preview_draw(gpuattr, region, location, *sd, ob, radius);
+            if (bke::paint::supports_symmetry_tiling(paint_mode, brush)) {
+              tiling_preview_draw(gpuattr, region, location, paint, ob, radius);
+            }
+            screen_space_point_draw(gpuattr, region, location, ob.object_to_world().ptr(), 3);
           }
-          screen_space_point_draw(gpuattr, region, location, ob.object_to_world().ptr(), 3);
         }
       }
     }
   }
 }
 
-static void inactive_cursor_draw(PaintCursorContext &pcontext)
+static void inactive_cursor_draw(PaintCursorOverlayContext &pcontext)
 {
+  const bool has_cube_tip = BKE_brush_has_cube_tip(pcontext.brush, pcontext.mode);
+  const float roundness = has_cube_tip ? pcontext.brush->tip_roundness : 1.0f;
+  const float tip_scale_x = has_cube_tip ? pcontext.brush->tip_scale_x : 1.0f;
+  const float alpha = std::clamp(BKE_brush_alpha_get(pcontext.paint, pcontext.brush), 0.0f, 1.0f);
+
   GPU_line_width(1.0f);
   /* Reduce alpha to increase the contrast when the cursor is over the mesh. */
   immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha * 0.8);
-  imm_draw_circle_wire_3d(
-      pcontext.pos, pcontext.translation[0], pcontext.translation[1], pcontext.final_radius, 80);
-  immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha * 0.35f);
-  imm_draw_circle_wire_3d(
+  gpu::imm_draw_rounded_box_wire_3d(
       pcontext.pos,
       pcontext.translation[0],
       pcontext.translation[1],
-      pcontext.final_radius *
-          clamp_f(BKE_brush_alpha_get(pcontext.paint, pcontext.brush), 0.0f, 1.0f),
+      float2(pcontext.final_radius, pcontext.final_radius * tip_scale_x),
+      float2(pcontext.final_radius * roundness, pcontext.final_radius * roundness * tip_scale_x),
+      80);
+  immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha * 0.35f);
+  gpu::imm_draw_rounded_box_wire_3d(
+      pcontext.pos,
+      pcontext.translation[0],
+      pcontext.translation[1],
+      float2(pcontext.final_radius * alpha, pcontext.final_radius * alpha * tip_scale_x),
+      float2(pcontext.final_radius * alpha * roundness,
+             pcontext.final_radius * alpha * roundness * tip_scale_x),
       80);
 }
 
-static void object_space_radius_update(PaintCursorContext &pcontext)
+static void object_space_radius_update(PaintCursorOverlayContext &pcontext)
 {
   pcontext.radius = object_space_radius_get(
       pcontext.vc, *pcontext.paint, *pcontext.brush, pcontext.location);
 }
 
-static void pose_brush_segments_draw(const PaintCursorContext &pcontext)
+static void pose_brush_segments_draw(const PaintCursorOverlayContext &pcontext)
 {
   SculptSession &ss = *pcontext.ss;
   immUniformColor4f(1.0f, 1.0f, 1.0f, 0.8f);
@@ -477,7 +495,7 @@ static void pose_brush_segments_draw(const PaintCursorContext &pcontext)
   immEnd();
 }
 
-static void pose_brush_origins_draw(const PaintCursorContext &pcontext)
+static void pose_brush_origins_draw(const PaintCursorOverlayContext &pcontext)
 {
 
   SculptSession &ss = *pcontext.ss;
@@ -491,7 +509,7 @@ static void pose_brush_origins_draw(const PaintCursorContext &pcontext)
   }
 }
 
-static void boundary_preview_pivot_draw(const PaintCursorContext &pcontext)
+static void boundary_preview_pivot_draw(const PaintCursorOverlayContext &pcontext)
 {
   if (!pcontext.ss->boundary_preview) {
     /* There is no guarantee that a boundary preview exists as there may be no boundaries
@@ -506,18 +524,18 @@ static void boundary_preview_pivot_draw(const PaintCursorContext &pcontext)
                           3);
 }
 
-static void boundary_preview_update(const PaintCursorContext &pcontext)
+static void boundary_preview_update(const PaintCursorOverlayContext &pcontext)
 {
   SculptSession &ss = *pcontext.ss;
   /* Needed for updating the necessary SculptSession data in order to initialize the
    * boundary data for the preview. */
-  BKE_sculpt_update_object_for_edit(pcontext.depsgraph, pcontext.vc.obact, false);
+  BKE_sculptsession_update_for_edit(pcontext.depsgraph, pcontext.vc.obact, false);
 
   ss.boundary_preview = boundary::preview_data_init(
       *pcontext.depsgraph, *pcontext.vc.obact, pcontext.brush, pcontext.radius);
 }
 
-static float3 get_active_vertex_position(const PaintCursorContext &pcontext)
+static float3 get_active_vertex_position(const PaintCursorOverlayContext &pcontext)
 {
   Object &active_object = *pcontext.vc.obact;
 
@@ -539,7 +557,7 @@ static float3 get_active_vertex_position(const PaintCursorContext &pcontext)
   return pcontext.ss->active_vert_position(*pcontext.depsgraph, active_object);
 }
 
-static void screen_space_overlays_draw(const PaintCursorContext &pcontext)
+static void screen_space_overlays_draw(const PaintCursorOverlayContext &pcontext)
 {
   const Brush &brush = *pcontext.brush;
   Object &active_object = *pcontext.vc.obact;
@@ -550,10 +568,11 @@ static void screen_space_overlays_draw(const PaintCursorContext &pcontext)
   if (math::distance(active_vertex_co, pcontext.location) < pcontext.radius) {
     immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha);
     point_with_symmetry_draw(pcontext.mode,
+                             brush,
                              pcontext.pos,
                              pcontext.region,
                              active_vertex_co,
-                             pcontext.sd,
+                             *pcontext.paint,
                              active_object,
                              pcontext.radius);
   }
@@ -603,7 +622,7 @@ static void screen_space_overlays_draw(const PaintCursorContext &pcontext)
       const bool update_previews = pcontext.prev_active_vert_index !=
                                    pcontext.ss->active_vert_index();
       if (update_previews || !ss.pose_ik_chain_preview) {
-        BKE_sculpt_update_object_for_edit(pcontext.depsgraph, &active_object, false);
+        BKE_sculptsession_update_for_edit(pcontext.depsgraph, &active_object, false);
 
         /* Free the previous pose brush preview. */
         if (ss.pose_ik_chain_preview) {
@@ -628,7 +647,7 @@ static void screen_space_overlays_draw(const PaintCursorContext &pcontext)
   }
 }
 
-static void object_space_overlays_draw(const PaintCursorContext &pcontext)
+static void object_space_overlays_draw(const PaintCursorOverlayContext &pcontext)
 {
   if (pcontext.mode != PaintMode::Sculpt) {
     return;
@@ -663,20 +682,38 @@ static void object_space_overlays_draw(const PaintCursorContext &pcontext)
   }
 }
 
-static void cursor_space_drawing_setup(const PaintCursorContext &pcontext)
+static void cursor_space_drawing_setup(const PaintCursorOverlayContext &pcontext)
 {
-  const float4x4 cursor_trans = math::translate(pcontext.vc.obact->object_to_world(),
-                                                pcontext.location);
-
-  const float3 z_axis = {0.0f, 0.0f, 1.0f};
-
-  const float3 normal = bke::brush::supports_tilt(*pcontext.brush) ?
+  const Brush *brush = pcontext.brush;
+  const float3 normal = bke::brush::supports_tilt(*brush) ?
                             tilt_apply_to_normal(*pcontext.vc.obact,
                                                  float4x4(pcontext.vc.rv3d->viewinv),
                                                  pcontext.normal,
                                                  pcontext.tilt,
                                                  pcontext.brush->tilt_strength_factor) :
                             pcontext.normal;
+
+  if (BKE_brush_has_cube_tip(brush, pcontext.mode)) {
+    float local_mat[4][4];
+    float local_mat_inv[4][4];
+
+    /* TODO: For brushes that does not support rake, we should allow users to set a starting
+     * rotation. Should be implemented after moving Rake and Rotation settings from the texture
+     * datablock. */
+    const float tip_rotation = bke::brush::tip_rotation_get(*pcontext.paint, *pcontext.brush);
+    const float3 motion_normal = calc_motion_normal_from_angle(
+        pcontext.vc, pcontext.location, tip_rotation);
+    calc_brush_local_mat(normal, motion_normal, pcontext.location, 1.0f, local_mat, local_mat_inv);
+
+    GPU_matrix_mul(pcontext.vc.obact->object_to_world().ptr());
+    GPU_matrix_mul(local_mat_inv);
+    return;
+  }
+
+  const float4x4 cursor_trans = math::translate(pcontext.vc.obact->object_to_world(),
+                                                pcontext.location);
+
+  const float3 z_axis = {0.0f, 0.0f, 1.0f};
 
   const math::AxisAngle between_vecs(z_axis, normal);
   const float4x4 cursor_rot = math::from_rotation<float4x4>(between_vecs);
@@ -685,19 +722,33 @@ static void cursor_space_drawing_setup(const PaintCursorContext &pcontext)
   GPU_matrix_mul(cursor_rot.ptr());
 }
 
-static void main_inactive_cursor_draw(const PaintCursorContext &pcontext)
+static void main_inactive_cursor_draw(const PaintCursorOverlayContext &pcontext)
 {
+  bool has_cube_tip = BKE_brush_has_cube_tip(pcontext.brush, pcontext.mode);
+  const float roundness = has_cube_tip ? pcontext.brush->tip_roundness : 1.0f;
+  const float tip_scale_x = has_cube_tip ? pcontext.brush->tip_scale_x : 1.0f;
+  const float alpha = std::clamp(BKE_brush_alpha_get(pcontext.paint, pcontext.brush), 0.0f, 1.0f);
+
   immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha);
   GPU_line_width(2.0f);
-  imm_draw_circle_wire_3d(pcontext.pos, 0, 0, pcontext.radius, 80);
 
-  GPU_line_width(1.0f);
-  immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha * 0.5f);
-  imm_draw_circle_wire_3d(
+  gpu::imm_draw_rounded_box_wire_3d(
       pcontext.pos,
       0,
       0,
-      pcontext.radius * clamp_f(BKE_brush_alpha_get(pcontext.paint, pcontext.brush), 0.0f, 1.0f),
+      float2(pcontext.radius, pcontext.radius * tip_scale_x),
+      float2(pcontext.radius * roundness, pcontext.radius * roundness * tip_scale_x),
+      80);
+
+  GPU_line_width(1.0f);
+  immUniformColor3fvAlpha(pcontext.outline_col, pcontext.outline_alpha * 0.5f);
+  gpu::imm_draw_rounded_box_wire_3d(
+      pcontext.pos,
+      0,
+      0,
+      float2(pcontext.radius * alpha, pcontext.radius * alpha * tip_scale_x),
+      float2(pcontext.radius * alpha * roundness,
+             pcontext.radius * alpha * roundness * tip_scale_x),
       80);
 }
 
@@ -719,7 +770,7 @@ static void layer_brush_height_preview_draw(const uint gpuattr,
   GPU_matrix_pop();
 }
 
-static void cursor_space_overlays_draw(const PaintCursorContext &pcontext)
+static void cursor_space_overlays_draw(const PaintCursorOverlayContext &pcontext)
 {
   const Brush &brush = *pcontext.brush;
   /* Main inactive cursor. */
@@ -759,8 +810,9 @@ static void cursor_space_overlays_draw(const PaintCursorContext &pcontext)
   }
 }
 
-void mesh_cursor_inactive_draw(PaintCursorContext &pcontext)
+void mesh_cursor_inactive_draw(PaintCursorOverlayContext &pcontext)
 {
+  PRF_scope(ProfileCategory::Draw);
   if (!pcontext.is_cursor_over_mesh) {
     inactive_cursor_draw(pcontext);
     return;

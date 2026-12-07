@@ -18,12 +18,12 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bool>("Selection"_ustr)
       .default_value(true)
       .hide_value()
-      .field_on_all()
+      .evaluated_geometry_field()
       .description("Either a curve or instance selection");
   b.add_input<decl::Bool>("Instances as Layers"_ustr)
       .default_value(true)
       .description("Create a separate layer for each instance");
-  b.add_output<decl::Geometry>("Grease Pencil"_ustr).propagate_all();
+  b.add_output<decl::Geometry>("Grease Pencil"_ustr).propagate_all_geometry();
 }
 
 static GreasePencil *curves_to_grease_pencil_with_one_layer(
@@ -88,10 +88,10 @@ static GreasePencil *curve_instances_to_grease_pencil_layers(
 
   VectorSet<Material *> all_materials;
   grease_pencil->add_layers_with_empty_drawings_for_eval(layer_num);
-  instance_selection.foreach_index([&](const int instance_i) {
+  instance_selection.foreach_index([&](const int instance_i, const int layer_i) {
     const bke::InstanceReference &reference = references[reference_handles[instance_i]];
 
-    bke::greasepencil::Layer &layer = grease_pencil->layer(instance_i);
+    bke::greasepencil::Layer &layer = grease_pencil->layer(layer_i);
     bke::greasepencil::Drawing &drawing = *grease_pencil->get_eval_drawing(layer);
     layer.set_name(reference.name());
     layer.set_local_transform(transforms[instance_i]);
@@ -113,8 +113,8 @@ static GreasePencil *curve_instances_to_grease_pencil_layers(
 
     /* Remap material indices. */
     bke::SpanAttributeWriter<int> material_indices =
-        strokes.attributes_for_write().lookup_or_add_for_write_span<int>("material_index",
-                                                                         bke::AttrDomain::Curve);
+        strokes.attributes_for_write().ensure_for_write_span<int>("material_index",
+                                                                  bke::AttrDomain::Curve);
     for (int &material_index : material_indices.span) {
       if (material_index >= 0 && material_index < new_material_indices.size()) {
         material_index = new_material_indices[material_index];
@@ -221,14 +221,15 @@ static void node_geo_exec(GeoNodeExecParams params)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeCurvesToGreasePencil", GEO_NODE_CURVES_TO_GREASE_PENCIL);
+  geo_node_type_base(
+      &ntype, "GeometryNodeCurvesToGreasePencil"_ustr, GEO_NODE_CURVES_TO_GREASE_PENCIL);
   ntype.ui_name = "Curves to Grease Pencil";
   ntype.ui_description = "Convert the curves in each top-level instance into Grease Pencil layer";
   ntype.enum_name_legacy = "CURVES_TO_GREASE_PENCIL";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.geometry_node_execute = node_geo_exec;
   ntype.declare = node_declare;
-  bke::node_type_size(ntype, 160, 100, 320);
+  ntype.default_width = bke::NodeWidth::_180;
 
   bke::node_register_type(ntype);
 }

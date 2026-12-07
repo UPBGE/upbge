@@ -50,6 +50,8 @@ class GLIndexBuf : public IndexBuf {
 
   void update_sub(uint start, uint len, const void *data) override;
 
+  void copy_sub(IndexBuf &source_buf, Span<IndexBufCopyRange> ranges) override;
+
  private:
   bool is_active() const;
   void strip_restart_indices() override

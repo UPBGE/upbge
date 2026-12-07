@@ -14,7 +14,8 @@
 
 namespace blender {
 
-struct BMEditMesh;
+struct BMesh;
+struct EditMesh;
 struct Depsgraph;
 struct Mesh;
 struct Object;
@@ -42,6 +43,11 @@ struct GeometryDeformation {
    * evaluated data. This may be empty if not available.
    */
   Span<float3x3> deform_mats;
+  /**
+   * Will be empty when handle attribute does not exist.
+   */
+  Span<float3> handle_positions_left;
+  Span<float3> handle_positions_right;
 
   float3 translation_from_deformed_to_original(const int position_i,
                                                const float3 &translation) const
@@ -75,11 +81,8 @@ GeometryDeformation get_evaluated_grease_pencil_drawing_deformation(
  * Disable subdivision-surface temporal, get mapped coordinates, and enable it.
  */
 Array<float3> BKE_crazyspace_get_mapped_editverts(Depsgraph *depsgraph, Object *obedit);
-void BKE_crazyspace_set_quats_editmesh(BMEditMesh *em,
-                                       Span<float3> origcos,
-                                       Span<float3> mappedcos,
-                                       float (*quats)[4],
-                                       bool use_select);
+void BKE_crazyspace_set_quats_editmesh(
+    BMesh *bm, Span<float3> origcos, Span<float3> mappedcos, float (*quats)[4], bool use_select);
 void BKE_crazyspace_set_quats_mesh(Mesh *mesh,
                                    Span<float3> origcos,
                                    Span<float3> mappedcos,
@@ -91,7 +94,7 @@ void BKE_crazyspace_set_quats_mesh(Mesh *mesh,
 int BKE_crazyspace_get_first_deform_matrices_editbmesh(Depsgraph *depsgraph,
                                                        Scene *,
                                                        Object *,
-                                                       BMEditMesh *em,
+                                                       EditMesh *em,
                                                        Array<float3x3, 0> &deformmats,
                                                        Array<float3, 0> &deformcos);
 int BKE_sculpt_get_first_deform_matrices(Depsgraph *depsgraph,

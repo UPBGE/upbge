@@ -11,6 +11,7 @@
 #include "nodes/vk_begin_query_node.hh"
 #include "nodes/vk_begin_rendering_node.hh"
 #include "nodes/vk_blit_image_node.hh"
+#include "nodes/vk_build_acceleration_structure_node.hh"
 #include "nodes/vk_clear_attachments_node.hh"
 #include "nodes/vk_clear_color_image_node.hh"
 #include "nodes/vk_clear_depth_stencil_image_node.hh"
@@ -29,6 +30,7 @@
 #include "nodes/vk_fill_buffer_node.hh"
 #include "nodes/vk_reset_query_pool_node.hh"
 #include "nodes/vk_synchronization_node.hh"
+#include "nodes/vk_synchronize_readback_node.hh"
 #include "nodes/vk_update_buffer_node.hh"
 #include "nodes/vk_update_mipmaps_node.hh"
 
@@ -38,6 +40,53 @@ namespace blender::gpu::render_graph {
  * Index of a node inside the render graph.
  */
 using NodeHandle = uint64_t;
+
+/**
+ * Block-allocated storage for node data.
+ *
+ * Uses an index counter (`next`) instead of clear + append.
+ * On reset, only the counter resets to 0 (memory is preserved and reused).
+ * When storage is full, grows by 1024-element blocks.
+ */
+template<typename T, int BlockSize = 1024> struct VKNodeStorage {
+  Vector<T> data;
+  int64_t next = 0;
+
+  T &alloc(int64_t &r_index)
+  {
+    if (next >= data.size()) {
+      data.resize(data.size() + BlockSize);
+    }
+    int64_t index = next++;
+    r_index = index;
+    return data[index];
+  }
+
+  void reset()
+  {
+    next = 0;
+  }
+
+  T &operator[](int64_t index)
+  {
+    return data[index];
+  }
+
+  const T &operator[](int64_t index) const
+  {
+    return data[index];
+  }
+
+  int64_t size() const
+  {
+    return next;
+  }
+
+  int64_t capacity() const
+  {
+    return data.capacity();
+  }
+};
 
 /**
  * Node storage for nodes that uses large data structs.
@@ -54,25 +103,29 @@ struct VKRenderGraphStorage {
   Vector<VKCopyBufferToImageNode::Data, 1024> copy_buffer_to_image;
   Vector<VKCopyImageNode::Data, 1024> copy_image;
   Vector<VKCopyImageToBufferNode::Data, 1024> copy_image_to_buffer;
-  Vector<VKDrawNode::Data, 1024> draw;
-  Vector<VKDrawIndexedNode::Data, 1024> draw_indexed;
-  Vector<VKDrawIndexedIndirectNode::Data, 1024> draw_indexed_indirect;
-  Vector<VKDrawIndirectNode::Data, 1024> draw_indirect;
+  VKNodeStorage<VKDrawNode::Data> draw;
+  VKNodeStorage<VKDrawIndexedNode::Data> draw_indexed;
+  VKNodeStorage<VKDrawIndexedIndirectNode::Data> draw_indexed_indirect;
+  VKNodeStorage<VKDrawIndirectNode::Data> draw_indirect;
+  VKNodeStorage<VKCopyBufferNode::Data> copy_buffer;
   Vector<uint8_t> push_constants;
+  Vector<VKBuildAccelerationStructureNode::Data, 1024> build_acceleration_structure;
 
   void reset()
   {
-    begin_rendering.clear_and_shrink();
-    clear_attachments.clear_and_shrink();
-    blit_image.clear_and_shrink();
-    copy_buffer_to_image.clear_and_shrink();
-    copy_image.clear_and_shrink();
-    copy_image_to_buffer.clear_and_shrink();
-    draw.clear_and_shrink();
-    draw_indexed.clear_and_shrink();
-    draw_indexed_indirect.clear_and_shrink();
-    draw_indirect.clear_and_shrink();
+    begin_rendering.clear();
+    clear_attachments.clear();
+    blit_image.clear();
+    copy_buffer_to_image.clear();
+    copy_image.clear();
+    copy_image_to_buffer.clear();
+    draw.reset();
+    draw_indexed.reset();
+    draw_indexed_indirect.reset();
+    draw_indirect.reset();
+    copy_buffer.reset();
     push_constants.clear();
+    build_acceleration_structure.clear_and_shrink();
   }
 };
 
@@ -89,7 +142,6 @@ struct VKRenderGraphNode {
     VKBeginQueryNode::Data begin_query;
     VKClearColorImageNode::Data clear_color_image;
     VKClearDepthStencilImageNode::Data clear_depth_stencil_image;
-    VKCopyBufferNode::Data copy_buffer;
     VKDispatchNode::Data dispatch;
     VKDispatchIndirectNode::Data dispatch_indirect;
     VKEndQueryNode::Data end_query;
@@ -97,15 +149,16 @@ struct VKRenderGraphNode {
     VKFillBufferNode::Data fill_buffer;
     VKResetQueryPoolNode::Data reset_query_pool;
     VKSynchronizationNode::Data synchronization;
+    VKSynchronizeReadbackNode::Data synchronize_readback;
     VKUpdateBufferNode::Data update_buffer;
     VKUpdateMipmapsNode::Data update_mipmaps;
     int64_t storage_index = -1;
   };
 
   struct {
-    /* Range where the input/output buffers are stored inside #VKRenderGraph.buffer_links_.*/
+    /** Range where the input/output buffers are stored inside #VKRenderGraph.buffer_links_. */
     IndexRange buffers;
-    /* Range where the input/output images are stored inside #VKRenderGraph.image_links_.*/
+    /** Range where the input/output images are stored inside #VKRenderGraph.image_links_. */
     IndexRange images;
   } links;
 
@@ -150,6 +203,44 @@ struct VKRenderGraphNode {
   }
 
   /**
+   * Allocate node data in storage for the new draw node model.
+   *
+   * Sets the node type and returns a reference to the in-place data inside the render graph.
+   * Caller can then update the data directly, what will remove a copy later on.
+   * After the data is set, the caller needs to call finalize_node.
+   *
+   * Currently only implemented for Draw nodes as other nodes don't benefit from this pattern.
+   */
+  template<typename NodeInfo>
+  typename NodeInfo::Data &alloc_node_data(VKRenderGraphStorage &storage)
+  {
+    BLI_assert(type == VKNodeType::UNUSED);
+    type = NodeInfo::node_type;
+    return NodeInfo::alloc_node_data(storage, storage_index);
+  }
+
+  /**
+   * Finalize a node by building its resource links.
+   *
+   * To be called after the caller has written data into the storage slot
+   * obtained via alloc_node_data.
+   */
+  template<typename NodeInfo>
+  void finalize_node(VKRenderGraphStorage &storage,
+                     VKResourceStateTracker &resources,
+                     VKRenderGraphLinks &links,
+                     const typename NodeInfo::CreateInfo &create_info)
+  {
+    NodeInfo node_info;
+    int64_t buffer_index_start = links.buffers.size();
+    int64_t image_index_start = links.images.size();
+    node_info.build_links(
+        resources, links, create_info, NodeInfo::storage_data(storage, storage_index));
+    this->links.buffers = IndexRange::from_begin_end(buffer_index_start, links.buffers.size());
+    this->links.images = IndexRange::from_begin_end(image_index_start, links.images.size());
+  }
+
+  /**
    * Get the pipeline stage of the node.
    *
    * Pipeline stage is used to update `src/dst_stage_masks` of the VKCommandBuilder.
@@ -163,6 +254,8 @@ struct VKRenderGraphNode {
         return VKBeginQueryNode::pipeline_stage;
       case VKNodeType::BEGIN_RENDERING:
         return VKBeginRenderingNode::pipeline_stage;
+      case VKNodeType::BUILD_ACCELERATION_STRUCTURE:
+        return VKBuildAccelerationStructureNode::pipeline_stage;
       case VKNodeType::CLEAR_ATTACHMENTS:
         return VKClearAttachmentsNode::pipeline_stage;
       case VKNodeType::CLEAR_COLOR_IMAGE:
@@ -201,6 +294,8 @@ struct VKRenderGraphNode {
         return VKResetQueryPoolNode::pipeline_stage;
       case VKNodeType::SYNCHRONIZATION:
         return VKSynchronizationNode::pipeline_stage;
+      case VKNodeType::SYNCHRONIZE_READBACK:
+        return VKSynchronizeReadbackNode::pipeline_stage;
       case VKNodeType::UPDATE_BUFFER:
         return VKUpdateBufferNode::pipeline_stage;
       case VKNodeType::UPDATE_MIPMAPS:
@@ -244,6 +339,9 @@ struct VKRenderGraphNode {
 
         BUILD_COMMANDS(VKNodeType::BEGIN_QUERY, VKBeginQueryNode, begin_query)
         BUILD_COMMANDS_STORAGE(VKNodeType::BEGIN_RENDERING, VKBeginRenderingNode, begin_rendering)
+        BUILD_COMMANDS_STORAGE(VKNodeType::BUILD_ACCELERATION_STRUCTURE,
+                               VKBuildAccelerationStructureNode,
+                               build_acceleration_structure)
         BUILD_COMMANDS_STORAGE(
             VKNodeType::CLEAR_ATTACHMENTS, VKClearAttachmentsNode, clear_attachments)
         BUILD_COMMANDS(VKNodeType::CLEAR_COLOR_IMAGE, VKClearColorImageNode, clear_color_image)
@@ -254,7 +352,7 @@ struct VKRenderGraphNode {
         BUILD_COMMANDS(VKNodeType::END_RENDERING, VKEndRenderingNode, end_rendering)
         BUILD_COMMANDS(VKNodeType::FILL_BUFFER, VKFillBufferNode, fill_buffer)
         BUILD_COMMANDS(VKNodeType::UPDATE_BUFFER, VKUpdateBufferNode, update_buffer)
-        BUILD_COMMANDS(VKNodeType::COPY_BUFFER, VKCopyBufferNode, copy_buffer)
+        BUILD_COMMANDS_STORAGE(VKNodeType::COPY_BUFFER, VKCopyBufferNode, copy_buffer)
         BUILD_COMMANDS_STORAGE(
             VKNodeType::COPY_BUFFER_TO_IMAGE, VKCopyBufferToImageNode, copy_buffer_to_image)
         BUILD_COMMANDS_STORAGE(VKNodeType::COPY_IMAGE, VKCopyImageNode, copy_image)
@@ -263,6 +361,8 @@ struct VKRenderGraphNode {
         BUILD_COMMANDS_STORAGE(VKNodeType::BLIT_IMAGE, VKBlitImageNode, blit_image)
         BUILD_COMMANDS(VKNodeType::RESET_QUERY_POOL, VKResetQueryPoolNode, reset_query_pool)
         BUILD_COMMANDS(VKNodeType::SYNCHRONIZATION, VKSynchronizationNode, synchronization)
+        BUILD_COMMANDS(
+            VKNodeType::SYNCHRONIZE_READBACK, VKSynchronizeReadbackNode, synchronize_readback)
         BUILD_COMMANDS(VKNodeType::UPDATE_MIPMAPS, VKUpdateMipmapsNode, update_mipmaps)
         BUILD_COMMANDS(VKNodeType::DISPATCH, VKDispatchNode, dispatch)
         BUILD_COMMANDS(VKNodeType::DISPATCH_INDIRECT, VKDispatchIndirectNode, dispatch_indirect)
@@ -291,11 +391,13 @@ struct VKRenderGraphNode {
   }
 
       FREE_DATA(VKNodeType::UPDATE_BUFFER, VKUpdateBufferNode, update_buffer)
+
 #undef FREE_DATA
 
       case VKNodeType::UNUSED:
       case VKNodeType::BEGIN_QUERY:
       case VKNodeType::BEGIN_RENDERING:
+      case VKNodeType::BUILD_ACCELERATION_STRUCTURE:
       case VKNodeType::CLEAR_ATTACHMENTS:
       case VKNodeType::CLEAR_COLOR_IMAGE:
       case VKNodeType::CLEAR_DEPTH_STENCIL_IMAGE:
@@ -309,6 +411,7 @@ struct VKRenderGraphNode {
       case VKNodeType::BLIT_IMAGE:
       case VKNodeType::RESET_QUERY_POOL:
       case VKNodeType::SYNCHRONIZATION:
+      case VKNodeType::SYNCHRONIZE_READBACK:
       case VKNodeType::UPDATE_MIPMAPS:
       case VKNodeType::DISPATCH:
       case VKNodeType::DISPATCH_INDIRECT:
@@ -334,7 +437,7 @@ struct VKRenderGraphNode {
   }
 };
 
-BLI_STATIC_ASSERT(sizeof(VKRenderGraphNode) <= 96,
+BLI_STATIC_ASSERT(sizeof(VKRenderGraphNode) <= 104,
                   "VKRenderGraphNode should be kept small. Consider moving data to the "
                   "VKRenderGraphStorage class.");
 

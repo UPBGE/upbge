@@ -7,7 +7,6 @@
 #include "usd_reader_curve.hh"
 #include "usd.hh"
 #include "usd_attribute_utils.hh"
-#include "usd_hash_types.hh"
 
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
@@ -159,8 +158,8 @@ void USDCurvesReader::read_velocities(bke::CurvesGeometry &curves,
 
   if (!velocities.empty()) {
     bke::MutableAttributeAccessor attributes = curves.attributes_for_write();
-    bke::SpanAttributeWriter<float3> velocity =
-        attributes.lookup_or_add_for_write_only_span<float3>("velocity", bke::AttrDomain::Point);
+    bke::SpanAttributeWriter<float3> velocity = attributes.ensure_for_write_only_span<float3>(
+        "velocity", bke::AttrDomain::Point);
 
     Span<pxr::GfVec3f> usd_data(velocities.cdata(), velocities.size());
     velocity.span.copy_from(usd_data.cast<float3>());
@@ -331,14 +330,19 @@ void USDBasisCurvesReader::read_curve_sample(Curves *curves_id, const pxr::UsdTi
   }
 
   if (!usd_widths.empty()) {
-    MutableSpan<float> radii = curves.radius_for_write();
     Span<float> widths = Span(usd_widths.cdata(), usd_widths.size());
 
     pxr::TfToken widths_interp = curve_prim_.GetWidthsInterpolation();
     if (widths_interp == pxr::UsdGeomTokens->constant || widths.size() == 1) {
-      radii.fill(widths[0] / 2.0f);
+      set_single_value(curves.attributes_for_write(),
+                       "radius",
+                       bke::AttrDomain::Point,
+                       bke::AttrType::Float,
+                       bke::AttributeInitValue(widths[0] / 2.0f));
     }
     else {
+      MutableSpan<float> radii = curves.radius_for_write();
+
       const bool is_bezier_vertex_interp = (type == pxr::UsdGeomTokens->cubic &&
                                             basis == pxr::UsdGeomTokens->bezier &&
                                             widths_interp == pxr::UsdGeomTokens->vertex);

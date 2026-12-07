@@ -9,7 +9,7 @@
 #include <sstream>
 
 #include "BKE_global.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 #include "CLG_log.h"
 
 #include "vk_backend.hh"
@@ -95,8 +95,6 @@ void VKContext::process_frame_timings()
 
 bool VKContext::debug_capture_begin(const char *title)
 {
-  flush_render_graph(RenderGraphFlushFlags::SUBMIT | RenderGraphFlushFlags::WAIT_FOR_COMPLETION |
-                     RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
   return VKBackend::get().debug_capture_begin(title);
 }
 
@@ -116,8 +114,6 @@ bool VKBackend::debug_capture_begin(const char *title)
 
 void VKContext::debug_capture_end()
 {
-  flush_render_graph(RenderGraphFlushFlags::SUBMIT | RenderGraphFlushFlags::WAIT_FOR_COMPLETION |
-                     RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
   VKBackend::get().debug_capture_end();
 }
 
@@ -177,13 +173,13 @@ void VKDebuggingTools::deinit(VkInstance vk_instance)
 void object_label(VkObjectType vk_object_type, uint64_t object_handle, const char *name)
 {
   const VKDevice &device = VKBackend::get().device;
-  if (G.debug & G_DEBUG_GPU && device.functions.vkSetDebugUtilsObjectName && object_handle != 0) {
+  if (G.debug & G_DEBUG_GPU && volk::vkSetDebugUtilsObjectNameEXT && object_handle != 0) {
     VkDebugUtilsObjectNameInfoEXT info = {};
     info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
     info.objectType = vk_object_type;
     info.objectHandle = object_handle;
     info.pObjectName = name;
-    device.functions.vkSetDebugUtilsObjectName(device.vk_handle(), &info);
+    volk::vkSetDebugUtilsObjectNameEXT(device.vk_handle(), &info);
   }
 }
 
@@ -252,7 +248,8 @@ messenger_callback(VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,
       debugging_tools.print_labels(callback_data);
     }
   }
-  else {
+  else if (G.debug & G_DEBUG_GPU) {
+    /* Driver messages can flood the console, only report them when debugging the GPU. */
     const char *format = "%s: %s";
     CLOG_AT_LEVEL(&LOG, level, format, callback_data->pMessageIdName, callback_data->pMessage);
   }
@@ -262,12 +259,11 @@ messenger_callback(VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,
 
 void VKDebuggingTools::init_messenger(VkInstance vk_instance)
 {
-  if (vk_debug_utils_messenger) {
+  if (vk_debug_utils_messenger != VK_NULL_HANDLE) {
     return;
   }
 
-  VKDevice &device = VKBackend::get().device;
-  if (!device.functions.vkCreateDebugUtilsMessenger) {
+  if (!volk::vkCreateDebugUtilsMessengerEXT) {
     return;
   }
 
@@ -284,19 +280,18 @@ void VKDebuggingTools::init_messenger(VkInstance vk_instance)
                             VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
   create_info.pfnUserCallback = messenger_callback;
   create_info.pUserData = this;
-  device.functions.vkCreateDebugUtilsMessenger(
+  volk::vkCreateDebugUtilsMessengerEXT(
       vk_instance, &create_info, nullptr, &vk_debug_utils_messenger);
 }
 
 void VKDebuggingTools::destroy_messenger(VkInstance vk_instance)
 {
-  if (vk_debug_utils_messenger == nullptr) {
+  if (vk_debug_utils_messenger == VK_NULL_HANDLE) {
     return;
   }
 
-  VKDevice &device = VKBackend::get().device;
-  device.functions.vkDestroyDebugUtilsMessenger(vk_instance, vk_debug_utils_messenger, nullptr);
-  vk_debug_utils_messenger = nullptr;
+  volk::vkDestroyDebugUtilsMessengerEXT(vk_instance, vk_debug_utils_messenger, nullptr);
+  vk_debug_utils_messenger = VK_NULL_HANDLE;
 }
 
 };  // namespace gpu::debug

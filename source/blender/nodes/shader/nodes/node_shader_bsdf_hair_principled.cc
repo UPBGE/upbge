@@ -2,7 +2,11 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_string.h"
+/** \file
+ * \ingroup shdnodes
+ */
+
+#include "BLI_string.hh"
 
 #include "node_shader_util.hh"
 #include "node_util.hh"
@@ -35,6 +39,9 @@ static void node_declare(NodeDeclarationBuilder &b)
   auto set_model_chiang = [](bNode &node) {
     static_cast<NodeShaderHairPrincipled *>(node.storage)->model = SHD_PRINCIPLED_HAIR_CHIANG;
   };
+
+  const bNodeTree *ntree = b.tree_or_null();
+  const bool is_gpu_internal = ntree && (ntree->flag & NTREE_IS_GPU_SHADER_INTERNAL);
 
   b.add_input<decl::Color>("Color"_ustr)
       .default_value({0.017513f, 0.005763f, 0.002059f, 1.0f})
@@ -133,7 +140,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_FACTOR)
       .description("Vary roughness values for each strand");
   b.add_input<decl::Float>("Random"_ustr).hide_value();
-  b.add_input<decl::Float>("Weight"_ustr).available(false);
+  b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_input<decl::Float>("Reflection"_ustr, "R lobe"_ustr)
       .default_value(1.0f)
       .min(0.0f)
@@ -239,7 +246,8 @@ static int node_shader_gpu_hair_principled(GPUMaterial *mat,
 {
   GPU_material_flag_set(mat, GPU_MATFLAG_DIFFUSE);
 
-  return GPU_stack_link(mat, node, "node_bsdf_hair_principled", in, out);
+  return GPU_stack_link(
+      mat, node, "node_bsdf_hair_principled", in, out, GPU_kernel_globals(), GPU_shading_data());
 }
 
 }  // namespace nodes::node_shader_bsdf_hair_principled_cc
@@ -251,7 +259,7 @@ void register_node_type_sh_bsdf_hair_principled()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeBsdfHairPrincipled", SH_NODE_BSDF_HAIR_PRINCIPLED);
+  sh_node_type_base(&ntype, "ShaderNodeBsdfHairPrincipled"_ustr, SH_NODE_BSDF_HAIR_PRINCIPLED);
   ntype.ui_name = "Principled Hair BSDF";
   ntype.ui_description = "Physically-based, easy-to-use shader for rendering hair and fur";
   ntype.enum_name_legacy = "BSDF_HAIR_PRINCIPLED";
@@ -260,12 +268,14 @@ void register_node_type_sh_bsdf_hair_principled()
   ntype.gather_link_search_ops = search_link_ops_for_shader_bsdf_node;
   ntype.add_ui_poll = object_cycles_shader_nodes_poll;
   ntype.draw_buttons = file_ns::node_shader_buts_principled_hair;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Large);
+  ntype.default_width = bke::NodeWidth::_240;
   ntype.initfunc = file_ns::node_shader_init_hair_principled;
   ntype.updatefunc = file_ns::node_shader_update_hair_principled;
   ntype.gpu_fn = file_ns::node_shader_gpu_hair_principled;
-  bke::node_type_storage(
-      ntype, "NodeShaderHairPrincipled", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeShaderHairPrincipled",
+                         node_free_standard_storage<NodeShaderHairPrincipled>,
+                         node_copy_standard_storage<NodeShaderHairPrincipled>);
 
   bke::node_register_type(ntype);
 }

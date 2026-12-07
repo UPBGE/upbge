@@ -8,6 +8,7 @@
 __all__ = (
     "git_username_detect",
     "gitea_json_activities_get",
+    "gitea_json_compare_commits_get",
     "gitea_json_pull_request_by_base_and_head_get",
     "gitea_json_issue_events_filter",
     "gitea_json_issue_get",
@@ -128,7 +129,21 @@ def gitea_json_pull_request_by_base_and_head_get(repo_name: str, base: str, head
     return result
 
 
+def gitea_json_compare_commits_get(repo_name: str, compare: str) -> list[dict[str, Any]]:
+    """
+    Get the commits in a range, newest first (empty when the range can't be compared).
+    :param repo_name: Full name of the repository, e.g. "blender/blender".
+    :param compare: The range, e.g. "{base}...{head}".
+    """
+    # Skip the files of each commit, which aren't needed & make the request slower.
+    url = f"{BASE_API_URL}/repos/{repo_name}/compare/{compare}?files=false"
+    result = url_json_get(url, quiet=True)
+    assert result is None or isinstance(result, dict)
+    return (result or {}).get("commits") or []
+
+
 def gitea_json_issues_search(
+        repo: str | None = None,
         type: str | None = None,
         since: str | None = None,
         before: str | None = None,
@@ -140,7 +155,7 @@ def gitea_json_issues_search(
         verbose: bool = True,
 ) -> list[dict[str, Any]]:
     """
-    Search for issues across the repositories that the user has access to.
+    Search for issues across the repositories that the user has access to, or a specific repository if one is provided.
     :param type: filter by type (issues / pulls) if set.
     :param since: Only show notifications updated after the given time. This is a timestamp in RFC 3339 format.
     :param before: Only show notifications updated before the given time. This is a timestamp in RFC 3339 format.
@@ -153,7 +168,7 @@ def gitea_json_issues_search(
     :return: List of issues or pulls.
     """
 
-    query_params = {k: v for k, v in locals().items() if v and k not in {"verbose"}}
+    query_params = {k: v for k, v in locals().items() if v and k not in {"repo", "verbose"}}
     for k, v in query_params.items():
         if v is True:
             query_params[k] = "true"
@@ -167,7 +182,10 @@ def gitea_json_issues_search(
         print("Query params:", {
               k: v for k, v in query_params.items() if k not in {"type", "access_token"}})
 
-    base_url = f"{BASE_API_URL}/repos/issues/search"
+    if repo is None:
+        base_url = f"{BASE_API_URL}/repos/issues/search"
+    else:
+        base_url = f"{BASE_API_URL}/repos/{repo}/issues"
     encoded_query_params = urllib.parse.urlencode(query_params)
     issues_url = f"{base_url}?{encoded_query_params}"
 
@@ -201,10 +219,16 @@ def gitea_json_issue_events_filter(
     issue_events_url = f"{BASE_API_URL}/repos/{issue_fullname}/timeline"
     if date_start or date_end:
         query_params = {}
+        # Assume that if no timezone is provided, that it's UTC.
+        # Without this, dates passed in that *do* have a timezone aren't handled properly.
         if date_start:
-            query_params["since"] = f"{date_start.isoformat()}Z"
+            if date_start.tzinfo is None:
+                date_start = date_start.replace(tzinfo=datetime.timezone.utc)
+            query_params["since"] = date_start.isoformat()
         if date_end:
-            query_params["before"] = f"{date_end.isoformat()}Z"
+            if date_end.tzinfo is None:
+                date_end = date_end.replace(tzinfo=datetime.timezone.utc)
+            query_params["before"] = date_end.isoformat()
 
         encoded_query_params = urllib.parse.urlencode(query_params)
         issue_events_url = f"{issue_events_url}?{encoded_query_params}"

@@ -8,8 +8,11 @@
 
 #include "BLI_task.hh"
 
-#include "DNA_scene_types.h"
 #include "DNA_sequence_types.h"
+
+#include "IMB_imbuf.hh"
+
+#include "PRF_profile.hh"
 
 #include "effects.hh"
 
@@ -17,9 +20,7 @@ namespace blender::seq {
 
 static void init_solid_color(Strip *strip)
 {
-  SolidColorVars *data = MEM_new<SolidColorVars>("solidcolor");
-  strip->effectdata = data;
-  data->col[0] = data->col[1] = data->col[2] = 0.5;
+  strip->effectdata = MEM_new<SolidColorVars>("solidcolor");
 }
 
 static void free_solid_color(Strip *strip, const bool /*do_id_user*/)
@@ -36,50 +37,36 @@ static StripEarlyOut early_out_color(const Strip * /*strip*/, float /*fac*/)
   return StripEarlyOut::NoInput;
 }
 
-static ImBuf *do_solid_color(const RenderData *context,
-                             SeqRenderState * /*state*/,
-                             Strip *strip,
-                             float /*timeline_frame*/,
-                             float /*fac*/,
-                             ImBuf *ibuf1,
-                             ImBuf *ibuf2)
+static SeqResult do_solid_color(const RenderData * /*context*/,
+                                SeqRenderState * /*state*/,
+                                Strip *strip,
+                                float /*timeline_frame*/,
+                                float /*fac*/,
+                                const SeqResult & /*ibuf1*/,
+                                const SeqResult & /*ibuf2*/)
 {
-  ImBuf *out = prepare_effect_imbufs(context, ibuf1, ibuf2);
+  PRF_scope_with_name("SeqFxColor", ProfileCategory::Draw);
+  SeqResult out;
 
-  SolidColorVars *cv = static_cast<SolidColorVars *>(strip->effectdata);
+  const SolidColorVars *cv = static_cast<const SolidColorVars *>(strip->effectdata);
+  out.image = IMB_allocImBuf(cv->width, cv->height, ImBufFlags::ByteData | ImBufFlags::PoolPixels);
 
-  threading::parallel_for(IndexRange(out->y), 64, [&](const IndexRange y_range) {
-    if (out->byte_buffer.data) {
-      /* Byte image. */
-      uchar color[4];
-      rgb_float_to_uchar(color, cv->col);
-      color[3] = 255;
+  uchar color[4];
+  rgb_float_to_uchar(color, cv->col);
+  color[3] = 255;
 
-      uchar *dst = out->byte_buffer.data + y_range.first() * out->x * 4;
-      uchar *dst_end = dst + y_range.size() * out->x * 4;
-      while (dst < dst_end) {
-        memcpy(dst, color, sizeof(color));
-        dst += 4;
-      }
-    }
-    else {
-      /* Float image. */
-      float color[4];
-      color[0] = cv->col[0];
-      color[1] = cv->col[1];
-      color[2] = cv->col[2];
-      color[3] = 1.0f;
-
-      float *dst = out->float_buffer.data + y_range.first() * out->x * 4;
-      float *dst_end = dst + y_range.size() * out->x * 4;
-      while (dst < dst_end) {
-        memcpy(dst, color, sizeof(color));
-        dst += 4;
-      }
+  uchar *byte_data = out.image->byte_data_for_write();
+  threading::parallel_for(IndexRange(out.image->y), 64, [&](const IndexRange y_range) {
+    uchar *dst = byte_data + y_range.first() * out.image->x * 4;
+    uchar *dst_end = dst + y_range.size() * out.image->x * 4;
+    while (dst < dst_end) {
+      memcpy(dst, color, sizeof(color));
+      dst += 4;
     }
   });
 
-  out->planes = R_IMF_PLANES_RGB;
+  out.image->color_mode = ImColorMode::RGB;
+  out.is_opaque_before_transform = true;
 
   return out;
 }
@@ -88,6 +75,7 @@ void solid_color_effect_get_handle(EffectHandle &rval)
 {
   rval.init = init_solid_color;
   rval.free = free_solid_color;
+  rval.copy = copy_effect_data<SolidColorVars>;
   rval.early_out = early_out_color;
   rval.execute = do_solid_color;
 }

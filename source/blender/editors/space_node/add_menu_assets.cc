@@ -2,13 +2,17 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup spnode
+ */
+
 #include "AS_asset_catalog.hh"
 #include "AS_asset_catalog_tree.hh"
 #include "AS_asset_library.hh"
 #include "AS_asset_representation.hh"
 
 #include "BLI_multi_value_map.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_string_utf8.hh"
 
 #include "DNA_space_types.h"
 
@@ -52,7 +56,8 @@ static asset::AssetItemTree build_catalog_tree(const bContext &C, const bNodeTre
   };
   const AssetLibraryReference library = asset_system::all_library_reference();
   asset_system::all_library_reload_catalogs_if_dirty();
-  return asset::build_filtered_all_catalog_tree(library, C, type_filter, meta_data_filter);
+  return asset::build_filtered_all_catalog_tree(
+      library, C, type_filter, meta_data_filter, node_tree.typeinfo->asset_catalog_path_prefix);
 }
 
 /**
@@ -104,6 +109,9 @@ static Set<StringRef> get_builtin_menus(const int tree_type)
               "Mesh/UV",
               "Point",
               "Volume",
+              "Volume/Read",
+              "Volume/Sample",
+              "Volume/Write",
               "Volume/Operations",
               "Volume/Primitives",
               "Simulation",
@@ -115,9 +123,11 @@ static Set<StringRef> get_builtin_menus(const int tree_type)
               "Utilities/Text",
               "Utilities/Vector",
               "Utilities/Field",
+              "Utilities/List",
               "Utilities/Math",
               "Utilities/Matrix",
               "Utilities/Rotation",
+              "Utilities/Sound",
               "Utilities/Deprecated",
               "Group",
               "Layout"};
@@ -137,19 +147,28 @@ static Set<StringRef> get_builtin_menus(const int tree_type)
               "Transform",
               "Texture",
               "Utilities",
+              "Utilities/Bundle",
+              "Utilities/Closure",
               "Utilities/Math",
+              "Utilities/Matrix",
+              "Utilities/Rotation",
+              "Utilities/Text",
               "Utilities/Vector",
               "Group",
               "Layout"};
     case NTREE_SHADER:
       return {"Input",
+              "Input/Constant",
               "Output",
               "Shader",
               "Displacement",
               "Color",
               "Texture",
               "Utilities",
+              "Utilities/Bundle",
+              "Utilities/Closure",
               "Utilities/Math",
+              "Utilities/Text",
               "Utilities/Vector",
               "Group",
               "Layout"};
@@ -199,12 +218,8 @@ static void node_catalog_assets_draw(const bContext *C, Menu *menu)
       layout->separator();
       add_separator = false;
     }
-    PointerRNA op_ptr = layout->op(*operator_id,
-                                   IFACE_(asset->get_name()),
-                                   ICON_NONE,
-                                   wm::OpCallContext::InvokeRegionWin,
-                                   UI_ITEM_NONE);
-    asset::operator_asset_reference_props_set(*asset, op_ptr);
+    ed::asset::draw_asset_menu_item(
+        asset, *operator_id, wm::OpCallContext::InvokeRegionWin, *layout);
   }
 
   const Set<StringRef> all_builtin_menus = get_builtin_menus(edit_tree->type);
@@ -241,12 +256,8 @@ static void node_unassigned_assets_draw(const bContext *C, Menu *menu)
   }
   asset::AssetItemTree &tree = *snode.runtime->assets_for_menu;
   for (const asset_system::AssetRepresentation *asset : tree.unassigned_assets) {
-    PointerRNA op_ptr = menu->layout->op(*operator_id,
-                                         IFACE_(asset->get_name()),
-                                         ICON_NONE,
-                                         wm::OpCallContext::InvokeRegionWin,
-                                         UI_ITEM_NONE);
-    asset::operator_asset_reference_props_set(*asset, op_ptr);
+    asset::draw_asset_menu_item(
+        asset, *operator_id, wm::OpCallContext::InvokeRegionWin, *menu->layout);
   }
 }
 
@@ -272,7 +283,7 @@ static void root_catalogs_draw(const bContext *C, Menu *menu, const StringRefNul
   layout->separator();
 
   if (!loading_finished) {
-    layout->label(IFACE_("Loading Asset Libraries"), ICON_INFO);
+    layout->label(IFACE_("Loading Asset Libraries"), ICON_STATUS_INFO);
   }
 
   const Set<StringRef> all_builtin_menus = get_builtin_menus(edit_tree->type);

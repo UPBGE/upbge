@@ -17,9 +17,9 @@
 
 #include <optional>
 
-#include "BLI_compiler_attrs.h"
+#include "BLI_compiler_attrs.hh"
 #include "BLI_span.hh"
-#include "BLI_sys_types.h"
+#include "BLI_sys_types.hh"
 
 #include "DNA_ID_enums.h"
 
@@ -104,8 +104,10 @@ int BKE_icon_preview_ensure(ID *id, PreviewImage *preview);
  */
 int BKE_icon_imbuf_create(ImBuf *ibuf) ATTR_WARN_UNUSED_RESULT;
 ImBuf *BKE_icon_imbuf_get_buffer(int icon_id) ATTR_WARN_UNUSED_RESULT;
-/** The icon identified by \a icon_id is of an image buffer type. It was created from, owns and
- * draws an image buffer (created with #BKE_icon_imbuf_create()). */
+/**
+ * The icon identified by \a icon_id is of an image buffer type. It was created from, owns and
+ * draws an image buffer (created with #BKE_icon_imbuf_create()).
+ */
 bool BKE_icon_is_imbuf(int icon_id) ATTR_WARN_UNUSED_RESULT;
 
 /**
@@ -172,7 +174,7 @@ void BKE_icons_free();
 void BKE_icons_deferred_free();
 
 int BKE_icon_geom_ensure(Icon_Geom *geom);
-Icon_Geom *BKE_icon_geom_from_memory(uchar *data, size_t data_len);
+Icon_Geom *BKE_icon_geom_from_memory(Span<uchar> data);
 Icon_Geom *BKE_icon_geom_from_file(const char *filename);
 
 ImBuf *BKE_icon_geom_rasterize(const Icon_Geom *geom, unsigned int size_x, unsigned int size_y);

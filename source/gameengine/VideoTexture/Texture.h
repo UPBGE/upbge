@@ -19,8 +19,7 @@ namespace blender::gpu {
 class Texture;
 }  // namespace blender::gpu
 
-struct ImBuf;
-class RAS_Texture;
+class BL_Texture;
 class RAS_IPolyMaterial;
 class KX_Scene;
 class KX_GameObject;
@@ -30,36 +29,25 @@ class Texture : public EXP_Value {
   Py_Header protected : virtual void DestructFromPython();
 
  public:
-  // texture is using blender material
-  bool m_useMatTexture;
-
-  // video texture bind code
-  // original texture bind code
-  unsigned int m_orgTex;
-  // original image bind code
-  blender::Image *m_orgImg;
-  // original texture saved
-  bool m_orgSaved;
-
-  // kernel image buffer, to make sure the image is loaded before we swap the bindcode
-  blender::ImBuf *m_imgBuf;
   // texture image for game materials
   blender::Image *m_imgTexture;
 
   // texture for blender materials
-  RAS_Texture *m_matTexture;
+  BL_Texture *m_blTexture;
 
   KX_Scene *m_scene;
   KX_GameObject *m_gameobj;
-  blender::gpu::Texture *m_origGpuTex;
+  blender::gpu::Texture *m_gpuColorTexInUse; // For ImageRender AND other sources
   blender::gpu::Texture *m_modifiedGPUTexture;
-  void *m_py_color;
+
+  blender::gpu::Texture *m_gpuDepthTexture; // For ImageRender only (GPUViewport depth texture)
+
+  void *m_py_color_ref;
+  void *m_py_depth_ref;
 
   // use mipmapping
   bool m_mipmap;
 
-  // scaled image buffer
-  blender::ImBuf *m_scaledImBuf;
   // last refresh
   double m_lastClock;
 
@@ -97,12 +85,14 @@ class Texture : public EXP_Value {
                                const EXP_PYATTRIBUTE_DEF *attrdef,
                                PyObject *value);
   static PyObject *pyattr_get_gputexture(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
+  static PyObject *pyattr_get_gpu_depth_texture(EXP_PyObjectPlus *self_v,
+                                          const EXP_PYATTRIBUTE_DEF *attrdef);
 };
 
 // get material
 RAS_IPolyMaterial *getMaterial(KX_GameObject *gameObj, short matID);
 
-// get material blender::ID
+// get material index
 short getMaterialID(PyObject *obj, const char *name);
 
 // Exceptions

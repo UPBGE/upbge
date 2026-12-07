@@ -16,6 +16,8 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "CLG_log.h"
+
 #include "DNA_collection_types.h"
 #include "DNA_freestyle_types.h"
 #include "DNA_material_types.h"
@@ -32,16 +34,18 @@
 
 #include "BLT_translation.hh"
 
-#include "BLI_listbase.h"
-#include "BLI_math_color_blend.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_rotation.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_color_blend.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BPY_extern.hh"
 
 #include "DEG_depsgraph_query.hh"
 
 #include "IMB_imbuf.hh"
+#include "IMB_partial_update.hh"
 
 #include "pipeline.hh"
 
@@ -53,6 +57,8 @@ using namespace Freestyle;
 namespace blender {
 
 FreestyleGlobals g_freestyle;
+
+static CLG_LogRef LOG = {"render.freestyle"};
 
 // Freestyle configuration
 static bool freestyle_is_initialized = false;
@@ -167,7 +173,8 @@ static char *escape_quotes(char *name)
   char *s = MEM_new_array_uninitialized<char>(strlen(name) * 2 + 1, "escape_quotes");
   char *p = s;
   while (*name) {
-    if (*name == '\'') {
+    /* Escape backslashes too, a trailing one would otherwise end the string literal. */
+    if (ELEM(*name, '\'', '\\')) {
       *(p++) = '\\';
     }
     *(p++) = *(name++);
@@ -303,6 +310,17 @@ static void prepare(Render *re, ViewLayer *view_layer, Depsgraph *depsgraph)
       for (FreestyleModuleConfig &module_conf : config->modules) {
         if (module_conf.script && module_conf.is_displayed) {
           const char *id_name = module_conf.script->id.name + 2;
+
+          /* Style modules are Python scripts, skip them if auto-run is disabled. */
+          if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC)) {
+            if (!(G.f & G_FLAG_SCRIPT_AUTOEXEC_FAIL_QUIET)) {
+              G.f |= G_FLAG_SCRIPT_AUTOEXEC_FAIL;
+              SNPRINTF_UTF8(G.autoexec_fail, RPT_("Freestyle style module '%s'"), id_name);
+            }
+            CLOG_WARN(&LOG, "Scripts disabled, skipping style module '%s'", id_name);
+            continue;
+          }
+
           if (G.debug & G_DEBUG_FREESTYLE) {
             cout << "  " << layer_count + 1 << ": " << id_name;
             if (module_conf.script->filepath) {
@@ -442,7 +460,7 @@ static void prepare(Render *re, ViewLayer *view_layer, Depsgraph *depsgraph)
   RenderLayer *rl = RE_GetRenderLayer(re->result, view_layer->name);
   bool diffuse = false, z = false;
   for (RenderPass &rpass : rl->passes) {
-    float *rpass_buffer_data = rpass.ibuf->float_buffer.data;
+    float *rpass_buffer_data = rpass.ibuf->float_data_for_write();
     if (STREQ(rpass.name, RE_PASSNAME_DIFFUSE_COLOR)) {
       controller->setPassDiffuse(rpass_buffer_data, rpass.rectx, rpass.recty);
       diffuse = true;
@@ -471,10 +489,6 @@ static void prepare(Render *re, ViewLayer *view_layer, Depsgraph *depsgraph)
 
 void FRS_composite_result(Render *re, ViewLayer *view_layer, Render *freestyle_render)
 {
-  RenderLayer *rl;
-  float *src, *dest, *pixSrc, *pixDest;
-  int x, y, rectx, recty;
-
   if (freestyle_render == nullptr || freestyle_render->result == nullptr) {
     if (view_layer->freestyle_config.flags & FREESTYLE_AS_RENDER_PASS) {
       // Create a blank render pass output.
@@ -484,7 +498,7 @@ void FRS_composite_result(Render *re, ViewLayer *view_layer, Render *freestyle_r
     return;
   }
 
-  rl = render_get_single_layer(freestyle_render, freestyle_render->result);
+  RenderLayer *rl = render_get_single_layer(freestyle_render, freestyle_render->result);
   if (!rl) {
     if (G.debug & G_DEBUG_FREESTYLE) {
       cout << "No source render layer to composite" << endl;
@@ -492,7 +506,7 @@ void FRS_composite_result(Render *re, ViewLayer *view_layer, Render *freestyle_r
     return;
   }
 
-  src = RE_RenderLayerGetPass(rl, RE_PASSNAME_COMBINED, freestyle_render->viewname);
+  const float *src = RE_RenderLayerGetPass(rl, RE_PASSNAME_COMBINED, freestyle_render->viewname);
   if (!src) {
     if (G.debug & G_DEBUG_FREESTYLE) {
       cout << "No source result image to composite" << endl;
@@ -513,14 +527,18 @@ void FRS_composite_result(Render *re, ViewLayer *view_layer, Render *freestyle_r
     return;
   }
 
+  const char *dest_pass;
   if (view_layer->freestyle_config.flags & FREESTYLE_AS_RENDER_PASS) {
     RE_create_render_pass(
         re->result, RE_PASSNAME_FREESTYLE, 4, "RGBA", view_layer->name, re->viewname, true);
-    dest = RE_RenderLayerGetPass(rl, RE_PASSNAME_FREESTYLE, re->viewname);
+    dest_pass = RE_PASSNAME_FREESTYLE;
   }
   else {
-    dest = RE_RenderLayerGetPass(rl, RE_PASSNAME_COMBINED, re->viewname);
+    dest_pass = RE_PASSNAME_COMBINED;
   }
+
+  ImBuf *dest_ibuf = RE_RenderLayerGetPassImBuf(rl, dest_pass, re->viewname);
+  float *dest = (dest_ibuf) ? dest_ibuf->float_data_for_write() : nullptr;
   if (!dest) {
     if (G.debug & G_DEBUG_FREESTYLE) {
       cout << "No destination result image to composite to" << endl;
@@ -533,17 +551,19 @@ void FRS_composite_result(Render *re, ViewLayer *view_layer, Render *freestyle_r
   }
 #endif
 
-  rectx = re->rectx;
-  recty = re->recty;
-  for (y = 0; y < recty; y++) {
-    for (x = 0; x < rectx; x++) {
-      pixSrc = src + 4 * (rectx * y + x);
+  const int rectx = re->rectx;
+  const int recty = re->recty;
+  for (int y = 0; y < recty; y++) {
+    for (int x = 0; x < rectx; x++) {
+      const float *pixSrc = src + 4 * (rectx * y + x);
       if (pixSrc[3] > 0.0) {
-        pixDest = dest + 4 * (rectx * y + x);
+        float *pixDest = dest + 4 * (rectx * y + x);
         blend_color_mix_float(pixDest, pixDest, pixSrc);
       }
     }
   }
+
+  IMB_partial_update_mark_full(dest_ibuf);
 }
 
 static int displayed_layer_count(ViewLayer *view_layer)

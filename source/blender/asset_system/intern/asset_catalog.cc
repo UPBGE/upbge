@@ -12,15 +12,16 @@
 #include "AS_asset_catalog.hh"
 #include "AS_asset_catalog_tree.hh"
 #include "AS_asset_library.hh"
+#include "AS_essentials_library.hh"
 #include "asset_catalog_collection.hh"
 #include "asset_catalog_definition_file.hh"
 
-#include "BLI_fileops.h"
+#include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
 
 /* For S_ISREG() and S_ISDIR() on Windows. */
 #ifdef WIN32
-#  include "BLI_winstuff.h"
+#  include "BLI_winstuff.hh"
 #endif
 
 #include "asset_library_service.hh"
@@ -47,6 +48,8 @@ AssetCatalogService::AssetCatalogService(read_only_tag /*unused*/) : AssetCatalo
 {
   const_cast<bool &>(is_read_only_) = true;
 }
+
+AssetCatalogService::~AssetCatalogService() = default;
 
 void AssetCatalogService::tag_has_unsaved_changes(AssetCatalog *edited_catalog)
 {
@@ -296,10 +299,8 @@ AssetCatalog *AssetCatalogService::create_catalog(const AssetCatalogPath &catalo
 static std::string asset_definition_default_file_path_from_dir(StringRef asset_library_root)
 {
   char file_path[PATH_MAX];
-  BLI_path_join(file_path,
-                sizeof(file_path),
-                asset_library_root.data(),
-                AssetCatalogService::DEFAULT_CATALOG_FILENAME.data());
+  BLI_path_join(
+      file_path, asset_library_root.data(), AssetCatalogService::DEFAULT_CATALOG_FILENAME.data());
   return file_path;
 }
 
@@ -312,8 +313,8 @@ void AssetCatalogService::load_from_disk(const CatalogFilePath &file_or_director
 {
   BLI_stat_t status;
   if (BLI_stat(file_or_directory_path.data(), &status) == -1) {
-    /* TODO(@sybren): throw an appropriate exception. */
-    CLOG_WARN(&LOG, "path not found: %s", file_or_directory_path.data());
+    /* It's fine if the catalogs file doesn't exist, it just means there are no catalogs. */
+    CLOG_DEBUG(&LOG, "path not found: %s", file_or_directory_path.data());
     return;
   }
 
@@ -378,6 +379,10 @@ std::unique_ptr<AssetCatalogDefinitionFile> AssetCatalogService::parse_catalog_f
 
   auto catalog_parsed_callback = [this, catalog_definition_file_path, &seen_paths](
                                      std::unique_ptr<AssetCatalog> catalog) {
+    if (skip_experimental_asset_catalog(catalog->catalog_id)) {
+      return false;
+    }
+
     if (catalog_collection_->catalogs_.contains(catalog->catalog_id)) {
       /* TODO(@sybren): apparently another CDF was already loaded. This is not supported yet. */
       std::cerr << catalog_definition_file_path << ": multiple definitions of catalog "
@@ -411,6 +416,10 @@ void AssetCatalogService::reload_catalogs()
   Set<CatalogID> cats_in_file;
 
   auto catalog_parsed_callback = [this, &cats_in_file](std::unique_ptr<AssetCatalog> catalog) {
+    if (skip_experimental_asset_catalog(catalog->catalog_id)) {
+      return false;
+    }
+
     const CatalogID catalog_id = catalog->catalog_id;
     cats_in_file.add(catalog_id);
 
@@ -548,16 +557,14 @@ CatalogFilePath AssetCatalogService::find_suitable_cdf_path_for_writing(
       blend_file_path);
   if (!suitable_root_path.empty()) {
     char asset_lib_cdf_path[PATH_MAX];
-    BLI_path_join(asset_lib_cdf_path,
-                  sizeof(asset_lib_cdf_path),
-                  suitable_root_path.c_str(),
-                  DEFAULT_CATALOG_FILENAME.c_str());
+    BLI_path_join(
+        asset_lib_cdf_path, suitable_root_path.c_str(), DEFAULT_CATALOG_FILENAME.c_str());
     return asset_lib_cdf_path;
   }
 
   /* Determine the default CDF path in the same directory of the blend file. */
   char blend_dir_path[PATH_MAX];
-  BLI_path_split_dir_part(blend_file_path.c_str(), blend_dir_path, sizeof(blend_dir_path));
+  BLI_path_split_dir_part(blend_file_path.c_str(), blend_dir_path);
   const CatalogFilePath cdf_path_next_to_blend = asset_definition_default_file_path_from_dir(
       blend_dir_path);
   return cdf_path_next_to_blend;
@@ -624,14 +631,14 @@ void AssetCatalogService::create_missing_catalogs()
     const AssetCatalogPath path = *paths_to_check.begin();
     paths_to_check.erase(paths_to_check.begin());
 
-    if (seen_paths.find(path) != seen_paths.end()) {
+    if (seen_paths.contains(path)) {
       /* This path has been seen already, so it can be ignored. */
       continue;
     }
     seen_paths.insert(path);
 
     const AssetCatalogPath parent_path = path.parent();
-    if (seen_paths.find(parent_path) != seen_paths.end()) {
+    if (seen_paths.contains(parent_path)) {
       /* The parent exists, continue to the next path. */
       continue;
     }

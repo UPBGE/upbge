@@ -8,19 +8,21 @@
 
 #include "DNA_curve_types.h"
 
-#include "BLI_dial_2d.h"
-#include "BLI_listbase.h"
-#include "BLI_math_geom.h"
+#include "BLI_dial_2d.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
-#include "BLI_math_rotation.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector.hh"
-#include "BLI_rect.h"
+#include "BLI_rect.hh"
 
 #include "BKE_context.hh"
 #include "BKE_layer.hh"
 #include "BKE_object.hh"
 #include "BKE_paint.hh"
 #include "BKE_vfont.hh"
+#include "BKE_view3d_runtime.hh"
 
 #include "DEG_depsgraph_query.hh"
 
@@ -86,7 +88,7 @@ void ViewOpsData::init_context(bContext *C)
   this->scene = CTX_data_scene(C);
   this->area = CTX_wm_area(C);
   this->region = CTX_wm_region(C);
-  this->v3d = static_cast<View3D *>(this->area->spacedata.first);
+  this->v3d = this->area->spacedata.first_as<View3D>();
   this->rv3d = static_cast<RegionView3D *>(this->region->regiondata);
 }
 
@@ -97,6 +99,8 @@ void ViewOpsData::state_backup()
   this->init.camdx = rv3d->camdx;
   this->init.camdy = rv3d->camdy;
   this->init.camzoom = rv3d->camzoom;
+  this->init.camroll = rv3d->camroll;
+  this->init.cam_flip_x = (rv3d->rflag & RV3D_FLIP_X) != 0;
   this->init.dist = rv3d->dist;
   copy_qt_qt(this->init.quat, rv3d->viewquat);
 
@@ -135,7 +139,7 @@ void ViewOpsData::state_restore()
     }
     else {
       // copy_v3_v3(vod->rv3d->ofs, vod->init.ofs);
-      if (RV3D_LOCK_FLAGS(this->rv3d) & RV3D_BOXVIEW) {
+      if (bke::region_view3d_lock_flags_get(this->rv3d) & RV3D_BOXVIEW) {
         view3d_boxview_sync(this->area, this->region);
       }
     }
@@ -159,6 +163,15 @@ void ViewOpsData::state_restore()
   {
     /* Note this does not remove auto-keys on locked cameras. */
     copy_qt_qt(this->rv3d->viewquat, this->init.quat);
+    this->rv3d->camroll = this->init.camroll;
+  }
+
+  /* FLIP. */
+  {
+    this->rv3d->rflag &= ~RV3D_FLIP_X;
+    if (this->init.cam_flip_x) {
+      this->rv3d->rflag |= RV3D_FLIP_X;
+    }
   }
 
   /* ROTATE. */
@@ -381,17 +394,21 @@ void ViewOpsData::init_navigation(bContext *C,
     this->reverse = -1.0f;
   }
 
+  if (rv3d->persp == RV3D_CAMOB && (rv3d->rflag & RV3D_FLIP_X) != 0) {
+    this->reverse *= -1.0f;
+  }
+
   this->viewops_flag = viewops_flag;
 
   /* Default. */
   this->use_dyn_ofs_ortho_correction = false;
 
-  rv3d->rflag |= RV3D_NAVIGATING;
+  rv3d->runtime->tags |= bke::RV3D_TAG_NAVIGATING;
 }
 
 void ViewOpsData::end_navigation(bContext *C)
 {
-  this->rv3d->rflag &= ~RV3D_NAVIGATING;
+  this->rv3d->runtime->tags &= ~bke::RV3D_TAG_NAVIGATING;
 
   if (this->timer) {
     WM_event_timer_remove(CTX_wm_manager(C), this->timer->win, this->timer);
@@ -402,8 +419,8 @@ void ViewOpsData::end_navigation(bContext *C)
     this->init.dial = nullptr;
   }
 
-  /* Need to redraw because drawing code uses RV3D_NAVIGATING to draw
-   * faster while navigation operator runs. */
+  /* Need to redraw because drawing code uses RV3D_TAG_NAVIGATING to draw faster while navigation
+   * operator runs. */
   ED_region_tag_redraw(this->region);
 }
 
@@ -495,14 +512,14 @@ struct ViewOpsData_Utility : ViewOpsData {
   MEM_CXX_CLASS_ALLOC_FUNCS("ViewOpsData_Utility")
 };
 
-static bool view3d_navigation_poll_impl(bContext *C, const char viewlock)
+static bool view3d_navigation_poll_impl(bContext *C, const eRegionView3D_ViewLock viewlock)
 {
   if (!ED_operator_region_view3d_active(C)) {
     return false;
   }
 
   const RegionView3D *rv3d = CTX_wm_region_view3d(C);
-  return !(RV3D_LOCK_FLAGS(rv3d) & viewlock);
+  return !(bke::region_view3d_lock_flags_get(rv3d) & viewlock);
 }
 
 static eV3D_OpEvent view3d_navigate_event(ViewOpsData *vod, const wmEvent *event)
@@ -782,11 +799,11 @@ static void view3d_orbit_apply_dyn_ofs_ortho_correction(float ofs[3],
 
   const float angle_cos = max_ff(0.0f, dot_v3v3(view_z_init, view_z_curr));
   /* 1.0 or more means no rotation, there is nothing to do in that case. */
-  if (LIKELY(angle_cos < 1.0f)) {
+  if (angle_cos < 1.0f) [[likely]] {
     const float dot_ofs_curr = dot_v3v3(view_z_curr, ofs);
     const float dot_ofs_next = dot_v3v3(view_z_curr, dyn_ofs);
     const float ofs_delta = dot_ofs_next - dot_ofs_curr;
-    if (LIKELY(ofs_delta != 0.0f)) {
+    if (ofs_delta != 0.0f) [[likely]] {
       /* Calculate a factor where 0.0 represents no rotation and 1.0 represents 90d or more.
        * NOTE: Without applying the factor, the distances immediately changes
        * (useful for testing), but not good for the users experience as minor rotations
@@ -830,11 +847,11 @@ bool view3d_orbit_calc_center(bContext *C, float r_dyn_ofs[3])
     ofs = -float3(v3d->runtime.ofs_last_center);
   }
 
-  if (ob_act && (ob_act->mode & OB_MODE_ALL_PAINT) &&
+  if (ob_act && (ob_act->mode & OB_MODE_ALL_PAINT_MESH) &&
       /* with weight-paint + pose-mode, fall through to using calculateTransformCenter */
       ((ob_act->mode & OB_MODE_WEIGHT_PAINT) && BKE_object_pose_armature_get(ob_act)) == 0)
   {
-    BKE_paint_stroke_get_average(paint, ob_act_eval, ofs);
+    ofs = bke::paint::stroke_get_average(paint, ob_act_eval);
     is_set = true;
   }
   else if (ob_act && ELEM(ob_act->mode,
@@ -844,7 +861,7 @@ bool view3d_orbit_calc_center(bContext *C, float r_dyn_ofs[3])
                           OB_MODE_VERTEX_GREASE_PENCIL,
                           OB_MODE_WEIGHT_GREASE_PENCIL))
   {
-    BKE_paint_stroke_get_average(paint, ob_act_eval, ofs);
+    ofs = bke::paint::stroke_get_average(paint, ob_act_eval);
     is_set = true;
   }
   else if (ob_act && (ob_act->mode & OB_MODE_EDIT) && (ob_act->type == OB_FONT)) {
@@ -934,9 +951,9 @@ void axis_set_view(bContext *C,
                    View3D *v3d,
                    ARegion *region,
                    const float quat_[4],
-                   char view,
-                   char view_axis_roll,
-                   int perspo,
+                   eRegionView3D_View view,
+                   eRegionView3D_ViewAxisRoll view_axis_roll,
+                   eRegionView3D_Persp perspo,
                    const float *align_to_quat,
                    const int smooth_viewtx)
 {
@@ -944,9 +961,9 @@ void axis_set_view(bContext *C,
   RegionView3D *rv3d = static_cast<RegionView3D *>(region->regiondata);
 
   float quat[4];
-  const short orig_persp = rv3d->persp;
-  const char orig_view = rv3d->view;
-  const char orig_view_axis_roll = rv3d->view_axis_roll;
+  const eRegionView3D_Persp orig_persp = rv3d->persp;
+  const eRegionView3D_View orig_view = rv3d->view;
+  const eRegionView3D_ViewAxisRoll orig_view_axis_roll = rv3d->view_axis_roll;
 
   normalize_qt_qt(quat, quat_);
 
@@ -969,7 +986,7 @@ void axis_set_view(bContext *C,
     ED_region_tag_redraw(region);
   }
 
-  if (RV3D_LOCK_FLAGS(rv3d) & RV3D_LOCK_ROTATION) {
+  if (bke::region_view3d_lock_flags_get(rv3d) & RV3D_LOCK_ROTATION) {
     return;
   }
 
@@ -1003,7 +1020,7 @@ void axis_set_view(bContext *C,
 
     /* so we animate _from_ the camera location */
     Object *camera_eval = DEG_get_evaluated(CTX_data_ensure_evaluated_depsgraph(C), v3d->camera);
-    ED_view3d_from_object(camera_eval, rv3d->ofs, nullptr, &rv3d->dist, nullptr);
+    ED_view3d_from_object(camera_eval, rv3d->ofs, nullptr, &rv3d->dist, 0.0f, nullptr);
 
     V3D_SmoothParams sview = {nullptr};
     sview.camera_old = camera_eval;
@@ -1059,7 +1076,7 @@ void viewmove_apply(ViewOpsData *vod, int x, int y)
 
     sub_v3_v3(vod->rv3d->ofs, dvec);
 
-    if (RV3D_LOCK_FLAGS(vod->rv3d) & RV3D_BOXVIEW) {
+    if (bke::region_view3d_lock_flags_get(vod->rv3d) & RV3D_BOXVIEW) {
       view3d_boxview_sync(vod->area, vod->region);
     }
   }
@@ -1070,6 +1087,113 @@ void viewmove_apply(ViewOpsData *vod, int x, int y)
   ED_view3d_camera_lock_sync(vod->depsgraph, vod->v3d, vod->rv3d);
 
   ED_region_tag_redraw(vod->region);
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Generic View Horizon Utilities
+ * \{ */
+
+/** Threshold for both the horizon axis length & the roll angle. */
+static const float view3d_horizon_eps = 1e-5f;
+
+/**
+ * The roll of `quat` relative to the horizon, see #view3d_horizon_correct_quat.
+ *
+ * \param angle_target: The roll to rotate to, zero levels the view.
+ * \param use_ease_out: Scale the angle down as the view turns to face along `horizon_plane`.
+ * \return the angle to rotate by, zero when there is nothing to do.
+ */
+static float view3d_horizon_angle_calc(const float quat[4],
+                                       const float horizon_plane[3],
+                                       const bool horizon_plane_no_flip,
+                                       const float axis_fallback[3],
+                                       const float angle_target,
+                                       const bool use_ease_out)
+{
+  BLI_ASSERT_UNIT_V3(horizon_plane);
+
+  float imat[3][3];
+  quat_to_mat3(imat, quat);
+  transpose_m3(imat);
+
+  float axis_horizon[3];
+  cross_v3_v3v3(axis_horizon, horizon_plane, imat[2]);
+  const float axis_length = normalize_v3(axis_horizon);
+  if (axis_length < view3d_horizon_eps) {
+    /* Undefined when looking along `horizon_plane`. */
+    if (axis_fallback == nullptr) {
+      return 0.0f;
+    }
+    BLI_ASSERT_UNIT_V3(axis_fallback);
+    /* A fallback parallel to the plane leaves nothing to use. */
+    project_plane_normalized_v3_v3v3(axis_horizon, axis_fallback, horizon_plane);
+    if (normalize_v3(axis_horizon) < view3d_horizon_eps) {
+      return 0.0f;
+    }
+  }
+
+  float angle = angle_wrap_rad(angle_signed_on_axis_v3v3_v3(axis_horizon, imat[0], imat[2]));
+
+  if (horizon_plane_no_flip) {
+    /* Align to the closer end of the horizon axis. */
+    if (angle > float(M_PI_2)) {
+      angle -= float(M_PI);
+    }
+    else if (angle < -float(M_PI_2)) {
+      angle += float(M_PI);
+    }
+  }
+
+  if (use_ease_out) {
+    /* Distance of the view X axis from the horizon plane,
+     * signed from `angle` which may have been flipped above.
+     * The same as: `angle = sinf(angle) * axis_length;`. */
+    angle = copysignf(dot_v3v3(imat[0], horizon_plane), angle);
+  }
+
+  angle -= angle_target;
+
+  return (fabsf(angle) < view3d_horizon_eps) ? 0.0f : angle;
+}
+
+/** Roll `quat` by `angle` about the view Z axis. */
+static void view3d_horizon_angle_apply(float quat[4], const float angle)
+{
+  float quat_roll[4];
+  axis_angle_to_quat_single(quat_roll, 'Z', -angle);
+  mul_qt_qtqt(quat, quat_roll, quat);
+}
+
+float view3d_horizon_correct_quat(float quat[4],
+                                  const float horizon_plane[3],
+                                  const bool horizon_plane_no_flip,
+                                  const float axis_fallback[3],
+                                  const float angle_target,
+                                  const float factor)
+{
+  const float angle = view3d_horizon_angle_calc(
+      quat, horizon_plane, horizon_plane_no_flip, axis_fallback, angle_target, false);
+  if (angle != 0.0f) {
+    view3d_horizon_angle_apply(quat, angle * factor);
+  }
+
+  return angle;
+}
+
+float view3d_horizon_correct_quat_ease_out(float quat[4],
+                                           const float horizon_plane[3],
+                                           const bool horizon_plane_no_flip,
+                                           const float factor)
+{
+  const float angle = view3d_horizon_angle_calc(
+      quat, horizon_plane, horizon_plane_no_flip, nullptr, 0.0f, true);
+  if (angle != 0.0f) {
+    view3d_horizon_angle_apply(quat, angle * factor);
+  }
+
+  return angle;
 }
 
 /** \} */
@@ -1168,7 +1292,7 @@ bool ED_view3d_navigation_do(bContext *C,
         vod->end_navigation(C);
         /* Postpone the navigation confirmation to the next call.
          * This avoids constant updating of the transform operation for example. */
-        vod->rv3d->rflag |= RV3D_NAVIGATING;
+        vod->rv3d->runtime->tags |= bke::RV3D_TAG_NAVIGATING;
       }
       break;
     }
@@ -1182,9 +1306,9 @@ bool ED_view3d_navigation_do(bContext *C,
 
     return true;
   }
-  if (vod->rv3d->rflag & RV3D_NAVIGATING) {
+  if (vod->rv3d->runtime->tags & bke::RV3D_TAG_NAVIGATING) {
     /* Add a fake confirmation. */
-    vod->rv3d->rflag &= ~RV3D_NAVIGATING;
+    vod->rv3d->runtime->tags &= ~bke::RV3D_TAG_NAVIGATING;
     return true;
   }
 

@@ -6,8 +6,9 @@
 
 #include "BKE_image.hh"
 
+#include "BLI_math_color_c.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_threads.h"
+#include "BLI_threads.hh"
 
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf.hh"
@@ -24,11 +25,18 @@ static void node_declare(NodeDeclarationBuilder &b)
 {
   b.add_input<decl::Image>("Image"_ustr).optional_label();
   b.add_input<decl::Vector>("Vector"_ustr)
-      .implicit_field(NODE_DEFAULT_INPUT_POSITION_FIELD)
+      .structure_type(StructureType::Dynamic)
+      .default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD)
       .description("Texture coordinates from 0 to 1");
   b.add_input<decl::Int>("Frame"_ustr).min(0).max(MAXFRAMEF);
-  b.add_output<decl::Color>("Color"_ustr).no_muted_links().dependent_field().reference_pass_all();
-  b.add_output<decl::Float>("Alpha"_ustr).no_muted_links().dependent_field().reference_pass_all();
+  b.add_output<decl::Color>("Color"_ustr)
+      .no_muted_links()
+      .inferred_structure_type()
+      .propagate_references();
+  b.add_output<decl::Float>("Alpha"_ustr)
+      .no_muted_links()
+      .inferred_structure_type()
+      .propagate_references();
 }
 
 static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -53,6 +61,9 @@ class ImageFieldsFunction : public mf::MultiFunction {
   ImageUser image_user_;
   void *image_lock_;
   ImBuf *image_buffer_;
+  ColormanageProcessor byte_to_scene_linear_;
+  enum class ByteColorSpace { Data, sRGB, Processor } byte_colorspace_;
+  bool byte_premultiply_ = false;
 
  public:
   ImageFieldsFunction(const int8_t interpolation,
@@ -79,18 +90,19 @@ class ImageFieldsFunction : public mf::MultiFunction {
       throw std::runtime_error("cannot acquire image buffer");
     }
 
-    if (image_buffer_->float_buffer.data == nullptr) {
-      BLI_thread_lock(LOCK_IMAGE);
-      /* Isolate because we are holding a lock. */
-      if (!image_buffer_->float_buffer.data) {
-        threading::isolate_task([&]() { IMB_float_from_byte(image_buffer_); });
+    /* Float images are already scene linear, byte needs conversion. */
+    if (image_buffer_->byte_data()) {
+      const ColorSpace &colorspace = image_buffer_->byte_colorspace();
+      byte_colorspace_ = IMB_colormanagement_space_is_srgb(&colorspace) ?
+                             ByteColorSpace::sRGB :
+                         IMB_colormanagement_space_is_data(&colorspace) ?
+                             ByteColorSpace::Data :
+                             ByteColorSpace::Processor;
+      if (byte_colorspace_ == ByteColorSpace::Processor) {
+        byte_to_scene_linear_ = ColormanageProcessor::colorspace_processor_to_scene_linear_new(
+            colorspace);
       }
-      BLI_thread_unlock(LOCK_IMAGE);
-    }
-
-    if (image_buffer_->float_buffer.data == nullptr) {
-      BKE_image_release_ibuf(&image_, image_buffer_, image_lock_);
-      throw std::runtime_error("cannot get float buffer");
+      byte_premultiply_ = IMB_alpha_affects_rgb(image_buffer_);
     }
   }
 
@@ -122,12 +134,40 @@ class ImageFieldsFunction : public mf::MultiFunction {
     return m;
   }
 
-  static float4 image_pixel_lookup(const ImBuf &ibuf, const int px, const int py)
+  static float4 image_pixel_lookup(
+      const float *buffer, const int width, const int height, const int px, const int py)
   {
-    if (px < 0 || py < 0 || px >= ibuf.x || py >= ibuf.y) {
+    if (px < 0 || py < 0 || px >= width || py >= height) {
       return float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return ((const float4 *)ibuf.float_buffer.data)[size_t(px) + size_t(py) * size_t(ibuf.x)];
+    return ((const float4 *)buffer)[size_t(px) + size_t(py) * size_t(width)];
+  }
+
+  float4 image_pixel_lookup(
+      const uint8_t *buffer, const int width, const int height, const int px, const int py) const
+  {
+    if (px < 0 || py < 0 || px >= width || py >= height) {
+      return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    float4 float_array;
+    const uint8_t *pixel_start = &buffer[(size_t(px) + size_t(py) * size_t(width)) * 4];
+
+    if (byte_colorspace_ == ByteColorSpace::sRGB) {
+      /* Common sRGB fast path. */
+      srgb_to_linearrgb_uchar4(float_array, pixel_start);
+      IMB_colormanagement_rec709_to_scene_linear(float_array, float_array);
+    }
+    else {
+      rgba_uchar_to_float(float_array, pixel_start);
+      if (byte_colorspace_ == ByteColorSpace::Processor) {
+        byte_to_scene_linear_.apply_v4(float_array);
+      }
+    }
+
+    if (byte_premultiply_) {
+      straight_to_premul_v4(float_array);
+    }
+    return float_array;
   }
 
   static float frac(const float x, int *ix)
@@ -137,16 +177,16 @@ class ImageFieldsFunction : public mf::MultiFunction {
     return x - float(i);
   }
 
-  static float4 image_cubic_texture_lookup(const ImBuf &ibuf,
-                                           const float px,
-                                           const float py,
-                                           const int extension)
+  template<typename BufferT>
+  float4 image_cubic_texture_lookup(const BufferT *buffer,
+                                    const int width,
+                                    const int height,
+                                    const float2 coord,
+                                    const int extension) const
   {
-    const int width = ibuf.x;
-    const int height = ibuf.y;
     int pix, piy, nix, niy;
-    const float tx = frac(px * float(width) - 0.5f, &pix);
-    const float ty = frac(py * float(height) - 0.5f, &piy);
+    const float tx = frac(coord.x * float(width) - 0.5f, &pix);
+    const float ty = frac(coord.y * float(height) - 0.5f, &piy);
     int ppix, ppiy, nnix, nniy;
 
     switch (extension) {
@@ -210,34 +250,34 @@ class ImageFieldsFunction : public mf::MultiFunction {
     v[2] = ((-0.5f * ty + 0.5f) * ty + 0.5f) * ty + (1.0f / 6.0f);
     v[3] = (1.0f / 6.0f) * ty * ty * ty;
 
-    return (v[0] * (u[0] * image_pixel_lookup(ibuf, xc[0], yc[0]) +
-                    u[1] * image_pixel_lookup(ibuf, xc[1], yc[0]) +
-                    u[2] * image_pixel_lookup(ibuf, xc[2], yc[0]) +
-                    u[3] * image_pixel_lookup(ibuf, xc[3], yc[0]))) +
-           (v[1] * (u[0] * image_pixel_lookup(ibuf, xc[0], yc[1]) +
-                    u[1] * image_pixel_lookup(ibuf, xc[1], yc[1]) +
-                    u[2] * image_pixel_lookup(ibuf, xc[2], yc[1]) +
-                    u[3] * image_pixel_lookup(ibuf, xc[3], yc[1]))) +
-           (v[2] * (u[0] * image_pixel_lookup(ibuf, xc[0], yc[2]) +
-                    u[1] * image_pixel_lookup(ibuf, xc[1], yc[2]) +
-                    u[2] * image_pixel_lookup(ibuf, xc[2], yc[2]) +
-                    u[3] * image_pixel_lookup(ibuf, xc[3], yc[2]))) +
-           (v[3] * (u[0] * image_pixel_lookup(ibuf, xc[0], yc[3]) +
-                    u[1] * image_pixel_lookup(ibuf, xc[1], yc[3]) +
-                    u[2] * image_pixel_lookup(ibuf, xc[2], yc[3]) +
-                    u[3] * image_pixel_lookup(ibuf, xc[3], yc[3])));
+    return (v[0] * (u[0] * image_pixel_lookup(buffer, width, height, xc[0], yc[0]) +
+                    u[1] * image_pixel_lookup(buffer, width, height, xc[1], yc[0]) +
+                    u[2] * image_pixel_lookup(buffer, width, height, xc[2], yc[0]) +
+                    u[3] * image_pixel_lookup(buffer, width, height, xc[3], yc[0]))) +
+           (v[1] * (u[0] * image_pixel_lookup(buffer, width, height, xc[0], yc[1]) +
+                    u[1] * image_pixel_lookup(buffer, width, height, xc[1], yc[1]) +
+                    u[2] * image_pixel_lookup(buffer, width, height, xc[2], yc[1]) +
+                    u[3] * image_pixel_lookup(buffer, width, height, xc[3], yc[1]))) +
+           (v[2] * (u[0] * image_pixel_lookup(buffer, width, height, xc[0], yc[2]) +
+                    u[1] * image_pixel_lookup(buffer, width, height, xc[1], yc[2]) +
+                    u[2] * image_pixel_lookup(buffer, width, height, xc[2], yc[2]) +
+                    u[3] * image_pixel_lookup(buffer, width, height, xc[3], yc[2]))) +
+           (v[3] * (u[0] * image_pixel_lookup(buffer, width, height, xc[0], yc[3]) +
+                    u[1] * image_pixel_lookup(buffer, width, height, xc[1], yc[3]) +
+                    u[2] * image_pixel_lookup(buffer, width, height, xc[2], yc[3]) +
+                    u[3] * image_pixel_lookup(buffer, width, height, xc[3], yc[3])));
   }
 
-  static float4 image_linear_texture_lookup(const ImBuf &ibuf,
-                                            const float px,
-                                            const float py,
-                                            const int8_t extension)
+  template<typename BufferT>
+  float4 image_linear_texture_lookup(const BufferT *buffer,
+                                     const int width,
+                                     const int height,
+                                     const float2 coord,
+                                     const int8_t extension) const
   {
-    const int width = ibuf.x;
-    const int height = ibuf.y;
     int pix, piy, nix, niy;
-    const float nfx = frac(px * float(width) - 0.5f, &pix);
-    const float nfy = frac(py * float(height) - 0.5f, &piy);
+    const float nfx = frac(coord.x * float(width) - 0.5f, &pix);
+    const float nfy = frac(coord.y * float(height) - 0.5f, &piy);
 
     switch (extension) {
       case SHD_IMAGE_EXTENSION_CLIP: {
@@ -270,28 +310,28 @@ class ImageFieldsFunction : public mf::MultiFunction {
     const float ptx = 1.0f - nfx;
     const float pty = 1.0f - nfy;
 
-    return image_pixel_lookup(ibuf, pix, piy) * ptx * pty +
-           image_pixel_lookup(ibuf, nix, piy) * nfx * pty +
-           image_pixel_lookup(ibuf, pix, niy) * ptx * nfy +
-           image_pixel_lookup(ibuf, nix, niy) * nfx * nfy;
+    return image_pixel_lookup(buffer, width, height, pix, piy) * ptx * pty +
+           image_pixel_lookup(buffer, width, height, nix, piy) * nfx * pty +
+           image_pixel_lookup(buffer, width, height, pix, niy) * ptx * nfy +
+           image_pixel_lookup(buffer, width, height, nix, niy) * nfx * nfy;
   }
 
-  static float4 image_closest_texture_lookup(const ImBuf &ibuf,
-                                             const float px,
-                                             const float py,
-                                             const int extension)
+  template<typename BufferT>
+  float4 image_closest_texture_lookup(const BufferT *buffer,
+                                      const int width,
+                                      const int height,
+                                      const float2 coord,
+                                      const int extension) const
   {
-    const int width = ibuf.x;
-    const int height = ibuf.y;
     int ix, iy;
-    const float tx = frac(px * float(width), &ix);
-    const float ty = frac(py * float(height), &iy);
+    const float tx = frac(coord.x * float(width), &ix);
+    const float ty = frac(coord.y * float(height), &iy);
 
     switch (extension) {
       case SHD_IMAGE_EXTENSION_REPEAT: {
         ix = wrap_periodic(ix, width);
         iy = wrap_periodic(iy, height);
-        return image_pixel_lookup(ibuf, ix, iy);
+        return image_pixel_lookup(buffer, width, height, ix, iy);
       }
       case SHD_IMAGE_EXTENSION_CLIP: {
         if (tx < 0.0f || ty < 0.0f || tx > 1.0f || ty > 1.0f) {
@@ -305,15 +345,47 @@ class ImageFieldsFunction : public mf::MultiFunction {
       case SHD_IMAGE_EXTENSION_EXTEND: {
         ix = wrap_clamp(ix, width);
         iy = wrap_clamp(iy, height);
-        return image_pixel_lookup(ibuf, ix, iy);
+        return image_pixel_lookup(buffer, width, height, ix, iy);
       }
       case SHD_IMAGE_EXTENSION_MIRROR: {
         ix = wrap_mirror(ix, width);
         iy = wrap_mirror(iy, height);
-        return image_pixel_lookup(ibuf, ix, iy);
+        return image_pixel_lookup(buffer, width, height, ix, iy);
       }
       default:
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+  }
+
+  template<typename BufferT>
+  void sample_buffer(const BufferT *buffer,
+                     const IndexMask &mask,
+                     const VArray<float3> &vectors,
+                     int width,
+                     int height,
+                     MutableSpan<float4> &color_data) const
+  {
+    /* Sample image texture. */
+    switch (interpolation_) {
+      case SHD_INTERP_LINEAR:
+        mask.foreach_index([&](const int64_t i) {
+          const float3 p = vectors[i];
+          color_data[i] = image_linear_texture_lookup(buffer, width, height, p.xy(), extension_);
+        });
+        break;
+      case SHD_INTERP_CLOSEST:
+        mask.foreach_index([&](const int64_t i) {
+          const float3 p = vectors[i];
+          color_data[i] = image_closest_texture_lookup(buffer, width, height, p.xy(), extension_);
+        });
+        break;
+      case SHD_INTERP_CUBIC:
+      case SHD_INTERP_SMART:
+        mask.foreach_index([&](const int64_t i) {
+          const float3 p = vectors[i];
+          color_data[i] = image_cubic_texture_lookup(buffer, width, height, p.xy(), extension_);
+        });
+        break;
     }
   }
 
@@ -326,53 +398,17 @@ class ImageFieldsFunction : public mf::MultiFunction {
 
     MutableSpan<float4> color_data{reinterpret_cast<float4 *>(r_color.data()), r_color.size()};
 
-    /* Sample image texture. */
-    switch (interpolation_) {
-      case SHD_INTERP_LINEAR:
-        mask.foreach_index([&](const int64_t i) {
-          const float3 p = vectors[i];
-          color_data[i] = image_linear_texture_lookup(*image_buffer_, p.x, p.y, extension_);
-        });
-        break;
-      case SHD_INTERP_CLOSEST:
-        mask.foreach_index([&](const int64_t i) {
-          const float3 p = vectors[i];
-          color_data[i] = image_closest_texture_lookup(*image_buffer_, p.x, p.y, extension_);
-        });
-        break;
-      case SHD_INTERP_CUBIC:
-      case SHD_INTERP_SMART:
-        mask.foreach_index([&](const int64_t i) {
-          const float3 p = vectors[i];
-          color_data[i] = image_cubic_texture_lookup(*image_buffer_, p.x, p.y, extension_);
-        });
-        break;
-    }
+    const int width = image_buffer_->x;
+    const int height = image_buffer_->y;
 
-    int alpha_mode = image_.alpha_mode;
-    if (IMB_colormanagement_space_name_is_data(image_.colorspace_settings.name)) {
-      alpha_mode = IMA_ALPHA_CHANNEL_PACKED;
+    if (image_buffer_->float_data()) {
+      sample_buffer(image_buffer_->float_data(), mask, vectors, width, height, color_data);
     }
-
-    switch (alpha_mode) {
-      case IMA_ALPHA_STRAIGHT: {
-        /* #ColorGeometry expects premultiplied alpha, so convert from straight to that. */
-        mask.foreach_index([&](const int64_t i) { straight_to_premul_v4(color_data[i]); });
-        break;
-      }
-      case IMA_ALPHA_PREMUL: {
-        /* Alpha is premultiplied already, nothing to do. */
-        break;
-      }
-      case IMA_ALPHA_CHANNEL_PACKED: {
-        /* Color and alpha channels shouldn't interact with each other, nothing to do. */
-        break;
-      }
-      case IMA_ALPHA_IGNORE: {
-        /* The image should be treated as being opaque. */
-        mask.foreach_index_optimized<int64_t>([&](const int64_t i) { color_data[i].w = 1.0f; });
-        break;
-      }
+    else if (image_buffer_->byte_data()) {
+      sample_buffer(image_buffer_->byte_data(), mask, vectors, width, height, color_data);
+    }
+    else {
+      BLI_assert_unreachable();
     }
 
     if (!r_alpha.is_empty()) {
@@ -429,7 +465,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeImageTexture", GEO_NODE_IMAGE_TEXTURE);
+  geo_node_type_base(&ntype, "GeometryNodeImageTexture"_ustr, GEO_NODE_IMAGE_TEXTURE);
   ntype.ui_name = "Image Texture";
   ntype.ui_description = "Sample values from an image texture";
   ntype.enum_name_legacy = "IMAGE_TEXTURE";
@@ -437,9 +473,11 @@ static void node_register()
   ntype.declare = node_declare;
   ntype.draw_buttons = node_layout;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeGeometryImageTexture", node_free_standard_storage, node_copy_standard_storage);
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Large);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryImageTexture",
+                         node_free_standard_storage<NodeGeometryImageTexture>,
+                         node_copy_standard_storage<NodeGeometryImageTexture>);
+  ntype.default_width = bke::NodeWidth::_240;
   ntype.geometry_node_execute = node_geo_exec;
 
   bke::node_register_type(ntype);

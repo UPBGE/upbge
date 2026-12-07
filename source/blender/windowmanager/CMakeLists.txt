@@ -8,6 +8,7 @@ set(INC
   gizmo/intern
   ../compositor
   ../editors/include
+  ../editors/interface
   ../gpu
   ../makesrna
   ../../gameengine/Launcher
@@ -53,6 +54,7 @@ set(SRC
   intern/wm_uilist_type.cc
   intern/wm_utils.cc
   intern/wm_window.cc
+  intern/wm_window_ime_draw.cc
   gizmo/intern/wm_gizmo.cc
   gizmo/intern/wm_gizmo_group.cc
   gizmo/intern/wm_gizmo_group_type.cc
@@ -106,6 +108,7 @@ set(LIB
   PRIVATE bf::imbuf::movie
   PRIVATE bf::intern::clog
   PRIVATE bf::intern::guardedalloc
+  PRIVATE bf::intern::profile
   PRIVATE bf::animrig
   PRIVATE bf::nodes
   PRIVATE bf::render
@@ -121,7 +124,6 @@ if(WITH_HEADLESS)
 else()
   # SVG cursors.
   list(APPEND LIB
-    PRIVATE bf::extern::nanosvg
     PRIVATE bf::editor::datafiles
   )
 endif()
@@ -200,6 +202,7 @@ if(WITH_XR_OPENXR)
     xr/intern/wm_xr_action.cc
     xr/intern/wm_xr_actionmap.cc
     xr/intern/wm_xr_draw.cc
+    xr/intern/wm_xr_location_scouting.cc
     xr/intern/wm_xr_operators.cc
     xr/intern/wm_xr_session.cc
 

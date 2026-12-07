@@ -31,20 +31,20 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Mesh to set the custom normals on");
-  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all().align_with_previous();
+  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry().align_with_previous();
   if (const bNode *node = b.node_or_null()) {
     switch (Mode(node->custom1)) {
       case Mode::Sharpness:
         b.add_input<decl::Bool>("Remove Custom"_ustr).default_value(true);
-        b.add_input<decl::Bool>("Edge Sharpness"_ustr).field_on_all();
-        b.add_input<decl::Bool>("Face Sharpness"_ustr).field_on_all();
+        b.add_input<decl::Bool>("Edge Sharpness"_ustr).evaluated_geometry_field();
+        b.add_input<decl::Bool>("Face Sharpness"_ustr).evaluated_geometry_field();
         break;
       case Mode::Free:
       case Mode::CornerFanSpace:
         b.add_input<decl::Vector>("Custom Normal"_ustr)
             .subtype(PROP_XYZ)
-            .implicit_field_on_all(NODE_DEFAULT_INPUT_NORMAL_FIELD)
-            .hide_value();
+            .evaluated_geometry_field()
+            .default_input_type(NODE_DEFAULT_INPUT_NORMAL_FIELD);
         break;
     }
   }
@@ -102,7 +102,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                 "sharp_edge", bke::AttrDomain::Edge, bke::AttributeInitValue(true));
           }
           else {
-            bke::SpanAttributeWriter attr = attributes.lookup_or_add_for_write_only_span<bool>(
+            bke::SpanAttributeWriter attr = attributes.ensure_for_write_only_span<bool>(
                 "sharp_edge", bke::AttrDomain::Edge);
             edge_values.to_bools(attr.span);
             attr.finish();
@@ -116,7 +116,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                 "sharp_face", bke::AttrDomain::Face, bke::AttributeInitValue(true));
           }
           else {
-            bke::SpanAttributeWriter attr = attributes.lookup_or_add_for_write_only_span<bool>(
+            bke::SpanAttributeWriter attr = attributes.ensure_for_write_only_span<bool>(
                 "sharp_face", bke::AttrDomain::Face);
             face_values.to_bools(attr.span);
             attr.finish();
@@ -149,7 +149,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                                              bke::MeshFieldContext(*mesh, domain),
                                              "custom_normal",
                                              domain,
-                                             fn::make_constant_field(true),
+                                             fn::Field<bool>(true),
                                              custom_normal);
         }
       });
@@ -224,7 +224,7 @@ static void node_rna(StructRNA *srna)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeSetMeshNormal");
+  geo_node_type_base(&ntype, "GeometryNodeSetMeshNormal"_ustr);
   ntype.ui_name = "Set Mesh Normal";
   ntype.ui_description = "Store a normal vector for each mesh element";
   ntype.nclass = NODE_CLASS_GEOMETRY;

@@ -6,8 +6,8 @@
 
 #include "BKE_appdir.hh"
 
-#include "BLI_fileops.h"
-#include "BLI_string.h"
+#include "BLI_fileops.hh"
+#include "BLI_string.hh"
 
 #include "DEG_depsgraph.hh"
 
@@ -24,11 +24,8 @@ constexpr bool save_failing_test_output = false;
 static std::string read_temp_file_in_string(const std::string &file_path)
 {
   std::string res;
-  size_t buffer_len;
-  char *buffer = BLI_file_read_text_as_mem(file_path.c_str(), 0, &buffer_len);
-  if (buffer != nullptr) {
-    res.assign(buffer, buffer_len);
-    MEM_delete(buffer);
+  if (const std::optional<Vector<char>> buffer = BLI_file_read_text_as_mem(file_path.c_str())) {
+    res.assign(buffer->data(), buffer->size());
   }
   return res;
 }
@@ -70,8 +67,7 @@ class STLExportTest : public BlendfileLoadingBaseTest {
    * Export the given blend file with the given parameters and
    * test to see if it matches a golden file (ignoring any difference in Blender version number).
    * \param blendfile: input, relative to "tests" directory.
-   * \param golden_obj: expected output, relative to "tests" directory.
-   * \param params: the parameters to be used for export.
+   * \param golden_stl: expected output, relative to "tests" directory.
    */
   void compare_to_golden(const std::string &blendfile, const std::string &golden_stl)
   {

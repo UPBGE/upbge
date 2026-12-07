@@ -13,9 +13,12 @@
 #include "DNA_scene_types.h"
 #include "DNA_sequence_types.h"
 
+#include "BKE_scene.hh"
+
 #include "IMB_imbuf.hh"
 
 #include "SEQ_relations.hh"
+#include "SEQ_scene_strip.hh"
 #include "SEQ_sequencer.hh"
 
 #include "final_image_cache.hh"
@@ -76,9 +79,17 @@ static FinalImageCache *query_final_image_cache(const Scene *scene)
   return scene->ed->runtime->final_image_cache;
 }
 
-ImBuf *final_image_cache_get(
-    Scene *scene, float timeline_frame, int view_id, int display_channel, int2 image_size)
+ImBuf *final_image_cache_get(Scene *scene,
+                             float timeline_frame,
+                             int view_id,
+                             int display_channel,
+                             int2 image_size,
+                             bool is_render)
 {
+  if (is_render) {
+    return nullptr;
+  }
+
   const FinalImageCache::Key key = {
       int(math::round(timeline_frame)), view_id, display_channel, image_size};
 
@@ -103,8 +114,13 @@ void final_image_cache_put(Scene *scene,
                            int view_id,
                            int display_channel,
                            int2 image_size,
+                           bool is_render,
                            ImBuf *image)
 {
+  if (is_render) {
+    return;
+  }
+
   const FinalImageCache::Key key = {
       int(math::round(timeline_frame)), view_id, display_channel, image_size};
 
@@ -226,11 +242,10 @@ bool final_image_cache_evict(Scene *scene)
   }
   const bool prefetch_loops_around = cur_prefetch_start > cur_prefetch_end;
 
-  const int timeline_start = PSFRA;
-  const int timeline_end = PEFRA;
+  ScenePlaybackRange timeline = scene_playback_range_get(scene);
   /* If we wrap around, treat the timeline start as the playback head position.
    * This is to try to mitigate un-needed cache evictions. */
-  const int cur_frame = prefetch_loops_around ? timeline_start : scene->r.cfra;
+  const int cur_frame = prefetch_loops_around ? timeline.start_frame : scene->r.cfra;
 
   FinalImageCache::Key best_key = {};
   ImBuf *best_item = nullptr;
@@ -238,10 +253,10 @@ bool final_image_cache_evict(Scene *scene)
   for (const auto &item : cache->map_.items()) {
     const int item_frame = item.key.timeline_frame;
     if (prefetch_loops_around) {
-      if (item_frame >= timeline_start && item_frame <= cur_prefetch_end) {
+      if (item_frame >= timeline.start_frame && item_frame <= cur_prefetch_end) {
         continue; /* Within active prefetch range, do not try to remove it. */
       }
-      if (item_frame >= cur_prefetch_start && item_frame <= timeline_end) {
+      if (item_frame >= cur_prefetch_start && item_frame <= timeline.end_frame) {
         continue; /* Within active prefetch range, do not try to remove it. */
       }
     }

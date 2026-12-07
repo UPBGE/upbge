@@ -6,6 +6,8 @@
  * \ingroup bke
  */
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -14,16 +16,16 @@
 #include "DNA_object_force_types.h"
 #include "DNA_scene_types.h"
 
-#include "BLI_kdtree.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_base_safe.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
+#include "BLI_kdtree_new.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_base_safe.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_rand.h"
-#include "BLI_string.h"
-#include "BLI_string_utf8.h"
-#include "BLI_utildefines.h"
+#include "BLI_rand_c.hh"
+#include "BLI_string.hh"
+#include "BLI_string_utf8.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_boids.h"
 #include "BKE_collision.h"
@@ -38,12 +40,12 @@
 #include "RNA_enum_types.hh"
 
 namespace blender {
+using Nearest = KDTree<float3>::Nearest;
 
 static float len_squared_v3v3_with_normal_bias(const float3 &co_search,
                                                const float3 &co_test,
-                                               const void *user_data)
+                                               const float3 &normal)
 {
-  const float *normal = static_cast<const float *>(user_data);
   float d[3], dist;
 
   sub_v3_v3v3(d, co_test, co_search);
@@ -56,6 +58,71 @@ static float len_squared_v3v3_with_normal_bias(const float3 &co_search,
   }
   return dist;
 }
+
+static void find_in_radius_with_normal_bias(const bke::ParticleKDTree &tree,
+                                            const float3 &position,
+                                            const float radius,
+                                            const float3 &normal,
+                                            Vector<Nearest> &r_nearest)
+{
+  r_nearest.clear();
+  const float radius_sq = radius * radius;
+  tree.tree.foreach_in_radius(position, radius, [&](const int index, const float /*dist_sq*/) {
+    const float dist_sq = len_squared_v3v3_with_normal_bias(
+        position, tree.positions[index], normal);
+    if (dist_sq <= radius_sq) {
+      r_nearest.append({index, dist_sq});
+    }
+  });
+  std::ranges::sort(r_nearest, [](const Nearest &a, const Nearest &b) {
+    return a.distance_sq < b.distance_sq || (a.distance_sq == b.distance_sq && a.index < b.index);
+  });
+}
+
+/**
+ * #KDTree::search for the points closest by #len_squared_v3v3_with_normal_bias. Since that
+ * is never smaller than the plain distance used for skipping points and nodes, the furthest
+ * result so far is still a valid bound for it.
+ */
+class NearestNWithNormalBiasQuery {
+  kdtree::NearestNQuery<Nearest, float> nearest_;
+  Span<float3> positions_;
+  float3 position_;
+  float3 normal_;
+
+ public:
+  static constexpr bool inclusive = false;
+
+  NearestNWithNormalBiasQuery(const MutableSpan<Nearest> nearest,
+                              const Span<float3> positions,
+                              const float3 &position,
+                              const float3 &normal)
+      : nearest_(nearest, std::numeric_limits<float>::max()),
+        positions_(positions),
+        position_(position),
+        normal_(normal)
+  {
+  }
+
+  int count() const
+  {
+    return nearest_.count();
+  }
+
+  bool add_point(const float /*dist_sq*/, const int index)
+  {
+    const float dist_sq = len_squared_v3v3_with_normal_bias(position_, positions_[index], normal_);
+    if (dist_sq < nearest_.max_distance_sq()) {
+      nearest_.add_point(dist_sq, index);
+    }
+    return true;
+  }
+
+  float max_distance_sq() const
+  {
+    return nearest_.max_distance_sq();
+  }
+};
 
 struct BoidValues {
   float max_speed, max_acc;
@@ -217,12 +284,12 @@ static bool rule_avoid_collision(BoidRule *rule,
 {
   const int raycast_flag = BVH_RAYCAST_DEFAULT & ~BVH_RAYCAST_WATERTIGHT;
   BoidRuleAvoidCollision *acbr = reinterpret_cast<BoidRuleAvoidCollision *>(rule);
-  KDTreeNearest_3d *ptn = nullptr;
+  Vector<Nearest> ptn;
   BoidParticle *bpa = pa->boid;
   float vec[3] = {0.0f, 0.0f, 0.0f}, loc[3] = {0.0f, 0.0f, 0.0f};
   float co1[3], vel1[3], co2[3], vel2[3];
   float len, t, inp, t_min = 2.0f;
-  int n, neighbors = 0, nearest = 0;
+  int n, neighbors = 0;
   bool ret = false;
 
   /* Check deflector objects first. */
@@ -289,13 +356,12 @@ static bool rule_avoid_collision(BoidRule *rule,
 
   /* Check boids in their own system. */
   if (acbr->options & BRULE_ACOLL_WITH_BOIDS) {
-    neighbors = kdtree_3d_range_search_with_len_squared_cb(bbd->sim->psys->tree,
-                                                           pa->prev_state.co,
-                                                           &ptn,
-                                                           acbr->look_ahead *
-                                                               len_v3(pa->prev_state.vel),
-                                                           len_squared_v3v3_with_normal_bias,
-                                                           pa->prev_state.ave);
+    find_in_radius_with_normal_bias(*bbd->sim->psys->tree,
+                                    pa->prev_state.co,
+                                    acbr->look_ahead * len_v3(pa->prev_state.vel),
+                                    pa->prev_state.ave,
+                                    ptn);
+    neighbors = int(ptn.size());
     if (neighbors > 1) {
       for (n = 1; n < neighbors; n++) {
         copy_v3_v3(co1, pa->prev_state.co);
@@ -336,7 +402,6 @@ static bool rule_avoid_collision(BoidRule *rule,
       }
     }
   }
-  MEM_SAFE_DELETE(ptn);
 
   /* check boids in other systems */
   for (ParticleTarget &pt : bbd->sim->psys->targets) {
@@ -344,13 +409,12 @@ static bool rule_avoid_collision(BoidRule *rule,
 
     if (epsys) {
       BLI_assert(epsys->tree != nullptr);
-      neighbors = kdtree_3d_range_search_with_len_squared_cb(epsys->tree,
-                                                             pa->prev_state.co,
-                                                             &ptn,
-                                                             acbr->look_ahead *
-                                                                 len_v3(pa->prev_state.vel),
-                                                             len_squared_v3v3_with_normal_bias,
-                                                             pa->prev_state.ave);
+      find_in_radius_with_normal_bias(*epsys->tree,
+                                      pa->prev_state.co,
+                                      acbr->look_ahead * len_v3(pa->prev_state.vel),
+                                      pa->prev_state.ave,
+                                      ptn);
+      neighbors = int(ptn.size());
 
       if (neighbors > 0) {
         for (n = 0; n < neighbors; n++) {
@@ -391,13 +455,7 @@ static bool rule_avoid_collision(BoidRule *rule,
           }
         }
       }
-
-      MEM_SAFE_DELETE(ptn);
     }
-  }
-
-  if (ptn && nearest == 0) {
-    MEM_delete(ptn);
   }
 
   return ret;
@@ -407,41 +465,40 @@ static bool rule_separate(BoidRule * /*rule*/,
                           BoidValues *val,
                           ParticleData *pa)
 {
-  KDTreeNearest_3d *ptn = nullptr;
+  Vector<Nearest> ptn;
   float len = 2.0f * val->personal_space * pa->size + 1.0f;
   float vec[3] = {0.0f, 0.0f, 0.0f};
-  int neighbors = kdtree_3d_range_search(
-      bbd->sim->psys->tree, pa->prev_state.co, &ptn, 2.0f * val->personal_space * pa->size);
+  int neighbors = bbd->sim->psys->tree->tree.find_in_radius(
+      pa->prev_state.co, 2.0f * val->personal_space * pa->size, ptn);
   bool ret = false;
 
-  if (neighbors > 1 && ptn[1].dist != 0.0f) {
+  if (neighbors > 1 && ptn[1].distance_sq != 0.0f) {
+    const float dist = std::sqrt(ptn[1].distance_sq);
     sub_v3_v3v3(vec, pa->prev_state.co, bbd->sim->psys->particles[ptn[1].index].state.co);
-    mul_v3_fl(vec, (2.0f * val->personal_space * pa->size - ptn[1].dist) / ptn[1].dist);
+    mul_v3_fl(vec, (2.0f * val->personal_space * pa->size - dist) / dist);
     add_v3_v3(bbd->wanted_co, vec);
     bbd->wanted_speed = val->max_speed;
-    len = ptn[1].dist;
+    len = dist;
     ret = true;
   }
-  MEM_SAFE_DELETE(ptn);
 
   /* check other boid systems */
   for (ParticleTarget &pt : bbd->sim->psys->targets) {
     ParticleSystem *epsys = psys_get_target_system(bbd->sim->ob, &pt);
 
     if (epsys) {
-      neighbors = kdtree_3d_range_search(
-          epsys->tree, pa->prev_state.co, &ptn, 2.0f * val->personal_space * pa->size);
+      neighbors = epsys->tree->tree.find_in_radius(
+          pa->prev_state.co, 2.0f * val->personal_space * pa->size, ptn);
+      const float dist = neighbors > 0 ? std::sqrt(ptn[0].distance_sq) : 0.0f;
 
-      if (neighbors > 0 && ptn[0].dist < len) {
-        sub_v3_v3v3(vec, pa->prev_state.co, ptn[0].co);
-        mul_v3_fl(vec, (2.0f * val->personal_space * pa->size - ptn[0].dist) / ptn[1].dist);
+      if (neighbors > 0 && dist != 0.0f && dist < len) {
+        sub_v3_v3v3(vec, pa->prev_state.co, epsys->tree->positions[ptn[0].index]);
+        mul_v3_fl(vec, (2.0f * val->personal_space * pa->size - dist) / dist);
         add_v3_v3(bbd->wanted_co, vec);
         bbd->wanted_speed = val->max_speed;
-        len = ptn[0].dist;
+        len = dist;
         ret = true;
       }
-
-      MEM_SAFE_DELETE(ptn);
     }
   }
   return ret;
@@ -451,14 +508,14 @@ static bool rule_flock(BoidRule * /*rule*/,
                        BoidValues * /*val*/,
                        ParticleData *pa)
 {
-  KDTreeNearest_3d ptn[11];
+  const bke::ParticleKDTree &tree = *bbd->sim->psys->tree;
+  std::array<Nearest, 11> ptn;
   float vec[3] = {0.0f, 0.0f, 0.0f}, loc[3] = {0.0f, 0.0f, 0.0f};
-  int neighbors = kdtree_3d_find_nearest_n_with_len_squared_cb(bbd->sim->psys->tree,
-                                                               pa->state.co,
-                                                               ptn,
-                                                               ARRAY_SIZE(ptn),
-                                                               len_squared_v3v3_with_normal_bias,
-                                                               pa->prev_state.ave);
+  NearestNWithNormalBiasQuery query(ptn, tree.positions, pa->state.co, pa->prev_state.ave);
+  if (!tree.tree.is_empty()) {
+    tree.tree.search(query, float3(pa->state.co));
+  }
+  const int neighbors = query.count();
   int n;
   bool ret = false;
 
@@ -682,7 +739,7 @@ static bool rule_average_speed(BoidRule *rule,
 static bool rule_fight(BoidRule *rule, BoidBrainData *bbd, BoidValues *val, ParticleData *pa)
 {
   BoidRuleFight *fbr = reinterpret_cast<BoidRuleFight *>(rule);
-  KDTreeNearest_3d *ptn = nullptr;
+  Vector<Nearest> ptn;
   ParticleData *epars;
   ParticleData *enemy_pa = nullptr;
   BoidParticle *bpa;
@@ -695,8 +752,7 @@ static bool rule_fight(BoidRule *rule, BoidBrainData *bbd, BoidValues *val, Part
   bool ret = false;
 
   /* calculate its own group strength */
-  int neighbors = kdtree_3d_range_search(
-      bbd->sim->psys->tree, pa->prev_state.co, &ptn, fbr->distance);
+  int neighbors = bbd->sim->psys->tree->tree.find_in_radius(pa->prev_state.co, fbr->distance, ptn);
   for (n = 0; n < neighbors; n++) {
     bpa = bbd->sim->psys->particles[ptn[n].index].boid;
     health += bpa->data.health;
@@ -704,15 +760,13 @@ static bool rule_fight(BoidRule *rule, BoidBrainData *bbd, BoidValues *val, Part
 
   f_strength += bbd->part->boids->strength * health;
 
-  MEM_SAFE_DELETE(ptn);
-
   /* add other friendlies and calculate enemy strength and find closest enemy */
   for (ParticleTarget &pt : bbd->sim->psys->targets) {
     ParticleSystem *epsys = psys_get_target_system(bbd->sim->ob, &pt);
     if (epsys && epsys->part->boids) {
       epars = epsys->particles;
 
-      neighbors = kdtree_3d_range_search(epsys->tree, pa->prev_state.co, &ptn, fbr->distance);
+      neighbors = epsys->tree->tree.find_in_radius(pa->prev_state.co, fbr->distance, ptn);
 
       health = 0.0f;
 
@@ -720,9 +774,10 @@ static bool rule_fight(BoidRule *rule, BoidBrainData *bbd, BoidValues *val, Part
         bpa = epars[ptn[n].index].boid;
         health += bpa->data.health;
 
-        if (n == 0 && pt.mode == PTARGET_MODE_ENEMY && ptn[n].dist < closest_dist) {
-          copy_v3_v3(closest_enemy, ptn[n].co);
-          closest_dist = ptn[n].dist;
+        const float dist = std::sqrt(ptn[n].distance_sq);
+        if (n == 0 && pt.mode == PTARGET_MODE_ENEMY && dist < closest_dist) {
+          copy_v3_v3(closest_enemy, epsys->tree->positions[ptn[n].index]);
+          closest_dist = dist;
           enemy_pa = epars + ptn[n].index;
         }
       }
@@ -732,8 +787,6 @@ static bool rule_fight(BoidRule *rule, BoidBrainData *bbd, BoidValues *val, Part
       else if (pt.mode == PTARGET_MODE_FRIEND) {
         f_strength += epsys->part->boids->strength * health;
       }
-
-      MEM_SAFE_DELETE(ptn);
     }
   }
   /* decide action if enemy presence found */
@@ -1029,7 +1082,7 @@ static bool apply_boid_rule(
 }
 static BoidState *get_boid_state(BoidSettings *boids, ParticleData *pa)
 {
-  BoidState *state = static_cast<BoidState *>(boids->states.first);
+  BoidState *state = boids->states.first();
   BoidParticle *bpa = pa->boid;
 
   for (; state; state = state->next) {
@@ -1039,7 +1092,7 @@ static BoidState *get_boid_state(BoidSettings *boids, ParticleData *pa)
   }
 
   /* for some reason particle isn't at a valid state */
-  state = static_cast<BoidState *>(boids->states.first);
+  state = boids->states.first();
   if (state) {
     bpa->data.state_id = state->id;
   }
@@ -1072,7 +1125,7 @@ void boid_brain(BoidBrainData *bbd, int p, ParticleData *pa)
 
 /* Planned for near future. */
 #if 0
-  BoidCondition *cond = state->conditions.first;
+  BoidCondition *cond = state->conditions.first();
   for (; cond; cond = cond->next) {
     if (boid_condition_is_true(cond)) {
       pa->boid->state_id = cond->state_id;
@@ -1103,7 +1156,7 @@ void boid_brain(BoidBrainData *bbd, int p, ParticleData *pa)
     }
     case eBoidRulesetType_Random: {
       /* use random rule for each particle (always same for same particle though) */
-      const int n = BLI_listbase_count(&state->rules);
+      const int n = state->rules.count();
       if (n) {
         rule = static_cast<BoidRule *>(BLI_findlink(&state->rules, rand % n));
         apply_boid_rule(bbd, rule, &val, pa, -1.0);
@@ -1406,6 +1459,8 @@ void boid_body(BoidBrainData *bbd, ParticleData *pa)
 
   /* change modes, constrain movement & keep track of down vector */
   switch (bpa->data.mode) {
+    case eBoidMode_Liftoff:
+      break;
     case eBoidMode_InAir: {
       float grav[3];
 
@@ -1585,10 +1640,10 @@ void boid_body(BoidBrainData *bbd, ParticleData *pa)
   copy_qt_qt(pa->state.rot, q);
 }
 
-BoidRule *boid_new_rule(int type)
+BoidRule *boid_new_rule(eBoidRuleType type)
 {
   BoidRule *rule = nullptr;
-  if (type <= 0) {
+  if (type <= eBoidRuleType_None) {
     return nullptr;
   }
 
@@ -1632,7 +1687,7 @@ BoidRule *boid_new_rule(int type)
 
   rule->type = type;
   rule->flag |= BOIDRULE_IN_AIR | BOIDRULE_ON_LAND;
-  STRNCPY_UTF8(rule->name, DATA_(rna_enum_boidrule_type_items[type - 1].name));
+  STRNCPY_UTF8(rule->name, DATA_(rna_enum_boidrule_type_items[int(type) - 1].name));
 
   return rule;
 }
@@ -1696,15 +1751,15 @@ BoidState *boid_duplicate_state(BoidSettings *boids, BoidState *state)
 void boid_free_settings(BoidSettings *boids)
 {
   if (boids) {
-    BoidState *state = static_cast<BoidState *>(boids->states.first);
+    BoidState *state = boids->states.first();
 
     for (; state; state = state->next) {
-      BLI_freelistN(&state->rules);
+      state->rules.free_no_destruct();
       BLI_freelistN(&state->conditions);
       BLI_freelistN(&state->actions);
     }
 
-    BLI_freelistN(&boids->states);
+    boids->states.free_no_destruct();
 
     MEM_delete(boids);
   }
@@ -1721,8 +1776,8 @@ BoidSettings *boid_copy_settings(const BoidSettings *boids)
 
     BLI_duplicatelist(&nboids->states, &boids->states);
 
-    state = static_cast<BoidState *>(boids->states.first);
-    nstate = static_cast<BoidState *>(nboids->states.first);
+    state = boids->states.first();
+    nstate = nboids->states.first();
     for (; state; state = state->next, nstate = nstate->next) {
       BLI_duplicatelist(&nstate->rules, &state->rules);
       BLI_duplicatelist(&nstate->conditions, &state->conditions);
@@ -1734,7 +1789,7 @@ BoidSettings *boid_copy_settings(const BoidSettings *boids)
 }
 BoidState *boid_get_current_state(BoidSettings *boids)
 {
-  BoidState *state = static_cast<BoidState *>(boids->states.first);
+  BoidState *state = boids->states.first();
 
   for (; state; state = state->next) {
     if (state->flag & BOIDSTATE_CURRENT) {

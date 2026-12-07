@@ -8,6 +8,8 @@
  * Guarded memory allocation, and boundary-write detection.
  */
 
+#include <atomic>
+#include <cassert>
 #include <stdarg.h>
 #include <stddef.h> /* offsetof */
 #include <stdio.h>  /* printf */
@@ -18,6 +20,7 @@
 #include <pthread.h>
 
 #include "MEM_guardedalloc.h"
+#include "MEM_safe_multiply.h"
 
 /* Quiet warnings when dealing with allocated data written into the blend file.
  * This also rounds up and causes warnings which we don't consider bugs in practice. */
@@ -25,17 +28,17 @@
 #  include "valgrind/memcheck.h"
 #endif
 
+#include "PRF_profile.hh"
 /* to ensure strict conversions */
-#include "../../source/blender/blenlib/BLI_strict_flags.h"
+#include "../../source/blender/blenlib/BLI_strict_flags.hh"
 
-#include "atomic_ops.h"
 #include "mallocn_intern.hh"
 #include "mallocn_intern_function_pointers.hh"
 
 using namespace mem_guarded::internal;
 
 /* Only for debugging:
- * store original buffer's name when doing MEM_dupalloc_void
+ * store original buffer's name when doing MEM_dupalloc
  * helpful to profile issues with non-freed "dup_alloc" buffers,
  * but this introduces some overhead to memory header and makes
  * things slower a bit, so better to keep disabled by default
@@ -214,8 +217,7 @@ static bool malloc_debug_memset = false;
 #ifdef __GNUC__
 __attribute__((format(printf, 1, 0)))
 #endif
-static void
-print_error(const char *message, va_list str_format_args)
+static void print_error(const char *message, va_list str_format_args)
 {
   char buf[512];
   vsnprintf(buf, sizeof(buf), message, str_format_args);
@@ -232,8 +234,7 @@ print_error(const char *message, va_list str_format_args)
 #ifdef __GNUC__
 __attribute__((format(printf, 1, 2)))
 #endif
-static void
-print_error(const char *message, ...)
+static void print_error(const char *message, ...)
 {
   va_list str_format_args;
   va_start(str_format_args, message);
@@ -244,8 +245,7 @@ print_error(const char *message, ...)
 #ifdef __GNUC__
 __attribute__((format(printf, 2, 3)))
 #endif
-static void
-report_error_on_address(const void *vmemh, const char *message, ...)
+static void report_error_on_address(const void *vmemh, const char *message, ...)
 {
   va_list str_format_args;
 
@@ -264,7 +264,7 @@ report_error_on_address(const void *vmemh, const char *message, ...)
 
   const void *address = memh;
   size_t size = len + sizeof(*memh) + sizeof(MemTail);
-  if (UNLIKELY(memh->alignment > 0)) {
+  if (memh->alignment > 0) [[unlikely]] {
     const MemHeadAligned *memh_aligned = memh;
     address = MEMHEAD_REAL_PTR(memh_aligned);
     size = len + sizeof(*memh_aligned) + MEMHEAD_ALIGN_PADDING(memh_aligned->alignment) +
@@ -322,6 +322,7 @@ size_t MEM_guarded_allocN_len(const void *vmemh)
 
 void *MEM_guarded_dupallocN(const void *vmemh)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   void *newp = nullptr;
 
   if (vmemh) {
@@ -330,12 +331,12 @@ void *MEM_guarded_dupallocN(const void *vmemh)
 
     if ((memh->flag & MEMHEAD_FLAG_NONTRIVIAL_DESTRUCTOR) != 0) {
       report_error_on_address(vmemh,
-                              "Attempt to use C-style MEM_dupalloc_void on a pointer created with "
+                              "Attempt to use MEM_dupalloc on a pointer created with "
                               "CPP-style MEM_new or new\n");
     }
 
 #ifndef DEBUG_MEMDUPLINAME
-    if (LIKELY(memh->alignment == 0)) {
+    if (memh->alignment == 0) [[likely]] {
       newp = MEM_guarded_mallocN(memh->len, "dupli_alloc");
     }
     else {
@@ -356,7 +357,7 @@ void *MEM_guarded_dupallocN(const void *vmemh)
       memcpy(name, name_prefix, sizeof(name_prefix));
       memcpy(name + name_prefix_len, memh->name, name_size);
 
-      if (LIKELY(memh->alignment == 0)) {
+      if (memh->alignment == 0) [[likely]] {
         newp = MEM_guarded_mallocN(memh->len, name);
       }
       else {
@@ -375,97 +376,6 @@ void *MEM_guarded_dupallocN(const void *vmemh)
 #endif
 
     memcpy(newp, vmemh, memh->len);
-  }
-
-  return newp;
-}
-
-void *MEM_guarded_reallocN_id(void *vmemh, size_t len, const char *str)
-{
-  void *newp = nullptr;
-
-  if (vmemh) {
-    MemHead *memh = static_cast<MemHead *>(vmemh);
-    memh--;
-
-    if ((memh->flag & MEMHEAD_FLAG_NONTRIVIAL_DESTRUCTOR) != 0) {
-      report_error_on_address(
-          vmemh,
-          "Attempt to use C-style MEM_realloc_uninitialized on a pointer created with "
-          "CPP-style MEM_new or new\n");
-    }
-
-    if (LIKELY(memh->alignment == 0)) {
-      newp = MEM_guarded_mallocN(len, memh->name);
-    }
-    else {
-      newp = MEM_guarded_mallocN_aligned(
-          len, size_t(memh->alignment), memh->name, DestructorType::Trivial);
-    }
-
-    if (newp) {
-      if (len < memh->len) {
-        /* shrink */
-        memcpy(newp, vmemh, len);
-      }
-      else {
-        /* grow (or remain same size) */
-        memcpy(newp, vmemh, memh->len);
-      }
-    }
-
-    MEM_guarded_freeN(vmemh, DestructorType::Trivial);
-  }
-  else {
-    newp = MEM_guarded_mallocN(len, str);
-  }
-
-  return newp;
-}
-
-void *MEM_guarded_recallocN_id(void *vmemh, size_t len, const char *str)
-{
-  void *newp = nullptr;
-
-  if (vmemh) {
-    MemHead *memh = static_cast<MemHead *>(vmemh);
-    memh--;
-
-    if ((memh->flag & MEMHEAD_FLAG_NONTRIVIAL_DESTRUCTOR) != 0) {
-      report_error_on_address(
-          vmemh,
-          "Attempt to use C-style MEM_realloc_zeroed on a pointer created with "
-          "CPP-style MEM_new or new\n");
-    }
-
-    if (LIKELY(memh->alignment == 0)) {
-      newp = MEM_guarded_mallocN(len, memh->name);
-    }
-    else {
-      newp = MEM_guarded_mallocN_aligned(
-          len, size_t(memh->alignment), memh->name, DestructorType::Trivial);
-    }
-
-    if (newp) {
-      if (len < memh->len) {
-        /* shrink */
-        memcpy(newp, vmemh, len);
-      }
-      else {
-        memcpy(newp, vmemh, memh->len);
-
-        if (len > memh->len) {
-          /* grow */
-          /* zero new bytes */
-          memset(((char *)newp) + memh->len, 0, len - memh->len);
-        }
-      }
-    }
-
-    MEM_guarded_freeN(vmemh, DestructorType::Trivial);
-  }
-  else {
-    newp = MEM_guarded_callocN(len, str);
   }
 
   return newp;
@@ -519,8 +429,8 @@ static void make_memhead_header(MemHead *memh,
   memt = (MemTail *)(((char *)memh) + sizeof(MemHead) + len);
   memt->tag3 = MEMTAG3;
 
-  atomic_add_and_fetch_u(&totblock, 1);
-  atomic_add_and_fetch_z(&mem_in_use, len);
+  std::atomic_ref<uint>(totblock).fetch_add(1);
+  std::atomic_ref<size_t>(mem_in_use).fetch_add(len);
 
   mem_lock_thread();
   addtail(membase, &memh->next);
@@ -533,7 +443,17 @@ static void make_memhead_header(MemHead *memh,
 
 void *MEM_guarded_mallocN(size_t len, const char *str)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   MemHead *memh;
+
+  if (!MEM_size_fits_with_overhead(len, sizeof(MemHead) + sizeof(MemTail))) [[unlikely]] {
+    print_error("Malloc returns null due to integer overflow: len=" SIZET_FORMAT
+                " in %s, total " SIZET_FORMAT "\n",
+                SIZET_ARG(len),
+                str,
+                mem_in_use);
+    return nullptr;
+  }
 
 #ifdef WITH_MEM_VALGRIND
   const size_t len_unaligned = len;
@@ -541,12 +461,13 @@ void *MEM_guarded_mallocN(size_t len, const char *str)
   len = SIZET_ALIGN_4(len);
 
   memh = (MemHead *)malloc(len + sizeof(MemHead) + sizeof(MemTail));
+  PRF_memory_alloc(memh, len + sizeof(MemHead) + sizeof(MemTail));
 
-  if (LIKELY(memh)) {
+  if (memh) [[likely]] {
     make_memhead_header(memh, len, str, DestructorType::Trivial);
 
-    if (LIKELY(len)) {
-      if (UNLIKELY(malloc_debug_memset)) {
+    if (len) [[likely]] {
+      if (malloc_debug_memset) [[unlikely]] {
         memset(memh + 1, 255, len);
       }
 #ifdef WITH_MEM_VALGRIND
@@ -576,8 +497,9 @@ void *MEM_guarded_mallocN(size_t len, const char *str)
 
 void *MEM_guarded_malloc_arrayN(size_t len, size_t size, const char *str)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   size_t total_size;
-  if (UNLIKELY(!MEM_size_safe_multiply(len, size, &total_size))) {
+  if (!MEM_size_safe_multiply(len, size, &total_size)) [[unlikely]] {
     print_error(
         "Malloc array aborted due to integer overflow: "
         "len=" SIZET_FORMAT "x" SIZET_FORMAT " in %s, total " SIZET_FORMAT "\n",
@@ -597,6 +519,7 @@ void *MEM_guarded_mallocN_aligned(size_t len,
                                   const char *str,
                                   const DestructorType destructor_type)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   /* Huge alignment values doesn't make sense and they wouldn't fit into 'short' used in the
    * MemHead. */
   assert(alignment < 1024);
@@ -619,6 +542,17 @@ void *MEM_guarded_mallocN_aligned(size_t len,
    */
   size_t extra_padding = MEMHEAD_ALIGN_PADDING(alignment);
 
+  if (!MEM_size_fits_with_overhead(len, extra_padding + sizeof(MemHead) + sizeof(MemTail)))
+      [[unlikely]]
+  {
+    print_error("aligned_malloc returns null due to integer overflow: len=" SIZET_FORMAT
+                " in %s, total " SIZET_FORMAT "\n",
+                SIZET_ARG(len),
+                str,
+                mem_in_use);
+    return nullptr;
+  }
+
 #ifdef WITH_MEM_VALGRIND
   const size_t len_unaligned = len;
 #endif
@@ -626,8 +560,9 @@ void *MEM_guarded_mallocN_aligned(size_t len,
 
   MemHead *memh = (MemHead *)aligned_malloc(
       len + extra_padding + sizeof(MemHead) + sizeof(MemTail), alignment);
+  PRF_memory_alloc(memh, len + extra_padding + sizeof(MemHead) + sizeof(MemTail));
 
-  if (LIKELY(memh)) {
+  if (memh) [[likely]] {
     /* We keep padding in the beginning of MemHead,
      * this way it's always possible to get MemHead
      * from the data pointer.
@@ -636,8 +571,8 @@ void *MEM_guarded_mallocN_aligned(size_t len,
 
     make_memhead_header(memh, len, str, destructor_type);
     memh->alignment = short(alignment);
-    if (LIKELY(len)) {
-      if (UNLIKELY(malloc_debug_memset)) {
+    if (len) [[likely]] {
+      if (malloc_debug_memset) [[unlikely]] {
         memset(memh + 1, 255, len);
       }
 #ifdef WITH_MEM_VALGRIND
@@ -667,11 +602,22 @@ void *MEM_guarded_mallocN_aligned(size_t len,
 
 void *MEM_guarded_callocN(size_t len, const char *str)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   MemHead *memh;
+
+  if (!MEM_size_fits_with_overhead(len, sizeof(MemHead) + sizeof(MemTail))) [[unlikely]] {
+    print_error("Calloc returns null due to integer overflow: len=" SIZET_FORMAT
+                " in %s, total " SIZET_FORMAT "\n",
+                SIZET_ARG(len),
+                str,
+                mem_in_use);
+    return nullptr;
+  }
 
   len = SIZET_ALIGN_4(len);
 
   memh = (MemHead *)calloc(len + sizeof(MemHead) + sizeof(MemTail), 1);
+  PRF_memory_alloc(memh, len + sizeof(MemHead) + sizeof(MemTail));
 
   if (memh) {
     make_memhead_header(memh, len, str, DestructorType::Trivial);
@@ -692,8 +638,9 @@ void *MEM_guarded_callocN(size_t len, const char *str)
 
 void *MEM_guarded_calloc_arrayN(size_t len, size_t size, const char *str)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   size_t total_size;
-  if (UNLIKELY(!MEM_size_safe_multiply(len, size, &total_size))) {
+  if (!MEM_size_safe_multiply(len, size, &total_size)) [[unlikely]] {
     print_error(
         "Calloc array aborted due to integer overflow: "
         "len=" SIZET_FORMAT "x" SIZET_FORMAT " in %s, total " SIZET_FORMAT "\n",
@@ -714,7 +661,7 @@ static void *mem_guarded_malloc_arrayN_aligned(const size_t len,
                                                const char *str,
                                                size_t &r_bytes_num)
 {
-  if (UNLIKELY(!MEM_size_safe_multiply(len, size, &r_bytes_num))) {
+  if (!MEM_size_safe_multiply(len, size, &r_bytes_num)) [[unlikely]] {
     print_error(
         "Calloc array aborted due to integer overflow: "
         "len=" SIZET_FORMAT "x" SIZET_FORMAT " in %s, total " SIZET_FORMAT "\n",
@@ -736,6 +683,7 @@ void *MEM_guarded_malloc_arrayN_aligned(const size_t len,
                                         const size_t alignment,
                                         const char *str)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   size_t bytes_num;
   return mem_guarded_malloc_arrayN_aligned(len, size, alignment, str, bytes_num);
 }
@@ -745,6 +693,7 @@ void *MEM_guarded_calloc_arrayN_aligned(const size_t len,
                                         const size_t alignment,
                                         const char *str)
 {
+  PRF_scope(blender::ProfileCategory::Core);
   size_t bytes_num;
   /* There is no lower level #calloc with an alignment parameter, so we have to fall back to using
    * #memset unfortunately. */
@@ -799,7 +748,7 @@ void MEM_guarded_printmemlist_stats()
     /* put memory blocks into array */
     printblock = static_cast<MemPrintBlock *>(malloc(sizeof(MemPrintBlock) * totblock));
 
-    if (UNLIKELY(!printblock)) {
+    if (!printblock) [[unlikely]] {
       mem_unlock_thread();
       print_error("malloc returned null while generating stats");
       return;
@@ -1194,8 +1143,8 @@ static void rem_memblock(MemHead *memh)
   }
   mem_unlock_thread();
 
-  atomic_sub_and_fetch_u(&totblock, 1);
-  atomic_sub_and_fetch_z(&mem_in_use, memh->len);
+  std::atomic_ref<uint>(totblock).fetch_sub(1);
+  std::atomic_ref<size_t>(mem_in_use).fetch_sub(memh->len);
 
 #ifdef DEBUG_MEMDUPLINAME
   if (memh->need_free_name) {
@@ -1203,10 +1152,11 @@ static void rem_memblock(MemHead *memh)
   }
 #endif
 
-  if (UNLIKELY(malloc_debug_memset && memh->len)) {
+  if (malloc_debug_memset && memh->len) [[unlikely]] {
     memset(memh + 1, 255, memh->len);
   }
-  if (LIKELY(memh->alignment == 0)) {
+  if (memh->alignment == 0) [[likely]] {
+    PRF_memory_free(memh);
     free(memh);
   }
   else {

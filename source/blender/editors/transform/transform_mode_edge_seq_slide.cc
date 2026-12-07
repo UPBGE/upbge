@@ -10,8 +10,8 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_math_vector.h"
-#include "BLI_string_utf8.h"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string_utf8.hh"
 
 #include "BKE_context.hh"
 #include "BKE_unit.hh"
@@ -29,6 +29,8 @@
 
 #include "ED_sequencer.hh"
 
+#include "SEQ_sequencer.hh"
+
 #include "transform.hh"
 #include "transform_convert.hh"
 #include "transform_mode.hh"
@@ -39,6 +41,24 @@ namespace blender::ed::transform {
 /* -------------------------------------------------------------------- */
 /** \name Transform (Sequencer Slide)
  * \{ */
+
+struct SeqSlideParams {
+  bool use_restore_handle_selection;
+  wmOperator *op;
+};
+
+static const char *seq_slide_overlap_mode_name(const eSeqOverlapMode overlap_mode)
+{
+  switch (overlap_mode) {
+    case SEQ_OVERLAP_RIPPLE:
+      return IFACE_("Ripple");
+    case SEQ_OVERLAP_OVERWRITE:
+      return IFACE_("Overwrite");
+    case SEQ_OVERLAP_SHUFFLE:
+      return IFACE_("Shuffle");
+  }
+  return "";
+}
 
 static void headerSeqSlide(TransInfo *t, const float val[2], char str[UI_MAX_DRAW_STR])
 {
@@ -53,8 +73,21 @@ static void headerSeqSlide(TransInfo *t, const float val[2], char str[UI_MAX_DRA
     BLI_snprintf_utf8(&tvec[0], NUM_STR_REP_LEN, "%.0f, %.0f", val[0], val[1]);
   }
 
-  ofs += BLI_snprintf_utf8_rlen(
-      str + ofs, UI_MAX_DRAW_STR - ofs, IFACE_("Sequence Slide: %s%s"), &tvec[0], t->con.text);
+  const eSeqOverlapMode overlap_mode = seq::tool_settings_overlap_mode_get(scene);
+  ofs += BLI_snprintf_utf8_rlen(str + ofs,
+                                UI_MAX_DRAW_STR - ofs,
+                                IFACE_("Sequence Slide: %s%s | Overlap: %s"),
+                                &tvec[0],
+                                t->con.text,
+                                seq_slide_overlap_mode_name(overlap_mode));
+
+  if (overlap_mode == SEQ_OVERLAP_RIPPLE) {
+    const eSeqRippleFlag ripple_flag = seq::tool_settings_ripple_flag_get(scene);
+    ofs += BLI_snprintf_utf8_rlen(str + ofs,
+                                  UI_MAX_DRAW_STR - ofs,
+                                  IFACE_(" | Insert: %s"),
+                                  WM_bool_as_string((ripple_flag & SEQ_RIPPLE_INSERT) != 0));
+  }
 }
 
 static void applySeqSlideValue(TransInfo *t, const float val[2])
@@ -112,15 +145,74 @@ static void applySeqSlide(TransInfo *t)
   ED_area_status_text(t->area, str);
 }
 
-struct SeqSlideParams {
-  bool use_restore_handle_selection;
-};
+static void seq_slide_status(TransInfo *t)
+{
+  if (t->keymap == nullptr || t->data_container_len == 0) {
+    return;
+  }
+
+  Scene *scene = CTX_data_sequencer_scene(t->context);
+  const wmKeyMap &keymap = *t->keymap;
+  const TransSeq *ts = static_cast<const TransSeq *>(
+      TRANS_DATA_CONTAINER_FIRST_SINGLE(t)->custom.type.data);
+
+  WorkspaceStatus status(t->context);
+  status.modal_keymap(IFACE_("Confirm"), keymap, TFM_MODAL_CONFIRM);
+  status.modal_keymap(IFACE_("Cancel"), keymap, TFM_MODAL_CANCEL);
+  status.modal_keymap(IFACE_("Snap"), keymap, TFM_MODAL_SNAP_TOGGLE, t->modifiers & MOD_SNAP);
+  status.modal_keymap(
+      IFACE_("Snap Invert"), keymap, TFM_MODAL_SNAP_INV_ON, t->modifiers & MOD_SNAP_INVERT);
+  status.modal_keymap(
+      IFACE_("Precision"), keymap, TFM_MODAL_PRECISION, t->modifiers & MOD_PRECISION);
+
+  const bool has_constraint = (t->con.mode & CON_APPLY) != 0;
+  if ((t->flag & T_NO_CONSTRAINT) == 0) {
+    status.modal_keymap({}, keymap, TFM_MODAL_AXIS_X, has_constraint && (t->con.mode & CON_AXIS0));
+    status.modal_keymap(
+        IFACE_("Axis"), keymap, TFM_MODAL_AXIS_Y, has_constraint && (t->con.mode & CON_AXIS1));
+  }
+
+  const bool handles_selected = t->data_type == &TransConvertType_Sequencer &&
+                                (ts->hold_clamp_min != INT_MIN || ts->hold_clamp_max != INT_MAX);
+  if (has_constraint) {
+    status.modal_keymap(IFACE_("Clear Constraints"), keymap, TFM_MODAL_CONS_OFF);
+  }
+  else if (handles_selected) {
+    status.modal_keymap(IFACE_("Clamp Handles"),
+                        keymap,
+                        TFM_MODAL_STRIP_CLAMP,
+                        t->modifiers & MOD_STRIP_CLAMP_HOLDS);
+  }
+
+  const eSeqOverlapMode overlap_mode = seq::tool_settings_overlap_mode_get(scene);
+  status.modal_keymap(IFACE_("Ripple"),
+                      keymap,
+                      TFM_MODAL_STRIP_OVERLAP_RIPPLE,
+                      overlap_mode == SEQ_OVERLAP_RIPPLE);
+  status.modal_keymap(IFACE_("Overwrite"),
+                      keymap,
+                      TFM_MODAL_STRIP_OVERLAP_OVERWRITE,
+                      overlap_mode == SEQ_OVERLAP_OVERWRITE);
+  status.modal_keymap(IFACE_("Shuffle"),
+                      keymap,
+                      TFM_MODAL_STRIP_OVERLAP_SHUFFLE,
+                      overlap_mode == SEQ_OVERLAP_SHUFFLE);
+
+  if (overlap_mode == SEQ_OVERLAP_RIPPLE) {
+    const eSeqRippleFlag ripple_flag = seq::tool_settings_ripple_flag_get(scene);
+    status.modal_keymap(IFACE_("Insert"),
+                        keymap,
+                        TFM_MODAL_STRIP_RIPPLE_INSERT,
+                        (ripple_flag & SEQ_RIPPLE_INSERT) != 0);
+  }
+}
 
 static void initSeqSlide(TransInfo *t, wmOperator *op)
 {
   SeqSlideParams *ssp = MEM_new_zeroed<SeqSlideParams>(__func__);
   t->custom.mode.data = ssp;
   t->custom.mode.use_free = true;
+  ssp->op = op;
   PropertyRNA *prop = RNA_struct_find_property(op->ptr, "use_restore_handle_selection");
   if (op != nullptr && prop != nullptr) {
     ssp->use_restore_handle_selection = RNA_property_boolean_get(op->ptr, prop);
@@ -154,6 +246,18 @@ bool transform_mode_edge_seq_slide_use_restore_handle_selection(const TransInfo 
   return ssp->use_restore_handle_selection;
 }
 
+wmOperator *transform_mode_edge_seq_slide_operator_get(const TransInfo *t)
+{
+  if (t->mode != TFM_SEQ_SLIDE) {
+    return nullptr;
+  }
+  SeqSlideParams *ssp = static_cast<SeqSlideParams *>(t->custom.mode.data);
+  if (ssp == nullptr) {
+    return nullptr;
+  }
+  return ssp->op;
+}
+
 /** \} */
 
 TransModeInfo TransMode_seqslide = {
@@ -165,6 +269,7 @@ TransModeInfo TransMode_seqslide = {
     /*snap_distance_fn*/ nullptr,
     /*snap_apply_fn*/ snap_sequencer_apply_seqslide,
     /*draw_fn*/ nullptr,
+    /*status_fn*/ seq_slide_status,
 };
 
 }  // namespace blender::ed::transform

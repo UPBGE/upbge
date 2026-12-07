@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup nodes
+ */
+
 #pragma once
 
 #include "BLI_color_types.hh"
@@ -55,13 +59,13 @@ using bke::PointCloudComponent;
 using bke::SocketValueVariant;
 using bke::SpanAttributeWriter;
 using bke::VolumeComponent;
+using eval_log::NamedAttributeUsage;
 using fn::Field;
 using fn::FieldContext;
 using fn::FieldEvaluator;
 using fn::FieldInput;
 using fn::FieldOperation;
 using fn::GField;
-using geo_eval_log::NamedAttributeUsage;
 
 class NodeAttributeFilter : public AttributeFilter {
  private:
@@ -110,38 +114,31 @@ class GeoNodeExecParams {
     this->check_input_access(identifier);
 #endif
     const int index = this->get_input_index(identifier);
-    if constexpr (is_GeoNodesMultiInput_v<T>) {
-      using ValueT = typename T::value_type;
-      BLI_assert(node_.input_by_identifier(identifier)->is_multi_input());
-      if constexpr (std::is_same_v<ValueT, SocketValueVariant>) {
-        return params_.extract_input<T>(index);
+    SocketValueVariant value_variant = params_.extract_input<SocketValueVariant>(index);
+    if constexpr (std::is_same_v<T, SocketValueVariant>) {
+      return value_variant;
+    }
+    else if constexpr (std::is_enum_v<T>) {
+      return T(value_variant.ensure_type<MenuValue>().value);
+    }
+    else if constexpr (is_List_v<T>) {
+      /* Unpack ListPtr to its value so a null check isn't necessary in the caller. */
+      using ValueT = typename T::base_type;
+      ListPtr<ValueT> list_ptr = std::move(value_variant.ensure_type<ListPtr<ValueT>>());
+      if (!list_ptr) {
+        return {};
       }
-      else {
-        auto values_variants = params_.extract_input<GeoNodesMultiInput<SocketValueVariant>>(
-            index);
-        GeoNodesMultiInput<ValueT> values;
-        values.values.reserve(values_variants.values.size());
-        for (const int i : values_variants.values.index_range()) {
-          values.values.append(values_variants.values[i].extract<ValueT>());
-        }
-        return values;
+      if (list_ptr.is_mutable()) {
+        return std::move(list_ptr.get_for_write());
       }
+      return *list_ptr;
     }
     else {
-      SocketValueVariant value_variant = params_.extract_input<SocketValueVariant>(index);
-      if constexpr (std::is_same_v<T, SocketValueVariant>) {
-        return value_variant;
+      T value = std::move(value_variant.ensure_type<T>());
+      if constexpr (std::is_same_v<T, GeometrySet>) {
+        this->check_input_geometry_set(identifier, value);
       }
-      else if constexpr (std::is_enum_v<T>) {
-        return T(value_variant.extract<MenuValue>().value);
-      }
-      else {
-        T value = value_variant.extract<T>();
-        if constexpr (std::is_same_v<T, GeometrySet>) {
-          this->check_input_geometry_set(identifier, value);
-        }
-        return value;
-      }
+      return value;
     }
   }
 
@@ -157,36 +154,31 @@ class GeoNodeExecParams {
     this->check_input_access(identifier);
 #endif
     const int index = this->get_input_index(identifier);
-    if constexpr (is_GeoNodesMultiInput_v<T>) {
-      using ValueT = typename T::value_type;
-      BLI_assert(node_.input_by_identifier(identifier)->is_multi_input());
-      if constexpr (std::is_same_v<ValueT, SocketValueVariant>) {
-        return params_.get_input<T>(index);
+    SocketValueVariant value_variant = params_.get_input<SocketValueVariant>(index);
+    if constexpr (std::is_same_v<T, SocketValueVariant>) {
+      return value_variant;
+    }
+    else if constexpr (std::is_enum_v<T>) {
+      return T(value_variant.ensure_type<MenuValue>().value);
+    }
+    else if constexpr (is_List_v<T>) {
+      /* Unpack ListPtr to its value so a null check isn't necessary in the caller. */
+      using ValueT = typename T::base_type;
+      ListPtr<ValueT> &list_ptr = value_variant.ensure_type<ListPtr<ValueT>>();
+      if (!list_ptr) {
+        return {};
       }
-      else {
-        auto values_variants = params_.get_input<GeoNodesMultiInput<SocketValueVariant>>(index);
-        Vector<ValueT> values(values_variants.values.size());
-        for (const int i : values_variants.values.index_range()) {
-          values[i] = values_variants.values[i].extract<ValueT>();
-        }
-        return values;
+      if (list_ptr.is_mutable()) {
+        return std::move(list_ptr.get_for_write());
       }
+      return *list_ptr;
     }
     else {
-      const SocketValueVariant &value_variant = params_.get_input<SocketValueVariant>(index);
-      if constexpr (std::is_same_v<T, SocketValueVariant>) {
-        return value_variant;
+      T value = value_variant.ensure_type<T>();
+      if constexpr (std::is_same_v<T, GeometrySet>) {
+        this->check_input_geometry_set(identifier, value);
       }
-      else if constexpr (std::is_enum_v<T>) {
-        return T(value_variant.get<MenuValue>().value);
-      }
-      else {
-        T value = value_variant.get<T>();
-        if constexpr (std::is_same_v<T, GeometrySet>) {
-          this->check_input_geometry_set(identifier, value);
-        }
-        return value;
-      }
+      return value;
     }
   }
 
@@ -217,11 +209,11 @@ class GeoNodeExecParams {
       params_.set_output(index, std::forward<T>(value));
     }
     else {
-      params_.set_output(index, SocketValueVariant::From(std::forward<T>(value)));
+      params_.set_output(index, SocketValueVariant::from(std::forward<T>(value)));
     }
   }
 
-  geo_eval_log::GeoTreeLogger *get_local_tree_logger() const
+  eval_log::NodeTreeLogger *get_local_tree_logger() const
   {
     return this->local_user_data()->try_get_tree_logger(*this->user_data());
   }

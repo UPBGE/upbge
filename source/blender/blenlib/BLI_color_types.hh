@@ -11,7 +11,9 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "BLI_utildefines.h"
+#include "BLI_structure_of_array.hh"
+#include "BLI_unique_hash.hh"
+#include "BLI_utildefines.hh"
 
 namespace blender {
 
@@ -115,13 +117,17 @@ template<typename ChannelStorageType, eSpace Space, eAlpha Alpha> class ColorRGB
 
   friend bool operator==(const ColorRGBA &a, const ColorRGBA &b) = default;
 
-  uint64_t hash() const
+  constexpr uint64_t hash() const
   {
-    uint64_t x1 = *reinterpret_cast<const uint32_t *>(&r);
-    uint64_t x2 = *reinterpret_cast<const uint32_t *>(&g);
-    uint64_t x3 = *reinterpret_cast<const uint32_t *>(&b);
-    uint64_t x4 = *reinterpret_cast<const uint32_t *>(&a);
-    return (x1 * 1283591) ^ (x2 * 850177) ^ (x3 * 735391) ^ (x4 * 442319);
+    return get_default_hash(r, g, b, a);
+  }
+
+  void hash_unique(UniqueHashBytes &hash) const
+  {
+    hash_unique_default(r, hash);
+    hash_unique_default(g, hash);
+    hash_unique_default(b, hash);
+    hash_unique_default(a, hash);
   }
 };
 
@@ -203,6 +209,18 @@ class ColorTheme4 final : public ColorRGBA<ChannelStorageType, eSpace::Theme, eA
   {
   }
 };
+
+/* For compatibility with BLI_structure_of_array.hh tooling. */
+template<typename T>
+  requires(requires(const T &t) {
+            []<typename C, eSpace S, eAlpha A>(const ColorRGBA<C, S, A> &) {}(t);
+          })
+constexpr size_t soa_component_num<T> = 4;
+template<size_t I, typename T, eSpace Space, eAlpha Alpha>
+constexpr const T &fetch_soa_component(const ColorRGBA<T, Space, Alpha> &color)
+{
+  return color[I];
+}
 
 using ColorTheme4b = ColorTheme4<uint8_t>;
 using ColorTheme4f = ColorTheme4<float>;

@@ -20,8 +20,8 @@
 
 #include <cstring>
 
-#include "BLI_listbase.h"
-#include "BLI_utildefines.h"
+#include "BLI_listbase.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_curve.hh"
 #include "BKE_global.hh"
@@ -59,7 +59,7 @@
 #endif
 
 #include "BKE_anim_data.hh"
-#include "BKE_animsys.h"
+#include "BKE_animsys.hh"
 #include "BKE_armature.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_lib_query.hh"
@@ -166,7 +166,6 @@ const ID *nested_id_hack_get_discarded_pointers(void *storage, const ID *id)
       Scene *scene = static_cast<Scene *>(storage);
       *scene = dna::shallow_copy(*id_cast<Scene *>(const_cast<ID *>(id)));
       scene->toolsettings = nullptr;
-      scene->nodetree = nullptr;
       return &scene->id;
     }
 
@@ -358,7 +357,7 @@ void scene_minimize_unused_view_layers(const Depsgraph *depsgraph,
   ViewLayer *view_layer_eval = nullptr;
   /* Find evaluated view layer. At the same time we free memory used by
    * all other of the view layers. */
-  for (ViewLayer *view_layer_cow = reinterpret_cast<ViewLayer *>(scene_cow->view_layers.first),
+  for (ViewLayer *view_layer_cow = reinterpret_cast<ViewLayer *>(scene_cow->view_layers.first_),
                  *view_layer_next;
        view_layer_cow != nullptr;
        view_layer_cow = view_layer_next)
@@ -376,14 +375,15 @@ void scene_minimize_unused_view_layers(const Depsgraph *depsgraph,
    * legacy sake, as this used to remove all other view layers, automatically making the evaluated
    * one the first. Some other code may still assume it is. */
   if (view_layer_eval != nullptr) {
-    BLI_listbase_swaplinks(&scene_cow->view_layers, scene_cow->view_layers.first, view_layer_eval);
+    BLI_listbase_swaplinks(
+        &scene_cow->view_layers, scene_cow->view_layers.first_, view_layer_eval);
   }
 }
 
 void scene_remove_all_bases(Scene *scene_cow)
 {
   for (ViewLayer &view_layer : scene_cow->view_layers) {
-    BLI_freelistN(&view_layer.object_bases);
+    view_layer.object_bases.free_no_destruct();
   }
 }
 
@@ -431,7 +431,7 @@ void view_layer_update_orig_base_pointers(const ViewLayer *view_layer_orig,
     /* Happens when scene is only used for parameters or compositor/sequencer. */
     return;
   }
-  Base *base_orig = reinterpret_cast<Base *>(view_layer_orig->object_bases.first);
+  Base *base_orig = reinterpret_cast<Base *>(view_layer_orig->object_bases.first_);
   for (Base &base_eval : view_layer_eval->object_bases) {
     base_eval.base_orig = base_orig;
     base_orig = base_orig->next;
@@ -455,7 +455,7 @@ void scene_setup_view_layers_after_remap(const Depsgraph *depsgraph,
                                          Scene *scene_cow)
 {
   const ViewLayer *view_layer_orig = get_original_view_layer(depsgraph, id_node);
-  ViewLayer *view_layer_eval = reinterpret_cast<ViewLayer *>(scene_cow->view_layers.first);
+  ViewLayer *view_layer_eval = reinterpret_cast<ViewLayer *>(scene_cow->view_layers.first_);
   view_layer_update_orig_base_pointers(view_layer_orig, view_layer_eval);
   view_layer_remove_disabled_bases(depsgraph, scene_cow, view_layer_eval);
   /* TODO(sergey): Remove objects from collections as well.
@@ -483,6 +483,9 @@ int foreach_libblock_remap_callback(LibraryIDLinkCallbackData *cb_data)
   if (*id_p == nullptr) {
     return IDWALK_RET_NOP;
   }
+
+  BLI_assert(cb_data->owner_id);
+  BLI_assert(cb_data->owner_id->tag & ID_TAG_COPIED_ON_EVAL);
 
   RemapCallbackUserData *user_data = static_cast<RemapCallbackUserData *>(cb_data->user_data);
   const Depsgraph *depsgraph = user_data->depsgraph;
@@ -579,8 +582,8 @@ void update_list_orig_pointers(const ListBaseT<T> *listbase_orig,
                                ListBaseT<T> *listbase,
                                T *T::*orig_field)
 {
-  T *element_orig = reinterpret_cast<T *>(listbase_orig->first);
-  T *element_cow = reinterpret_cast<T *>(listbase->first);
+  T *element_orig = reinterpret_cast<T *>(listbase_orig->first_);
+  T *element_cow = reinterpret_cast<T *>(listbase->first_);
 
   /* Both lists should have the same number of elements, so the check on
    * `element_cow` is just to prevent a crash if this is not the case. */
@@ -644,8 +647,8 @@ void update_pose_orig_pointers(const bPose *pose_orig, bPose *pose_cow)
 void update_nla_strips_orig_pointers(const ListBaseT<NlaStrip> *strips_orig,
                                      ListBaseT<NlaStrip> *strips_cow)
 {
-  NlaStrip *strip_orig = reinterpret_cast<NlaStrip *>(strips_orig->first);
-  NlaStrip *strip_cow = reinterpret_cast<NlaStrip *>(strips_cow->first);
+  NlaStrip *strip_orig = reinterpret_cast<NlaStrip *>(strips_orig->first_);
+  NlaStrip *strip_cow = reinterpret_cast<NlaStrip *>(strips_cow->first_);
   while (strip_orig != nullptr) {
     strip_cow->orig_strip = strip_orig;
     update_nla_strips_orig_pointers(&strip_orig->strips, &strip_cow->strips);
@@ -657,8 +660,8 @@ void update_nla_strips_orig_pointers(const ListBaseT<NlaStrip> *strips_orig,
 void update_nla_tracks_orig_pointers(const ListBaseT<NlaTrack> *tracks_orig,
                                      ListBaseT<NlaTrack> *tracks_cow)
 {
-  NlaTrack *track_orig = reinterpret_cast<NlaTrack *>(tracks_orig->first);
-  NlaTrack *track_cow = reinterpret_cast<NlaTrack *>(tracks_cow->first);
+  NlaTrack *track_orig = reinterpret_cast<NlaTrack *>(tracks_orig->first_);
+  NlaTrack *track_cow = reinterpret_cast<NlaTrack *>(tracks_cow->first_);
   while (track_orig != nullptr) {
     update_nla_strips_orig_pointers(&track_orig->strips, &track_cow->strips);
     track_cow = track_cow->next;
@@ -675,6 +678,10 @@ void update_animation_data_after_copy(const ID *id_orig, ID *id_cow)
   AnimData *anim_data_cow = BKE_animdata_from_id(id_cow);
   BLI_assert(anim_data_cow != nullptr);
   update_nla_tracks_orig_pointers(&anim_data_orig->nla_tracks, &anim_data_cow->nla_tracks);
+  /* If the driver count on the evaluated ID is different, we will get a crash when trying to
+   * evaluate the drivers because it will read an FCurve out of Array bounds. See #158665. */
+  BLI_assert(BLI_listbase_count(&anim_data_orig->drivers) ==
+             BLI_listbase_count(&anim_data_cow->drivers));
 }
 
 /* Do some special treatment of data transfer from original ID to its
@@ -699,8 +706,6 @@ void update_id_after_copy(const Depsgraph *depsgraph,
       object_cow->runtime->data_orig = object_cow->data;
       if (object_cow->type == OB_ARMATURE) {
         const bArmature *armature_orig = id_cast<bArmature *>(object_orig->data);
-        bArmature *armature_cow = id_cast<bArmature *>(object_cow->data);
-        BKE_pose_remap_bone_pointers(armature_cow, object_cow->pose);
         if (armature_orig->edbo == nullptr) {
           update_pose_orig_pointers(object_orig->pose, object_cow->pose);
         }

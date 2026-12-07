@@ -7,12 +7,19 @@
  */
 
 #include "abc_reader_camera.h"
+#include "abc_keyframing.h"
 #include "abc_util.h"
+
+/* Silence warnings from copying deprecated fields. */
+#define DNA_DEPRECATED_ALLOW
 
 #include "DNA_camera_types.h"
 #include "DNA_object_types.h"
 
-#include "BLI_math_base.h"
+#include "ANIM_action.hh"
+#include "ANIM_fcurve.hh"
+
+#include "BLI_math_base_c.hh"
 
 #include "BKE_camera.h"
 #include "BKE_object.hh"
@@ -30,13 +37,10 @@ using Alembic::AbcGeom::kWrapExisting;
 
 namespace io::alembic {
 
-AbcCameraReader::AbcCameraReader(const Alembic::Abc::IObject &object, ImportSettings &settings)
-    : AbcObjectReader(object, settings)
+AbcCameraReader::AbcCameraReader(const AbcReaderConstructorArgs &args) : AbcObjectReader(args)
 {
   ICamera abc_cam(m_iobject, kWrapExisting);
   m_schema = abc_cam.getSchema();
-
-  get_min_max_time(m_iobject, m_schema, m_min_time, m_max_time);
 }
 
 bool AbcCameraReader::valid() const
@@ -64,14 +68,14 @@ bool AbcCameraReader::accepts_object_type(
   return true;
 }
 
-void AbcCameraReader::readObjectData(Main *bmain, const ISampleSelector &sample_sel)
+static void read_camera_sample(Camera *bcam,
+                               const ICamera::schema_type &schema,
+                               const ISampleSelector &sample_sel)
 {
-  Camera *bcam = BKE_camera_add(bmain, m_data_name.c_str());
-
   CameraSample cam_sample;
-  m_schema.get(cam_sample, sample_sel);
+  schema.get(cam_sample, sample_sel);
 
-  ICompoundProperty customDataContainer = m_schema.getUserProperties();
+  ICompoundProperty customDataContainer = schema.getUserProperties();
 
   if (customDataContainer.valid() && customDataContainer.getPropertyHeader("stereoDistance") &&
       customDataContainer.getPropertyHeader("eyeSeparation"))
@@ -84,24 +88,114 @@ void AbcCameraReader::readObjectData(Main *bmain, const ISampleSelector &sample_
   }
 
   const float lens = float(cam_sample.getFocalLength());
-  const float apperture_x = float(cam_sample.getHorizontalAperture());
-  const float apperture_y = float(cam_sample.getVerticalAperture());
+  const float aperture_x = float(cam_sample.getHorizontalAperture());
+  const float aperture_y = float(cam_sample.getVerticalAperture());
   const float h_film_offset = float(cam_sample.getHorizontalFilmOffset());
   const float v_film_offset = float(cam_sample.getVerticalFilmOffset());
-  const float film_aspect = apperture_x / apperture_y;
+  const float film_aspect = aperture_x / aperture_y;
 
   bcam->lens = lens;
-  bcam->sensor_x = apperture_x * 10;
-  bcam->sensor_y = apperture_y * 10;
-  bcam->shiftx = h_film_offset / apperture_x;
-  bcam->shifty = v_film_offset / apperture_y / film_aspect;
+  bcam->sensor_x = aperture_x * 10;
+  bcam->sensor_y = aperture_y * 10;
+  bcam->shiftx = h_film_offset / aperture_x;
+  bcam->shifty = v_film_offset / aperture_y / film_aspect;
   bcam->clip_start = max_ff(0.1f, float(cam_sample.getNearClippingPlane()));
   bcam->clip_end = float(cam_sample.getFarClippingPlane());
   bcam->dof.focus_distance = float(cam_sample.getFocusDistance());
   bcam->dof.aperture_fstop = float(cam_sample.getFStop());
+}
 
+void AbcCameraReader::readObjectData(Main *bmain, const ISampleSelector &sample_sel)
+{
+  Camera *bcam = BKE_camera_add(bmain, m_data_name.c_str());
+  read_camera_sample(bcam, m_schema, sample_sel);
   m_object = BKE_object_add_only_object(bmain, OB_CAMERA, m_object_name.c_str());
   m_object->data = id_cast<ID *>(bcam);
+}
+
+/* The macro that needs to be passed should have arguments :
+ * (short_name, rna_path, member_accessor) */
+#define ENUMERATE_CAMERA_PROPERTIES(X) \
+  X(lens, lens, lens) \
+  X(sensor_width, sensor_width, sensor_x) \
+  X(sensor_height, sensor_height, sensor_y) \
+  X(clip_start, clip_start, clip_start) \
+  X(clip_end, clip_end, clip_end) \
+  X(shift_x, shift_x, shiftx) \
+  X(shift_y, shift_y, shifty) \
+  X(focus_distance, dof.focus_distance, dof.focus_distance) \
+  X(aperture_fstop, dof.aperture_fstop, dof.aperture_fstop) \
+  X(interocular_distance, stereo.interocular_distance, stereo.interocular_distance) \
+  X(convergence_distance, stereo.convergence_distance, stereo.convergence_distance)
+
+class CameraFCurveCreationHelper : public FCurveCreationHelper {
+  Camera *camera_ = nullptr;
+  const Alembic::AbcGeom::ICameraSchema &schema_{};
+
+  /* Keep track of what has been modified to remove unnecessary fcurves at the end as Alembic
+   * seemingly does not have per property information. */
+  struct MemberModified {
+#define DECLARE_MEMBER(short_name, rna_path, member_accessor) bool short_name = false;
+    ENUMERATE_CAMERA_PROPERTIES(DECLARE_MEMBER)
+#undef DECLARE_MEMBER
+  };
+
+  MemberModified member_modified_{};
+
+#define DECLARE_FCURVES(short_name, rna_path, member_accessor) \
+  FCurve *short_name##_fcurve = nullptr;
+  ENUMERATE_CAMERA_PROPERTIES(DECLARE_FCURVES)
+#undef DECLARE_FCURVES
+
+ public:
+  CameraFCurveCreationHelper(Camera *camera, const Alembic::AbcGeom::ICameraSchema &schema)
+      : FCurveCreationHelper(&camera->id), camera_(camera), schema_(schema)
+  {
+  }
+
+  void create_fcurves(const int sample_count) override
+  {
+#define CREATE_FCURVE(short_name, rna_path, member_accessor) \
+  short_name##_fcurve = create_fcurve({#rna_path, 0}, sample_count);
+    ENUMERATE_CAMERA_PROPERTIES(CREATE_FCURVE)
+#undef CREATE_FCURVE
+  }
+
+  void set_fcurves_sample(const FrameSampleInfo &sample_info) override
+  {
+    /* To detect what has been modified. */
+    Camera last_camera = *camera_;
+    read_camera_sample(camera_, schema_, sample_info.selector);
+
+#define SET_FCURVE_SAMPLE(short_name, rna_path, member_accessor) \
+  set_fcurve_sample(short_name##_fcurve, \
+                    sample_info.sample_index, \
+                    sample_info.frame, \
+                    camera_->member_accessor); \
+  member_modified_.short_name |= last_camera.member_accessor != camera_->member_accessor;
+    ENUMERATE_CAMERA_PROPERTIES(SET_FCURVE_SAMPLE)
+#undef SET_FCURVE_SAMPLE
+  }
+
+  void remove_unnecessary_fcurves() override
+  {
+#define REMOVE_UNNECESSARY_FCURVE(short_name, rna_path, member_accessor) \
+  if (member_modified_.short_name == false) { \
+    channelbag->fcurve_remove(*short_name##_fcurve); \
+  }
+    ENUMERATE_CAMERA_PROPERTIES(REMOVE_UNNECESSARY_FCURVE)
+#undef REMOVE_UNNECESSARY_FCURVE
+  }
+};
+
+std::unique_ptr<FCurveCreationHelper> AbcCameraReader::getKeyFramingHelper()
+{
+  if (m_schema.isConstant()) {
+    return nullptr;
+  }
+
+  Camera *camera = id_cast<Camera *>(m_object->data);
+  return std::make_unique<CameraFCurveCreationHelper>(camera, m_schema);
 }
 
 }  // namespace io::alembic

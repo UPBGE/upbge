@@ -2,13 +2,15 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 #include "node_util.hh"
 #include "sky_hosek.h"
 #include "sky_nishita.h"
 
-#include "BKE_context.hh"
-#include "BKE_scene.hh"
 #include "BKE_texture.h"
 
 #include "RNA_access.hh"
@@ -28,7 +30,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Color>("Color"_ustr).no_muted_links();
 }
 
-static void node_shader_buts_tex_sky(ui::Layout &layout, bContext *C, PointerRNA *ptr)
+static void node_shader_buts_tex_sky(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 {
   layout.prop(ptr, "sky_type", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
 
@@ -42,10 +44,6 @@ static void node_shader_buts_tex_sky(ui::Layout &layout, bContext *C, PointerRNA
     layout.prop(ptr, "ground_albedo", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
   }
   else {
-    Scene *scene = CTX_data_scene(C);
-    if (BKE_scene_uses_blender_eevee(scene) || BKE_scene_uses_blender_eevee_game(scene)) {
-      layout.label(RPT_("Sun disc not available in EEVEE"), ICON_ERROR);
-    }
     layout.prop(ptr, "sun_disc", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
 
     if (RNA_boolean_get(ptr, "sun_disc")) {
@@ -152,7 +150,7 @@ static void sky_precompute_old(SkyModelPreetham *sunsky, const float sun_angles[
   sunsky->radiance[2] /= sky_perez_function(sunsky->config_y, 0, theta);
 }
 
-static void sky_simplify_multiscatter_elevation_rotation(float &sun_elevation, float &sun_rotation)
+static void sky_simplify_elevation_rotation(float &sun_elevation, float &sun_rotation)
 {
   /* Patch Sun position so users are able to animate the daylight cycle while keeping the shading
    * code simple. */
@@ -266,28 +264,32 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
   Array<float> pixels(4 * GPU_SKY_WIDTH * GPU_SKY_HEIGHT);
 
   float sun_rotation = tex->sun_rotation;
+  float sun_elevation = tex->sun_elevation;
+  /* Clamped for numerical precision, as Cycles' get_sun_size() does. The disc's radiance is
+   * divided by its solid angle, which is zero at a size of zero. */
+  const float sun_size = fmaxf(tex->sun_size, 0.0005f);
+  float pixel_bottom[3];
+  float pixel_top[3];
+  sky_simplify_elevation_rotation(sun_elevation, sun_rotation);
   if (tex->sky_model == SHD_SKY_SINGLE_SCATTERING) {
     SKY_single_scattering_precompute_texture(pixels.data(),
                                              4,
                                              GPU_SKY_WIDTH,
                                              GPU_SKY_HEIGHT,
-                                             tex->sun_elevation,
+                                             sun_elevation,
                                              tex->altitude,
                                              tex->air_density,
                                              tex->aerosol_density,
                                              tex->ozone_density);
-
-    /* The multi-scatter case takes care of rotation wrapping in the
-     * sky_simplify_multiscatter_elevation_rotation(). */
-    sun_rotation = fmodf(sun_rotation, 2.0f * M_PI);
-    if (sun_rotation < 0.0f) {
-      sun_rotation += 2.0f * M_PI;
-    }
-    sun_rotation = 2.0f * M_PI - sun_rotation;
+    SKY_single_scattering_precompute_sun(sun_elevation,
+                                         sun_size,
+                                         tex->altitude,
+                                         tex->air_density,
+                                         tex->aerosol_density,
+                                         pixel_bottom,
+                                         pixel_top);
   }
   else {
-    float sun_elevation = tex->sun_elevation;
-    sky_simplify_multiscatter_elevation_rotation(sun_elevation, sun_rotation);
     SKY_multiple_scattering_precompute_texture(pixels.data(),
                                                4,
                                                GPU_SKY_WIDTH,
@@ -297,6 +299,14 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                                                tex->air_density,
                                                tex->aerosol_density,
                                                tex->ozone_density);
+    SKY_multiple_scattering_precompute_sun(sun_elevation,
+                                           sun_size,
+                                           tex->altitude,
+                                           tex->air_density,
+                                           tex->aerosol_density,
+                                           tex->ozone_density,
+                                           pixel_bottom,
+                                           pixel_top);
   }
 
   XYZ_to_RGB xyz_to_rgb;
@@ -308,6 +318,13 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                              GPU_SAMPLER_EXTEND_MODE_EXTEND};
   float layer;
   float sky_type = (tex->sky_model == SHD_SKY_SINGLE_SCATTERING) ? 0.0f : 1.0f;
+  /* A negative angular diameter tells the shader the disc is off.
+   * SKY_earth_intersection_angle() returns how far the true horizon dips below the local
+   * horizontal at altitude, so the visible sky reaches that negative elevation. */
+  const float sun_params[4] = {sun_elevation,
+                               tex->sun_disc ? sun_size : -1.0f,
+                               tex->sun_intensity,
+                               -SKY_earth_intersection_angle(tex->altitude)};
   GPUNodeLink *sky_texture = GPU_image_sky(
       mat, GPU_SKY_WIDTH, GPU_SKY_HEIGHT, pixels.data(), &layer, sampler);
   return GPU_stack_link(mat,
@@ -316,17 +333,20 @@ static int node_shader_gpu_tex_sky(GPUMaterial *mat,
                         in,
                         out,
                         GPU_constant(&sky_type),
-                        GPU_constant(&sun_rotation),
+                        GPU_uniform(&sun_rotation),
                         GPU_uniform(xyz_to_rgb.r),
                         GPU_uniform(xyz_to_rgb.g),
                         GPU_uniform(xyz_to_rgb.b),
+                        GPU_uniform(pixel_bottom),
+                        GPU_uniform(pixel_top),
+                        GPU_uniform(sun_params),
                         sky_texture,
                         GPU_constant(&layer));
 }
 
 static void node_shader_update_sky(bNodeTree *ntree, bNode *node)
 {
-  bNodeSocket *sockVector = bke::node_find_socket(*node, SOCK_IN, "Vector");
+  bNodeSocket *sockVector = bke::node_find_socket(*node, SOCK_IN, "Vector"_ustr);
 
   NodeTexSky *tex = static_cast<NodeTexSky *>(node->storage);
   bke::node_set_socket_availability(
@@ -343,11 +363,9 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
     search_link_ops_for_declarations(params, declaration.outputs);
     return;
   }
-  if (params.node_tree().typeinfo->validate_link(eNodeSocketDatatype(params.other_socket().type),
-                                                 SOCK_FLOAT))
-  {
+  if (params.node_tree().typeinfo->validate_link(params.other_socket().type, SOCK_FLOAT)) {
     params.add_item(IFACE_("Vector"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("ShaderNodeTexSky");
+      bNode &node = params.add_node("ShaderNodeTexSky"_ustr);
       NodeTexSky *tex = static_cast<NodeTexSky *>(node.storage);
       tex->sun_disc = false;
       params.update_and_connect_available_socket(node, "Vector"_ustr);
@@ -364,17 +382,19 @@ void register_node_type_sh_tex_sky()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeTexSky", SH_NODE_TEX_SKY);
+  sh_node_type_base(&ntype, "ShaderNodeTexSky"_ustr, SH_NODE_TEX_SKY);
   ntype.ui_name = "Sky Texture";
   ntype.ui_description = "Generate a procedural sky texture";
   ntype.enum_name_legacy = "TEX_SKY";
   ntype.nclass = NODE_CLASS_TEXTURE;
   ntype.declare = file_ns::node_declare;
   ntype.draw_buttons = file_ns::node_shader_buts_tex_sky;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Default);
+  ntype.default_width = bke::NodeWidth::_160;
   ntype.initfunc = file_ns::node_shader_init_tex_sky;
-  bke::node_type_storage(
-      ntype, "NodeTexSky", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTexSky",
+                         node_free_standard_storage<NodeTexSky>,
+                         node_copy_standard_storage<NodeTexSky>);
   ntype.gpu_fn = file_ns::node_shader_gpu_tex_sky;
   ntype.updatefunc = file_ns::node_shader_update_sky;
   ntype.gather_link_search_ops = file_ns::node_gather_link_searches;

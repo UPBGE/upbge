@@ -25,18 +25,20 @@
 #include "BLI_vector_set.hh"
 #include "BLI_virtual_array_fwd.hh"
 
+#include "BKE_bvh.hh"
+
 #include "DNA_customdata_types.h"
 
 namespace blender {
 
-struct BMEditMesh;
+struct EditMesh;
 struct BVHTree;
 struct Mesh;
 class ShrinkwrapBoundaryData;
 struct SubdivCCG;
 struct SubsurfRuntimeData;
 namespace bke {
-struct EditMeshData;
+struct MeshWrapperCacheData;
 }  // namespace bke
 namespace bke::bake {
 struct BakeMaterialsList;
@@ -159,7 +161,7 @@ struct MeshRuntime {
    *   the whole struct and making sure the reference is valid.
    * \note When the object is available, the preferred access method is #BKE_editmesh_from_object.
    */
-  std::shared_ptr<BMEditMesh> edit_mesh;
+  std::shared_ptr<EditMesh> edit_mesh;
 
   /**
    * A cache of bounds shared between data-blocks with unchanged positions. When changing positions
@@ -168,10 +170,10 @@ struct MeshRuntime {
   SharedCache<Bounds<float3>> bounds_cache;
 
   /**
-   * Lazily initialized SoA data from the #edit_mesh field in #Mesh. Used when the mesh is a BMesh
-   * wrapper (#ME_WRAPPER_TYPE_BMESH).
+   * Lazily initialized SoA data from the #edit_mesh field in #Mesh. Used when the mesh is a
+   * BMesh wrapper (#ME_WRAPPER_TYPE_BMESH).
    */
-  std::unique_ptr<EditMeshData> edit_data;
+  std::unique_ptr<MeshWrapperCacheData> bmesh_wrapper_data;
 
   /**
    * Data used to efficiently draw the mesh in the viewport, especially useful when
@@ -184,7 +186,6 @@ struct MeshRuntime {
   /** Cache for triangle to original face index map, accessed with #Mesh::corner_tri_faces(). */
   SharedCache<Array<int>> corner_tri_faces_cache;
 
-  SharedCache<std::unique_ptr<BVHTree, BVHTreeDeleter>> bvh_cache_verts;
   SharedCache<std::unique_ptr<BVHTree, BVHTreeDeleter>> bvh_cache_edges;
   SharedCache<std::unique_ptr<BVHTree, BVHTreeDeleter>> bvh_cache_faces;
   SharedCache<std::unique_ptr<BVHTree, BVHTreeDeleter>> bvh_cache_corner_tris;
@@ -193,6 +194,10 @@ struct MeshRuntime {
   SharedCache<std::unique_ptr<BVHTree, BVHTreeDeleter>> bvh_cache_loose_verts_no_hidden;
   SharedCache<std::unique_ptr<BVHTree, BVHTreeDeleter>> bvh_cache_loose_edges;
   SharedCache<std::unique_ptr<BVHTree, BVHTreeDeleter>> bvh_cache_loose_edges_no_hidden;
+
+  SharedCache<bke::bvh::Tree> bvh_embree_tris_cache;
+  SharedCache<bke::bvh::Tree> bvh_embree_verts_cache;
+  SharedCache<bke::bvh::Tree> bvh_embree_edges_cache;
 
   SharedCache<std::optional<int>> max_material_index;
   SharedCache<VectorSet<int>> used_material_indices;
@@ -256,6 +261,10 @@ struct MeshRuntime {
   SharedCache<Array<int>> vert_to_corner_map_cache;
   /** Cache of face indices for each face corner. */
   SharedCache<Array<int>> corner_to_face_map_cache;
+  /** Cache of offsets for the edge to corner map. */
+  SharedCache<Array<int>> edge_to_corner_offset_cache;
+  /** Cache of indices for the edge to corner map. */
+  SharedCache<Array<int>> edge_to_corner_map_cache;
   /** Cache of data about edges not used by faces. See #Mesh::loose_edges(). */
   SharedCache<LooseGeomCache> loose_edges_cache;
   /** Cache of data about vertices not used by edges. See #Mesh::loose_verts(). */

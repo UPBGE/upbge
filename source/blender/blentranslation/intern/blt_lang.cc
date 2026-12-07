@@ -22,8 +22,8 @@
 #include "BLT_translation.hh"
 
 #include "BLI_path_utils.hh"
-#include "BLI_string.h"
-#include "BLI_utildefines.h"
+#include "BLI_string.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_appdir.hh"
 #include "BKE_global.hh"
@@ -35,8 +35,8 @@
 #include "CLG_log.h"
 
 #ifdef WITH_INTERNATIONAL
-#  include "BLI_fileops.h"
-#  include "BLI_linklist.h"
+#  include "BLI_fileops.hh"
+#  include "BLI_linklist.hh"
 #  include "messages.hh"
 #endif
 
@@ -85,7 +85,7 @@ static void fill_locales()
   free_locales();
 
   char languages[FILE_MAX];
-  BLI_path_join(languages, FILE_MAX, languages_path->c_str(), "languages");
+  BLI_path_join(languages, languages_path->c_str(), "languages");
 
   LinkNode *lines = BLI_file_read_as_lines(languages);
   LinkNode *line = lines;

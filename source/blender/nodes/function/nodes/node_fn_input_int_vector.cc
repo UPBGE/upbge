@@ -77,7 +77,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  fn_cmp_node_type_base(&ntype, "FunctionNodeInputIntVector");
+  fn_cmp_node_type_base(&ntype, "FunctionNodeInputIntVector"_ustr);
   ntype.ui_name = "Integer Vector";
   ntype.ui_description =
       "Provide an integer vector value that can be connected to other nodes in the tree";
@@ -86,8 +86,10 @@ static void node_register()
   ntype.initfunc = node_init;
   ntype.gpu_fn = node_gpu;
   ntype.draw_buttons_ex = node_layout_ex;
-  bke::node_type_storage(
-      ntype, "NodeInputIntVector", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeInputIntVector",
+                         node_free_standard_storage<NodeInputIntVector>,
+                         node_copy_standard_storage<NodeInputIntVector>);
   ntype.build_multi_function = node_build_multi_function;
 
   bke::node_register_type(ntype);

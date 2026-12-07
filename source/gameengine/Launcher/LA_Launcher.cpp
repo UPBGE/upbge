@@ -71,7 +71,6 @@ LA_Launcher::LA_Launcher(GHOST_ISystem *system,
                          blender::Main *maggie,
                          blender::Scene *scene,
                          GlobalSettings *gs,
-                         RAS_Rasterizer::StereoMode stereoMode,
                          int samples,
                          int argc,
                          char **argv,
@@ -100,7 +99,6 @@ LA_Launcher::LA_Launcher(GHOST_ISystem *system,
       m_gameLogic(nullptr),
 #endif  // WITH_PYTHON
       m_samples(samples),
-      m_stereoMode(stereoMode),
       m_argc(argc),
       m_argv(argv),
       m_audioDeviceIsInitialized(false)
@@ -136,6 +134,11 @@ const std::string &LA_Launcher::GetExitString()
 
 void LA_Launcher::InitEngine()
 {
+#ifdef WIN32
+  // Attempt to fix mini window freezes with some drivers in some scenes on windows (intel iris xe)
+  DisableProcessWindowsGhosting();
+#endif
+
   // Get and set the preferences.
   SYS_SystemHandle syshandle = SYS_GetSystem();
 
@@ -143,7 +146,8 @@ void LA_Launcher::InitEngine()
   bool properties = (SYS_GetCommandLineInt(syshandle, "show_properties", 0) != 0);
   bool profile = (SYS_GetCommandLineInt(syshandle, "show_profile", 0) != 0);
 
-  bool showPhysics = (gm.flag & GAME_SHOW_PHYSICS);
+  static const bool cli_physics = SYS_GetCommandLineInt(syshandle, "show_physics", 0) != 0;
+  bool showPhysics = cli_physics || (gm.flag & GAME_SHOW_PHYSICS);
   SYS_WriteCommandLineInt(syshandle, "show_physics", showPhysics);
 
   // WARNING: Fixed time is the opposite of fixed framerate.
@@ -170,10 +174,6 @@ void LA_Launcher::InitEngine()
 
   m_rasterizer = new RAS_Rasterizer();
 
-  // Stereo parameters - Eye Separation from the UI - stereomode from the command-line/UI
-  m_rasterizer->SetStereoMode(m_stereoMode);
-  m_rasterizer->SetEyeSeparation(m_startScene->gm.eyeseparation);
-
   // Create the canvas, rasterizer and rendertools.
   m_canvas = CreateCanvas();
 
@@ -192,7 +192,12 @@ void LA_Launcher::InitEngine()
 
   m_canvas->Init();
 
-  WM_cursor_grab_enable(CTX_wm_window(m_context), WM_CURSOR_WRAP_XY, nullptr, false);
+  const char *backend = GHOST_ISystem::getSystemBackend();
+  const bool is_wayland = backend && (strcmp(backend, "WAYLAND") == 0);
+
+  if (is_wayland) {
+    WM_cursor_grab_enable(CTX_wm_window(m_context), WM_CURSOR_WRAP_XY, nullptr, false);
+  }
 
   bool show_mouse = (gm.flag & GAME_SHOW_MOUSE) != 0;
   if (show_mouse) {
@@ -203,7 +208,9 @@ void LA_Launcher::InitEngine()
   }
   m_canvas->SetMousePosition(m_canvas->GetWidth() / 2, m_canvas->GetHeight() / 2);
 
-  WM_cursor_grab_enable(CTX_wm_window(m_context), WM_CURSOR_WRAP_NONE, nullptr, !show_mouse);
+  if (is_wayland) {
+    WM_cursor_grab_enable(CTX_wm_window(m_context), WM_CURSOR_WRAP_NONE, nullptr, !show_mouse);
+  }
 
   // Create the inputdevices.
   m_inputDevice = new DEV_InputDevice();
@@ -335,7 +342,12 @@ void LA_Launcher::ExitEngine()
     // load.
     m_canvas->SetMouseState(RAS_ICanvas::MOUSE_NORMAL);
   }
-  WM_cursor_grab_disable(CTX_wm_window(m_context), nullptr);
+  const char *backend = GHOST_ISystem::getSystemBackend();
+  const bool is_wayland = backend && (strcmp(backend, "WAYLAND") == 0);
+
+  if (is_wayland) {
+    WM_cursor_grab_disable(CTX_wm_window(m_context), nullptr);
+  }
 
   // Set vsync mode back to original value.
   m_canvas->SetSwapInterval(m_savedData.vsync);
@@ -345,6 +357,7 @@ void LA_Launcher::ExitEngine()
     m_converter = nullptr;
   }
   if (m_ketsjiEngine) {
+    KX_SetActiveEngine(nullptr);
     delete m_ketsjiEngine;
     m_ketsjiEngine = nullptr;
   }
@@ -533,7 +546,6 @@ void LA_Launcher::EngineMainLoop()
   if (GetPythonMainLoopCode(pythonCode, pythonFileName)) {
     // Set python environement variable.
     KX_SetActiveScene(m_kxStartScene);
-    m_kxStartScene->SetIsPythonMainLoop(true);
 
     pynextframestate.state = this;
     pynextframestate.func = &PythonEngineNextFrame;
@@ -541,6 +553,11 @@ void LA_Launcher::EngineMainLoop()
     CM_Debug("Yielding control to Python script '" << pythonFileName << "'...");
     RunPythonMainLoop(pythonCode);
     CM_Debug("Exit Python script '" << pythonFileName << "'");
+
+    /* A script ending right after requesting an exit (endGame, restartGame, startGame...)
+     * would lose it: only #EngineNextFrame propagates the request to the launcher. */
+    m_exitRequested = m_ketsjiEngine->GetExitCode();
+    m_exitString = m_ketsjiEngine->GetExitString();
   }
   else {
     pynextframestate.state = nullptr;

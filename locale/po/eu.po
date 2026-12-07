@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.2.0 Alpha (b'227100a72567')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'62e45a516c66')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-03-30 09:56+0000\n"
+"POT-Creation-Date: 2026-11-30 08:37+0000\n"
 "PO-Revision-Date: 2025-07-23 15:13+0000\n"
 "Last-Translator: Anonymous <noreply@weblate.org>\n"
 "Language-Team: Basque <https://translate.blender.org/projects/blender-ui/ui/eu/>\n"
@@ -247,6 +247,10 @@ msgid "File Browser"
 msgstr "Fitxategi Bilatzailea"
 
 
+msgid "Link"
+msgstr "Estekatu"
+
+
 msgid "Vector"
 msgstr "ektorea"
 
@@ -315,16 +319,8 @@ msgid "Material"
 msgstr "Materiala"
 
 
-msgid "Stroke"
-msgstr "Trazua"
-
-
 msgid "Curve"
 msgstr "Kurba"
-
-
-msgid "Look"
-msgstr "Ikusi"
 
 
 msgid "Temperature"
@@ -397,10 +393,6 @@ msgstr "Gorde"
 
 msgid "Environment"
 msgstr "Ingurunea"
-
-
-msgid "Link"
-msgstr "Estekatu"
 
 
 msgid "Time"
@@ -557,10 +549,6 @@ msgid "Min Angle"
 msgstr "Angelu Minimoa"
 
 
-msgid "Show/Hide"
-msgstr "Erakutsi/Ezkutatu"
-
-
 msgid "Import"
 msgstr "Inportatu"
 
@@ -569,8 +557,16 @@ msgid "UV"
 msgstr "UV"
 
 
+msgid "Stroke"
+msgstr "Trazua"
+
+
 msgid "Relations"
 msgstr "Loturak"
+
+
+msgid "Show/Hide"
+msgstr "Erakutsi/Ezkutatu"
 
 
 msgid "Show/Hide Faces"
@@ -718,6 +714,11 @@ msgstr "Gaitu"
 
 msgid "(undocumented operator)"
 msgstr "(Dokumentatu gabeko operadorea)"
+
+
+msgctxt "Operator"
+msgid "Select Directory"
+msgstr "Direktorioa hautatu"
 
 
 msgctxt "Operator"
@@ -1072,11 +1073,6 @@ msgid "Select or deselect all files"
 msgstr "Hautatu edo ez-hautatu fitxategi guztiak"
 
 
-msgctxt "Operator"
-msgid "Select Directory"
-msgstr "Direktorioa hautatu"
-
-
 msgid "Next"
 msgstr "Hurrengoa"
 
@@ -1282,6 +1278,11 @@ msgstr "Borragoma"
 msgctxt "Operator"
 msgid "Set Cursor"
 msgstr "Kurtsorea finkatu"
+
+
+msgctxt "Operator"
+msgid "Local View"
+msgstr "Bista Lokala"
 
 
 msgctxt "Operator"
@@ -1624,11 +1625,6 @@ msgstr "Menua Hautatu"
 
 
 msgctxt "Operator"
-msgid "Local View"
-msgstr "Bista Lokala"
-
-
-msgctxt "Operator"
 msgid "Rotate View"
 msgstr "Bista Biratu"
 
@@ -1690,10 +1686,6 @@ msgstr "Sepia"
 
 msgid "Blender File"
 msgstr "Blender Fitxategia"
-
-
-msgid "Sort Alphabetically"
-msgstr "Alfabetikoki Ordenatu"
 
 
 msgid "Speaker"
@@ -1795,6 +1787,11 @@ msgstr "Animazioa"
 
 
 msgctxt "Operator"
+msgid "Clear"
+msgstr "Garbitu"
+
+
+msgctxt "Operator"
 msgid "Report a Bug"
 msgstr "Akats baten berri eman"
 
@@ -1821,11 +1818,6 @@ msgid "Priority"
 msgstr "Lehentasuna"
 
 
-msgctxt "Operator"
-msgid "Clear"
-msgstr "Garbitu"
-
-
 msgid "Lower"
 msgstr "Baxua"
 
@@ -1840,13 +1832,13 @@ msgstr "Gorde honela..."
 
 
 msgctxt "Operator"
-msgid "Color"
-msgstr "Kolorea"
+msgid "Text"
+msgstr "Testua"
 
 
 msgctxt "Operator"
-msgid "Text"
-msgstr "Testua"
+msgid "Color"
+msgstr "Kolorea"
 
 
 msgctxt "Text"
@@ -1957,6 +1949,10 @@ msgstr "Helbide hutsa, ezin da gorde"
 
 msgid "Path too long, cannot save"
 msgstr "Helbide oso luzea, ezin da gorde"
+
+
+msgid "Look"
+msgstr "Ikusi"
 
 
 msgctxt "Action"
@@ -2130,6 +2126,10 @@ msgid "Anisotropy"
 msgstr "Anisotropia"
 
 
+msgid "Transmission Depth"
+msgstr "Trasmisio-sakonera"
+
+
 msgid "View Vector"
 msgstr "Bektore bista"
 
@@ -2176,10 +2176,6 @@ msgstr "Izpi-sakonera"
 
 msgid "Transparent Depth"
 msgstr "Gardentasun-sakonera"
-
-
-msgid "Transmission Depth"
-msgstr "Trasmisio-sakonera"
 
 
 msgid "Color1"

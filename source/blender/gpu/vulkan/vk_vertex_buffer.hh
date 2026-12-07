@@ -40,14 +40,25 @@ class VKVertexBuffer : public VertBuf {
   void wrap_handle(uint64_t handle) override;
 
   void update_sub(uint start_offset, uint data_size_in_bytes, const void *data) override;
+  void copy_sub(VertBuf &source_buf, Span<VertBufCopyRange> ranges) override;
+
   void read(void *data) const override;
 
   VkBuffer vk_handle() const
   {
     return buffer_.vk_handle();
   }
+  const VKResourceWithHandle<VkBuffer> &resource() const
+  {
+    return buffer_.resource();
+  }
 
-  VkDeviceAddress device_address_get() const
+  inline bool has_device_address() const
+  {
+    return buffer_.has_device_address();
+  }
+
+  inline VkDeviceAddress device_address_get() const
   {
     return buffer_.device_address_get();
   }
@@ -72,7 +83,6 @@ class VKVertexBuffer : public VertBuf {
 
  protected:
   void acquire_data() override;
-  void resize_data() override;
   void release_data() override;
   void upload_data() override;
 
@@ -89,6 +99,10 @@ class VKVertexBuffer : public VertBuf {
 BLI_INLINE VKVertexBuffer *unwrap(VertBuf *vertex_buffer)
 {
   return static_cast<VKVertexBuffer *>(vertex_buffer);
+}
+BLI_INLINE VKVertexBuffer &unwrap(VertBuf &vertex_buffer)
+{
+  return static_cast<VKVertexBuffer &>(vertex_buffer);
 }
 
 }  // namespace blender::gpu

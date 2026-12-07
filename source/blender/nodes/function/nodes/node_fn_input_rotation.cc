@@ -47,7 +47,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  fn_node_type_base(&ntype, "FunctionNodeInputRotation", FN_NODE_INPUT_ROTATION);
+  fn_cmp_node_type_base(&ntype, "FunctionNodeInputRotation"_ustr, FN_NODE_INPUT_ROTATION);
   ntype.ui_name = "Rotation";
   ntype.ui_description =
       "Provide a rotation value that can be connected to other nodes in the tree";
@@ -55,8 +55,10 @@ static void node_register()
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeInputRotation", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeInputRotation",
+                         node_free_standard_storage<NodeInputRotation>,
+                         node_copy_standard_storage<NodeInputRotation>);
   ntype.build_multi_function = node_build_multi_function;
   bke::node_register_type(ntype);
 }

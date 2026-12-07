@@ -22,9 +22,10 @@
 #  include "MEM_guardedalloc.h"
 
 #  include "Exception.h"
-#  include "BLI_listbase.h"
-#  include "BLI_string.h"
-#  include "BLI_time.h"
+#  include "BLI_listbase.hh"
+#  include "BLI_string.hh"
+#  include "BLI_task_c.hh"
+#  include "BLI_time.hh"
 #  include "movie_util.hh"
 
 
@@ -81,7 +82,6 @@ VideoFFmpeg::VideoFFmpeg(HRESULT *hRslt)
   setFlip(true);
   // construction is OK
   *hRslt = S_OK;
-  BLI_listbase_clear(&m_thread);
   pthread_mutex_init(&m_cacheMutex, nullptr);
   BLI_listbase_clear(&m_frameCacheFree);
   BLI_listbase_clear(&m_frameCacheBase);
@@ -351,7 +351,7 @@ int VideoFFmpeg::openStream(const char *filename,
  * function: it sends a signal to stop the cache thread and wait for confirmation), then
  * change the position in the stream and restarts the cache thread.
  */
-void *VideoFFmpeg::cacheThread(void *data)
+void VideoFFmpeg::cacheThread(TaskPool *__restrict /*task_pool*/, void *data)
 {
   VideoFFmpeg *video = (VideoFFmpeg *)data;
   // holds the frame that is being decoded
@@ -371,7 +371,7 @@ void *VideoFFmpeg::cacheThread(void *data)
     // allow a bit of cycling to get rid quickly of those frames
     frameFinished = 0;
     while (!endOfFile &&
-           (cachePacket = (CachePacket *)video->m_packetCacheFree.first) != nullptr &&
+           (cachePacket = video->m_packetCacheFree.first()) != nullptr &&
            frameFinished < 25) {
       // free packet => packet cache is not full yet, just read more
       if (av_read_frame(video->m_formatCtx, &cachePacket->packet) >= 0) {
@@ -399,7 +399,7 @@ void *VideoFFmpeg::cacheThread(void *data)
     if (currentFrame == nullptr) {
       // no current frame being decoded, take free one
       pthread_mutex_lock(&video->m_cacheMutex);
-      if ((currentFrame = (CacheFrame *)video->m_frameCacheFree.first) != nullptr)
+      if ((currentFrame = video->m_frameCacheFree.first()) != nullptr)
         BLI_remlink(&video->m_frameCacheFree, currentFrame);
       pthread_mutex_unlock(&video->m_cacheMutex);
     }
@@ -407,7 +407,7 @@ void *VideoFFmpeg::cacheThread(void *data)
       // this frame is out of free and busy queue, we can manipulate it without locking
       frameFinished = 0;
       while (!frameFinished &&
-             (cachePacket = (CachePacket *)video->m_packetCacheBase.first) != nullptr) {
+             (cachePacket = video->m_packetCacheBase.first()) != nullptr) {
         BLI_remlink(&video->m_packetCacheBase, cachePacket);
         // use m_frame because when caching, it is not used in main thread
         // we can't use currentFrame directly because we need to convert to RGB first
@@ -472,7 +472,6 @@ void *VideoFFmpeg::cacheThread(void *data)
     BLI_addtail(&video->m_frameCacheFree, currentFrame);
     pthread_mutex_unlock(&video->m_cacheMutex);
   }
-  return 0;
 }
 
 // start thread to cache video frame from file/capture/stream
@@ -491,8 +490,8 @@ bool VideoFFmpeg::startCache()
       CachePacket *packet = new CachePacket();
       BLI_addtail(&m_packetCacheFree, packet);
     }
-    BLI_threadpool_init(reinterpret_cast<ListBaseT<ThreadSlot> *>(&m_thread), cacheThread, 1);
-    BLI_threadpool_insert(reinterpret_cast<ListBaseT<ThreadSlot> *>(&m_thread), this);
+    m_taskPool = BLI_task_pool_create_background_serial(nullptr, TASK_PRIORITY_LOW);
+    BLI_task_pool_push(m_taskPool, cacheThread, this, false, nullptr);
     m_cacheStarted = true;
   }
   return m_cacheStarted;
@@ -502,28 +501,30 @@ void VideoFFmpeg::stopCache()
 {
   if (m_cacheStarted) {
     m_stopThread = true;
-    BLI_threadpool_end(reinterpret_cast<ListBaseT<ThreadSlot> *>(&m_thread));
+    BLI_task_pool_work_and_wait(m_taskPool);
+    BLI_task_pool_free(m_taskPool);
+    m_taskPool = nullptr;
     // now delete the cache
     CacheFrame *frame;
     CachePacket *packet;
-    while ((frame = (CacheFrame *)m_frameCacheBase.first) != nullptr) {
+    while ((frame = m_frameCacheBase.first()) != nullptr) {
       BLI_remlink(&m_frameCacheBase, frame);
       MEM_delete(frame->frame->data[0]);
       av_frame_free(&frame->frame);
       delete frame;
     }
-    while ((frame = (CacheFrame *)m_frameCacheFree.first) != nullptr) {
+    while ((frame = m_frameCacheFree.first()) != nullptr) {
       BLI_remlink(&m_frameCacheFree, frame);
       MEM_delete(frame->frame->data[0]);
       av_frame_free(&frame->frame);
       delete frame;
     }
-    while ((packet = (CachePacket *)m_packetCacheBase.first) != nullptr) {
+    while ((packet = m_packetCacheBase.first()) != nullptr) {
       BLI_remlink(&m_packetCacheBase, packet);
       av_packet_unref(&packet->packet);
       delete packet;
     }
-    while ((packet = (CachePacket *)m_packetCacheFree.first) != nullptr) {
+    while ((packet = m_packetCacheFree.first()) != nullptr) {
       BLI_remlink(&m_packetCacheFree, packet);
       delete packet;
     }
@@ -539,7 +540,7 @@ void VideoFFmpeg::releaseFrame(AVFrame *frame)
   }
   // this frame MUST be the first one of the queue
   pthread_mutex_lock(&m_cacheMutex);
-  CacheFrame *cacheFrame = (CacheFrame *)m_frameCacheBase.first;
+  CacheFrame *cacheFrame = m_frameCacheBase.first();
   assert(cacheFrame != nullptr && cacheFrame->frame == frame);
   BLI_remlink(&m_frameCacheBase, cacheFrame);
   BLI_addtail(&m_frameCacheFree, cacheFrame);
@@ -884,7 +885,7 @@ AVFrame *VideoFFmpeg::grabFrame(long position)
     // when cache is active, we must not read the file directly
     do {
       pthread_mutex_lock(&m_cacheMutex);
-      frame = (CacheFrame *)m_frameCacheBase.first;
+      frame = m_frameCacheBase.first();
       pthread_mutex_unlock(&m_cacheMutex);
       // no need to remove the frame from the queue: the cache thread does not touch the head, only
       // the tail
@@ -1086,7 +1087,7 @@ AVFrame *VideoFFmpeg::grabFrame(long position)
 // cast blender::Image pointer to VideoFFmpeg
 inline VideoFFmpeg *getVideoFFmpeg(PyImage *self)
 {
-  return static_cast<VideoFFmpeg *>(self->m_image);
+  return static_cast<VideoFFmpeg *>(self->m_imageBase);
 }
 
 // object initialization
@@ -1315,7 +1316,7 @@ static PyObject *Image_reload(PyImage *self, PyObject *args)
   char *newname = nullptr;
   if (!PyArg_ParseTuple(args, "|s:reload", &newname))
     return nullptr;
-  if (self->m_image != nullptr) {
+  if (self->m_imageBase != nullptr) {
     VideoFFmpeg *video = getFFmpeg(self);
     // check type of object
     if (!newname)

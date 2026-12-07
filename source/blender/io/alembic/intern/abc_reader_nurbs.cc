@@ -15,12 +15,14 @@
 #include "DNA_curve_types.h"
 #include "DNA_object_types.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 
 #include "BLT_translation.hh"
 
 #include "BKE_curve.hh"
 #include "BKE_object.hh"
+
+#include "CLG_log.h"
 
 namespace blender {
 
@@ -36,11 +38,11 @@ using Alembic::AbcGeom::IObject;
 
 namespace io::alembic {
 
-AbcNurbsReader::AbcNurbsReader(const IObject &object, ImportSettings &settings)
-    : AbcObjectReader(object, settings)
+static CLG_LogRef LOG = {"io.alembic"};
+
+AbcNurbsReader::AbcNurbsReader(const AbcReaderConstructorArgs &args) : AbcObjectReader(args)
 {
   getNurbsPatches(m_iobject);
-  get_min_max_time(m_iobject, m_schemas[0].first, m_min_time, m_max_time);
 }
 
 bool AbcNurbsReader::valid() const
@@ -118,11 +120,12 @@ void AbcNurbsReader::readObjectData(Main *bmain, const Alembic::Abc::ISampleSele
       smp = schema.getValue(sample_sel);
     }
     catch (Alembic::Util::Exception &ex) {
-      printf("Alembic: error reading nurbs sample for '%s/%s' at time %f: %s\n",
-             m_iobject.getFullName().c_str(),
-             schema.getName().c_str(),
-             sample_sel.getRequestedTime(),
-             ex.what());
+      CLOG_WARN(&LOG,
+                "Error reading nurbs sample for '%s/%s' at time %f: %s",
+                m_iobject.getFullName().c_str(),
+                schema.getName().c_str(),
+                sample_sel.getRequestedTime(),
+                ex.what());
       return;
     }
 
@@ -137,16 +140,17 @@ void AbcNurbsReader::readObjectData(Main *bmain, const Alembic::Abc::ISampleSele
     const FloatArraySamplePtr weights = smp.getPositionWeights();
 
     const size_t num_points = positions->size();
+    const bool has_weights = weights && weights->size() >= num_points;
 
     nu->bp = MEM_new_array_zeroed<BPoint>(num_points, "abc_setsplinetype");
 
     BPoint *bp = nu->bp;
     float posw_in = 1.0f;
 
-    for (int i = 0; i < num_points; i++, bp++) {
+    for (size_t i = 0; i < num_points; i++, bp++) {
       const Imath::V3f &pos_in = (*positions)[i];
 
-      if (weights) {
+      if (has_weights) {
         posw_in = (*weights)[i];
       }
 
@@ -171,19 +175,19 @@ void AbcNurbsReader::readObjectData(Main *bmain, const Alembic::Abc::ISampleSele
 
     ICompoundProperty user_props = schema.getUserProperties();
 
-    if (has_property(user_props, "enpoint_u")) {
+    if (has_property(user_props, ABC_NURBS_ENDPOINT_U_PROPNAME)) {
       nu->flagu |= CU_NURB_ENDPOINT;
     }
 
-    if (has_property(user_props, "enpoint_v")) {
+    if (has_property(user_props, ABC_NURBS_ENDPOINT_V_PROPNAME)) {
       nu->flagv |= CU_NURB_ENDPOINT;
     }
 
-    if (has_property(user_props, "cyclic_u")) {
+    if (has_property(user_props, ABC_NURBS_CYCLIC_U_PROPNAME)) {
       nu->flagu |= CU_NURB_CYCLIC;
     }
 
-    if (has_property(user_props, "cyclic_v")) {
+    if (has_property(user_props, ABC_NURBS_CYCLIC_V_PROPNAME)) {
       nu->flagv |= CU_NURB_CYCLIC;
     }
 

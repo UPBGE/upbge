@@ -6,11 +6,12 @@
  * \ingroup edtransform
  */
 
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
-#include "BLI_string_utf8.h"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_string_utf8.hh"
 
+#include "BKE_report.hh"
 #include "BKE_unit.hh"
 
 #include "GPU_immediate.hh"
@@ -54,7 +55,7 @@ struct VertSlideData {
   {
     ARegion *region = t->region;
 
-    if (UNLIKELY(region == nullptr)) {
+    if (region == nullptr) [[unlikely]] {
       this->win_half = {1.0f, 1.0f};
       this->proj_mat = float4x4::identity();
       return;
@@ -156,6 +157,7 @@ struct VertSlideParams {
   wmOperator *op;
   bool use_even;
   bool flipped;
+  bool update_status_bar;
   /** Must never be zero length, otherwise should be null. */
   std::optional<float3> dir_3d;
 };
@@ -163,8 +165,8 @@ struct VertSlideParams {
 static void vert_slide_update_input(TransInfo *t)
 {
   VertSlideParams *slp = static_cast<VertSlideParams *>(t->custom.mode.data);
-  VertSlideData *sld = static_cast<VertSlideData *>(
-      TRANS_DATA_CONTAINER_FIRST_OK(t)->custom.mode.data);
+  TransDataContainer *tc = transform_mode_container_first_ok(t);
+  VertSlideData *sld = static_cast<VertSlideData *>(tc->custom.mode.data);
   TransDataVertSlideVert *sv = &sld->sv[sld->curr_sv_index];
 
   const float3 co_orig_3d = sv->co_orig_3d();
@@ -241,12 +243,17 @@ static void freeVertSlideParams(TransInfo * /*t*/,
 
 static eRedrawFlag handleEventVertSlide(TransInfo *t, const wmEvent *event)
 {
-  if (t->redraw && event->type != MOUSEMOVE) {
+  VertSlideParams *slp = static_cast<VertSlideParams *>(t->custom.mode.data);
+  const bool is_event_handled = t->redraw && (event->type != MOUSEMOVE);
+  if (slp) {
+    slp->update_status_bar |= is_event_handled;
+  }
+
+  if (is_event_handled) {
     /* Event already handled. */
     return TREDRAW_NOTHING;
   }
 
-  VertSlideParams *slp = static_cast<VertSlideParams *>(t->custom.mode.data);
   if (slp) {
     switch (event->type) {
       case EVT_EKEY:
@@ -255,6 +262,7 @@ static eRedrawFlag handleEventVertSlide(TransInfo *t, const wmEvent *event)
           if (slp->flipped) {
             calcVertSlideCustomPoints(t);
           }
+          slp->update_status_bar = true;
           return TREDRAW_HARD;
         }
         break;
@@ -262,6 +270,7 @@ static eRedrawFlag handleEventVertSlide(TransInfo *t, const wmEvent *event)
         if (event->val == KM_PRESS) {
           slp->flipped = !slp->flipped;
           calcVertSlideCustomPoints(t);
+          slp->update_status_bar = true;
           return TREDRAW_HARD;
         }
         break;
@@ -270,6 +279,7 @@ static eRedrawFlag handleEventVertSlide(TransInfo *t, const wmEvent *event)
         if (event->val == KM_PRESS) {
           t->flag ^= T_ALT_TRANSFORM;
           calcVertSlideCustomPoints(t);
+          slp->update_status_bar = true;
           return TREDRAW_HARD;
         }
         break;
@@ -283,7 +293,9 @@ static eRedrawFlag handleEventVertSlide(TransInfo *t, const wmEvent *event)
             /* Update the slide direction for every selected object. */
             FOREACH_TRANS_DATA_CONTAINER (t, tc) {
               VertSlideData *sld = static_cast<VertSlideData *>(tc->custom.mode.data);
-              sld->update_active_edges(t, tc, dir_unit);
+              if (sld) {
+                sld->update_active_edges(t, tc, dir_unit);
+              }
             }
             if (slp->op) {
               if (PropertyRNA *prop = RNA_struct_find_property(slp->op->ptr, "direction")) {
@@ -305,7 +317,7 @@ static eRedrawFlag handleEventVertSlide(TransInfo *t, const wmEvent *event)
 
 static void drawVertSlide(TransInfo *t)
 {
-  TransDataContainer *tc = TRANS_DATA_CONTAINER_FIRST_OK(t);
+  TransDataContainer *tc = transform_mode_container_first_ok(t);
   VertSlideData *sld = static_cast<VertSlideData *>(tc->custom.mode.data);
   if (sld) {
     const VertSlideParams *slp = static_cast<const VertSlideParams *>(t->custom.mode.data);
@@ -486,7 +498,7 @@ static void doVertSlide(TransInfo *t, float perc)
 
 static void vert_slide_snap_apply(TransInfo *t, float *value)
 {
-  TransDataContainer *tc = TRANS_DATA_CONTAINER_FIRST_OK(t);
+  TransDataContainer *tc = transform_mode_container_first_ok(t);
   VertSlideData *sld = static_cast<VertSlideData *>(tc->custom.mode.data);
   TransDataVertSlideVert *sv = &sld->sv[sld->curr_sv_index];
   float3 co_orig_3d = sv->co_orig_3d();
@@ -521,14 +533,8 @@ static void applyVertSlide(TransInfo *t)
   char str[UI_MAX_DRAW_STR];
   size_t ofs = 0;
   float final;
-  VertSlideParams *slp = static_cast<VertSlideParams *>(t->custom.mode.data);
-  const bool flipped = slp->flipped;
-  const bool use_even = slp->use_even;
   const bool is_clamp = !(t->flag & T_ALT_TRANSFORM);
   const bool is_constrained = !(is_clamp == false || hasNumInput(&t->num));
-  const bool is_precision = t->modifiers & MOD_PRECISION;
-  const bool is_snap = t->modifiers & MOD_SNAP;
-  const bool is_snap_invert = t->modifiers & MOD_SNAP_INVERT;
 
   final = t->values[0] + t->values_modal_offset[0];
 
@@ -547,14 +553,14 @@ static void applyVertSlide(TransInfo *t)
   t->values_final[0] = final;
 
   /* Header string. */
-  ofs += BLI_strncpy_utf8_rlen(str + ofs, IFACE_("Vertex Slide: "), sizeof(str) - ofs);
+  ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), IFACE_("Vertex Slide: "));
   if (hasNumInput(&t->num)) {
     char c[NUM_STR_REP_LEN];
     outputNumInput(&(t->num), c, t->scene->unit);
-    ofs += BLI_strncpy_utf8_rlen(str + ofs, &c[0], sizeof(str) - ofs);
+    ofs += STRNCPY_UTF8_RLEN(MutableCStr(str).drop_front(ofs), &c[0]);
   }
   else {
-    ofs += BLI_snprintf_utf8_rlen(str + ofs, sizeof(str) - ofs, "%.4f ", final);
+    ofs += SNPRINTF_UTF8_RLEN(MutableCStr(str).drop_front(ofs), "%.4f ", final);
   }
   /* Done with header string. */
 
@@ -564,22 +570,38 @@ static void applyVertSlide(TransInfo *t)
   recalc_data(t);
 
   ED_area_status_text(t->area, str);
+}
 
-  wmOperator *op = slp->op;
-  if (!op) {
+static void vert_slide_status(TransInfo *t)
+{
+  if (t->keymap == nullptr) {
     return;
   }
+  const wmKeyMap &keymap = *t->keymap;
+
+  VertSlideParams *slp = static_cast<VertSlideParams *>(t->custom.mode.data);
+  if (!slp->update_status_bar) {
+    return;
+  }
+  slp->update_status_bar = false;
+
+  const bool flipped = slp->flipped;
+  const bool use_even = slp->use_even;
+  const bool is_clamp = !(t->flag & T_ALT_TRANSFORM);
+  const bool is_precision = t->modifiers & MOD_PRECISION;
+  const bool is_snap = t->modifiers & MOD_SNAP;
+  const bool is_snap_invert = t->modifiers & MOD_SNAP_INVERT;
 
   WorkspaceStatus status(t->context);
-  status.opmodal(IFACE_("Confirm"), op->type, TFM_MODAL_CONFIRM);
-  status.opmodal(IFACE_("Cancel"), op->type, TFM_MODAL_CONFIRM);
-  status.opmodal(IFACE_("Snap"), op->type, TFM_MODAL_SNAP_TOGGLE, is_snap);
-  status.opmodal(IFACE_("Snap Invert"), op->type, TFM_MODAL_SNAP_INV_ON, is_snap_invert);
-  status.opmodal(IFACE_("Set Snap Base"), op->type, TFM_MODAL_EDIT_SNAP_SOURCE_ON);
-  status.opmodal(IFACE_("Move"), op->type, TFM_MODAL_TRANSLATE);
-  status.opmodal(IFACE_("Rotate"), op->type, TFM_MODAL_ROTATE);
-  status.opmodal(IFACE_("Resize"), op->type, TFM_MODAL_RESIZE);
-  status.opmodal(IFACE_("Precision Mode"), op->type, TFM_MODAL_PRECISION, is_precision);
+  status.modal_keymap(IFACE_("Confirm"), keymap, TFM_MODAL_CONFIRM);
+  status.modal_keymap(IFACE_("Cancel"), keymap, TFM_MODAL_CANCEL);
+  status.modal_keymap(IFACE_("Snap"), keymap, TFM_MODAL_SNAP_TOGGLE, is_snap);
+  status.modal_keymap(IFACE_("Snap Invert"), keymap, TFM_MODAL_SNAP_INV_ON, is_snap_invert);
+  status.modal_keymap(IFACE_("Set Snap Base"), keymap, TFM_MODAL_EDIT_SNAP_SOURCE_ON);
+  status.modal_keymap(IFACE_("Move"), keymap, TFM_MODAL_TRANSLATE);
+  status.modal_keymap(IFACE_("Rotate"), keymap, TFM_MODAL_ROTATE);
+  status.modal_keymap(IFACE_("Resize"), keymap, TFM_MODAL_RESIZE);
+  status.modal_keymap(IFACE_("Precision Mode"), keymap, TFM_MODAL_PRECISION, is_precision);
   status.item_bool(IFACE_("Clamp"), is_clamp, ICON_EVENT_C, ICON_EVENT_ALT);
   status.item_bool(IFACE_("Even"), use_even, ICON_EVENT_E);
   if (use_even) {
@@ -592,7 +614,7 @@ static void vert_slide_transform_matrix_fn(TransInfo *t, float mat_xform[4][4])
   float delta[3];
 
   VertSlideParams *slp = static_cast<VertSlideParams *>(t->custom.mode.data);
-  TransDataContainer *tc = TRANS_DATA_CONTAINER_FIRST_OK(t);
+  TransDataContainer *tc = transform_mode_container_first_ok(t);
   VertSlideData *sld = static_cast<VertSlideData *>(tc->custom.mode.data);
   TransDataVertSlideVert &sv_active = sld->sv[sld->curr_sv_index];
   float3 orig_co = sv_active.co_orig_3d();
@@ -619,6 +641,11 @@ static void vert_slide_transform_matrix_fn(TransInfo *t, float mat_xform[4][4])
 static void initVertSlide_ex(
     TransInfo *t, wmOperator *op, bool use_even, bool flipped, bool use_clamp)
 {
+  if ((t->flag & T_EDIT) == 0 || (t->obedit_type != OB_MESH)) {
+    BKE_report(t->reports, RPT_ERROR, "'Vertex Slide' is only supported in mesh edit mode");
+    t->state = TRANS_CANCEL;
+    return;
+  }
 
   t->mode = TFM_VERT_SLIDE;
 
@@ -628,6 +655,7 @@ static void initVertSlide_ex(
     slp->flipped = flipped;
     slp->perc = 0.0f;
     slp->op = op;
+    slp->update_status_bar = true;
 
     if (!use_clamp) {
       t->flag |= T_ALT_TRANSFORM;
@@ -738,6 +766,7 @@ TransModeInfo TransMode_vertslide = {
     /*snap_distance_fn*/ transform_snap_distance_len_squared_fn,
     /*snap_apply_fn*/ vert_slide_snap_apply,
     /*draw_fn*/ drawVertSlide,
+    /*status_fn*/ vert_slide_status,
 };
 
 }  // namespace blender::ed::transform

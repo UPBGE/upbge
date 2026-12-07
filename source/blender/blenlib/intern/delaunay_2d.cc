@@ -7,14 +7,14 @@
  */
 
 #include <algorithm>
-#include <atomic>
+#include <climits>
 #include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
 
 #include "BLI_array.hh"
-#include "BLI_linklist.h"
+#include "BLI_linklist.hh"
 #include "BLI_map.hh"
 #include "BLI_math_boolean.hh"
 #include "BLI_math_vector_mpq_types.hh"
@@ -22,8 +22,11 @@
 #include "BLI_set.hh"
 #include "BLI_task.hh"
 #include "BLI_vector.hh"
+#include "BLI_vector_set.hh"
 
 #include "BLI_delaunay_2d.hh"
+
+#include "PRF_profile.hh"
 
 namespace blender::meshintersect {
 
@@ -191,24 +194,31 @@ template<typename T> struct CDTVert {
   FatCo<T> co;
   /** Some edge attached to it. */
   SymEdge<T> *symedge{nullptr};
-  /** Set of corresponding vertex input ids. Not used if don't need_ids. */
-  Set<uint32_t> input_ids;
+  /**
+   * Set of corresponding vertex input ids. Not used if don't need CDT_ORIG_VERTS.
+   * Only need one if CDT_ONLY_ONE_ORIG.
+   */
+  VectorSet<uint32_t> input_ids;
   /** Index into array that #CDTArrangement keeps. */
   int index{-1};
   /** Index of a CDTVert that this has merged to. -1 if no merge. */
   int merge_to_index{-1};
   /** Used by algorithms operating on CDT structures. */
   int visit_index{0};
+  /** If this vert is an intersection, which original edges were intersected? */
+  int2 intersected_edges{-1, -1};
 
   CDTVert() = default;
   explicit CDTVert(const VecBase<T, 2> &pt);
 };
 
 template<typename T> struct CDTEdge {
-  /** Set of input edge ids that this is part of.
-   * If don't need_ids, then should contain 0 if it is a constrained edge,
-   * else empty. */
-  Set<uint32_t> input_ids;
+  /**
+   * Set of input edge ids that this is part of.
+   * If don't need CDT_ORIG_EDGES, then should contain 0 if it is a constrained edge,
+   * else empty.
+   */
+  VectorSet<uint32_t> input_ids;
   /** The directed edges for this edge. */
   SymEdge<T> symedges[2]{SymEdge<T>(), SymEdge<T>()};
 
@@ -218,10 +228,12 @@ template<typename T> struct CDTEdge {
 template<typename T> struct CDTFace {
   /** A symedge in face; only used during output, so only valid then. */
   SymEdge<T> *symedge{nullptr};
-  /** Set of input face ids that this is part of.
-   * If don't need_ids, then should contain 0 if it is part of a constrained face,
-   * else empty. */
-  Set<uint32_t> input_ids;
+  /**
+   * Set of input face ids that this is part of.
+   * If don't need CDT_ORIG_FACES, then should contain 0 if it is part of a constrained face,
+   * else empty.
+   */
+  VectorSet<uint32_t> input_ids;
   /** Used by algorithms operating on CDT structures. */
   int visit_index{0};
   /** Marks this face no longer used. */
@@ -249,8 +261,10 @@ template<typename T> struct CDTArrangement {
   CDTArrangement() = default;
   ~CDTArrangement();
 
-  /** Hint to how much space to reserve in the Vectors of the arrangement,
-   * based on these counts of input elements. */
+  /**
+   * Hint to how much space to reserve in the Vectors of the arrangement,
+   * based on these counts of input elements.
+   */
   void reserve(int verts_num, int edges_num, int faces_num);
 
   /**
@@ -295,7 +309,10 @@ template<typename T> struct CDTArrangement {
    * Copy the edge input_ids into the new one.
    * If edge_winding_map is non-null, propagate winding to the new edge.
    */
-  CDTEdge<T> *split_edge(SymEdge<T> *se, T lambda, Map<CDTEdge<T> *, int> *edge_winding_map);
+  CDTEdge<T> *split_edge(SymEdge<T> *se,
+                         T lambda,
+                         Map<CDTEdge<T> *, int> *edge_winding_map,
+                         Map<CDTEdge<T> *, int> *polygon_boundary_count_map);
 
   /**
    * Delete an edge. The new combined face on either side of the deleted edge will be the one that
@@ -332,8 +349,8 @@ template<typename T> class CDT_state {
   uint32_t face_edge_offset;
   /** How close before coords considered equal. */
   T epsilon;
-  /** Do we need to track ids? */
-  bool need_ids;
+  /** Which ids do we need to track? Bitmask of values of CDT_ids_needed_type. */
+  CDT_ids_needed_type needed_ids;
   /**
    * Maps edge to net winding contribution for non-zero winding rule.
    * Only populated when non-zero winding is used. Sum of +1/-1 for each
@@ -350,8 +367,35 @@ template<typename T> class CDT_state {
    */
   Map<CDTEdge<T> *, int> *edge_winding_map;
 
-  explicit CDT_state(
-      int input_verts_num, int input_edges_num, int input_faces_num, T epsilon, bool need_ids);
+  /**
+   * Per-edge polygon-boundary count for even-odd hole detection
+   * (may be null when not needed).
+   *
+   * For each constrained CDT edge, the number of input *polygon-face boundary*
+   * edges that mapped to it (after CDT deduplication of coincident boundaries).
+   * Loose `input.edge` aren't included.
+   * Read by #detect_holes_with_fillrule_even_odd for the per-edge parity flip.
+   *
+   * \note Only allocated when the output type drives even-odd hole detection.
+   * Non-zero filling and non-hole outputs do not use it.
+   * Tracked here as a separate map (rather than a field on #CDTEdge)
+   * for the same reason as #edge_winding_map:
+   * avoids per-edge overhead for callers that don't need it.
+   *
+   * \note Tracked separately from #CDTEdge::input_ids because that set collapses to
+   * size <= 1 when `CDT_input::needed_ids` is doesn't have CDT_ORIG_EDGES,
+   * which would otherwise make even-odd output depend on the user's id-output preference.
+   *
+   * \note Entries for edges later marked deleted are left in the map.
+   * While redundant this is harmless.
+   */
+  Map<CDTEdge<T> *, int> *polygon_boundary_count_map;
+
+  explicit CDT_state(int input_verts_num,
+                     int input_edges_num,
+                     int input_faces_num,
+                     T epsilon,
+                     CDT_ids_needed_type needed_ids);
 };
 
 template<typename T> CDTArrangement<T>::~CDTArrangement()
@@ -374,6 +418,24 @@ template<typename T> CDTArrangement<T>::~CDTArrangement()
     delete f;
     this->faces[i] = nullptr;
   }
+}
+
+/**
+ * Output types that use the even-odd hole detector.
+ */
+static inline bool output_uses_evenodd_holes(const CDT_output_type output_type)
+{
+  return ELEM(output_type, CDT_INSIDE_WITH_HOLES, CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES);
+}
+
+/**
+ * Output types that use the non-zero winding hole detector,
+ * requiring `edge_winding_map` to be populated during construction.
+ */
+static inline bool output_uses_nonzero_holes(const CDT_output_type output_type)
+{
+  return ELEM(
+      output_type, CDT_INSIDE_WITH_HOLES_NONZERO, CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES_NONZERO);
 }
 
 #define DEBUG_CDT
@@ -879,23 +941,28 @@ template<typename T> void CDTArrangement<T>::reserve(int verts_num, int edges_nu
 }
 
 template<typename T>
-CDT_state<T>::CDT_state(
-    int input_verts_num, int input_edges_num, int input_faces_num, T epsilon, bool need_ids)
+CDT_state<T>::CDT_state(int input_verts_num,
+                        int input_edges_num,
+                        int input_faces_num,
+                        T epsilon,
+                        CDT_ids_needed_type needed_ids)
 {
   this->input_vert_num = input_verts_num;
   this->cdt.reserve(input_verts_num, input_edges_num, input_faces_num);
   this->cdt.outer_face = this->cdt.add_face();
   this->epsilon = epsilon;
-  this->need_ids = need_ids;
+  this->needed_ids = needed_ids;
   this->visit_count = 0;
   this->edge_winding_map = nullptr;
+  this->polygon_boundary_count_map = nullptr;
 }
 
 /* Is any id in (range_start, range_start+1, ... , range_end) in id_list? */
-static bool id_range_in_list(const Set<uint32_t> &id_list,
+static bool id_range_in_list(const VectorSet<uint32_t> &id_list,
                              uint32_t range_start,
                              uint32_t range_end)
 {
+  PRF_scope(ProfileCategory::Core);
   for (uint32_t id : id_list) {
     if (id >= range_start && id <= range_end) {
       return true;
@@ -904,16 +971,15 @@ static bool id_range_in_list(const Set<uint32_t> &id_list,
   return false;
 }
 
-static void add_to_input_ids(Set<uint32_t> &dst, uint32_t input_id)
+static void add_to_input_ids(VectorSet<uint32_t> &dst, uint32_t input_id)
 {
+  PRF_scope(ProfileCategory::Core);
   dst.add(input_id);
 }
 
-static void add_list_to_input_ids(Set<uint32_t> &dst, const Set<uint32_t> &src)
+static void add_list_to_input_ids(VectorSet<uint32_t> &dst, const VectorSet<uint32_t> &src)
 {
-  for (uint32_t value : src) {
-    dst.add(value);
-  }
+  dst.add_multiple(src.as_span());
 }
 
 template<typename T> inline bool is_border_edge(const CDTEdge<T> *e, const CDT_state<T> *cdt)
@@ -1074,11 +1140,13 @@ CDTEdge<T> *CDTArrangement<T>::connect_separate_parts(SymEdge<T> *se1, SymEdge<T
  * Copy the edge input_ids into the new one.
  *
  * \param edge_winding_map: Only used for non-zero filling.
+ * \param polygon_boundary_count_map: Only used for even-odd hole detection.
  */
 template<typename T>
 CDTEdge<T> *CDTArrangement<T>::split_edge(SymEdge<T> *se,
                                           T lambda,
-                                          Map<CDTEdge<T> *, int> *edge_winding_map)
+                                          Map<CDTEdge<T> *, int> *edge_winding_map,
+                                          Map<CDTEdge<T> *, int> *polygon_boundary_count_map)
 {
   /* Split e at lambda. */
   const VecBase<T, 2> *a = &se->vert->co.exact;
@@ -1088,7 +1156,9 @@ CDTEdge<T> *CDTArrangement<T>::split_edge(SymEdge<T> *se,
   SymEdge<T> *sesymprevsym = sym(sesymprev);
   SymEdge<T> *senext = se->next;
   CDTVert<T> *v = this->add_vert(interpolate(*a, *b, lambda));
+  /* Fresh allocation: not in either side map, so `add()` below is safe. */
   CDTEdge<T> *e = this->add_edge(v, se->next->vert, se->face, sesym->face);
+  BLI_assert(this->edges.last() == e);
   sesym->vert = v;
   SymEdge<T> *newse = &e->symedges[0];
   SymEdge<T> *newsesym = &e->symedges[1];
@@ -1104,6 +1174,16 @@ CDTEdge<T> *CDTArrangement<T>::split_edge(SymEdge<T> *se,
     newsesym->vert->symedge = newsesym;
   }
   add_list_to_input_ids(e->input_ids, se->edge->input_ids);
+
+  if (polygon_boundary_count_map) {
+    /* Both halves of a split edge inherit the polygon-boundary count:
+     * each input face boundary that crossed the original edge still crosses
+     * both halves after the split. */
+    const int count = polygon_boundary_count_map->lookup_default(se->edge, 0);
+    if (count != 0) {
+      polygon_boundary_count_map->add(e, count);
+    }
+  }
 
   if (edge_winding_map) {
     /* Propagate winding from original edge to new edge.
@@ -1201,6 +1281,24 @@ template<typename T> void CDTArrangement<T>::delete_edge(SymEdge<T> *se)
       this->outer_face = aface;
     }
   }
+  else if (v1_isolated && v2_isolated) {
+    /* `se` was `aface`'s last edge, leaving an empty boundary with no loop left to walk.
+     * A `symedge` left pointing at the deleted edge crashed when walking the boundary
+     * to generate output, see: #160787.
+     *
+     * Mark the face deleted so callers checking `deleted` (hole detection, output) skip it.
+     * The outer face is the exception: it's dereferenced without null checks so it must never
+     * be deleted, only clear its `symedge` (matching the handling in #dissolve_symedge). */
+    BLI_assert(aface == bface);
+    if (aface == this->outer_face) {
+      if (ELEM(this->outer_face->symedge, se, sesym)) {
+        this->outer_face->symedge = nullptr;
+      }
+    }
+    else {
+      aface->deleted = true;
+    }
+  }
 }
 
 template<typename T> class SiteInfo {
@@ -1269,7 +1367,7 @@ inline bool dc_tri_valid(SymEdge<T> *se, SymEdge<T> *basel, SymEdge<T> *basel_sy
 }
 
 /**
- * Delaunay triangulate sites[start} to sites[end-1].
+ * Delaunay triangulate sites[start] to sites[end-1].
  * Assume sites are lexicographically sorted by coordinate.
  * Return #SymEdge of CCW convex hull at left-most point in *r_le
  * and that of right-most point of cw convex null in *r_re.
@@ -1282,6 +1380,7 @@ void dc_tri(CDTArrangement<T> *cdt,
             SymEdge<T> **r_le,
             SymEdge<T> **r_re)
 {
+  PRF_scope(ProfileCategory::Core);
   constexpr int dbg_level = 0;
   if (dbg_level > 0) {
     std::cout << "DC_TRI start=" << start << " end=" << end << "\n";
@@ -1480,6 +1579,7 @@ void dc_tri(CDTArrangement<T> *cdt,
 /* Guibas-Stolfi Divide-and_Conquer algorithm. */
 template<typename T> void dc_triangulate(CDTArrangement<T> *cdt, Array<SiteInfo<T>> &sites)
 {
+  PRF_scope(ProfileCategory::Core);
   /* Compress sites in place to eliminated verts that merge to others. */
   int i = 0;
   int j = 0;
@@ -1520,6 +1620,7 @@ template<typename T> void dc_triangulate(CDTArrangement<T> *cdt, Array<SiteInfo<
  */
 template<typename T> void initial_triangulation(CDTArrangement<T> *cdt)
 {
+  PRF_scope(ProfileCategory::Core);
   int n = cdt->verts.size();
   if (n <= 1) {
     return;
@@ -1597,7 +1698,7 @@ template<typename T> inline int tri_orient(const SymEdge<T> *t)
  * in the path we will take to insert an edge constraint.
  * Each such point will either be
  * (a) a vertex or
- * (b) a fraction lambda (0 < lambda < 1) along some #SymEdge.]
+ * (b) a fraction lambda (0 < lambda < 1) along some #SymEdge.
  *
  * In general, lambda=0 indicates case a and lambda != 0 indicates case be.
  * The 'in' edge gives the destination attachment point of a diagonal from the previous crossing,
@@ -1723,6 +1824,7 @@ void fill_crossdata_for_intersect(const FatCo<T> &curco,
                                   CrossData<T> *cd_next,
                                   const T epsilon)
 {
+  PRF_scope(ProfileCategory::Core);
   CDTVert<T> *va = t->vert;
   CDTVert<T> *vb = t->next->vert;
   CDTVert<T> *vc = t->next->next->vert;
@@ -1821,6 +1923,7 @@ bool get_next_crossing_from_vert(CDT_state<T> *cdt_state,
                                  CrossData<T> *cd_next,
                                  const CDTVert<T> *v2)
 {
+  PRF_scope(ProfileCategory::Core);
   SymEdge<T> *tstart = cd->vert->symedge;
   SymEdge<T> *t = tstart;
   CDTVert<T> *vcur = cd->vert;
@@ -1831,7 +1934,7 @@ bool get_next_crossing_from_vert(CDT_state<T> *cdt_state,
      * loop, check to see if the ray goes along `vcur-va`
      * or between `vcur-va` and `vcur-vb`, where va is the end of t
      * and vb is the next vertex (on the next rot edge around vcur, but
-     * should also be the next vert of triangle starting with `vcur-va`. */
+     * should also be the next vert of triangle starting with `vcur-va`). */
     if (t->face != cdt_state->cdt.outer_face && tri_orient(t) < 0) {
       BLI_assert(false); /* Shouldn't happen. */
     }
@@ -1872,6 +1975,7 @@ void get_next_crossing_from_edge(CrossData<T> *cd,
                                  const CDTVert<T> *v2,
                                  const T epsilon)
 {
+  PRF_scope(ProfileCategory::Core);
   CDTVert<T> *va = cd->in->vert;
   CDTVert<T> *vb = cd->in->next->vert;
   VecBase<T, 2> curco = interpolate(va->co.exact, vb->co.exact, cd->lambda);
@@ -1925,6 +2029,7 @@ template<typename T>
 void add_edge_constraint(
     CDT_state<T> *cdt_state, CDTVert<T> *v1, CDTVert<T> *v2, uint32_t input_id, LinkNode **r_edges)
 {
+  PRF_scope(ProfileCategory::Core);
   constexpr int dbg_level = 0;
   if (dbg_level > 0) {
     std::cout << "\nADD EDGE CONSTRAINT\n" << vertname(v1) << " " << vertname(v2) << "\n";
@@ -2060,8 +2165,18 @@ void add_edge_constraint(
     CrossData<T> *cd = &crossings[i];
     if (cd->lambda != 0.0 && cd->lambda != -1.0 && is_constrained_edge(cd->in->edge)) {
       CDTEdge<T> *edge = cdt_state->cdt.split_edge(
-          cd->in, cd->lambda, cdt_state->edge_winding_map);
+          cd->in, cd->lambda, cdt_state->edge_winding_map, cdt_state->polygon_boundary_count_map);
       cd->vert = edge->symedges[0].vert;
+
+      /* Keep track of original edges for the intersection point. */
+      if (cdt_state->needed_ids & CDT_INTERSECTED_EDGES) {
+        uint32_t edge1_id = -1;
+        if (!cd->in->edge->input_ids.is_empty()) {
+          /* Use the first original edge. */
+          edge1_id = *cd->in->edge->input_ids.begin();
+        }
+        cd->vert->intersected_edges = {int(edge1_id), int(input_id)};
+      }
     }
   }
 
@@ -2150,18 +2265,21 @@ void add_edge_constraint(
  */
 template<typename T> void add_edge_constraints(CDT_state<T> *cdt_state, const CDT_input<T> &input)
 {
+  PRF_scope(ProfileCategory::Core);
   uint32_t ne = uint32_t(input.edge.size());
   int nv = input.vert.size();
   for (uint32_t i = 0; i < ne; i++) {
-    int iv1 = input.edge[i].first;
-    int iv2 = input.edge[i].second;
+    int iv1 = input.edge[i][0];
+    int iv2 = input.edge[i][1];
     if (iv1 < 0 || iv1 >= nv || iv2 < 0 || iv2 >= nv) {
       /* Ignore invalid indices in edges. */
       continue;
     }
     CDTVert<T> *v1 = cdt_state->cdt.get_vert_resolve_merge(iv1);
     CDTVert<T> *v2 = cdt_state->cdt.get_vert_resolve_merge(iv2);
-    uint32_t id = cdt_state->need_ids ? i : 0;
+    /* Safe to drop to 0 here (unlike in `add_face_constraints`): loose-edge ids
+     * stay below any face's id range, so `add_face_ids` doesn't depend on them. */
+    uint32_t id = (cdt_state->needed_ids & (CDT_ORIG_EDGES | CDT_INTERSECTED_EDGES)) ? i : 0;
     add_edge_constraint(cdt_state, v1, v2, id, nullptr);
   }
   cdt_state->face_edge_offset = ne;
@@ -2177,13 +2295,14 @@ template<typename T> void add_edge_constraints(CDT_state<T> *cdt_state, const CD
  * for the boundary of the input face.
  * fedge_start..fedge_end is the inclusive range of edge input ids that are for the given face.
  *
- * NOTE: if the input face is not CCW oriented, we'll be labeling the outside, not the inside.
- * Note 2: if the boundary has self-crossings, this method will arbitrarily pick one of the
- * contiguous set of faces enclosed by parts of the boundary, leaving the other such un-tagged.
- * This may be a feature instead of a bug if the first contiguous section is most of the face and
- * the others are tiny self-crossing triangles at some parts of the boundary.
- * On the other hand, if decide we want to handle these in full generality, then will need a more
- * complicated algorithm (using "inside" tests and a parity rule) to decide on the interior.
+ * NOTE: if the input face is not CCW oriented, we would be labeling the outside, not the inside.
+ * There will be another surrounding set of faces and those are the ones whose original faces
+ * should be propagated, not the hole face ids. So we'll skip the flood fill for CW faces.
+ * If the boundary has self crossings then it is a mixture of CCW and CW; by using the signed
+ * area we find the "dominant" direction and hopefully that's what the user intended.
+ * (In current usage throughout Blender, the only code that cares about original face id
+ * propagation is the mesh_intersect code used in the exact boolean code. And that code
+ * guarantees only CCW faces coming in.
  */
 template<typename T>
 void add_face_ids(CDT_state<T> *cdt_state,
@@ -2192,6 +2311,7 @@ void add_face_ids(CDT_state<T> *cdt_state,
                   uint32_t fedge_start,
                   uint32_t fedge_end)
 {
+  PRF_scope(ProfileCategory::Core);
   /* Can't loop forever since eventually would visit every face. */
   cdt_state->visit_count++;
   int visit = cdt_state->visit_count;
@@ -2207,12 +2327,13 @@ void add_face_ids(CDT_state<T> *cdt_state,
     add_to_input_ids(face->input_ids, face_id);
     SymEdge<T> *se_start = se;
     for (se = se->next; se != se_start; se = se->next) {
+      SymEdge<T> *se_sym = sym(se);
+      CDTFace<T> *face_other = se_sym->face;
+      if (face_other->visit_index == visit) {
+        continue;
+      }
       if (!id_range_in_list(se->edge->input_ids, fedge_start, fedge_end)) {
-        SymEdge<T> *se_sym = sym(se);
-        CDTFace<T> *face_other = se_sym->face;
-        if (face_other->visit_index != visit) {
-          stack.append(se_sym);
-        }
+        stack.append(se_sym);
       }
     }
   }
@@ -2239,7 +2360,7 @@ static uint32_t power_of_10_greater_equal_to(uint32_t x)
  * back to the original face edge (using a numbering system for those edges
  * that starts with cdt->face_edge_offset, and continues with the edges in
  * order around each face in turn. And then the next face starts at
- * cdt->face_edge_offset beyond the start for the previous face.
+ * cdt->face_edge_offset beyond the start for the previous face).
  * Return the number of faces added, which may be less than input.face.size()
  * in the case that some faces have less than 3 sides.
  */
@@ -2249,8 +2370,9 @@ int add_face_constraints(CDT_state<T> *cdt_state,
                          CDT_output_type output_type,
                          const bool need_winding)
 {
+  PRF_scope(ProfileCategory::Core);
   int nv = input.vert.size();
-  const Span<Vector<int>> input_faces = input.face;
+  const GroupedSpan<int> input_faces(input.face_offsets, input.face_vert_indices);
   SymEdge<T> *face_symedge0 = nullptr;
   CDTArrangement<T> *cdt = &cdt_state->cdt;
 
@@ -2271,17 +2393,30 @@ int add_face_constraints(CDT_state<T> *cdt_state,
    * together the are >= UINT32_MAX, then the Delaunay calculation will take unreasonably
    * long anyway.
    */
-  BLI_assert(
-      input_faces.is_empty() ||
-      (cdt_state->face_edge_offset != 0 &&
-       std::numeric_limits<uint32_t>::max() / cdt_state->face_edge_offset > input_faces.size()));
+  /* A zero offset means every face is too small to constrain, so no ids are encoded. */
+  BLI_assert(input_faces.is_empty() || cdt_state->face_edge_offset == 0 ||
+             std::numeric_limits<uint32_t>::max() / cdt_state->face_edge_offset >
+                 input_faces.size());
   int faces_added = 0;
+
+  /* A later optimization will skip propagating face_ids if `need_orig_face_ids` is `false`,
+   * or will use a CW test to skip CW edges if `skip_cw_ids` is `true`. */
+  const bool need_orig_face_ids = (cdt_state->needed_ids & CDT_ORIG_FACES) ||
+                                  output_type == CDT_CONSTRAINTS_VALID_BMESH;
+  const bool skip_cw_ids = need_orig_face_ids && !(cdt_state->needed_ids & CDT_CW_ORIG_FACES) &&
+                           !ELEM(output_type,
+                                 CDT_CONSTRAINTS_VALID_BMESH,
+                                 CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES,
+                                 CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES_NONZERO);
+
   for (const int f : input_faces.index_range()) {
     const Span<int> face = input_faces[f];
     if (face.size() <= 2) {
       /* Ignore faces with fewer than 3 vertices. */
       continue;
     }
+    /* If need face ids, then need to know orientation of boundary. */
+    double signed_area = 0.0;
     uint32_t fedge_start = uint32_t(f + 1) * cdt_state->face_edge_offset;
     for (const int i : face.index_range()) {
       uint32_t face_edge_id = fedge_start + uint32_t(i);
@@ -2294,9 +2429,17 @@ int add_face_constraints(CDT_state<T> *cdt_state,
       ++faces_added;
       CDTVert<T> *v1 = cdt->get_vert_resolve_merge(iv1);
       CDTVert<T> *v2 = cdt->get_vert_resolve_merge(iv2);
+      if (skip_cw_ids) {
+        signed_area += math::cross(v1->co.approx, v2->co.approx);
+      }
       LinkNode *edge_list;
-      uint32_t id = cdt_state->need_ids ? face_edge_id : 0;
-      add_edge_constraint(cdt_state, v1, v2, id, &edge_list);
+      /* Always tag with `face_edge_id` even when `needed_ids` doesn't have CDT_ORIG_EDGES:
+       * `add_face_ids` interior flood reads it via `id_range_in_list` as a
+       * boundary marker. Without it the flood escapes the face and walks the
+       * whole CDT, doing significantly more work.
+       * The orig id tagged here doesn't require the orig arrays to exist
+       * (created when `needed_ids != 0`). */
+      add_edge_constraint(cdt_state, v1, v2, face_edge_id, &edge_list);
       /* Set a new face_symedge0 each time since earlier ones may not
        * survive later symedge splits. Really, just want the one when
        * `i == face.size() - 1`, but this code guards against that one somehow being null. */
@@ -2307,26 +2450,31 @@ int add_face_constraints(CDT_state<T> *cdt_state,
           face_symedge0 = &face_edge->symedges[1];
           BLI_assert(face_symedge0->vert == v1);
         }
-        if (need_winding) {
-          /* Update winding for each edge in the path from v1 to v2.
-           *
-           * Each edge stores a net winding: +1 if the face traverses the edge in the
-           * same direction as `symedges[0].vert` to `symedges[1].vert`, -1 if opposite.
-           * Multiple faces sharing an edge accumulate their contributions. At ray-cast
-           * time in detect_holes, this determines whether crossings add or subtract. */
+        /* Per-edge: count polygon boundaries for even-odd,
+         * accumulate signed winding for non-zero.
+         * Mechanism documented on the maps themselves. */
+        if (cdt_state->polygon_boundary_count_map || need_winding) {
           CDTVert<T> *curr_vert = v1;
           for (LinkNode *ln = edge_list; ln != nullptr; ln = ln->next) {
             CDTEdge<T> *e = static_cast<CDTEdge<T> *>(ln->link);
-            int &winding = cdt_state->edge_winding_map->lookup_or_add_default(e);
+            CDTVert<T> *next_vert;
+            int winding_delta;
             if (e->symedges[0].vert == curr_vert) {
-              winding += 1;
-              curr_vert = e->symedges[1].vert;
+              next_vert = e->symedges[1].vert;
+              winding_delta = 1;
             }
             else {
               BLI_assert(e->symedges[1].vert == curr_vert);
-              winding -= 1;
-              curr_vert = e->symedges[0].vert;
+              next_vert = e->symedges[0].vert;
+              winding_delta = -1;
             }
+            if (cdt_state->polygon_boundary_count_map) {
+              cdt_state->polygon_boundary_count_map->lookup_or_add_default(e) += 1;
+            }
+            if (need_winding) {
+              cdt_state->edge_winding_map->lookup_or_add_default(e) += winding_delta;
+            }
+            curr_vert = next_vert;
           }
         }
       }
@@ -2334,16 +2482,16 @@ int add_face_constraints(CDT_state<T> *cdt_state,
     }
     uint32_t fedge_end = fedge_start + uint32_t(face.size()) - 1;
     if (face_symedge0 != nullptr) {
-      /* We need to propagate face ids to all faces that represent #f, if #need_ids.
-       * Even if `need_ids == false`, we need to propagate at least the fact that
-       * the face ids set would be non-empty if the output type is one of the ones
-       * making valid BMesh faces. */
-      uint32_t id = cdt_state->need_ids ? uint32_t(f) : 0;
-      add_face_ids(cdt_state, face_symedge0, id, fedge_start, fedge_end);
-      if (cdt_state->need_ids ||
-          ELEM(output_type, CDT_CONSTRAINTS_VALID_BMESH, CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES))
-      {
-        add_face_ids(cdt_state, face_symedge0, uint32_t(f), fedge_start, fedge_end);
+      /* We need to propagate face ids to all faces that represent #f, if #needed_ids has
+       * `CDT_ORIG_FACES`. Even if #needed_ids doesn't specify that, we need to propagate at least
+       * the fact that the face ids set would be non-empty for #CDT_CONSTRAINTS_VALID_BMESH
+       * (the with-holes outputs use the hole status instead).
+       * However we don't need this for hole-making faces (i.e., CW or mostly-CW ones), usually.
+       * Only if the user added CDT_CW_ORIG_FACES to needed_ids will we flood-fill such faces.
+       */
+      if (need_orig_face_ids && (!skip_cw_ids || signed_area >= 0.0)) {
+        uint32_t id = (cdt_state->needed_ids & CDT_ORIG_FACES) ? uint32_t(f) : 0;
+        add_face_ids(cdt_state, face_symedge0, uint32_t(id), fedge_start, fedge_end);
       }
     }
   }
@@ -2371,11 +2519,21 @@ template<typename T> void dissolve_symedge(CDT_state<T> *cdt_state, SymEdge<T> *
     }
   }
   else {
+    /* Faces referencing `se` or `symse` must have their `symedge` updated to point to a live edge.
+     * Always using `next` is incorrect: when the vertex `next` walks toward is isolated
+     * (this is its last remaining edge), `next` is the *other* half of the edge being deleted,
+     * leaving a dangling `symedge` that crashed output generation, see: #160787.
+     *
+     * Use `prev()` in that case as it walks toward the other vertex, only failing when
+     * both vertices are isolated, a case #delete_edge handles by deleting the face outright.
+     * Check `se` and `symse` separately, one side can be safe while the other dangles. */
+    const bool v1_isolated = (symse->next == se);
+    const bool v2_isolated = (se->next == symse);
     if (se->face->symedge == se) {
-      se->face->symedge = se->next;
+      se->face->symedge = v2_isolated ? prev(se) : se->next;
     }
     if (symse->face->symedge == symse) {
-      symse->face->symedge = symse->next;
+      symse->face->symedge = v1_isolated ? prev(symse) : symse->next;
     }
   }
   cdt->delete_edge(se);
@@ -2386,6 +2544,7 @@ template<typename T> void dissolve_symedge(CDT_state<T> *cdt_state, SymEdge<T> *
  */
 template<typename T> void remove_non_constraint_edges(CDT_state<T> *cdt_state)
 {
+  PRF_scope(ProfileCategory::Core);
   for (CDTEdge<T> *e : cdt_state->cdt.edges) {
     SymEdge<T> *se = &e->symedges[0];
     if (!is_deleted_edge(e) && !is_constrained_edge(e)) {
@@ -2396,7 +2555,7 @@ template<typename T> void remove_non_constraint_edges(CDT_state<T> *cdt_state)
 
 /*
  * Remove the non-constraint edges, but leave enough of them so that all of the
- * faces that would be #BMesh faces (that is, the faces that have some input representative)
+ * faces that would be #BMesh faces (see the `use_hole_status` argument)
  * are valid: they can't have holes, they can't have repeated vertices, and they can't have
  * repeated edges.
  *
@@ -2435,8 +2594,18 @@ template<typename T> struct EdgeToSort {
   }
 };
 
-template<typename T> void remove_non_constraint_edges_leave_valid_bmesh(CDT_state<T> *cdt_state)
+/**
+ * \param use_hole_status: Use the hole status instead of original face ids to decide
+ * which faces must remain valid.
+ * Face ids aren't reliable for outputs with holes, #add_face_ids labels the outside of
+ * CW faces (which the hole rules accept) and only one region of self-touching faces.
+ * Requires hole detection to have run.
+ */
+template<typename T>
+void remove_non_constraint_edges_leave_valid_bmesh(CDT_state<T> *cdt_state,
+                                                   const bool use_hole_status)
 {
+  PRF_scope(ProfileCategory::Core);
   CDTArrangement<T> *cdt = &cdt_state->cdt;
   size_t nedges = cdt->edges.size();
   if (nedges == 0) {
@@ -2456,8 +2625,24 @@ template<typename T> void remove_non_constraint_edges_leave_valid_bmesh(CDT_stat
     }
   }
   std::ranges::sort(dissolvable_edges, [](const EdgeToSort<T> &a, const EdgeToSort<T> &b) -> bool {
-    return (a.len_squared < b.len_squared);
+    if (a.len_squared != b.len_squared) {
+      return a.len_squared < b.len_squared;
+    }
+    /* Tie-break on the vertices, `std::ranges::sort` isn't stable so without this
+     * equal length edges dissolve in a platform dependent order.
+     * Order the pair so the result doesn't depend on the direction the edge was created. */
+    const auto edge_verts_fn = [](const CDTEdge<T> *e) -> int2 {
+      const int v0 = e->symedges[0].vert->index;
+      const int v1 = e->symedges[1].vert->index;
+      return (v0 < v1) ? int2(v0, v1) : int2(v1, v0);
+    };
+    const int2 a_verts = edge_verts_fn(a.e);
+    const int2 b_verts = edge_verts_fn(b.e);
+    return (a_verts.x != b_verts.x) ? (a_verts.x < b_verts.x) : (a_verts.y < b_verts.y);
   });
+  const auto is_output_face_fn = [use_hole_status](const CDTFace<T> *f) {
+    return use_hole_status ? !f->hole : !f->input_ids.is_empty();
+  };
   for (EdgeToSort<T> &ets : dissolvable_edges) {
     CDTEdge<T> *e = ets.e;
     SymEdge<T> *se = &e->symedges[0];
@@ -2465,7 +2650,7 @@ template<typename T> void remove_non_constraint_edges_leave_valid_bmesh(CDT_stat
     CDTFace<T> *fleft = se->face;
     CDTFace<T> *fright = sym(se)->face;
     if (fleft != cdt->outer_face && fright != cdt->outer_face &&
-        (fleft->input_ids.size() > 0 || fright->input_ids.size() > 0))
+        (is_output_face_fn(fleft) || is_output_face_fn(fright)))
     {
       /* Is there another #SymEdge with same left and right faces?
        * Or is there a vertex not part of e touching the same left and right faces? */
@@ -2486,6 +2671,7 @@ template<typename T> void remove_non_constraint_edges_leave_valid_bmesh(CDT_stat
 
 template<typename T> void remove_outer_edges_until_constraints(CDT_state<T> *cdt_state)
 {
+  PRF_scope(ProfileCategory::Core);
   int visit = ++cdt_state->visit_count;
 
   cdt_state->cdt.outer_face->visit_index = visit;
@@ -2536,6 +2722,7 @@ template<typename T> void remove_outer_edges_until_constraints(CDT_state<T> *cdt
 
 template<typename T> void remove_faces_in_holes(CDT_state<T> *cdt_state)
 {
+  PRF_scope(ProfileCategory::Core);
   CDTArrangement<T> *cdt = &cdt_state->cdt;
   for (int i : cdt->faces.index_range()) {
     CDTFace<T> *f = cdt->faces[i];
@@ -2558,166 +2745,281 @@ template<typename T> void remove_faces_in_holes(CDT_state<T> *cdt_state)
   }
 }
 
+/* #CDTFace::visit_index sentinels used by the hole-detection flood-fill.
+ * The fill assigns a region number in `[0, num_regions)` to every non-deleted face it visits.
+ * `outer_face` is pre-set to #VISIT_INDEX_OUTER_FACE and skipped.
+ * deleted faces retain #VISIT_INDEX_UNVISITED since the outer for-loop skips them.
+ * Use `< 0` to check if a region isn't a "real" region. */
+static constexpr int VISIT_INDEX_UNVISITED = -1;
+static constexpr int VISIT_INDEX_OUTER_FACE = -2;
+
 /**
- * Flood-fill faces into regions connected through non-constraint edges.
- * Each face's `visit_index` is set to its region number (-1 = unvisited, -2 = outer face).
- * Returns a vector of representative faces, one per region.
+ * Flood-fill per-region values (parity for even-odd, winding for non-zero) from seeded
+ * regions outward through the region-adjacency graph, building CSR adjacency from a
+ * region-pair map for the traversal.
+ *
+ * `region_pair_value` is a Map keyed by `(region_src, region_dst)`. Callers are expected to
+ * insert both directions for each undirected edge (with `value` flipped if needed for the
+ * domain - e.g. negated for signed winding deltas, unchanged for symmetric XOR parity).
+ * `Map::add` ignores subsequent inserts for an existing key, so first-edge-wins is free.
+ *
+ * `region_value` is both input and output. On entry, regions whose value is not
+ * `unset_value` are treated as roots. On exit, regions reachable from a root hold
+ * `combine(parent_value, edge_value_in_traversed_direction)`. Unreachable regions are
+ * left at `unset_value`.
+ *
+ * Order of traversal does not affect the result for self-consistent inputs - each region is
+ * assigned exactly once on first reach. For inconsistent inputs (region-graph cycles whose
+ * `combine`-deltas don't close), the first value wins; later visits via a different path
+ * that would compute a different value are silently ignored.
  */
-template<typename T> Vector<CDTFace<T> *> compute_face_regions(CDT_state<T> *cdt_state)
+template<typename Value, typename CombineFn>
+void flood_fill_region_values(const Map<int2, Value> &region_pair_value,
+                              MutableSpan<Value> region_value,
+                              const Value unset_value,
+                              CombineFn combine)
 {
-  /* NOTE: Loose edges (input edges not part of any face) are not supported.
-   * To support them, loose edges would need to be handled as region boundaries. */
+  struct RegionEdge {
+    int neighbor;
+    Value value;
+  };
+  const int64_t num_regions = region_value.size();
 
-  CDTArrangement<T> *cdt = &cdt_state->cdt;
-
-  Vector<CDTFace<T> *> fstack;
-  Vector<CDTFace<T> *> region_rep_face;
-  for (int i : cdt->faces.index_range()) {
-    cdt->faces[i]->visit_index = -1;
+  /* Count outgoing neighbors per region directly into the offsets array. The accumulator
+   * writes offsets in-place over [0..N-1] and overwrites [N] with the total, so the trailing
+   * slot just needs to start at 0 (as the value-init does). */
+  Array<int> region_adjacency_offset_data(num_regions + 1, 0);
+  for (const int2 &key : region_pair_value.keys()) {
+    region_adjacency_offset_data[key[0]]++;
   }
-  int cur_region = -1;
-  cdt->outer_face->visit_index = -2; /* Don't visit this one. */
-  for (int i : cdt->faces.index_range()) {
-    CDTFace<T> *f = cdt->faces[i];
-    if (!f->deleted && f->symedge && f->visit_index == -1) {
-      fstack.append(f);
-      ++cur_region;
-      region_rep_face.append(f);
-      while (!fstack.is_empty()) {
-        CDTFace<T> *f = fstack.pop_last();
-        if (f->visit_index != -1) {
-          continue;
-        }
-        f->visit_index = cur_region;
-        SymEdge<T> *se_start = f->symedge;
-        SymEdge<T> *se = se_start;
-        do {
-          if (se->edge && !is_constrained_edge(se->edge)) {
-            CDTFace<T> *fsym = sym(se)->face;
-            if (fsym && !fsym->deleted && fsym->visit_index == -1) {
-              fstack.append(fsym);
-            }
-          }
-          se = se->next;
-        } while (se != se_start);
+  const OffsetIndices<int> region_adjacency_offsets = offset_indices::accumulate_counts_to_offsets(
+      region_adjacency_offset_data);
+
+  /* Fill flat adjacency, with a per-region write cursor for sequential appends. */
+  Array<RegionEdge> adjacency_data(region_adjacency_offsets.total_size());
+  Array<int> write_position(num_regions, 0);
+  for (const auto &item : region_pair_value.items()) {
+    const int region_src = item.key[0];
+    const int region_dst = item.key[1];
+    const int index = region_adjacency_offset_data[region_src] + write_position[region_src]++;
+    adjacency_data[index] = {region_dst, item.value};
+  }
+
+  /* Stack-based traversal from pre-seeded roots. */
+  Vector<int> region_stack;
+  region_stack.reserve(num_regions);
+  for (const int r : region_value.index_range()) {
+    if (region_value[r] != unset_value) {
+      region_stack.append(r);
+    }
+  }
+  while (!region_stack.is_empty()) {
+    const int region = region_stack.pop_last();
+    const Value cur = region_value[region];
+    for (const int i : region_adjacency_offsets[region]) {
+      const RegionEdge &re = adjacency_data[i];
+      if (region_value[re.neighbor] == unset_value) {
+        region_value[re.neighbor] = combine(cur, re.value);
+        region_stack.append(re.neighbor);
       }
     }
   }
-  cdt_state->visit_count = ++cur_region; /* Good start for next use of visit_count. */
-  return region_rep_face;
 }
 
 /**
  * Detect holes using the even-odd fill rule.
  *
- * A hole face is one for which, when a ray is shot from a point inside the face to infinity,
- * it crosses an even number of constraint edges.
- *
- * To improve performance, faces are grouped into regions (connected through non-constraint edges)
- * and rays are only shot once per region.
+ * A hole face is one whose region has even parity, accumulated from input polygon
+ * boundaries crossed walking from `outer_face` into the region (or is unreachable
+ * from `outer_face` through constrained edges).
  */
 template<typename T> void detect_holes_with_fillrule_even_odd(CDT_state<T> *cdt_state)
 {
+  PRF_scope(ProfileCategory::Core);
+  /* Algorithm:
+   * - Flood-fill faces into regions (connected through non-constrained edges).
+   * - For each region, seed its parity from boundary edges into `outer_face`.
+   * - Build region adjacency graph with per-edge parity flips (boundary-count mod 2).
+   * - Propagate: S.parity = R.parity XOR flip(R->S).
+   * - A region is a hole if its parity is 0 (even crossings, or unreachable from outer).
+   *
+   * The per-edge flip uses polygon-boundary count rather than a boolean "constrained":
+   * a CDT edge shared by N input polygon boundaries contributes N mod 2, so coincident
+   * boundaries (stacked rectangles, etc.) cancel as SVG/PostScript even-odd requires.
+   * Implementation matches CGAL's `mark_domain_in_triangulation`
+   * (`Triangulation_2`, from 5.6), extended to handle arbitrary polygon-boundary count per edge.
+   *
+   * Complexity: `O(F + E)` where F = faces, E = edges.
+   */
+
   CDTArrangement<T> *cdt = &cdt_state->cdt;
-  Vector<CDTFace<T> *> region_rep_face = compute_face_regions(cdt_state);
-  if (region_rep_face.is_empty()) {
+  /* `delaunay_calc` allocates this for any output type that drives this detector,
+   * so it is always non-null on this code path. */
+  BLI_assert(cdt_state->polygon_boundary_count_map != nullptr);
+  const Map<CDTEdge<T> *, int> &boundary_count = *cdt_state->polygon_boundary_count_map;
+
+  /* Boundary regions touch outer_face. Collected during flood-fill so the second edge sweep
+   * only needs to handle cross-region adjacency. */
+  struct BoundaryRegionInfo {
+    int region;
+    int8_t parity;
+  };
+  Vector<BoundaryRegionInfo> boundary_regions;
+  boundary_regions.reserve(cdt->faces.size());
+
+  Vector<CDTFace<T> *> fstack;
+  fstack.reserve(cdt->faces.size());
+  for (CDTFace<T> *f : cdt->faces) {
+    f->visit_index = VISIT_INDEX_UNVISITED;
+  }
+  cdt->outer_face->visit_index = VISIT_INDEX_OUTER_FACE;
+
+  int cur_region = -1;
+  for (CDTFace<T> *f_init : cdt->faces) {
+    if (f_init->deleted || !f_init->symedge || f_init->visit_index != VISIT_INDEX_UNVISITED) {
+      continue;
+    }
+    cur_region++;
+    /* Mark-on-push: visit_index is assigned the moment a face is queued, never on pop.
+     * This guarantees each face is pushed at most once, removing the per-pop recheck. */
+    f_init->visit_index = cur_region;
+    fstack.append(f_init);
+    /* `outer_parity` doubles as a "this region touches outer_face" flag: -1 = no outer-face
+     * contact yet; 0/1 = parity reached, with "filled wins" merge on conflict. */
+    int8_t outer_parity = -1;
+
+    while (!fstack.is_empty()) {
+      CDTFace<T> *f = fstack.pop_last();
+      BLI_assert(f->visit_index == cur_region);
+
+      SymEdge<T> *se_start = f->symedge;
+      SymEdge<T> *se = se_start;
+      do {
+        if (!se->edge) {
+          continue;
+        }
+        CDTFace<T> *neighbor = sym(se)->face;
+        if (!neighbor) {
+          continue;
+        }
+        /* NOTE: Loose edges (input edges not part of any face) are not supported.
+         * To support them, they would need parity values assigned here. */
+        const bool constrained = is_constrained_edge(se->edge);
+        if (neighbor == cdt->outer_face) {
+          /* Per-edge parity flip = polygon-boundary count mod 2. An unconstrained
+           * convex-hull edge that is not on any input face boundary is not in the map and
+           * defaults to 0; a constrained edge crossed by N coincident polygon boundaries
+           * contributes N mod 2. Source is the side map (not `input_ids.size()`) so the
+           * result is stable irrespective of #needed_ids. */
+          const int8_t flip = int8_t(boundary_count.lookup_default(se->edge, 0) & 1);
+          if (outer_parity == -1) {
+            outer_parity = flip;
+          }
+          else if (outer_parity != flip) {
+            /* Two boundary edges into this region disagree on parity (e.g. a hull section
+             * with mixed polygon multiplicities). "Filled wins on conflict": once any seed
+             * says 1 the region stays at 1, and any 0-vs-1 disagreement on a region still at
+             * 0 promotes it to 1. The result is order-independent because 1 is a fixed
+             * point under both orderings of the conflicting edges. */
+            outer_parity = 1;
+          }
+        }
+        else if (!constrained && !neighbor->deleted &&
+                 neighbor->visit_index == VISIT_INDEX_UNVISITED)
+        {
+          neighbor->visit_index = cur_region;
+          fstack.append(neighbor);
+        }
+      } while ((se = se->next) != se_start);
+    }
+    if (outer_parity != -1) {
+      boundary_regions.append({cur_region, outer_parity});
+    }
+  }
+
+  const int num_regions = ++cur_region;
+  cdt_state->visit_count = num_regions;
+  if (num_regions == 0) {
     return;
   }
 
-  /* Pick a ray end almost certain to be outside everything and in direction
-   * that is unlikely to hit a vertex or overlap an edge exactly. */
-  FatCo<T> ray_end;
-  ray_end.exact = VecBase<T, 2>(123456, 654321);
-  for (int i : region_rep_face.index_range()) {
-    CDTFace<T> *f = region_rep_face[i];
-    FatCo<T> mid;
-    mid.exact[0] = (f->symedge->vert->co.exact[0] + f->symedge->next->vert->co.exact[0] +
-                    f->symedge->next->next->vert->co.exact[0]) /
-                   3;
-    mid.exact[1] = (f->symedge->vert->co.exact[1] + f->symedge->next->vert->co.exact[1] +
-                    f->symedge->next->next->vert->co.exact[1]) /
-                   3;
-    /* Count edge crossings from face centroid to infinity. */
-    std::atomic<int> crossings = 0;
-    /* TODO: Use CDT data structure here to greatly reduce search for intersections! */
-    threading::parallel_for(cdt->edges.index_range(), 256, [&](IndexRange range) {
-      for (const int i : range) {
-        const CDTEdge<T> *e = cdt->edges[i];
-        if (!is_deleted_edge(e) && is_constrained_edge(e)) {
-          if (e->symedges[0].face->visit_index == e->symedges[1].face->visit_index) {
-            continue; /* Don't count hits on edges between faces in same region. */
-          }
-          auto isect = isect_seg_seg(ray_end.exact,
-                                     mid.exact,
-                                     e->symedges[0].vert->co.exact,
-                                     e->symedges[1].vert->co.exact);
-          switch (isect.kind) {
-            case isect_result<VecBase<T, 2>>::LINE_LINE_CROSS: {
-              crossings++;
-              break;
-            }
-            case isect_result<VecBase<T, 2>>::LINE_LINE_EXACT:
-            case isect_result<VecBase<T, 2>>::LINE_LINE_NONE:
-            case isect_result<VecBase<T, 2>>::LINE_LINE_COLINEAR: {
-              break;
-            }
-          }
-        }
-      }
-    });
-    /* Even-odd rule: hole if even number of crossings. */
-    f->hole = (crossings.load() % 2) == 0;
-  }
+  /* Cross-region adjacency. Each constrained edge between two distinct regions contributes
+   * a parity flip equal to its polygon-boundary count mod 2. Both directions are stored;
+   * XOR is symmetric so the same flip applies either way. `Map::add` ignores subsequent
+   * inserts for an existing key, giving first-edge-wins. */
+  Map<int2, int8_t> region_pair_flip;
+  /* ~3 cross-region edges per region, two map entries per edge (one each direction). */
+  region_pair_flip.reserve(6 * num_regions);
 
-  /* Finally, propagate hole status to all holes of a region. */
-  for (int i : cdt->faces.index_range()) {
-    CDTFace<T> *f = cdt->faces[i];
-    int region = f->visit_index;
-    if (region < 0) {
+  for (CDTEdge<T> *e : cdt->edges) {
+    if (is_deleted_edge(e) || !is_constrained_edge(e)) {
       continue;
     }
-    CDTFace<T> *f_region_rep = region_rep_face[region];
-    f->hole = f_region_rep->hole;
+    const int region0 = e->symedges[0].face->visit_index;
+    const int region1 = e->symedges[1].face->visit_index;
+    if (region0 == region1 || region0 < 0 || region1 < 0) {
+      continue;
+    }
+    const int8_t flip = int8_t(boundary_count.lookup_default(e, 0) & 1);
+    region_pair_flip.add(int2(region0, region1), flip);
+    region_pair_flip.add(int2(region1, region0), flip);
+  }
+
+  /* Seed region parities from boundary info, then propagate. */
+  Array<int8_t> region_parity(num_regions, -1);
+  for (const BoundaryRegionInfo &info : boundary_regions) {
+    if (region_parity[info.region] == -1) {
+      region_parity[info.region] = info.parity;
+    }
+  }
+
+  flood_fill_region_values<int8_t>(region_pair_flip,
+                                   region_parity,
+                                   int8_t(-1),
+                                   [](int8_t cur, int8_t flip) { return int8_t(cur ^ flip); });
+
+  /* Apply hole status. A region is a hole when its parity is 0 (even crossings from
+   * outer_face) or -1 (no constrained-edge path back to any boundary, so still zero
+   * crossings). The single `!= 1` test covers both. */
+  for (CDTFace<T> *f : cdt->faces) {
+    const int region = f->visit_index;
+    if (region >= 0) {
+      f->hole = (region_parity[region] != 1);
+    }
   }
 }
 
 /**
  * Detect holes using the non-zero winding fill rule.
  *
- * Each region accumulates a winding number based on the signed edge crossings from the outer
- * boundary. A region is a hole if its winding number is zero (unfilled), and filled otherwise.
+ * A hole face is one whose region has zero winding, accumulated from signed boundary
+ * crossings walking from `outer_face` into the region (or is unreachable from
+ * `outer_face` through constrained edges).
  */
 template<typename T> void detect_holes_with_fillrule_nonzero(CDT_state<T> *cdt_state)
 {
-  /* Non-zero winding hole detection using optimized region graph BFS propagation.
-   *
-   * Unlike even-odd (which just toggles), non-zero winding uses signed edge values.
-   * This allows correct handling of overlapping faces because we propagate actual
-   * winding numbers through the region graph, not just boolean hole status.
-   *
-   * Algorithm:
+  PRF_scope(ProfileCategory::Core);
+  /* Algorithm:
    * - Flood-fill faces into regions (connected through non-constrained edges).
-   * - Build region adjacency graph with edge winding information.
-   * - Initialize boundary regions (touching outer_face) with their winding.
-   * - BFS propagate: S.winding = R.winding + delta(R->S), where delta is signed.
-   * - A region is a hole if its winding == 0 (or unreachable from outer).
+   * - For each region, seed its winding from boundary edges into `outer_face`.
+   * - Build region adjacency graph with per-edge signed winding deltas.
+   * - Propagate: S.winding = R.winding + delta(R->S).
+   * - A region is a hole if its winding is 0 (or unreachable from outer).
+   *
+   * Unlike even-odd (which only toggles), non-zero accumulates signed winding through
+   * the region graph - which is what lets overlapping faces produce correct fills rather
+   * than just a boolean hole status.
    *
    * Complexity: `O(F + E)` where F = faces, E = edges.
    */
 
   CDTArrangement<T> *cdt = &cdt_state->cdt;
 
-  /* Adjacency entry for region graph.
-   *
-   * Crossing direction convention:
+  /* Crossing direction convention used when populating the region adjacency below:
    * - Edge `winding > 0` means net CCW traversal from `symedge[0].vert` to `symedge[1].vert`.
    * - Crossing from `symedge[0].face` side INTO `symedge[1].face` side: subtract winding.
    * - Crossing from `symedge[1].face` side INTO `symedge[0].face` side: add winding.
    */
-  struct RegionEdge {
-    int neighbor_region;
-    int winding_delta; /* Winding change when crossing TO neighbor. */
-  };
 
   /* Boundary regions are those touching outer_face. We collect them during flood-fill
    * to avoid a separate pass over all edges. */
@@ -2733,26 +3035,27 @@ template<typename T> void detect_holes_with_fillrule_nonzero(CDT_state<T> *cdt_s
   Vector<CDTFace<T> *> fstack;
   fstack.reserve(cdt->faces.size()); /* Worst case: all faces in stack. */
   for (CDTFace<T> *f : cdt->faces) {
-    f->visit_index = -1; /* -1 = unvisited. */
+    f->visit_index = VISIT_INDEX_UNVISITED;
   }
-  cdt->outer_face->visit_index = -2; /* -2 = outer face (never process). */
+  cdt->outer_face->visit_index = VISIT_INDEX_OUTER_FACE;
 
   int cur_region = -1;
   for (CDTFace<T> *f_init : cdt->faces) {
-    if (f_init->deleted || !f_init->symedge || f_init->visit_index != -1) {
+    if (f_init->deleted || !f_init->symedge || f_init->visit_index != VISIT_INDEX_UNVISITED) {
       continue;
     }
-    fstack.append(f_init);
     cur_region++;
-    bool found_outer_edge = false;
+    /* Mark-on-push: visit_index is assigned the moment a face is queued, never on pop.
+     * This guarantees each face is pushed at most once, removing the per-pop recheck. */
+    f_init->visit_index = cur_region;
+    fstack.append(f_init);
+    bool found_constrained_outer = false;
+    bool found_any_outer = false;
     int outer_winding = 0;
 
     while (!fstack.is_empty()) {
       CDTFace<T> *f = fstack.pop_last();
-      if (f->visit_index != -1) {
-        continue;
-      }
-      f->visit_index = cur_region;
+      BLI_assert(f->visit_index == cur_region);
 
       SymEdge<T> *se_start = f->symedge;
       SymEdge<T> *se = se_start;
@@ -2767,17 +3070,18 @@ template<typename T> void detect_holes_with_fillrule_nonzero(CDT_state<T> *cdt_s
         /* NOTE: Loose edges (input edges not part of any face) are not supported.
          * To support them, they would need winding values assigned here. */
         if (is_constrained_edge(se->edge)) {
-          if (neighbor == cdt->outer_face && !found_outer_edge) {
-            /* This region touches outer. Compute initial winding by determining the
-             * winding contribution from crossing into this region from outside.
+          if (neighbor == cdt->outer_face && !found_constrained_outer) {
+            /* Constrained edge to outer face: a polygon boundary on the convex hull.
+             * Compute initial winding from crossing into this region from outside.
              *
-             * We only use the first outer edge found. For simply-connected regions
-             * (all CDT regions), a ray from inside to infinity crosses the outer boundary
-             * once, so this matches ray-casting behavior. If multiple outer edges exist
-             * with different windings (ambiguous overlapping input), the result depends
-             * on which edge is encountered first - same as ray-casting depends on ray
-             * direction. */
-            found_outer_edge = true;
+             * We only use the first constrained outer edge found. For simply-connected
+             * regions (all CDT regions), a ray from inside to infinity crosses the outer
+             * boundary once, so this matches ray-casting behavior. If multiple outer
+             * edges exist with different windings (ambiguous overlapping input), the
+             * result depends on which edge is encountered first - same as ray-casting
+             * depends on ray direction. */
+            found_constrained_outer = true;
+            found_any_outer = true;
             const int winding = cdt_state->edge_winding_map->lookup_default(se->edge, 0);
             /* If our face is `symedges[0].face`, outer is `symedges[1].face`.
              * Crossing INTO our region from `outer = side1` -> `side0 = +winding`. */
@@ -2789,13 +3093,21 @@ template<typename T> void detect_holes_with_fillrule_nonzero(CDT_state<T> *cdt_s
             }
           }
         }
-        else if (!neighbor->deleted && neighbor->visit_index == -1) {
+        else if (neighbor == cdt->outer_face) {
+          /* Unconstrained edge to outer face: a convex hull edge that isn't a polygon
+           * boundary. This region is outside all input polygons so its winding is 0
+           * (the initialized value of `outer_winding`). A constrained outer edge takes
+           * priority since it carries the actual winding from crossing a polygon boundary. */
+          found_any_outer = true;
+        }
+        else if (!neighbor->deleted && neighbor->visit_index == VISIT_INDEX_UNVISITED) {
+          neighbor->visit_index = cur_region;
           fstack.append(neighbor);
         }
       } while ((se = se->next) != se_start);
     }
 
-    if (found_outer_edge) {
+    if (found_any_outer) {
       boundary_regions.append({cur_region, outer_winding});
     }
   }
@@ -2844,73 +3156,31 @@ template<typename T> void detect_holes_with_fillrule_nonzero(CDT_state<T> *cdt_s
     region_pair_winding.add(int2(region1, region0), delta_1_to_0);
   }
 
-  /* Count unique neighbors per region to build offset array. */
-  Array<int> region_neighbor_count(num_regions, 0);
-  for (const auto &key : region_pair_winding.keys()) {
-    const int region_src = key[0];
-    region_neighbor_count[region_src]++;
-  }
-
-  /* Build offset array for CSR-style adjacency storage. */
-  Array<int> region_adjacency_offset_data(num_regions + 1);
-  region_adjacency_offset_data.as_mutable_span()
-      .take_front(num_regions)
-      .copy_from(region_neighbor_count);
-  region_adjacency_offset_data[num_regions] = 0;
-  const OffsetIndices<int> region_adjacency_offsets = offset_indices::accumulate_counts_to_offsets(
-      region_adjacency_offset_data);
-
-  /* Fill flat adjacency array. `region_neighbor_count` is repurposed,
-   * reset to 0 and reused to track the current write position within
-   * each region's slice of the adjacency array. */
-  Array<RegionEdge> adjacency_data(region_adjacency_offsets.total_size());
-  MutableSpan<int> write_position = region_neighbor_count; /* Alias for readability. */
-  write_position.fill(0);
-
-  for (const auto &item : region_pair_winding.items()) {
-    const int region_src = item.key[0];
-    const int region_dst = item.key[1];
-    const int winding_delta = item.value;
-    const int index = region_adjacency_offset_data[region_src] + write_position[region_src]++;
-    adjacency_data[index] = {region_dst, winding_delta};
-  }
-
-  /* Initialize region winding values and BFS queue. */
+  /* Seed boundary regions with the winding from crossing the outer boundary. */
   Array<int> region_winding(num_regions);
-  region_winding.fill(INT_MIN); /* INT_MIN = unknown. */
-
-  Vector<int> region_stack;
-  region_stack.reserve(num_regions); /* At most one entry per region. */
+  region_winding.fill(INT_MIN); /* INT_MIN = unknown / unreachable. */
   for (const BoundaryRegionInfo &info : boundary_regions) {
     if (region_winding[info.region] == INT_MIN) {
       region_winding[info.region] = info.winding;
-      region_stack.append(info.region);
     }
   }
 
-  /* BFS to propagate winding values through region graph. */
-  while (!region_stack.is_empty()) {
-    const int region = region_stack.pop_last();
-    const int current_winding = region_winding[region];
-
-    for (const int i : region_adjacency_offsets[region]) {
-      const RegionEdge &re = adjacency_data[i];
-      if (region_winding[re.neighbor_region] == INT_MIN) {
-        region_winding[re.neighbor_region] = current_winding + re.winding_delta;
-        region_stack.append(re.neighbor_region);
-      }
-    }
-  }
+  /* Propagate winding through the region graph from the boundary seeds. */
+  flood_fill_region_values<int>(region_pair_winding,
+                                region_winding,
+                                INT_MIN,
+                                [](int cur, int delta) { return cur + delta; });
 
   /* Apply hole status to faces. Hole if winding == 0 (or unreachable). */
   for (CDTFace<T> *f : cdt->faces) {
     const int region = f->visit_index;
     if (region >= 0) {
       const int winding = region_winding[region];
-      f->hole = (winding == 0 || winding == INT_MIN);
+      f->hole = (ELEM(winding, 0, INT_MIN));
     }
   }
 }
+
 /**
  * Remove edges and merge faces to get desired output, as per options.
  * \note the cdt cannot be further changed after this.
@@ -2918,6 +3188,7 @@ template<typename T> void detect_holes_with_fillrule_nonzero(CDT_state<T> *cdt_s
 template<typename T>
 void prepare_cdt_for_output(CDT_state<T> *cdt_state, const CDT_output_type output_type)
 {
+  PRF_scope(ProfileCategory::Core);
   CDTArrangement<T> *cdt = &cdt_state->cdt;
   if (cdt->edges.is_empty()) {
     return;
@@ -2936,15 +3207,10 @@ void prepare_cdt_for_output(CDT_state<T> *cdt_state, const CDT_output_type outpu
   }
 
   /* Determine if hole detection is needed and which winding rule to use. */
-  bool need_holes_evenodd = ELEM(
-      output_type, CDT_INSIDE_WITH_HOLES, CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES);
-  bool need_holes_nonzero = ELEM(
-      output_type, CDT_INSIDE_WITH_HOLES_NONZERO, CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES_NONZERO);
-
-  if (need_holes_evenodd) {
+  if (output_uses_evenodd_holes(output_type)) {
     detect_holes_with_fillrule_even_odd(cdt_state);
   }
-  else if (need_holes_nonzero) {
+  else if (output_uses_nonzero_holes(output_type)) {
     detect_holes_with_fillrule_nonzero(cdt_state);
   }
 
@@ -2952,7 +3218,7 @@ void prepare_cdt_for_output(CDT_state<T> *cdt_state, const CDT_output_type outpu
     remove_non_constraint_edges(cdt_state);
   }
   else if (output_type == CDT_CONSTRAINTS_VALID_BMESH) {
-    remove_non_constraint_edges_leave_valid_bmesh(cdt_state);
+    remove_non_constraint_edges_leave_valid_bmesh(cdt_state, false);
   }
   else if (output_type == CDT_INSIDE) {
     remove_outer_edges_until_constraints(cdt_state);
@@ -2966,7 +3232,7 @@ void prepare_cdt_for_output(CDT_state<T> *cdt_state, const CDT_output_type outpu
                 CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES_NONZERO))
   {
     remove_outer_edges_until_constraints(cdt_state);
-    remove_non_constraint_edges_leave_valid_bmesh(cdt_state);
+    remove_non_constraint_edges_leave_valid_bmesh(cdt_state, true);
     remove_faces_in_holes(cdt_state);
   }
 }
@@ -2974,6 +3240,7 @@ void prepare_cdt_for_output(CDT_state<T> *cdt_state, const CDT_output_type outpu
 template<typename T>
 CDT_result<T> get_cdt_output(CDT_state<T> *cdt_state, CDT_output_type output_type)
 {
+  PRF_scope(ProfileCategory::Core);
   CDT_output_type oty = output_type;
   prepare_cdt_for_output(cdt_state, oty);
   CDT_result<T> result;
@@ -3004,7 +3271,7 @@ CDT_result<T> get_cdt_output(CDT_state<T> *cdt_state, CDT_output_type output_typ
     for (int i = 0; i < verts_size; ++i) {
       CDTVert<T> *v = cdt->verts[i];
       if (v->merge_to_index != -1) {
-        if (cdt_state->need_ids) {
+        if (cdt_state->needed_ids & CDT_ORIG_VERTS) {
           if (i < cdt_state->input_vert_num) {
             add_to_input_ids(cdt->verts[v->merge_to_index]->input_ids, uint32_t(i));
           }
@@ -3014,21 +3281,25 @@ CDT_result<T> get_cdt_output(CDT_state<T> *cdt_state, CDT_output_type output_typ
     }
   }
   result.vert = Array<VecBase<T, 2>>(nv);
-  if (cdt_state->need_ids) {
+  if (cdt_state->needed_ids & CDT_ORIG_VERTS) {
     result.vert_orig = Array<Vector<uint32_t>>(nv);
+  }
+  if (cdt_state->needed_ids & CDT_INTERSECTED_EDGES) {
+    result.intersected_edges_orig = Array<int2>(nv, {-1, -1});
   }
   int i_out = 0;
   for (int i = 0; i < verts_size; ++i) {
     CDTVert<T> *v = cdt->verts[i];
     if (v->merge_to_index == -1) {
       result.vert[i_out] = v->co.exact;
-      if (cdt_state->need_ids) {
+      if (cdt_state->needed_ids & CDT_ORIG_VERTS) {
         if (i < cdt_state->input_vert_num) {
           result.vert_orig[i_out].append(uint32_t(i));
         }
-        for (uint32_t vert : v->input_ids) {
-          result.vert_orig[i_out].append(vert);
-        }
+        result.vert_orig[i_out].extend(v->input_ids.as_span());
+      }
+      if (cdt_state->needed_ids & CDT_INTERSECTED_EDGES) {
+        result.intersected_edges_orig[i_out] = v->intersected_edges;
       }
       ++i_out;
     }
@@ -3038,8 +3309,8 @@ CDT_result<T> get_cdt_output(CDT_state<T> *cdt_state, CDT_output_type output_typ
   int ne = std::count_if(cdt->edges.begin(), cdt->edges.end(), [](const CDTEdge<T> *e) -> bool {
     return !is_deleted_edge(e);
   });
-  result.edge = Array<std::pair<int, int>>(ne);
-  if (cdt_state->need_ids) {
+  result.edge = Array<int2>(ne);
+  if (cdt_state->needed_ids & CDT_ORIG_EDGES) {
     result.edge_orig = Array<Vector<uint32_t>>(ne);
   }
   int e_out = 0;
@@ -3047,11 +3318,9 @@ CDT_result<T> get_cdt_output(CDT_state<T> *cdt_state, CDT_output_type output_typ
     if (!is_deleted_edge(e)) {
       int vo1 = vert_to_output_map[e->symedges[0].vert->index];
       int vo2 = vert_to_output_map[e->symedges[1].vert->index];
-      result.edge[e_out] = std::pair<int, int>(vo1, vo2);
-      if (cdt_state->need_ids) {
-        for (uint32_t edge : e->input_ids) {
-          result.edge_orig[e_out].append(edge);
-        }
+      result.edge[e_out] = int2(vo1, vo2);
+      if (cdt_state->needed_ids & CDT_ORIG_EDGES) {
+        result.edge_orig[e_out].extend(e->input_ids.as_span());
       }
       ++e_out;
     }
@@ -3062,7 +3331,7 @@ CDT_result<T> get_cdt_output(CDT_state<T> *cdt_state, CDT_output_type output_typ
     return !f->deleted && f != cdt->outer_face;
   });
   result.face = Array<Vector<int>>(nf);
-  if (cdt_state->need_ids) {
+  if (cdt_state->needed_ids & CDT_ORIG_FACES) {
     result.face_orig = Array<Vector<uint32_t>>(nf);
   }
   int f_out = 0;
@@ -3075,10 +3344,8 @@ CDT_result<T> get_cdt_output(CDT_state<T> *cdt_state, CDT_output_type output_typ
         result.face[f_out].append(vert_to_output_map[se->vert->index]);
         se = se->next;
       } while (se != se_start);
-      if (cdt_state->need_ids) {
-        for (uint32_t face : f->input_ids) {
-          result.face_orig[f_out].append(face);
-        }
+      if (cdt_state->needed_ids & CDT_ORIG_FACES) {
+        result.face_orig[f_out].extend(f->input_ids.as_span());
       }
       ++f_out;
     }
@@ -3100,12 +3367,13 @@ template<typename T> void add_input_verts(CDT_state<T> *cdt_state, const CDT_inp
 template<typename T>
 CDT_result<T> delaunay_calc(const CDT_input<T> &input, CDT_output_type output_type)
 {
+  PRF_scope(ProfileCategory::Core);
   int nv = input.vert.size();
   int ne = input.edge.size();
-  int nf = input.face.size();
-  CDT_state<T> cdt_state(nv, ne, nf, input.epsilon, input.need_ids);
-  const bool need_winding = ELEM(
-      output_type, CDT_INSIDE_WITH_HOLES_NONZERO, CDT_CONSTRAINTS_VALID_BMESH_WITH_HOLES_NONZERO);
+  int nf = input.face_offsets.size();
+  CDT_state<T> cdt_state(nv, ne, nf, input.epsilon, input.needed_ids);
+  const bool need_winding = output_uses_nonzero_holes(output_type);
+  const bool need_polygon_boundary_count = output_uses_evenodd_holes(output_type);
 
   /* Only constructed if winding is needed. */
   std::optional<Map<CDTEdge<T> *, int>> edge_winding_map;
@@ -3113,6 +3381,14 @@ CDT_result<T> delaunay_calc(const CDT_input<T> &input, CDT_output_type output_ty
     BLI_assert(cdt_state.edge_winding_map == nullptr);
     edge_winding_map.emplace();
     cdt_state.edge_winding_map = &edge_winding_map.value();
+  }
+
+  /* Only constructed if even-odd hole detection runs. */
+  std::optional<Map<CDTEdge<T> *, int>> polygon_boundary_count_map;
+  if (need_polygon_boundary_count) {
+    BLI_assert(cdt_state.polygon_boundary_count_map == nullptr);
+    polygon_boundary_count_map.emplace();
+    cdt_state.polygon_boundary_count_map = &polygon_boundary_count_map.value();
   }
 
   add_input_verts(&cdt_state, input);
@@ -3126,17 +3402,16 @@ CDT_result<T> delaunay_calc(const CDT_input<T> &input, CDT_output_type output_ty
   return get_cdt_output(&cdt_state, output_type);
 }
 
-CDT_result<double> delaunay_2d_calc(const CDT_input<double> &input, CDT_output_type output_type)
+template<typename T>
+CDT_result<T> delaunay_2d_calc(const CDT_input<T> &input, CDT_output_type output_type)
 {
   return delaunay_calc(input, output_type);
 }
 
+template CDT_result<double> delaunay_2d_calc(const CDT_input<double> &, CDT_output_type);
+
 #ifdef WITH_GMP
-CDT_result<mpq_class> delaunay_2d_calc(const CDT_input<mpq_class> &input,
-                                       CDT_output_type output_type)
-{
-  return delaunay_calc(input, output_type);
-}
+template CDT_result<mpq_class> delaunay_2d_calc(const CDT_input<mpq_class> &, CDT_output_type);
 #endif
 
 }  // namespace blender::meshintersect

@@ -58,7 +58,8 @@ void Light::sync(ShadowModule &shadows,
                  float4x4 object_to_world,
                  char visibility_flag,
                  const blender::Light *la,
-                 const LightLinking *light_linking /* = nullptr */,
+                 uint64_t light_set_membership,
+                 uint64_t shadow_set_membership,
                  float threshold)
 {
   using namespace blender::math;
@@ -68,9 +69,10 @@ void Light::sync(ShadowModule &shadows,
     shadow_discard_safe(shadows);
   }
 
-  this->color = BKE_light_power(*la) * BKE_light_color(*la);
+  this->color = BKE_light_color(*la);
+  float base_power = BKE_light_power(*la);
   if (la->mode & LA_UNNORMALIZED) {
-    this->color *= BKE_light_area(*la, object_to_world);
+    base_power *= BKE_light_area(*la, object_to_world);
   }
 
   float3 scale;
@@ -92,17 +94,23 @@ void Light::sync(ShadowModule &shadows,
   const bool transmission_visibility = (visibility_flag & OB_HIDE_TRANSMISSION) == 0;
   const bool volume_visibility = (visibility_flag & OB_HIDE_VOLUME_SCATTER) == 0;
 
-  float shape_power = shape_radiance_get();
-  float point_power = point_radiance_get();
-  this->power[LIGHT_DIFFUSE] = la->diff_fac * shape_power * diffuse_visibility;
-  this->power[LIGHT_SPECULAR] = la->spec_fac * shape_power * glossy_visibility;
-  this->power[LIGHT_TRANSMISSION] = la->transmission_fac * shape_power * transmission_visibility;
-  this->power[LIGHT_VOLUME] = la->volume_fac * point_power * volume_visibility;
+  this->shape_power = base_power * shape_radiance_get();
+  this->point_power = base_power * point_radiance_get();
+  this->power_factor[LIGHT_DIFFUSE] = la->diff_fac * diffuse_visibility;
+  this->power_factor[LIGHT_SPECULAR] = la->spec_fac * glossy_visibility;
+  this->power_factor[LIGHT_TRANSMISSION] = la->transmission_fac * transmission_visibility;
+  this->power_factor[LIGHT_VOLUME] = la->volume_fac * volume_visibility;
 
   this->lod_bias = shadows.global_lod_bias();
   this->lod_min = shadow_lod_min_get(la);
   this->filter_radius = la->shadow_filter_radius;
-  this->shadow_jitter = (la->mode & LA_SHADOW_JITTER) != 0;
+  this->flags = LightFlag(0u);
+  if (la->mode & LA_SHADOW_JITTER) {
+    this->flags = LightFlag(this->flags | LIGHT_USE_SHADOW_JITTER);
+  }
+  if (visibility_flag & OB_HIDE_CAMERA) {
+    this->flags = LightFlag(this->flags | LIGHT_CAMERA_HIDDEN);
+  }
 
   if (la->mode & LA_SHADOW) {
     shadow_ensure(shadows);
@@ -111,16 +119,8 @@ void Light::sync(ShadowModule &shadows,
     shadow_discard_safe(shadows);
   }
 
-  if (light_linking) {
-    this->light_set_membership = uint64_to_uint2(light_linking->runtime.light_set_membership);
-    this->shadow_set_membership = uint64_to_uint2(light_linking->runtime.shadow_set_membership);
-  }
-  else {
-    /* Set all bits if light linking is not used. */
-    this->light_set_membership = uint64_to_uint2(~uint64_t(0));
-    this->shadow_set_membership = uint64_to_uint2(~uint64_t(0));
-  }
-
+  this->light_set_membership = uint64_to_uint2(light_set_membership);
+  this->shadow_set_membership = uint64_to_uint2(shadow_set_membership);
   this->initialized = true;
 }
 
@@ -180,10 +180,11 @@ void Light::shape_parameters_set(const blender::Light *la,
 
   /* Compute influence radius first. Can be amended by shape later. */
   if (is_local_light(this->type)) {
-    LightLocalData &l_local = this->local();
+    LightLocalData &l_local = this->local;
     const float max_power = reduce_max(BKE_light_color(*la)) *
                             fabsf(BKE_light_power(*la) / 100.0f);
-    const float surface_max_power = max(la->diff_fac, la->spec_fac) * max_power;
+    const float surface_max_power = max(max(la->diff_fac, la->spec_fac), la->transmission_fac) *
+                                    max_power;
     const float volume_max_power = la->volume_fac * max_power;
 
     float influence_radius_surface = attenuation_radius_get(la, threshold, surface_max_power);
@@ -202,7 +203,7 @@ void Light::shape_parameters_set(const blender::Light *la,
                                 1.0f;
 
   if (is_sun_light(this->type)) {
-    LightSunData &l_sun = this->sun();
+    LightSunData &l_sun = this->sun;
     float sun_half_angle = min_ff(la->sun_angle, DEG2RADF(179.9f)) / 2.0f;
     /* Use non-clamped radius for soft shadows. Avoid having a minimum blur. */
     l_sun.shadow_angle = sun_half_angle * trace_scaling_fac;
@@ -216,7 +217,7 @@ void Light::shape_parameters_set(const blender::Light *la,
     l_sun.direction = z_axis;
   }
   else if (is_area_light(this->type)) {
-    LightAreaData &l_area = this->area();
+    LightAreaData &l_area = this->area;
     const bool is_irregular = ELEM(la->area_shape, LA_AREA_RECT, LA_AREA_ELLIPSE);
     l_area.size = float2(la->area_size, is_irregular ? la->area_sizey : la->area_size);
     /* Scale and clamp to minimum value before float imprecision artifacts appear. */
@@ -236,8 +237,8 @@ void Light::shape_parameters_set(const blender::Light *la,
     l_area.local.shape_radius = max(0.001f, length(l_area.size) / 2.0f);
   }
   else if (is_point_light(this->type)) {
-    LightSpotData &l_spot = this->spot();
-    LightLocalData &l_local = this->local();
+    LightSpotData &l_spot = this->spot;
+    LightLocalData &l_local = this->local;
     /* Spot size & blend */
     if (is_spot_light(this->type)) {
       const float spot_size = cosf(la->spotsize * 0.5f);
@@ -258,9 +259,8 @@ void Light::shape_parameters_set(const blender::Light *la,
     /* Use unclamped radius for soft shadows. Avoid having a minimum blur. */
     l_local.local.shadow_radius = max(0.0f, la->radius) * trace_scaling_fac;
     /* Clamp to a minimum to distinguish between point lights and area light shadow. */
-    l_local.local.shadow_radius = (la->radius > 0.0f) ?
-                                      max_ff(1e-8f, local().local.shadow_radius) :
-                                      0.0f;
+    l_local.local.shadow_radius = (la->radius > 0.0f) ? max_ff(1e-8f, local.local.shadow_radius) :
+                                                        0.0f;
     /* Set to default position. */
     l_local.local.shadow_position = float3(0.0f);
     l_local.local.shape_radius = la->radius;
@@ -278,7 +278,7 @@ float Light::shape_radiance_get()
     case LIGHT_RECT:
     case LIGHT_ELLIPSE: {
       /* Rectangle area. */
-      float area = this->area().size.x * this->area().size.y * 4.0f;
+      float area = this->area.size.x * this->area.size.y * 4.0f;
       /* Scale for the lower area of the ellipse compared to the surrounding rectangle. */
       if (this->type == LIGHT_ELLIPSE) {
         area *= M_PI / 4.0f;
@@ -291,13 +291,13 @@ float Light::shape_radiance_get()
     case LIGHT_SPOT_SPHERE:
     case LIGHT_SPOT_DISK: {
       /* Sphere area. */
-      float area = float(4.0f * M_PI) * square(this->local().local.shape_radius);
+      float area = float(4.0f * M_PI) * square(this->local.local.shape_radius);
       /* Convert radiant flux to radiance. */
       return 1.0f / (area * float(M_PI));
     }
     case LIGHT_SUN_ORTHO:
     case LIGHT_SUN: {
-      float inv_sin_sq = 1.0f + 1.0f / square(this->sun().shape_radius);
+      float inv_sin_sq = 1.0f + 1.0f / square(this->sun.shape_radius);
       /* Convert irradiance to radiance. */
       return float(M_1_PI) * inv_sin_sq;
     }
@@ -314,7 +314,7 @@ float Light::point_radiance_get()
     case LIGHT_ELLIPSE: {
       /* This corrects for area light most representative point trick.
        * The fit was found by reducing the average error compared to cycles. */
-      float area = this->area().size.x * this->area().size.y * 4.0f;
+      float area = this->area.size.x * this->area.size.y * 4.0f;
       float tmp = M_PI_2 / (M_PI_2 + sqrtf(area));
       /* Lerp between 1.0 and the limit (1 / pi). */
       float mrp_scaling = tmp + (1.0f - tmp) * M_1_PI;
@@ -339,8 +339,8 @@ float Light::point_radiance_get()
 
 void Light::debug_draw()
 {
-  drw_debug_sphere(transform_location(this->object_to_world),
-                   this->local().local.influence_radius_max,
+  drw_debug_sphere(this->object_to_world.location(),
+                   this->local.local.influence_radius_max,
                    float4(0.8f, 0.3f, 0.0f, 1.0f));
 }
 
@@ -376,10 +376,18 @@ void LightModule::add_world_sun_light(const ObjectKey &key, bool use_diffuse, bo
   int visibility_flag = 0;
   SET_FLAG_FROM_TEST(visibility_flag, !use_diffuse, OB_HIDE_DIFFUSE);
   SET_FLAG_FROM_TEST(visibility_flag, !use_glossy, OB_HIDE_GLOSSY);
+  visibility_flag |= OB_HIDE_CAMERA;
 
   Light &light = light_map_.lookup_or_add_default(key);
   light.used = true;
-  light.sync(inst_.shadows, float4x4::identity(), visibility_flag, &la, nullptr, light_threshold_);
+  light.resource_id = 0;
+  light.sync(inst_.shadows,
+             float4x4::identity(),
+             visibility_flag,
+             &la,
+             draw::LIGHT_LINK_MASK_ALL,
+             draw::LIGHT_LINK_MASK_ALL,
+             light_threshold_);
 
   sun_lights_len_ += 1;
 }
@@ -421,9 +429,9 @@ void LightModule::begin_sync()
   }
 }
 
-void LightModule::sync_light(const Object *ob, ObjectHandle &handle)
+void LightModule::sync_light(const ObjectRef &ob_ref)
 {
-  const blender::Light &la = DRW_object_get_data_for_drawing<const blender::Light>(*ob);
+  const blender::Light &la = DRW_object_get_data_for_drawing<const blender::Light>(*ob_ref.object);
   if (use_scene_lights_ == false) {
     return;
   }
@@ -434,15 +442,19 @@ void LightModule::sync_light(const Object *ob, ObjectHandle &handle)
     }
   }
 
-  Light &light = light_map_.lookup_or_add_default(handle.object_key);
+  Light &light = light_map_.lookup_or_add_default(ObjectKey(ob_ref));
   light.used = true;
-  if (handle.recalc != 0 || !light.initialized) {
+  ResourceHandleRange handle = inst_.manager->unique_handle(ob_ref);
+  inst_.manager->extract_all_object_attributes(handle, ob_ref);
+  light.resource_id = handle.index();
+  if (inst_.get_recalc_flags(ob_ref) != 0 || !light.initialized) {
     light.initialized = true;
     light.sync(inst_.shadows,
-               ob->object_to_world(),
-               ob->visibility_flag,
+               ob_ref.object_to_world(),
+               ob_ref.object->visibility_flag,
                &la,
-               ob->light_linking,
+               ob_ref.get_light_set_membership(),
+               ob_ref.get_shadow_set_membership(),
                light_threshold_);
   }
   sun_lights_len_ += int(is_sun_light(light.type));
@@ -451,7 +463,7 @@ void LightModule::sync_light(const Object *ob, ObjectHandle &handle)
 
 void LightModule::end_sync()
 {
-  /** IMPORTANT: We cannot add new lights here since the shadow module already executed its
+  /* IMPORTANT: We cannot add new lights here since the shadow module already executed its
    * `end_sync`. Doing so ends up in very bad data access since the shadow data of the new light
    * will not exists on the GPU. */
 
@@ -535,7 +547,25 @@ void LightModule::end_sync()
 
   culling_pass_sync();
   update_pass_sync();
+  shape_display_pass_sync();
   debug_pass_sync();
+}
+
+void LightModule::shape_display_pass_sync()
+{
+  shape_display_ps_.init();
+
+  if (lights_len_ == 0) {
+    return;
+  }
+
+  shape_display_ps_.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_BLEND_ADD |
+                              DRW_STATE_CLIP_CONTROL_UNIT_RANGE | inst_.film.depth.test_state);
+  shape_display_ps_.shader_set(inst_.shaders.static_shader_get(LIGHT_SHAPE_DISPLAY));
+  shape_display_ps_.bind_resources(inst_.uniform_data);
+  shape_display_ps_.bind_resources(inst_.volume.result);
+  shape_display_ps_.bind_resources(inst_.lights);
+  shape_display_ps_.draw_procedural(GPU_PRIM_TRIS, 1, lights_len_ * 6);
 }
 
 void LightModule::culling_pass_sync()
@@ -652,6 +682,12 @@ void LightModule::debug_draw(View &view, gpu::FrameBuffer *view_fb)
     GPU_framebuffer_bind(view_fb);
     inst_.manager->submit(debug_draw_ps_, view);
   }
+}
+
+void LightModule::shape_display_draw(View &view, gpu::FrameBuffer *view_fb)
+{
+  GPU_framebuffer_bind(view_fb);
+  inst_.manager->submit(shape_display_ps_, view);
 }
 
 /** \} */

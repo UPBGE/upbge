@@ -15,8 +15,13 @@
 #include "NOD_sync_sockets.hh"
 
 #include "BKE_idprop.hh"
+#include "BKE_type_conversions.hh"
 
 #include "BLO_read_write.hh"
+
+#include "COM_bundle_item.hh"
+#include "COM_conversion_operation.hh"
+#include "COM_node_operation.hh"
 
 #include "UI_interface_layout.hh"
 #include "shader/node_shader_util.hh"
@@ -38,15 +43,14 @@ static void node_declare(NodeDeclarationBuilder &b)
     const NodeSeparateBundle &storage = node_storage(*node);
     for (const int i : IndexRange(storage.items_num)) {
       const NodeSeparateBundleItem &item = storage.items[i];
-      const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
+      const eNodeSocketDatatype socket_type = item.socket_type;
       const UString name = item.name ? UString(item.name) : ""_ustr;
       const UString identifier(SeparateBundleItemsAccessor::socket_identifier_for_item(item));
       auto &decl = b.add_output(socket_type, name, identifier)
                        .socket_name_ptr(
                            &tree->id, *SeparateBundleItemsAccessor::item_srna, &item, "name")
-                       .propagate_all()
-                       .reference_pass_all();
-      if (item.structure_type != NODE_INTERFACE_SOCKET_STRUCTURE_TYPE_AUTO) {
+                       .propagate_all();
+      if (item.structure_type != NodeSocketInterfaceStructureType::Auto) {
         decl.structure_type(StructureType(item.structure_type));
       }
       else {
@@ -54,7 +58,8 @@ static void node_declare(NodeDeclarationBuilder &b)
       }
     }
   }
-  b.add_output<decl::Extend>(""_ustr, "__extend__"_ustr);
+  b.add_output<decl::Extend>(""_ustr, "__extend__"_ustr)
+      .custom_draw(socket_items::ui::draw_extend_socket_fn<SeparateBundleItemsAccessor>());
 }
 
 static void node_init(bNodeTree * /*tree*/, bNode *node)
@@ -139,14 +144,15 @@ static void node_geo_exec(GeoNodeExecParams params)
   for (const int i : IndexRange(storage.items_num)) {
     const NodeSeparateBundleItem &item = storage.items[i];
     const StringRef name = item.name;
-    if (!Bundle::is_valid_key(name)) {
+    std::optional<BundleKey> key = BundleKey::from_str(name);
+    if (!key) {
       continue;
     }
     const bke::bNodeSocketType *stype = bke::node_socket_type_find_static(item.socket_type);
     if (!stype || !stype->geometry_nodes_default_value) {
       continue;
     }
-    const BundleItemValue *value = bundle->lookup(UString(name));
+    const BundleItemValue *value = bundle->lookup(*key);
     if (!value) {
       params.error_message_add(
           NodeWarningType::Error,
@@ -192,6 +198,90 @@ static void node_geo_exec(GeoNodeExecParams params)
   params.set_default_remaining_outputs();
 }
 
+using namespace blender::compositor;
+
+class SeparateBundleOperation : public NodeOperation {
+ public:
+  using NodeOperation::NodeOperation;
+
+  void execute() override
+  {
+    nodes::BundlePtr bundle = this->get_input("Bundle").get_single_value<nodes::BundlePtr>();
+
+    const NodeSeparateBundle &storage = node_storage(this->node());
+    for (const int i : IndexRange(storage.items_num)) {
+      Result &result = this->get_result(this->node().output_socket(i).identifier);
+      if (!result.should_compute()) {
+        continue;
+      }
+
+      const NodeSeparateBundleItem &item = storage.items[i];
+      const StringRef name = item.name;
+      std::optional<BundleKey> key = BundleKey::from_str(name);
+      if (!key) {
+        continue;
+      }
+
+      const BundleItemValue *item_value = bundle->lookup(key.value());
+      if (!item_value) {
+        this->add_warning(
+            NodeWarningType::Error,
+            fmt::format(fmt::runtime(TIP_("Value not found in bundle: \"{}\"")), name));
+        continue;
+      }
+
+      Result bundle_result = BundleItem::get_result(this->context(), *item_value);
+      BLI_SCOPED_DEFER([&]() { bundle_result.release(); });
+      if (result.type() == bundle_result.type()) {
+        result.share_data(bundle_result);
+        continue;
+      }
+
+      const bke::DataTypeConversions &conversions = bke::get_implicit_type_conversions();
+      if (!conversions.is_convertible(bundle_result.get_cpp_type(), result.get_cpp_type())) {
+        this->add_warning(
+            NodeWarningType::Error,
+            fmt::format("{}: \"{}\" ({} " BLI_STR_UTF8_BLACK_RIGHT_POINTING_SMALL_TRIANGLE " {})",
+                        TIP_("Conversion not supported when separating bundle"),
+                        name,
+                        TIP_(Result::type_name(bundle_result.type())),
+                        TIP_(Result::type_name(result.type()))));
+        continue;
+      }
+
+      ConversionOperation conversion_operation(
+          this->context(), bundle_result.type(), result.type());
+      Result conversion_input = this->context().create_result(bundle_result.type(),
+                                                              bundle_result.precision());
+      conversion_input.share_data(bundle_result);
+      conversion_operation.map_input_to_result(&conversion_input);
+      conversion_operation.evaluate();
+      result.share_data(conversion_operation.get_result());
+      conversion_operation.get_result().release();
+
+      this->add_warning(
+          NodeWarningType::Info,
+          fmt::format("{}: \"{}\" ({} " BLI_STR_UTF8_BLACK_RIGHT_POINTING_SMALL_TRIANGLE " {})",
+                      TIP_("Implicit type conversion when separating bundle"),
+                      name,
+                      TIP_(Result::type_name(bundle_result.type())),
+                      TIP_(Result::type_name(result.type()))));
+    }
+
+    this->allocate_default_remaining_outputs();
+  }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
+  }
+};
+
+static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
+{
+  return new SeparateBundleOperation(context, node);
+}
+
 static void node_gather_link_searches(GatherLinkSearchOpParams &params)
 {
   const bNodeSocket &other_socket = params.other_socket();
@@ -202,7 +292,7 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
       return;
     }
     params.add_item(IFACE_("Item"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("NodeSeparateBundle");
+      bNode &node = params.add_node("NodeSeparateBundle"_ustr);
       const auto *item =
           socket_items::add_item_with_socket_type_and_name<SeparateBundleItemsAccessor>(
               params.node_tree, node, params.socket.typeinfo->type, params.socket.name);
@@ -214,7 +304,7 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
       return;
     }
     params.add_item(IFACE_("Bundle"), [](LinkSearchOpParams &params) {
-      bNode &node = params.add_node("NodeSeparateBundle");
+      bNode &node = params.add_node("NodeSeparateBundle"_ustr);
       params.connect_available_socket(node, "Bundle"_ustr);
 
       SpaceNode &snode = *CTX_wm_space_node(&params.C);
@@ -237,7 +327,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  sh_geo_node_type_base(&ntype, "NodeSeparateBundle", NODE_SEPARATE_BUNDLE);
+  common_node_type_base(&ntype, "NodeSeparateBundle"_ustr, NODE_SEPARATE_BUNDLE);
   ntype.ui_name = "Separate Bundle";
   ntype.ui_description = "Split a bundle into multiple sockets.";
   ntype.nclass = NODE_CLASS_CONVERTER;
@@ -250,6 +340,7 @@ static void node_register()
   ntype.register_operators = node_operators;
   ntype.blend_write_storage_content = node_blend_write;
   ntype.blend_data_read_storage_content = node_blend_read;
+  ntype.get_compositor_operation = get_compositor_operation;
   bke::node_type_storage(ntype, "NodeSeparateBundle", node_free_storage, node_copy_storage);
   bke::node_register_type(ntype);
 }

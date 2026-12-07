@@ -37,6 +37,8 @@ set(SRC
   intern/anim_path.cc
   intern/anim_sys.cc
   intern/anim_visualization.cc
+  intern/annotations.cc
+  intern/annotations_geom.cc
   intern/anonymous_attribute_id.cc
   intern/appdir.cc
   intern/armature.cc
@@ -56,13 +58,14 @@ set(SRC
   intern/bake_data_block_map.cc
   intern/bake_geometry_nodes_modifier.cc
   intern/bake_geometry_nodes_modifier_pack.cc
-  intern/bake_items.cc
   intern/bake_items_paths.cc
   intern/bake_items_serialize.cc
-  intern/bake_items_socket.cc
+  intern/bake_values.cc
   intern/blender.cc
   intern/blender_cli_command.cc
   intern/blender_copybuffer.cc
+  intern/blender_project.cc
+  intern/blender_project_config.cc
   intern/blender_undo.cc
   intern/blender_user_menu.cc
   intern/blendfile.cc
@@ -71,6 +74,7 @@ set(SRC
   intern/bpath.cc
   intern/brush.cc
   intern/bullet_c.cc
+  intern/bvh.cc
   intern/bvhutils.cc
   intern/cachefile.cc
   intern/callbacks.cc
@@ -132,14 +136,13 @@ set(SRC
   intern/geometry_fields.cc
   intern/geometry_set.cc
   intern/geometry_set_instances.cc
-  intern/gpencil_geom_legacy.cc
-  intern/gpencil_legacy.cc
-  intern/gpencil_modifier_legacy.cc
   intern/grease_pencil.cc
   intern/grease_pencil_attributes.cc
   intern/grease_pencil_convert_legacy.cc
   intern/grease_pencil_fills.cc
+  intern/grease_pencil_modifiers.cc
   intern/grease_pencil_vertex_groups.cc
+  intern/gtest_setup.cc
   intern/icons.cc
   intern/icons_rasterize.cc
   intern/id_hash.cc
@@ -152,7 +155,6 @@ set(SRC
   intern/image_format.cc
   intern/image_gen.cc
   intern/image_gpu.cc
-  intern/image_partial_update.cc
   intern/image_save.cc
   intern/instances.cc
   intern/instances_attributes.cc
@@ -176,6 +178,7 @@ set(SRC
   intern/light_linking.cc
   intern/lightprobe.cc
   intern/linestyle.cc
+  intern/list.cc
   intern/main.cc
   intern/main_idmap.cc
   intern/main_invariants.cc
@@ -209,6 +212,7 @@ set(SRC
   intern/mesh_sample.cc
   intern/mesh_tangent.cc
   intern/mesh_tessellate.cc
+  intern/mesh_uvselect.cc
   intern/mesh_topology_state.cc
   intern/mesh_validate.cc
   intern/mesh_wrapper.cc
@@ -230,8 +234,8 @@ set(SRC
   intern/node_enum_definition.cc
   intern/node_runtime.cc
   intern/node_socket_value.cc
+  intern/node_socket_value_iter.cc
   intern/node_tree_dot_export.cc
-  intern/node_tree_field_inferencing.cc
   intern/node_tree_interface.cc
   intern/node_tree_reference_lifetimes.cc
   intern/node_tree_structure_type_inferencing.cc
@@ -266,15 +270,18 @@ set(SRC
   intern/preview_image.cc
   intern/property.cc
   intern/python_proxy.cc
+  intern/recents.cc
   intern/report.cc
   intern/rigidbody.cc
   intern/sca.cc
   intern/scene.cc
+  intern/scene_context.cc
   intern/screen.cc
   intern/shader_fx.cc
   intern/shrinkwrap.cc
   intern/softbody.cc
   intern/sound.cc
+  intern/sound_reader_cache.cc
   intern/speaker.cc
   intern/studiolight.cc
   intern/subdiv.cc
@@ -286,8 +293,8 @@ set(SRC
   intern/subdiv_displacement.cc
   intern/subdiv_displacement_multires.cc
   intern/subdiv_eval.cc
-  intern/subdiv_foreach.cc
   intern/subdiv_mesh.cc
+  intern/subdiv_mesh_layout.cc
   intern/subdiv_modifier.cc
   intern/subdiv_stats.cc
   intern/subdiv_topology.cc
@@ -309,11 +316,13 @@ set(SRC
   intern/vfont.cc
   intern/vfont_curve.cc
   intern/vfontdata_freetype.cc
+  intern/view3d_runtime.cc
   intern/viewer_path.cc
   intern/volume.cc
   intern/volume_grid.cc
   intern/volume_grid_fields.cc
   intern/volume_grid_file_cache.cc
+  intern/volume_grid_multi_function_eval.cc
   intern/volume_render.cc
   intern/volume_to_mesh.cc
   intern/wm_runtime.cc
@@ -325,7 +334,9 @@ set(SRC
   BKE_anim_data.hh
   BKE_anim_path.h
   BKE_anim_visualization.h
-  BKE_animsys.h
+  BKE_animsys.hh
+  BKE_annotations.h
+  BKE_annotations_geom.h
   BKE_anonymous_attribute_id.hh
   BKE_anonymous_attribute_make.hh
   BKE_appdir.hh
@@ -334,6 +345,7 @@ set(SRC
   BKE_asset_edit.hh
   BKE_attribute.h
   BKE_attribute.hh
+  BKE_attribute_enums.hh
   BKE_attribute_filter.hh
   BKE_attribute_filters.hh
   BKE_attribute_legacy_convert.hh
@@ -341,17 +353,18 @@ set(SRC
   BKE_attribute_storage.hh
   BKE_attribute_storage_blend_write.hh
   BKE_autoexec.hh
+  BKE_bake_attribute_field.hh
   BKE_bake_data_block_id.hh
   BKE_bake_data_block_map.hh
   BKE_bake_geometry_nodes_modifier.hh
   BKE_bake_geometry_nodes_modifier_pack.hh
-  BKE_bake_items.hh
   BKE_bake_items_paths.hh
   BKE_bake_items_serialize.hh
-  BKE_bake_items_socket.hh
+  BKE_bake_values.hh
   BKE_blender.hh
   BKE_blender_cli_command.hh
   BKE_blender_copybuffer.hh
+  BKE_blender_project.hh
   BKE_blender_undo.hh
   BKE_blender_user_menu.hh
   BKE_blender_version.h
@@ -361,6 +374,7 @@ set(SRC
   BKE_bpath.hh
   BKE_brush.hh
   BKE_bullet.h
+  BKE_bvh.hh
   BKE_bvhutils.hh
   BKE_cachefile.hh
   BKE_callbacks.hh
@@ -413,14 +427,14 @@ set(SRC
   BKE_geometry_set.hh
   BKE_geometry_set_instances.hh
   BKE_global.hh
-  BKE_gpencil_geom_legacy.h
-  BKE_gpencil_legacy.h
-  BKE_gpencil_modifier_legacy.h
   BKE_grease_pencil.h
   BKE_grease_pencil.hh
   BKE_grease_pencil_fills.hh
   BKE_grease_pencil_legacy_convert.hh
+  BKE_grease_pencil_modifiers.h
   BKE_grease_pencil_vertex_groups.hh
+  BKE_gtest_base.hh
+  BKE_gtest_setup.hh
   BKE_icons.hh
   BKE_id_hash.hh
   BKE_idprop.hh
@@ -428,7 +442,7 @@ set(SRC
   BKE_idtype.hh
   BKE_image.hh
   BKE_image_format.hh
-  BKE_image_partial_update.hh
+  BKE_image_gpu.hh
   BKE_image_save.hh
   BKE_image_wrappers.hh
   BKE_instances.hh
@@ -446,6 +460,8 @@ set(SRC
   BKE_light_linking.h
   BKE_lightprobe.h
   BKE_linestyle.h
+  BKE_list.hh
+  BKE_list_fwd.hh
   BKE_main.hh
   BKE_main_idmap.hh
   BKE_main_invariants.hh
@@ -469,6 +485,7 @@ set(SRC
   BKE_mesh_tangent.hh
   BKE_mesh_topology_state.hh
   BKE_mesh_types.hh
+  BKE_mesh_uvselect.hh
   BKE_mesh_wrapper.hh
   BKE_modifier.hh
   BKE_movieclip.hh
@@ -480,6 +497,7 @@ set(SRC
   BKE_node_runtime.hh
   BKE_node_socket_value.hh
   BKE_node_socket_value_fwd.hh
+  BKE_node_socket_value_iter.hh
   BKE_node_tree_dot_export.hh
   BKE_node_tree_interface.hh
   BKE_node_tree_interface_convert.hh
@@ -500,21 +518,25 @@ set(SRC
   BKE_path_templates.hh
   BKE_pointcache.h
   BKE_pointcloud.hh
+  BKE_pose.hh
   BKE_pose_backup.h
   BKE_preferences.h
   BKE_preview_image.hh
   BKE_property.hh
   BKE_python_proxy.hh
+  BKE_recents.hh
   BKE_report.hh
   BKE_rigidbody.h
   BKE_sca.hh
   BKE_scene.hh
+  BKE_scene_context.hh
   BKE_scene_runtime.hh
   BKE_screen.hh
   BKE_shader_fx.hh
   BKE_shrinkwrap.hh
   BKE_softbody.h
   BKE_sound.hh
+  BKE_sound_sample.hh
   BKE_sound_types.hh
   BKE_speaker.hh
   BKE_studiolight.h
@@ -522,8 +544,8 @@ set(SRC
   BKE_subdiv_ccg.hh
   BKE_subdiv_deform.hh
   BKE_subdiv_eval.hh
-  BKE_subdiv_foreach.hh
   BKE_subdiv_mesh.hh
+  BKE_subdiv_mesh_layout.hh
   BKE_subdiv_modifier.hh
   BKE_subdiv_topology.hh
   BKE_text.h
@@ -536,6 +558,7 @@ set(SRC
   BKE_uvproject.h
   BKE_vfont.hh
   BKE_vfontdata.hh
+  BKE_view3d_runtime.hh
   BKE_viewer_path.hh
   BKE_volume.hh
   BKE_volume_enums.hh
@@ -543,6 +566,7 @@ set(SRC
   BKE_volume_grid_fields.hh
   BKE_volume_grid_file_cache.hh
   BKE_volume_grid_fwd.hh
+  BKE_volume_grid_multi_function_eval.hh
   BKE_volume_grid_process.hh
   BKE_volume_grid_type_traits.hh
   BKE_volume_openvdb.hh
@@ -557,6 +581,7 @@ set(SRC
 
   intern/attribute_storage_access.hh
   intern/data_transfer_intern.hh
+  intern/image_intern.hh
   intern/lib_intern.hh
   intern/multires_inline.hh
   intern/mesh_gpu_cache.hh
@@ -565,10 +590,15 @@ set(SRC
   intern/ocean_intern.h
   intern/pbvh_intern.hh
   intern/pbvh_pixels_copy.hh
+  intern/pbvh_pixels_rasterize.hh
   intern/pbvh_uv_islands.hh
+  intern/sound_reader_cache.hh
   intern/subdiv_converter.hh
   intern/subdiv_inline.hh
   intern/tracking_private.hh
+
+  # Without these files listed, they aren't known to CMake.
+  ../../../extern/toml11/toml.hpp
 )
 
 set(LIB
@@ -587,8 +617,11 @@ set(LIB
   PRIVATE bf::gpu
   bf_ikplugin
   PRIVATE bf::imbuf
+  PRIVATE bf::imbuf::opencolorio
   PRIVATE bf::imbuf::movie
+  PRIVATE bf::imbuf::opencolorio
   PRIVATE bf::intern::clog
+  PUBLIC bf::intern::profile
   bf_intern_ghost
   PRIVATE bf::intern::guardedalloc
   PUBLIC bf::intern::optional::openvdb  # Contains intern-openvdb items in public headers
@@ -602,8 +635,8 @@ set(LIB
   PRIVATE bf::sequencer
   bf_shader_fx
   bf_simulation
+  PRIVATE bf::extern::toml
   PRIVATE bf::extern::xxhash
-  PRIVATE bf::intern::atomic
   PRIVATE bf::dependencies::zlib
   PRIVATE bf::dependencies::zstd
   PRIVATE bf::dependencies::freetype  # For `vfontdata_freetype.c`.
@@ -618,6 +651,13 @@ if(WITH_BINRELOC)
     PRIVATE bf::extern::binreloc
   )
   add_definitions(-DWITH_BINRELOC)
+endif()
+
+if(WITH_EMBREE)
+  list(APPEND LIB
+    PRIVATE bf::dependencies::optional::embree
+  )
+  add_definitions(-DWITH_EMBREE)
 endif()
 
 
@@ -635,10 +675,6 @@ if(WITH_BULLET)
     bf_intern_rigidbody
     PRIVATE bf::dependencies::optional::bullet
   )
-endif()
-
-if(WITH_IMAGE_OPENEXR)
-  add_definitions(-DWITH_IMAGE_OPENEXR)
 endif()
 
 if(WITH_IMAGE_OPENJPEG)
@@ -681,7 +717,7 @@ if(WITH_PYTHON)
 
 
   if(PYTHON_EXECUTABLE)
-    get_filename_component(_python_exe_name ${PYTHON_EXECUTABLE} NAME)
+    cmake_path(GET PYTHON_EXECUTABLE FILENAME _python_exe_name)
     add_definitions(-DPYTHON_EXECUTABLE_NAME=${_python_exe_name})
     unset(_python_exe_name)
   endif()
@@ -765,6 +801,8 @@ if(WITH_GTESTS)
     intern/armature_test.cc
     intern/asset_metadata_test.cc
     intern/attribute_storage_test.cc
+    intern/bake_items_serialize_test.cc
+    intern/blender_project_test.cc
     intern/bpath_test.cc
     intern/brush_test.cc
     intern/cryptomatte_test.cc
@@ -775,7 +813,6 @@ if(WITH_GTESTS)
     intern/grease_pencil_test.cc
     intern/idprop_serialize_test.cc
     intern/idprop_test.cc
-    intern/image_partial_update_test.cc
     intern/image_test.cc
     intern/key_test.cc
     intern/lattice_deform_test.cc
@@ -784,10 +821,17 @@ if(WITH_GTESTS)
     intern/lib_id_test.cc
     intern/lib_query_test.cc
     intern/lib_remap_test.cc
+    intern/main_namemap_test.cc
     intern/main_test.cc
+    intern/mesh_validate_test.cc
     intern/nla_test.cc
+    intern/node_socket_value_iter_test.cc
+    intern/node_socket_value_test.cc
+    intern/object_test.cc
     intern/path_templates_test.cc
+    intern/recents_test.cc
     intern/scene_test.cc
+    intern/sound_reader_cache_test.cc
     intern/subdiv_ccg_test.cc
     intern/tracking_test.cc
     intern/volume_test.cc

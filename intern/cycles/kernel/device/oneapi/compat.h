@@ -67,13 +67,14 @@
 #define ccl_gpu_kernel_threads(block_num_threads)
 
 #  define __ccl_gpu_kernel_signature(name, ...) \
-void oneapi_kernel_##name(KernelGlobalsGPU *ccl_restrict kg, \
+class ccl_gpu_kernel_##name; \
+void oneapi_kernel_##name(KernelParamsOneAPI *ccl_restrict kernel_params, \
                           size_t kernel_global_size, \
                           size_t kernel_local_size, \
                           sycl::handler &cgh, \
                           __VA_ARGS__) { \
-      (void)(kg); \
-      cgh.parallel_for( \
+      (void)(kernel_params); \
+      cgh.parallel_for<ccl_gpu_kernel_##name>( \
           sycl::nd_range<1>(kernel_global_size, kernel_local_size), \
           [=](sycl::nd_item<1> item) {
 
@@ -83,17 +84,17 @@ void oneapi_kernel_##name(KernelGlobalsGPU *ccl_restrict kg, \
           }); \
     }
 
-#define ccl_gpu_kernel_call(x) ((ONEAPIKernelContext*)kg)->x
+#define ccl_gpu_kernel_call(x) static_cast<ONEAPIKernelContext *>(kernel_params)->x
 #define ccl_gpu_kernel_within_bounds(i, n) ((i) < (n))
 
 #define ccl_gpu_kernel_lambda(func, ...) \
   struct KernelLambda \
   { \
-    KernelLambda(const ONEAPIKernelContext *_kg) : kg(_kg) {} \
-    ccl_private const ONEAPIKernelContext *kg; \
+    KernelLambda(const ONEAPIKernelContext *_kernel_params) : kernel_params(_kernel_params) {} \
+    ccl_private const ONEAPIKernelContext *kernel_params; \
     __VA_ARGS__; \
     int operator()(const int state) const { return (func); } \
-  } ccl_gpu_kernel_lambda_pass((ONEAPIKernelContext *)kg)
+  } ccl_gpu_kernel_lambda_pass(static_cast<ONEAPIKernelContext *>(kernel_params))
 
 /* GPU thread, block, grid size and index */
 
@@ -110,11 +111,12 @@ void oneapi_kernel_##name(KernelGlobalsGPU *ccl_restrict kg, \
 /* GPU warp synchronization */
 #  define ccl_gpu_syncthreads() sycl::ext::oneapi::this_work_item::get_nd_item<1>().barrier()
 #  define ccl_gpu_local_syncthreads() sycl::ext::oneapi::this_work_item::get_nd_item<1>().barrier(sycl::access::fence_space::local_space)
-#  ifdef __SYCL_DEVICE_ONLY__
-#    define ccl_gpu_ballot(predicate) (sycl::ext::oneapi::group_ballot(sycl::ext::oneapi::this_work_item::get_sub_group(), predicate).count())
-#  else
-#    define ccl_gpu_ballot(predicate) (predicate ? 1 : 0)
-#  endif
+
+/* A ballot in SYCL is only available as an Intel extension and its DPC++ v6.3 implementation
+ * does not support devices with sub-group sizes above 64. Summing values (of any type) within
+ * sub-groups can be achieved with the SYCL core feature inclusive_scan_over_group, which has
+ * better support on non-Intel devices. */
+#  define ccl_gpu_ballot(predicate) 0; static_assert(false, "Use sycl::inclusive_scan_over_group on oneAPI device instead of ccl_gpu_ballot")
 
 /* Debug defines */
 #if defined(__SYCL_DEVICE_ONLY__)

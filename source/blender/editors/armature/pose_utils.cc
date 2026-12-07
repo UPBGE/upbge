@@ -6,12 +6,15 @@
  * \ingroup edarmature
  */
 
+#include <fmt/format.h>
+
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_math_rotation.h"
-#include "BLI_math_vector.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_string.hh"
+#include "BLI_vector.hh"
 
 #include "DNA_anim_types.h"
 #include "DNA_armature_types.h"
@@ -34,13 +37,17 @@
 #include "WM_api.hh"
 #include "WM_types.hh"
 
+#include "ED_anim_api.hh"
+#include "ED_anim_transformable.hh"
 #include "ED_armature.hh"
 #include "ED_keyframing.hh"
+#include "ED_object.hh"
 
 #include "ANIM_action.hh"
 #include "ANIM_action_iterators.hh"
 #include "ANIM_keyframing.hh"
 #include "ANIM_keyingsets.hh"
+#include "ANIM_rna.hh"
 
 #include "armature_intern.hh"
 
@@ -58,105 +65,85 @@ namespace blender {
 /* FCurves <-> PoseChannels Links */
 
 /**
- * Types of transforms applied to the given item:
- * - these are the return flags for get_item_transform_flags()
+ * Fills the `r_curves` vector with curves used by the given `ptr`.
+ * The returned flags indicate which properties are animated.
  */
-enum eAction_TransformFlags {
-  ACT_TRANS_LOC = (1 << 0),
-  ACT_TRANS_ROT = (1 << 1),
-  ACT_TRANS_SCALE = (1 << 2),
-
-  /* BBone shape - for all the parameters, provided one is set. */
-  ACT_TRANS_BBONE = (1 << 3),
-  ACT_TRANS_PROP = (1 << 4),
-
-  ACT_TRANS_ONLY = (ACT_TRANS_LOC | ACT_TRANS_ROT | ACT_TRANS_SCALE),
-  ACT_TRANS_ALL = (ACT_TRANS_ONLY | ACT_TRANS_PROP),
-};
-
-static eAction_TransformFlags get_item_transform_flags_and_fcurves(Object &ob,
-                                                                   bPoseChannel &pchan,
-                                                                   ListBaseT<LinkData> &r_curves)
+static eAction_TransformFlags get_item_transform_flags_and_fcurves(ID &id,
+                                                                   PointerRNA &ptr,
+                                                                   Vector<FCurve *> &r_curves)
 {
-  if (!ob.adt || !ob.adt->action) {
+  AnimData *adt = BKE_animdata_from_id(&id);
+  if (!adt || !adt->action) {
     return eAction_TransformFlags(0);
   }
-  animrig::Action &action = ob.adt->action->wrap();
+  animrig::Action &action = adt->action->wrap();
 
   short flags = 0;
 
-  /* Build PointerRNA from provided data to obtain the paths to use. */
-  PointerRNA ptr = RNA_pointer_create_discrete(reinterpret_cast<ID *>(&ob), RNA_PoseBone, &pchan);
-
   /* Get the basic path to the properties of interest. */
-  const std::optional<std::string> basePath = RNA_path_from_ID_to_struct(&ptr);
-  if (!basePath) {
-    return eAction_TransformFlags(0);
+  const std::optional<std::string> path_to_struct = RNA_path_from_ID_to_struct(&ptr);
+  StringRef base_path;
+  if (RNA_struct_is_ID(ptr.type)) {
+    base_path = "";
+  }
+  else {
+    if (!path_to_struct.has_value()) {
+      BLI_assert_unreachable();
+      return eAction_TransformFlags(0);
+    }
+    base_path = path_to_struct.value();
   }
 
-  /* Search F-Curves for the given properties
-   * - we cannot use the groups, since they may not be grouped in that way...
-   */
-  animrig::foreach_fcurve_in_action_slot(action, ob.adt->slot_handle, [&](FCurve &fcurve) {
-    const char *bPtr = nullptr, *pPtr = nullptr;
-
-    if (fcurve.rna_path == nullptr) {
+  animrig::foreach_fcurve_in_action_slot(action, adt->slot_handle, [&](FCurve &fcurve) {
+    const StringRefNull fcurve_path = fcurve.rna_path();
+    if (!base_path.is_empty() && !fcurve_path.startswith(base_path)) {
       return;
     }
 
-    /* Step 1: check for matching base path */
-    bPtr = strstr(fcurve.rna_path, basePath->c_str());
-
-    if (!bPtr) {
-      return;
+    StringRef property_name;
+    if (base_path.is_empty()) {
+      property_name = fcurve_path;
+    }
+    else {
+      /* Normal properties are separated by a dot, custom properties don't have that. */
+      if (fcurve_path[base_path.size()] == '.') {
+        property_name = fcurve_path.substr(base_path.size() + 1);
+      }
+      else {
+        property_name = fcurve_path.substr(base_path.size());
+      }
     }
 
-    /* We must add `len(basePath)` bytes to the match so that we are at the end of the
-     * base path so that we don't get false positives with these strings in the names
-     */
-    bPtr += strlen(basePath->c_str());
-
-    /* Step 2: check for some property with transforms
-     * - once a match has been found, the curve cannot possibly be any other one
-     */
-    pPtr = strstr(bPtr, "location");
-    if (pPtr) {
+    if (property_name == "location") {
       flags |= ACT_TRANS_LOC;
-
-      BLI_addtail(&r_curves, BLI_genericNodeN(&fcurve));
+      r_curves.append(&fcurve);
       return;
     }
 
-    pPtr = strstr(bPtr, "scale");
-    if (pPtr) {
+    if (property_name == "scale") {
       flags |= ACT_TRANS_SCALE;
-
-      BLI_addtail(&r_curves, BLI_genericNodeN(&fcurve));
+      r_curves.append(&fcurve);
       return;
     }
 
-    pPtr = strstr(bPtr, "rotation");
-    if (pPtr) {
+    if (property_name == "rotation_euler" || property_name == "rotation_quaternion" ||
+        property_name == "rotation_axis_angle")
+    {
       flags |= ACT_TRANS_ROT;
-
-      BLI_addtail(&r_curves, BLI_genericNodeN(&fcurve));
+      r_curves.append(&fcurve);
       return;
     }
 
-    pPtr = strstr(bPtr, "bbone_");
-    if (pPtr) {
+    if (property_name.startswith("bbone_")) {
       flags |= ACT_TRANS_BBONE;
-
-      BLI_addtail(&r_curves, BLI_genericNodeN(&fcurve));
+      r_curves.append(&fcurve);
       return;
     }
 
     /* Custom properties only. */
-    pPtr = strstr(bPtr, "[\"");
-    if (pPtr) {
+    if (property_name.startswith("[\"")) {
       flags |= ACT_TRANS_PROP;
-
-      BLI_addtail(&r_curves, BLI_genericNodeN(&fcurve));
+      r_curves.append(&fcurve);
       return;
     }
   });
@@ -164,80 +151,109 @@ static eAction_TransformFlags get_item_transform_flags_and_fcurves(Object &ob,
   /* return flags found */
   return eAction_TransformFlags(flags);
 }
-
-/* helper for poseAnim_mapping_get() -> get the relevant F-Curves per PoseChannel */
-static void fcurves_to_pchan_links_get(ListBaseT<tPChanFCurveLink> &pfLinks,
-                                       Object &ob,
-                                       bPoseChannel &pchan)
+/**
+ * Stores a `PropertySnapshot` of the property with the given `property_name` in the given Vector.
+ * If the property does not exist in the `ptr` the function doesn't do anything. Also the property
+ * has to be supported by `ed::rna_property_get_as_float`.
+ */
+static void store_property_snapshot(PointerRNA &ptr,
+                                    const StringRef property_name,
+                                    Vector<PropertySnapshot> &snapshots)
 {
-  ListBaseT<LinkData> curves = {nullptr, nullptr};
-  const eAction_TransformFlags transFlags = get_item_transform_flags_and_fcurves(
-      ob, pchan, curves);
 
-  pchan.flag &= ~(POSE_LOC | POSE_ROT | POSE_SCALE | POSE_BBONE_SHAPE);
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, property_name.data());
+  if (!prop) {
+    return;
+  }
+  Array<float> property_values = animrig::rna_property_get_as_float(ptr, *prop);
+  if (property_values.size() == 0) {
+    /* Unsupported property type. */
+    return;
+  }
+  snapshots.append({prop, std::move(property_values)});
+}
+
+static void store_starting_transform(SlideSubject &slide_subject,
+                                     ed::AnimTransformable &transformable)
+{
+  slide_subject.old_loc = transformable.get_property(
+      ed::AnimTransformable::PropertyType::LOCATION);
+  slide_subject.old_rot = transformable.get_rotation();
+  slide_subject.old_scale = transformable.get_property(ed::AnimTransformable::PropertyType::SCALE);
+}
+
+/**
+ * `id_properties` and `system_properties` can be a nullptr and are skipped if they are.
+ */
+static void store_id_properties(SlideSubject &slide_subject,
+                                PointerRNA &ptr,
+                                IDProperty *id_properties,
+                                IDProperty *system_properties)
+{
+  if (id_properties) {
+    for (const IDProperty &id_prop : id_properties->data.group) {
+      char name_escaped[MAX_IDPROP_NAME * 2];
+      BLI_str_escape(name_escaped, id_prop.name);
+      std::string property_name_with_brackets = fmt::format("[\"{}\"]", name_escaped);
+      store_property_snapshot(ptr, property_name_with_brackets, slide_subject.properties);
+    }
+  }
+  if (system_properties) {
+    for (const IDProperty &id_prop : system_properties->data.group) {
+      store_property_snapshot(ptr, id_prop.name, slide_subject.system_properties);
+    }
+  }
+}
+
+/* helper for slide_subjects_get() -> get the relevant F-Curves per PoseChannel */
+static void pchan_to_slide_subject(ListBaseT<SlideSubject> &slide_subjects,
+                                   Object &ob,
+                                   bPoseChannel &pchan)
+{
+  PointerRNA bone_ptr = RNA_pointer_create_discrete(&ob.id, RNA_PoseBone, &pchan);
+  Vector<FCurve *> curves;
+  const eAction_TransformFlags transFlags = get_item_transform_flags_and_fcurves(
+      ob.id, bone_ptr, curves);
 
   if (!transFlags) {
     return;
   }
 
-  tPChanFCurveLink *pfl = MEM_new_zeroed<tPChanFCurveLink>("tPChanFCurveLink");
+  SlideSubject *slide_subject = MEM_new<SlideSubject>("SlideSubject");
+  BLI_addtail(&slide_subjects, slide_subject);
+  slide_subject->fcurves = curves;
 
-  pfl->ob = &ob;
-  pfl->fcurves = curves;
-  pfl->pchan = &pchan;
-
-  /* Get the RNA path to this pchan - this needs to be freed! */
-  PointerRNA ptr = RNA_pointer_create_discrete(reinterpret_cast<ID *>(&ob), RNA_PoseBone, &pchan);
-  pfl->pchan_path = BLI_strdup(RNA_path_from_ID_to_struct(&ptr).value_or("").c_str());
-
-  BLI_addtail(&pfLinks, pfl);
+  ed::AnimTransformable *transformable = MEM_new<ed::AnimTransformable>(
+      "transformable_pose_bone", ob, pchan);
+  slide_subject->transformable = transformable;
 
   /* Set pchan's transform flags. */
-  if (transFlags & ACT_TRANS_LOC) {
-    pchan.flag |= POSE_LOC;
-  }
-  if (transFlags & ACT_TRANS_ROT) {
-    pchan.flag |= POSE_ROT;
-  }
-  if (transFlags & ACT_TRANS_SCALE) {
-    pchan.flag |= POSE_SCALE;
-  }
+  slide_subject->transform_flag = transFlags;
+
+  store_starting_transform(*slide_subject, *transformable);
+
+  slide_subject->ptr = bone_ptr;
+
   if (transFlags & ACT_TRANS_BBONE) {
-    pchan.flag |= POSE_BBONE_SHAPE;
+    store_property_snapshot(bone_ptr, "bbone_rollin", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_rollout", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_curveinx", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_curveoutx", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_curveinz", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_curveoutz", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_easein", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_easeout", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_scalein", slide_subject->additional_properties);
+    store_property_snapshot(bone_ptr, "bbone_scaleout", slide_subject->additional_properties);
   }
-
-  copy_v3_v3(pfl->oldloc, pchan.loc);
-  copy_v3_v3(pfl->oldrot, pchan.eul);
-  copy_v3_v3(pfl->oldscale, pchan.scale);
-  copy_qt_qt(pfl->oldquat, pchan.quat);
-  copy_v3_v3(pfl->oldaxis, pchan.rotAxis);
-  pfl->oldangle = pchan.rotAngle;
-
-  /* Store current bbone values. */
-  pfl->roll1 = pchan.roll1;
-  pfl->roll2 = pchan.roll2;
-  pfl->curve_in_x = pchan.curve_in_x;
-  pfl->curve_in_z = pchan.curve_in_z;
-  pfl->curve_out_x = pchan.curve_out_x;
-  pfl->curve_out_z = pchan.curve_out_z;
-  pfl->ease1 = pchan.ease1;
-  pfl->ease2 = pchan.ease2;
-
-  copy_v3_v3(pfl->scale_in, pchan.scale_in);
-  copy_v3_v3(pfl->scale_out, pchan.scale_out);
 
   /* Make copy of custom properties. */
   if (transFlags & ACT_TRANS_PROP) {
-    if (pchan.prop) {
-      pfl->oldprops = IDP_CopyProperty(pchan.prop);
-    }
-    if (pchan.system_properties) {
-      pfl->old_system_properties = IDP_CopyProperty(pchan.system_properties);
-    }
+    store_id_properties(*slide_subject, bone_ptr, pchan.prop, pchan.system_properties);
   }
 }
 
-Object *poseAnim_object_get(Object *ob_)
+static Object *animated_armature_ob_get(Object *ob_)
 {
   Object *ob = BKE_object_pose_armature_get(ob_);
   if (!ELEM(nullptr, ob, ob->data, ob->adt, ob->adt->action)) {
@@ -246,21 +262,21 @@ Object *poseAnim_object_get(Object *ob_)
   return nullptr;
 }
 
-void poseAnim_mapping_get(bContext *C, ListBaseT<tPChanFCurveLink> *pfLinks)
+static void get_pose_bones_for_slide(bContext *C, ListBaseT<SlideSubject> &slide_subjects)
 {
-  BLI_assert(pfLinks != nullptr);
   /* For each Pose-Channel which gets affected, get the F-Curves for that channel
-   * and set the relevant transform flags...
-   */
+   * and set the relevant transform flags... */
   Object *prev_ob, *ob_pose_armature;
 
   prev_ob = nullptr;
   ob_pose_armature = nullptr;
+  /* Used to avoid duplicates when using mirroring. */
+  Set<bPoseChannel *> inserted_bones;
   CTX_DATA_BEGIN_WITH_ID (C, bPoseChannel *, pchan, selected_pose_bones, Object *, ob) {
     BLI_assert(pchan != nullptr);
     if (ob != prev_ob) {
       prev_ob = ob;
-      ob_pose_armature = poseAnim_object_get(ob);
+      ob_pose_armature = animated_armature_ob_get(ob);
     }
 
     if (ob_pose_armature == nullptr) {
@@ -271,21 +287,31 @@ void poseAnim_mapping_get(bContext *C, ListBaseT<tPChanFCurveLink> *pfLinks)
       continue;
     }
 
-    fcurves_to_pchan_links_get(*pfLinks, *ob_pose_armature, *pchan);
+    if (!inserted_bones.add(pchan)) {
+      continue;
+    }
+    pchan_to_slide_subject(slide_subjects, *ob_pose_armature, *pchan);
+
+    if (ob_pose_armature->pose->flag & POSE_MIRROR_EDIT) {
+      bPoseChannel *pchan_mirror = BKE_pose_channel_get_mirrored(ob->pose, pchan->name);
+      if (pchan_mirror && inserted_bones.add(pchan_mirror)) {
+        pchan_to_slide_subject(slide_subjects, *ob_pose_armature, *pchan_mirror);
+      }
+    }
   }
   CTX_DATA_END;
 
   /* If no PoseChannels were found, try a second pass, doing visible ones instead.
    * i.e. if nothing selected, do whole pose.
    */
-  if (BLI_listbase_is_empty(pfLinks)) {
+  if (slide_subjects.is_empty()) {
     prev_ob = nullptr;
     ob_pose_armature = nullptr;
     CTX_DATA_BEGIN_WITH_ID (C, bPoseChannel *, pchan, visible_pose_bones, Object *, ob) {
       BLI_assert(pchan != nullptr);
       if (ob != prev_ob) {
         prev_ob = ob;
-        ob_pose_armature = poseAnim_object_get(ob);
+        ob_pose_armature = animated_armature_ob_get(ob);
       }
 
       if (ob_pose_armature == nullptr) {
@@ -296,177 +322,214 @@ void poseAnim_mapping_get(bContext *C, ListBaseT<tPChanFCurveLink> *pfLinks)
         continue;
       }
 
-      fcurves_to_pchan_links_get(*pfLinks, *ob_pose_armature, *pchan);
+      pchan_to_slide_subject(slide_subjects, *ob_pose_armature, *pchan);
     }
     CTX_DATA_END;
   }
 }
 
-void poseAnim_mapping_free(ListBaseT<tPChanFCurveLink> *pfLinks)
+static void get_objects_for_slide(bContext *C, ListBaseT<SlideSubject> &slider_data)
 {
-  tPChanFCurveLink *pfl, *pfln = nullptr;
+  CTX_DATA_BEGIN (C, Object *, ob, selected_objects) {
+    PointerRNA object_ptr = RNA_pointer_create_discrete(&ob->id, RNA_Object, ob);
 
-  /* free the temp pchan links and their data */
-  for (pfl = static_cast<tPChanFCurveLink *>(pfLinks->first); pfl; pfl = pfln) {
-    pfln = pfl->next;
+    Vector<FCurve *> curves;
+    const eAction_TransformFlags transFlags = get_item_transform_flags_and_fcurves(
+        ob->id, object_ptr, curves);
 
-    /* free custom properties */
-    if (pfl->oldprops) {
-      IDP_FreeProperty(pfl->oldprops);
+    if (!transFlags) {
+      continue;
     }
 
-    /* free list of F-Curve reference links */
-    BLI_freelistN(&pfl->fcurves);
+    SlideSubject *slide_subject = MEM_new<SlideSubject>("TransformableFCurveLink");
+    BLI_addtail(&slider_data, slide_subject);
+    slide_subject->fcurves = curves;
 
-    /* free pchan RNA Path */
-    MEM_delete(pfl->pchan_path);
+    ed::AnimTransformable *transformable = MEM_new<ed::AnimTransformable>("transformable_object",
+                                                                          *ob);
+    slide_subject->transformable = transformable;
+    slide_subject->transform_flag = transFlags;
 
-    /* free link itself */
-    BLI_freelinkN(pfLinks, pfl);
+    store_starting_transform(*slide_subject, *transformable);
+    slide_subject->ptr = object_ptr;
+
+    if (transFlags & ACT_TRANS_PROP) {
+      store_id_properties(*slide_subject, object_ptr, ob->id.properties, ob->id.system_properties);
+    }
+  }
+  CTX_DATA_END;
+}
+
+void slide_subjects_get(bContext *C, ListBaseT<SlideSubject> *r_transformable_list)
+{
+  BLI_assert(r_transformable_list != nullptr);
+  const eContextObjectMode mode = CTX_data_mode_enum(C);
+  switch (mode) {
+    case CTX_MODE_POSE:
+    case CTX_MODE_PAINT_WEIGHT:
+      get_pose_bones_for_slide(C, *r_transformable_list);
+      break;
+    case CTX_MODE_OBJECT:
+      get_objects_for_slide(C, *r_transformable_list);
+      break;
+
+    default:
+      /* Not implemented. */
+      BLI_assert_unreachable();
+      break;
+  }
+}
+
+void slide_subjects_free(ListBaseT<SlideSubject> *slide_subjects)
+{
+  SlideSubject *slide_subject, *pfln = nullptr;
+
+  /* free the temp pchan links and their data */
+  for (slide_subject = slide_subjects->first(); slide_subject; slide_subject = pfln) {
+    pfln = slide_subject->next;
+
+    MEM_delete(slide_subject->transformable);
+
+    /* We cannot use BLI_freelinkN because that casts the SlideSubject to a C-style
+     * struct causing MEM_delete to do a C-style delete and not deallocate the Vector. */
+    BLI_remlink(slide_subjects, slide_subject);
+    MEM_delete(slide_subject);
   }
 }
 
 /* ------------------------- */
 
-void poseAnim_mapping_refresh(bContext *C, Scene * /*scene*/, Object *ob)
+void slide_subjects_refresh(bContext *C, const SlideSubject &slide_subject)
 {
-  DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
-  WM_event_add_notifier(C, NC_OBJECT | ND_POSE, ob);
+  ID *id = slide_subject.ptr.owner_id;
+  DEG_id_tag_update(id, ID_RECALC_GEOMETRY);
+  DEG_id_tag_update(id, ID_RECALC_TRANSFORM);
+  switch (slide_subject.transformable->type()) {
+    case ed::AnimTransformable::Type::POSE_BONE:
+      WM_event_add_notifier(C, NC_OBJECT | ND_POSE, id_cast<Object *>(id));
+      break;
+    case ed::AnimTransformable::Type::OBJECT:
+      WM_event_add_notifier(C, NC_OBJECT | ND_TRANSFORM, id_cast<Object *>(id));
+      break;
+  }
 
-  AnimData *adt = BKE_animdata_from_id(&ob->id);
+  AnimData *adt = BKE_animdata_from_id(id);
   if (adt && adt->action) {
     DEG_id_tag_update(&adt->action->id, ID_RECALC_ANIMATION_NO_FLUSH);
   }
 }
 
-void poseAnim_mapping_reset(ListBaseT<tPChanFCurveLink> *pfLinks)
+void slide_subjects_reset(ListBaseT<SlideSubject> *slide_subjects)
 {
-  /* iterate over each pose-channel affected, restoring all channels to their original values */
-  for (tPChanFCurveLink &pfl : *pfLinks) {
-    bPoseChannel *pchan = pfl.pchan;
+  /* Iterate over each transformable affected, restoring all channels to their original values. */
+  for (SlideSubject &slide_subject : *slide_subjects) {
+    ed::AnimTransformable *transformable = slide_subject.transformable;
 
     /* just copy all the values over regardless of whether they changed or not */
-    copy_v3_v3(pchan->loc, pfl.oldloc);
-    copy_v3_v3(pchan->eul, pfl.oldrot);
-    copy_v3_v3(pchan->scale, pfl.oldscale);
-    copy_qt_qt(pchan->quat, pfl.oldquat);
-    copy_v3_v3(pchan->rotAxis, pfl.oldaxis);
-    pchan->rotAngle = pfl.oldangle;
+    transformable->set_property(ed::AnimTransformable::PropertyType::LOCATION,
+                                slide_subject.old_loc,
+                                ed::AXIS_MUTABLE_ALL);
+    transformable->set_rotation(slide_subject.old_rot);
+    transformable->set_property(
+        ed::AnimTransformable::PropertyType::SCALE, slide_subject.old_scale, ed::AXIS_MUTABLE_ALL);
 
-    /* store current bbone values */
-    pchan->roll1 = pfl.roll1;
-    pchan->roll2 = pfl.roll2;
-    pchan->curve_in_x = pfl.curve_in_x;
-    pchan->curve_in_z = pfl.curve_in_z;
-    pchan->curve_out_x = pfl.curve_out_x;
-    pchan->curve_out_z = pfl.curve_out_z;
-    pchan->ease1 = pfl.ease1;
-    pchan->ease2 = pfl.ease2;
-
-    copy_v3_v3(pchan->scale_in, pfl.scale_in);
-    copy_v3_v3(pchan->scale_out, pfl.scale_out);
-
-    /* just overwrite values of properties from the stored copies (there should be some) */
-    if (pfl.oldprops) {
-      IDP_SyncGroupValues(pfl.pchan->prop, pfl.oldprops);
+    for (PropertySnapshot &extra_prop : slide_subject.additional_properties) {
+      animrig::rna_property_set_as_float(
+          slide_subject.ptr, *extra_prop.property, extra_prop.values);
     }
-    if (pfl.old_system_properties) {
-      IDP_SyncGroupValues(pfl.pchan->system_properties, pfl.old_system_properties);
+
+    for (PropertySnapshot &custom_prop : slide_subject.properties) {
+      animrig::rna_property_set_as_float(
+          slide_subject.ptr, *custom_prop.property, custom_prop.values);
+    }
+    for (PropertySnapshot &custom_prop : slide_subject.system_properties) {
+      animrig::rna_property_set_as_float(
+          slide_subject.ptr, *custom_prop.property, custom_prop.values);
     }
   }
 }
 
-void poseAnim_mapping_autoKeyframe(bContext *C,
-                                   Scene *scene,
-                                   ListBaseT<tPChanFCurveLink> *pfLinks,
-                                   float cframe)
+void slide_subjects_autokey(bContext *C,
+                            Scene *scene,
+                            const ListBaseT<SlideSubject> *slide_subjects)
 {
-  const Main *bmain = CTX_data_main(C);
-  ViewLayer *view_layer = CTX_data_view_layer(C);
-  View3D *v3d = CTX_wm_view3d(C);
-  bool skip = true;
-
-  FOREACH_OBJECT_IN_MODE_BEGIN (bmain, scene, view_layer, v3d, OB_ARMATURE, OB_MODE_POSE, ob) {
-    ob->id.tag &= ~ID_TAG_DOIT;
-    ob = poseAnim_object_get(ob);
-
-    /* Ensure validity of the settings from the context. */
-    if (ob == nullptr) {
+  bool anything_to_key = false;
+  for (SlideSubject &slide_subject : *slide_subjects) {
+    if (!animrig::autokeyframe_cfra_can_key(scene, slide_subject.ptr.owner_id)) {
       continue;
     }
-
-    if (animrig::autokeyframe_cfra_can_key(scene, &ob->id)) {
-      ob->id.tag |= ID_TAG_DOIT;
-      skip = false;
-    }
+    anything_to_key = true;
+    break;
   }
-  FOREACH_OBJECT_IN_MODE_END;
-
-  if (skip) {
+  /* If there is nothing to key, return before deselecting any keys. */
+  if (!anything_to_key) {
     return;
   }
 
+  ANIM_deselect_keys_in_animation_editors(C);
+
   /* Insert keyframes as necessary if auto-key-framing. */
-  KeyingSet *ks = animrig::get_keyingset_for_autokeying(scene, ANIM_KS_WHOLE_CHARACTER_ID);
-  Vector<PointerRNA> sources;
-
-  /* iterate over each pose-channel affected, tagging bones to be keyed */
-  /* XXX: here we already have the information about what transforms exist, though
-   * it might be easier to just overwrite all using normal mechanisms
-   */
-  for (tPChanFCurveLink &pfl : *pfLinks) {
-    bPoseChannel *pchan = pfl.pchan;
-
-    if ((pfl.ob->id.tag & ID_TAG_DOIT) == 0) {
+  for (SlideSubject &slide_subject : *slide_subjects) {
+    PointerRNA &ptr = slide_subject.ptr;
+    if (!animrig::autokeyframe_cfra_can_key(scene, slide_subject.ptr.owner_id)) {
       continue;
     }
 
-    /* Add data-source override for the PoseChannel, to be used later. */
-    animrig::relative_keyingset_add_source(sources, &pfl.ob->id, RNA_PoseBone, pchan);
-  }
+    Vector<RNAPath> paths;
+    /* The transform flags tell us which properties have keys. Properties without keys cannot pose
+     * slide, so should not be auto keyed. */
+    if (slide_subject.transform_flag & ACT_TRANS_LOC) {
+      paths.append({"location"});
+    }
+    if (slide_subject.transform_flag & ACT_TRANS_ROT) {
+      paths.append(
+          {animrig::get_rotation_mode_path(slide_subject.transformable->get_rotation_mode())});
+    }
+    if (slide_subject.transform_flag & ACT_TRANS_SCALE) {
+      paths.append({"scale"});
+    }
 
-  /* insert keyframes for all relevant bones in one go */
-  animrig::apply_keyingset(C, &sources, ks, animrig::ModifyKeyMode::INSERT, cframe);
+    /* No need to check the transform_flag here, because those vectors are only filled if the flag
+     * was set in the first place.*/
+    for (const PropertySnapshot &snapshot : slide_subject.additional_properties) {
+      paths.append({RNA_property_identifier(snapshot.property)});
+    }
+    for (const PropertySnapshot &snapshot : slide_subject.properties) {
+      char name_escaped[MAX_IDPROP_NAME * 2];
+      BLI_str_escape(name_escaped, RNA_property_identifier(snapshot.property));
+      paths.append({fmt::format("[\"{}\"]", name_escaped)});
+    }
+    for (const PropertySnapshot &snapshot : slide_subject.system_properties) {
+      paths.append({RNA_property_identifier(snapshot.property)});
+    }
 
-  /* do the bone paths
-   * - only do this if keyframes should have been added
-   * - do not calculate unless there are paths already to update...
-   */
-  FOREACH_OBJECT_IN_MODE_BEGIN (bmain, scene, view_layer, v3d, OB_ARMATURE, OB_MODE_POSE, ob) {
-    if (ob->id.tag & ID_TAG_DOIT) {
-      if (ob->pose->avs.path_bakeflag & MOTIONPATH_BAKE_HAS_PATHS) {
-        // ED_pose_clear_paths(C, ob); /* XXX for now, don't need to clear. */
-        /* TODO(sergey): Should ensure we can use more narrow update range here. */
-        ED_pose_recalculate_paths(C, scene, ob, POSE_PATH_CALC_RANGE_FULL);
-      }
+    switch (slide_subject.transformable->type()) {
+      case ed::AnimTransformable::Type::POSE_BONE:
+        animrig::autokeyframe_pose_channel(C,
+                                           scene,
+                                           id_cast<Object *>(ptr.owner_id),
+                                           static_cast<bPoseChannel *>(ptr.data),
+                                           paths,
+                                           false);
+        break;
+      case ed::AnimTransformable::Type::OBJECT:
+        animrig::autokeyframe_object(C, scene, id_cast<Object *>(ptr.owner_id), paths);
+        break;
     }
   }
-  FOREACH_OBJECT_IN_MODE_END;
-}
 
-/* ------------------------- */
-
-LinkData *poseAnim_mapping_getNextFCurve(ListBaseT<LinkData> *fcuLinks,
-                                         LinkData *prev,
-                                         const char *path)
-{
-  LinkData *first = static_cast<LinkData *>((prev)     ? prev->next :
-                                            (fcuLinks) ? fcuLinks->first :
-                                                         nullptr);
-  LinkData *ld;
-
-  /* check each link to see if the linked F-Curve has a matching path */
-  for (ld = first; ld; ld = ld->next) {
-    const FCurve *fcu = static_cast<const FCurve *>(ld->data);
-
-    /* check if paths match */
-    if (STREQ(path, fcu->rna_path)) {
-      return ld;
+  Vector<Object *> objects;
+  for (SlideSubject &slide_subject : *slide_subjects) {
+    ID *owner_id = slide_subject.transformable->owner_id();
+    if (GS(owner_id->name) != ID_OB) {
+      continue;
     }
+    objects.append(id_cast<Object *>(owner_id));
   }
-
-  /* none found */
-  return nullptr;
+  /* This includes all motion paths for bones. Could be more fine grained in the future to avoid
+   * needless updates to data that was not changed. */
+  ed::object::motion_paths_recalc(C, scene, objects);
+  WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_ADDED, nullptr);
 }
 
 /* *********************************************** */

@@ -6,6 +6,8 @@
  * \ingroup gpu
  */
 
+#include "gpu_validation.hh"
+
 #include "gl_context.hh"
 
 #include "gl_index_buffer.hh"
@@ -100,6 +102,63 @@ void GLIndexBuf::upload_data()
 void GLIndexBuf::update_sub(uint start, uint len, const void *data)
 {
   glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, start, len, data);
+}
+
+void GLIndexBuf::copy_sub(IndexBuf &source_buf, Span<IndexBufCopyRange> ranges)
+{
+  GLIndexBuf &src = static_cast<GLIndexBuf &>(source_buf);
+#ifndef NDEBUG
+  for (const IndexBufCopyRange &range : ranges) {
+    BLI_assert(!is_subrange_);
+    BLI_assert(!src.is_subrange_);
+    BLI_assert_msg(src.index_type_ == index_type_,
+                   "Index type mismatch between source and destination");
+    BLI_assert_msg(size_t(range.source_first_index) + range.index_len <= src.index_len_,
+                   "Copy source range exceeds the source index buffer bounds");
+    BLI_assert_msg(size_t(range.dest_first_index) + range.index_len <= index_len_,
+                   "Copy destination range exceeds the destination index buffer bounds");
+  }
+  BLI_assert_msg(ibo_id_, "GPU_indexbuf_use() not called on this buffer");
+  BLI_assert_msg(src.ibo_id_, "GPU_indexbuf_use() not called on the source buffer");
+#endif
+
+  if (G.debug & G_DEBUG_GPU) {
+    gpu_indexbuf_validate_non_overlapping_copy_ranges(*this, source_buf, ranges);
+  }
+
+  if (GLContext::direct_state_access_support) {
+    for (const IndexBufCopyRange &range : ranges) {
+      const size_t src_offset = size_t(range.source_first_index) * to_bytesize(src.index_type_);
+      const size_t dst_offset = size_t(range.dest_first_index) * to_bytesize(index_type_);
+      const size_t copy_size = size_t(range.index_len) * to_bytesize(index_type_);
+      if (copy_size == 0) {
+        continue;
+      }
+      glCopyNamedBufferSubData(src.ibo_id_, ibo_id_, src_offset, dst_offset, copy_size);
+    }
+    return;
+  }
+
+  bool bound = false;
+  for (const IndexBufCopyRange &range : ranges) {
+    const size_t src_offset = size_t(range.source_first_index) * to_bytesize(src.index_type_);
+    const size_t dst_offset = size_t(range.dest_first_index) * to_bytesize(index_type_);
+    const size_t copy_size = size_t(range.index_len) * to_bytesize(index_type_);
+    if (copy_size == 0) {
+      continue;
+    }
+    if (!bound) {
+      glBindBuffer(GL_COPY_READ_BUFFER, src.ibo_id_);
+      glBindBuffer(GL_COPY_WRITE_BUFFER, ibo_id_);
+      bound = true;
+    }
+    glCopyBufferSubData(
+        GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, src_offset, dst_offset, copy_size);
+  }
+  if (bound) {
+    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+  }
 }
 
 }  // namespace blender::gpu

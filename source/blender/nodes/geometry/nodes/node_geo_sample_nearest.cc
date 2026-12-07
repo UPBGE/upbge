@@ -7,7 +7,8 @@
 
 #include "BLI_math_vector.hh"
 
-#include "BKE_bvhutils.hh"
+#include "BKE_bvh.hh"
+#include "BKE_pointcloud.hh"
 
 #include "NOD_rna_define.hh"
 
@@ -18,52 +19,20 @@
 
 #include "node_geometry_util.hh"
 
-namespace blender {
-
-namespace nodes {
-
-void get_closest_in_bvhtree(bke::BVHTreeFromMesh &tree_data,
-                            const VArray<float3> &positions,
-                            const IndexMask &mask,
-                            const MutableSpan<int> r_indices,
-                            const MutableSpan<float> r_distances_sq,
-                            const MutableSpan<float3> r_positions)
-{
-  BLI_assert(positions.size() >= r_indices.size());
-  BLI_assert(positions.size() >= r_distances_sq.size());
-  BLI_assert(positions.size() >= r_positions.size());
-
-  mask.foreach_index([&](const int i) {
-    BVHTreeNearest nearest;
-    nearest.index = -1;
-    nearest.dist_sq = FLT_MAX;
-    const float3 position = positions[i];
-    BLI_bvhtree_find_nearest(
-        tree_data.tree, position, &nearest, tree_data.nearest_callback, &tree_data);
-    if (!r_indices.is_empty()) {
-      r_indices[i] = nearest.index;
-    }
-    if (!r_distances_sq.is_empty()) {
-      r_distances_sq[i] = nearest.dist_sq;
-    }
-    if (!r_positions.is_empty()) {
-      r_positions[i] = nearest.co;
-    }
-  });
-}
-
-}  // namespace nodes
-
-namespace nodes::node_geo_sample_nearest_cc {
+namespace blender::nodes::node_geo_sample_nearest_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::PointCloud})
       .description("Mesh or point cloud to find the nearest point on");
-  b.add_input<decl::Vector>("Sample Position"_ustr)
-      .implicit_field(NODE_DEFAULT_INPUT_POSITION_FIELD);
-  b.add_output<decl::Int>("Index"_ustr).dependent_field({1});
+  auto &sample_position = b.add_input<decl::Vector>("Sample Position"_ustr)
+                              .default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD)
+                              .structure_type(StructureType::Dynamic);
+  const std::array<int, 1> dynamic_inputs = {sample_position.index()};
+  b.add_output<decl::Int>("Index"_ustr)
+      .inferred_structure_type(dynamic_inputs)
+      .propagate_references(dynamic_inputs);
 }
 
 static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -77,96 +46,82 @@ static void node_init(bNodeTree * /*tree*/, bNode *node)
   node->custom2 = int(AttrDomain::Point);
 }
 
-static void get_closest_pointcloud_points(const bke::BVHTreeFromPointCloud &tree_data,
+static int closest_index(const bke::bvh::Tree &tree, const float3 &position)
+{
+  const std::optional<bke::bvh::ClosestPointResult> nearest = tree.closest_point(position);
+  return nearest ? int(nearest->index) : -1;
+}
+
+static void get_closest_pointcloud_points(const PointCloud &pointcloud,
                                           const VArray<float3> &positions,
                                           const IndexMask &mask,
-                                          MutableSpan<int> r_indices,
-                                          MutableSpan<float> r_distances_sq)
+                                          MutableSpan<int> r_indices)
 {
   BLI_assert(positions.size() >= r_indices.size());
-  if (tree_data.tree == nullptr) {
+  if (pointcloud.totpoint == 0) {
     r_indices.fill(0);
-    r_distances_sq.fill(0.0f);
     return;
   }
-
-  mask.foreach_index([&](const int i) {
-    BVHTreeNearest nearest;
-    nearest.index = -1;
-    nearest.dist_sq = FLT_MAX;
-    const float3 position = positions[i];
-    BLI_bvhtree_find_nearest(tree_data.tree,
-                             position,
-                             &nearest,
-                             tree_data.nearest_callback,
-                             &const_cast<bke::BVHTreeFromPointCloud &>(tree_data));
-    r_indices[i] = nearest.index;
-    if (!r_distances_sq.is_empty()) {
-      r_distances_sq[i] = nearest.dist_sq;
-    }
-  });
+  const bke::bvh::Tree &tree = pointcloud.bvh_tree();
+  mask.foreach_index([&](const int i) { r_indices[i] = closest_index(tree, positions[i]); });
 }
 
 static void get_closest_mesh_points(const Mesh &mesh,
                                     const VArray<float3> &positions,
                                     const IndexMask &mask,
-                                    const MutableSpan<int> r_point_indices,
-                                    const MutableSpan<float> r_distances_sq,
-                                    const MutableSpan<float3> r_positions)
+                                    const MutableSpan<int> r_point_indices)
 {
   BLI_assert(mesh.verts_num > 0);
-  bke::BVHTreeFromMesh tree_data = mesh.bvh_verts();
-  get_closest_in_bvhtree(tree_data, positions, mask, r_point_indices, r_distances_sq, r_positions);
+  const bke::bvh::Tree &tree = mesh.bvh_verts();
+  mask.foreach_index([&](const int i) { r_point_indices[i] = closest_index(tree, positions[i]); });
 }
 
 static void get_closest_mesh_edges(const Mesh &mesh,
                                    const VArray<float3> &positions,
                                    const IndexMask &mask,
-                                   const MutableSpan<int> r_edge_indices,
-                                   const MutableSpan<float> r_distances_sq,
-                                   const MutableSpan<float3> r_positions)
+                                   const MutableSpan<int> r_edge_indices)
 {
   BLI_assert(mesh.edges_num > 0);
-  bke::BVHTreeFromMesh tree_data = mesh.bvh_edges();
-  get_closest_in_bvhtree(tree_data, positions, mask, r_edge_indices, r_distances_sq, r_positions);
+  const bke::bvh::Tree &tree = mesh.bvh_edges();
+  mask.foreach_index([&](const int i) { r_edge_indices[i] = closest_index(tree, positions[i]); });
 }
 
 static void get_closest_mesh_tris(const Mesh &mesh,
                                   const VArray<float3> &positions,
                                   const IndexMask &mask,
-                                  const MutableSpan<int> r_tri_indices,
-                                  const MutableSpan<float> r_distances_sq,
-                                  const MutableSpan<float3> r_positions)
+                                  const MutableSpan<int> r_tri_indices)
 {
   BLI_assert(mesh.faces_num > 0);
-  bke::BVHTreeFromMesh tree_data = mesh.bvh_corner_tris();
-  get_closest_in_bvhtree(tree_data, positions, mask, r_tri_indices, r_distances_sq, r_positions);
+  const bke::bvh::Tree &tree = mesh.bvh_tris();
+  mask.foreach_index([&](const int i) { r_tri_indices[i] = closest_index(tree, positions[i]); });
 }
 
 static void get_closest_mesh_faces(const Mesh &mesh,
                                    const VArray<float3> &positions,
                                    const IndexMask &mask,
-                                   const MutableSpan<int> r_face_indices,
-                                   const MutableSpan<float> r_distances_sq,
-                                   const MutableSpan<float3> r_positions)
+                                   const MutableSpan<int> r_face_indices)
 {
   BLI_assert(mesh.faces_num > 0);
 
-  Array<int> tri_indices(positions.size());
-  get_closest_mesh_tris(mesh, positions, mask, tri_indices, r_distances_sq, r_positions);
-
-  const Span<int> tri_faces = mesh.corner_tri_faces();
-
-  mask.foreach_index([&](const int i) { r_face_indices[i] = tri_faces[tri_indices[i]]; });
+  const bool mesh_is_triangles = mesh.corners_num == mesh.faces_num * 3;
+  if (mesh_is_triangles) {
+    get_closest_mesh_tris(mesh, positions, mask, r_face_indices);
+  }
+  else {
+    Array<int> tri_indices(positions.size());
+    get_closest_mesh_tris(mesh, positions, mask, tri_indices);
+    const Span<int> tri_faces = mesh.corner_tri_faces();
+    mask.foreach_index([&](const int i) {
+      r_face_indices[i] = tri_indices[i] == -1 ? -1 : tri_faces[tri_indices[i]];
+    });
+  }
 }
 
 /* The closest corner is defined to be the closest corner on the closest face. */
 static void get_closest_mesh_corners(const Mesh &mesh,
                                      const VArray<float3> &positions,
                                      const IndexMask &mask,
-                                     const MutableSpan<int> r_corner_indices,
-                                     const MutableSpan<float> r_distances_sq,
-                                     const MutableSpan<float3> r_positions)
+                                     const MutableSpan<int> r_corner_indices)
 {
   const Span<float3> vert_positions = mesh.vert_positions();
   const OffsetIndices faces = mesh.faces();
@@ -174,15 +129,18 @@ static void get_closest_mesh_corners(const Mesh &mesh,
 
   BLI_assert(mesh.corners_num > 0);
   Array<int> face_indices(positions.size());
-  get_closest_mesh_faces(mesh, positions, mask, face_indices, {}, {});
+  get_closest_mesh_faces(mesh, positions, mask, face_indices);
 
   mask.foreach_index([&](const int i) {
     const float3 position = positions[i];
     const int face_index = face_indices[i];
+    if (face_index == -1) {
+      r_corner_indices[i] = -1;
+      return;
+    }
 
     /* Find the closest vertex in the face. */
     float min_distance_sq = FLT_MAX;
-    int closest_vert = 0;
     int closest_corner = 0;
     for (const int corner : faces[face_index]) {
       const int vert = corner_verts[corner];
@@ -190,18 +148,9 @@ static void get_closest_mesh_corners(const Mesh &mesh,
       if (distance_sq < min_distance_sq) {
         min_distance_sq = distance_sq;
         closest_corner = corner;
-        closest_vert = vert;
       }
     }
-    if (!r_corner_indices.is_empty()) {
-      r_corner_indices[i] = closest_corner;
-    }
-    if (!r_positions.is_empty()) {
-      r_positions[i] = vert_positions[closest_vert];
-    }
-    if (!r_distances_sq.is_empty()) {
-      r_distances_sq[i] = min_distance_sq;
-    }
+    r_corner_indices[i] = closest_corner;
   });
 }
 
@@ -238,9 +187,6 @@ class SampleNearestFunction : public mf::MultiFunction {
 
   const GeometryComponent *src_component_;
 
-  /* Point clouds do not cache BVH trees currently; avoid rebuilding it on every call. */
-  bke::BVHTreeFromPointCloud pointcloud_bvh = {};
-
   mf::Signature signature_;
 
  public:
@@ -249,12 +195,6 @@ class SampleNearestFunction : public mf::MultiFunction {
   {
     source_.ensure_owns_direct_data();
     this->src_component_ = find_source_component(source_, domain_);
-    if (src_component_ && src_component_->type() == bke::GeometryComponent::Type::PointCloud) {
-      const PointCloudComponent &component = *static_cast<const PointCloudComponent *>(
-          src_component_);
-      const PointCloud &points = *component.get();
-      pointcloud_bvh = bke::bvhtree_from_pointcloud_get(points, IndexMask(points.totpoint));
-    }
 
     mf::SignatureBuilder builder{"Sample Nearest", signature_};
     builder.single_input<float3>("Position");
@@ -273,20 +213,20 @@ class SampleNearestFunction : public mf::MultiFunction {
 
     switch (src_component_->type()) {
       case GeometryComponent::Type::Mesh: {
-        const MeshComponent &component = *static_cast<const MeshComponent *>(src_component_);
+        const auto &component = *static_cast<const MeshComponent *>(src_component_);
         const Mesh &mesh = *component.get();
         switch (domain_) {
           case AttrDomain::Point:
-            get_closest_mesh_points(mesh, positions, mask, indices, {}, {});
+            get_closest_mesh_points(mesh, positions, mask, indices);
             break;
           case AttrDomain::Edge:
-            get_closest_mesh_edges(mesh, positions, mask, indices, {}, {});
+            get_closest_mesh_edges(mesh, positions, mask, indices);
             break;
           case AttrDomain::Face:
-            get_closest_mesh_faces(mesh, positions, mask, indices, {}, {});
+            get_closest_mesh_faces(mesh, positions, mask, indices);
             break;
           case AttrDomain::Corner:
-            get_closest_mesh_corners(mesh, positions, mask, indices, {}, {});
+            get_closest_mesh_corners(mesh, positions, mask, indices);
             break;
           default:
             break;
@@ -294,12 +234,22 @@ class SampleNearestFunction : public mf::MultiFunction {
         break;
       }
       case GeometryComponent::Type::PointCloud: {
-        get_closest_pointcloud_points(pointcloud_bvh, positions, mask, indices, {});
+        const auto &component = *static_cast<const bke::PointCloudComponent *>(src_component_);
+        const PointCloud &pointcloud = *component.get();
+        get_closest_pointcloud_points(pointcloud, positions, mask, indices);
         break;
       }
       default:
         break;
     }
+  }
+
+  void hash_unique(UniqueHashBytes &hash) const override
+  {
+    static constexpr int8_t id = 0;
+    hash.add(&id);
+    hash.add(domain_);
+    hash.add(src_component_);
   }
 };
 
@@ -348,7 +298,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeSampleNearest", GEO_NODE_SAMPLE_NEAREST);
+  geo_node_type_base(&ntype, "GeometryNodeSampleNearest"_ustr, GEO_NODE_SAMPLE_NEAREST);
   ntype.ui_name = "Sample Nearest";
   ntype.ui_description =
       "Find the element of a geometry closest to a position. Similar to the \"Index of Nearest\" "
@@ -365,6 +315,4 @@ static void node_register()
 }
 NOD_REGISTER_NODE(node_register)
 
-}  // namespace nodes::node_geo_sample_nearest_cc
-
-}  // namespace blender
+}  // namespace blender::nodes::node_geo_sample_nearest_cc

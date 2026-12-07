@@ -61,7 +61,15 @@ class BlenderCamera {
   float2 offset = zero_float2();
   float zoom = 1.0f;
 
+  /** 3D viewport camera view roll. */
+  float roll = 0.0f;
+  /** 3D viewport camera view horizontal flip. */
+  bool is_flipped_x = false;
+
   float2 pixelaspect = one_float2();
+
+  bool use_aspect_override = false;
+  float aspect_override = 0.0f;
 
   float aperture_ratio = 1.0f;
 
@@ -101,12 +109,10 @@ class BlenderCamera {
   int render_width = 0;
   int render_height = 0;
 
-  BoundBox2D border = BoundBox2D();
-  BoundBox2D viewport_camera_border = BoundBox2D();
-  BoundBox2D pano_viewplane = BoundBox2D();
+  BoundBox2D border = BoundBox2D::full;
+  BoundBox2D viewport_camera_border = BoundBox2D::full;
+  BoundBox2D pano_viewplane = BoundBox2D::full;
   float pano_aspectratio = 0.0f;
-
-  float passepartout_alpha = 0.5f;
 
   Transform matrix = transform_identity();
 
@@ -219,10 +225,13 @@ static void blender_camera_from_object(BlenderCamera *bcam,
                                        blender::Main &b_data,
                                        bool skip_panorama = false)
 {
-  blender::ID &b_ob_data = *static_cast<blender::ID *>(b_ob.data);
+  bcam->motion_steps = object_motion_steps(b_ob, b_ob);
 
-  if (GS(b_ob_data.name) == blender::ID_CA) {
-    blender::Camera &b_camera = blender::id_cast<blender::Camera &>(b_ob_data);
+  /* A blender local camera can be an Empty even, which has no object data. */
+  blender::ID *b_ob_data = static_cast<blender::ID *>(b_ob.data);
+
+  if (b_ob_data && b_ob_data->id_type() == blender::ID_CA) {
+    blender::Camera &b_camera = blender::id_cast<blender::Camera &>(*b_ob_data);
 
     bcam->nearclip = b_camera.clip_start;
     bcam->farclip = b_camera.clip_end;
@@ -279,10 +288,6 @@ static void blender_camera_from_object(BlenderCamera *bcam,
     bcam->ortho_scale = b_camera.ortho_scale;
 
     bcam->lens = b_camera.lens;
-
-    bcam->passepartout_alpha = (b_camera.flag & blender::CAM_SHOWPASSEPARTOUT) != 0 ?
-                                   b_camera.passepartalpha :
-                                   0.0f;
 
     if (b_camera.dof.flag & blender::CAM_DOF_ENABLED) {
       /* allow f/stop number to change aperture_size but still
@@ -353,16 +358,18 @@ static void blender_camera_from_object(BlenderCamera *bcam,
       }
     }
   }
-  else if (GS(b_ob_data.name) == blender::ID_LA) {
+  else if (b_ob_data && b_ob_data->id_type() == blender::ID_LA) {
     /* Can also look through spot light. */
-    const blender::Light &b_light = reinterpret_cast<const blender::Light &>(b_ob_data);
+    const blender::Light &b_light = reinterpret_cast<const blender::Light &>(*b_ob_data);
     const float lens = 16.0f / tanf(b_light.spotsize * 0.5f);
     if (lens > 0.0f) {
       bcam->lens = lens;
     }
   }
-
-  bcam->motion_steps = object_motion_steps(b_ob, b_ob);
+  else {
+    /* Like Blender, fall back to 35mm for other object types. */
+    bcam->lens = 35.0f;
+  }
 }
 
 static Transform blender_camera_matrix(const Transform &tfm,
@@ -396,6 +403,29 @@ static Transform blender_camera_matrix(const Transform &tfm,
   return transform_clear_scale(result);
 }
 
+static bool blender_camera_horizontal_fit(const BlenderCamera *bcam,
+                                          const int width,
+                                          const int height)
+{
+  if (bcam->sensor_fit == BlenderCamera::AUTO) {
+    const float xratio = (float)width * bcam->pixelaspect.x;
+    const float yratio = (float)height * bcam->pixelaspect.y;
+    return bcam->use_aspect_override ? (bcam->aspect_override <= 1.0f) : (xratio > yratio);
+  }
+
+  return bcam->sensor_fit == BlenderCamera::HORIZONTAL;
+}
+
+static float blender_camera_frame_fit(const BlenderCamera *bcam, const int width, const int height)
+{
+  const float frame_aspect = bcam->use_aspect_override ? bcam->aspect_override :
+                                                         float(height) / float(width);
+  const blender::float2 frame_size = blender::BKE_camera_frame_size(width, height, frame_aspect);
+
+  return blender_camera_horizontal_fit(bcam, width, height) ? width / frame_size.x :
+                                                              height / frame_size.y;
+}
+
 static void blender_camera_viewplane(BlenderCamera *bcam,
                                      const int width,
                                      const int height,
@@ -409,19 +439,13 @@ static void blender_camera_viewplane(BlenderCamera *bcam,
 
   /* compute x/y aspect and ratio */
   float2 aspect;
-  bool horizontal_fit;
+  bool horizontal_fit = blender_camera_horizontal_fit(bcam, width, height);
 
   /* sensor fitting */
-  if (bcam->sensor_fit == BlenderCamera::AUTO) {
-    horizontal_fit = (xratio > yratio);
-    sensor_size = bcam->sensor_width;
-  }
-  else if (bcam->sensor_fit == BlenderCamera::HORIZONTAL) {
-    horizontal_fit = true;
+  if (bcam->sensor_fit == BlenderCamera::AUTO || bcam->sensor_fit == BlenderCamera::HORIZONTAL) {
     sensor_size = bcam->sensor_width;
   }
   else {
-    horizontal_fit = false;
     sensor_size = bcam->sensor_height;
   }
 
@@ -452,10 +476,12 @@ static void blender_camera_viewplane(BlenderCamera *bcam,
   }
   else {
     /* Account for camera shift and 3d camera view offset. */
-    const float2 dv = 2.0f * (aspectratio * bcam->shift + bcam->offset * aspect * 2.0f);
+    const float2 shift = 2.0f * (aspectratio * bcam->shift + bcam->offset * aspect * 2.0f);
+    const blender::float2 dv = blender::BKE_camera_viewplane_offset_transform(
+        bcam->roll, bcam->is_flipped_x, blender::float2(shift.x, shift.y));
 
     /* Set viewplane for perspective or orthographic camera. */
-    viewplane = (BoundBox2D(aspect) * bcam->zoom).offset(dv);
+    viewplane = (BoundBox2D(aspect) * bcam->zoom).offset(make_float2(dv.x, dv.y));
   }
 }
 
@@ -680,13 +706,20 @@ static void blender_camera_sync(Camera *cam,
   /* transform */
   cam->set_matrix(blender_camera_matrix(bcam->matrix, bcam->type, bcam->panorama_type));
 
-  array<Transform> motion;
+  array<Transform> motion = cam->get_motion();
+  const bool update_prev = motion.empty() || scene == nullptr ||
+                           scene->need_motion() != Scene::MOTION_PASS_INTERACTIVE;
   motion.resize(bcam->motion_steps, cam->get_matrix());
+  if (bcam->motion_steps != 0) {
+    motion[bcam->motion_steps / 2] = cam->get_matrix();
+  }
   cam->set_motion(motion);
   cam->set_use_perspective_motion(false);
 
   cam->set_shuttertime(bcam->shuttertime);
-  cam->set_fov_pre(cam->get_fov());
+  if (update_prev) {
+    cam->set_fov_pre(cam->get_fov());
+  }
   cam->set_fov_post(cam->get_fov());
   cam->set_motion_position(bcam->motion_position);
 
@@ -817,7 +850,7 @@ blender::Object *BlenderSync::get_camera_object(blender::View3D *b_v3d,
     return b_camera_override;
   }
 
-  if (b_v3d && b_rv3d && b_rv3d->persp == blender::RV3D_CAMOB && b_v3d->scenelock) {
+  if (b_v3d && b_rv3d && b_rv3d->persp == blender::RV3D_CAMOB && !b_v3d->scenelock) {
     return b_v3d->camera;
   }
 
@@ -936,11 +969,17 @@ static void blender_camera_from_view(BlenderCamera *bcam,
 
   if (b_rv3d->persp == blender::RV3D_CAMOB) {
     /* camera view */
-    blender::Object *b_ob = (b_v3d->scenelock) ? b_v3d->camera : b_scene.camera;
+    blender::Object *b_ob = (b_v3d->scenelock) ? b_scene.camera : b_v3d->camera;
 
     if (b_ob) {
       blender_camera_from_object(
           bcam, b_engine, b_render, b_v3d, b_rv3d, *b_ob, b_data, skip_panorama);
+
+      /* Override the aspect, so change in viewport framing is minimized when camera parameters
+       * change. */
+      bcam->use_aspect_override = true;
+      bcam->aspect_override = (float(b_render.ysch) * b_render.yasp) /
+                              (float(b_render.xsch) * b_render.xasp);
 
       if (!skip_panorama && (bcam->type == CAMERA_PANORAMA || bcam->type == CAMERA_CUSTOM)) {
         /* in panorama or custom camera view, we map viewplane to camera border */
@@ -973,6 +1012,13 @@ static void blender_camera_from_view(BlenderCamera *bcam,
 
         /* offset */
         bcam->offset = make_float2(b_rv3d->camdx, b_rv3d->camdy);
+        bcam->roll = b_rv3d->camroll;
+        bcam->is_flipped_x = (b_rv3d->rflag & blender::RV3D_FLIP_X) != 0;
+
+        /* Zoom to fit the camera frame. */
+        const float frame_fit = blender_camera_frame_fit(bcam, width, height);
+        bcam->zoom *= frame_fit;
+        bcam->offset *= frame_fit;
       }
     }
   }
@@ -1044,118 +1090,48 @@ static void blender_camera_view_subset(blender::RenderEngine &b_engine,
   cam_box = cam * (1.0f / cam_aspect);
 }
 
-static void blender_camera_border_subset(blender::RenderEngine &b_engine,
-                                         const blender::RenderData &b_render,
-                                         blender::Scene &b_scene,
-                                         blender::Main &b_data,
-                                         blender::View3D *&b_v3d,
-                                         blender::RegionView3D *b_rv3d,
-                                         blender::Object &b_ob,
-                                         const int width,
-                                         const int height,
-                                         const BoundBox2D &border,
-                                         BoundBox2D *result)
+/* Convert a border in viewport pixels to normalized viewport coordinates. */
+static BoundBox2D blender_camera_border_normalized(const blender::rctf &border,
+                                                   const int width,
+                                                   const int height)
 {
-  /* Determine camera viewport subset. */
-  BoundBox2D view_box;
-  BoundBox2D cam_box;
-  float view_aspect;
-  blender_camera_view_subset(b_engine,
-                             b_render,
-                             b_scene,
-                             b_data,
-                             b_ob,
-                             b_v3d,
-                             b_rv3d,
-                             width,
-                             height,
-                             view_box,
-                             cam_box,
-                             view_aspect);
+  BoundBox2D result;
 
-  /* Determine viewport subset matching given border. */
-  cam_box = cam_box.make_relative_to(view_box);
-  *result = cam_box.subset(border);
+  result.left = border.xmin / (float)width;
+  result.right = border.xmax / (float)width;
+  result.bottom = border.ymin / (float)height;
+  result.top = border.ymax / (float)height;
+
+  return result;
 }
 
 static void blender_camera_border(BlenderCamera *bcam,
-                                  blender::RenderEngine &b_engine,
-                                  const blender::RenderData &b_render,
+                                  const blender::Depsgraph *b_depsgraph,
                                   blender::Scene &b_scene,
-                                  blender::Main &b_data,
                                   blender::View3D *b_v3d,
                                   blender::RegionView3D *b_rv3d,
                                   const int width,
                                   const int height)
 {
-  bool is_camera_view;
-
-  /* camera view? */
-  is_camera_view = b_rv3d->persp == blender::RV3D_CAMOB;
-
-  if (!is_camera_view) {
-    /* for non-camera view check whether render border is enabled for viewport
-     * and if so use border from 3d viewport
-     * assume viewport has got correctly clamped border already
-     */
-    if (b_v3d->flag2 & blender::V3D_RENDER_BORDER) {
-      bcam->border.left = b_v3d->render_border.xmin;
-      bcam->border.right = b_v3d->render_border.xmax;
-      bcam->border.bottom = b_v3d->render_border.ymin;
-      bcam->border.top = b_v3d->render_border.ymax;
-    }
-    return;
-  }
-
-  blender::Object *b_ob = (b_v3d->scenelock) ? b_v3d->camera : b_scene.camera;
-
-  if (!b_ob) {
-    return;
-  }
-
   /* Determine camera border inside the viewport. */
-  const BoundBox2D full_border;
-  blender_camera_border_subset(b_engine,
-                               b_render,
-                               b_scene,
-                               b_data,
-                               b_v3d,
-                               b_rv3d,
-                               *b_ob,
-                               width,
-                               height,
-                               full_border,
-                               &bcam->viewport_camera_border);
-
-  if (b_render.mode & blender::R_BORDER) {
-    bcam->border.left = b_render.border.xmin;
-    bcam->border.right = b_render.border.xmax;
-    bcam->border.bottom = b_render.border.ymin;
-    bcam->border.top = b_render.border.ymax;
-  }
-  else if (bcam->passepartout_alpha == 1.0f) {
-    bcam->border = full_border;
-  }
-  else {
-    return;
+  if (b_rv3d->persp == blender::RV3D_CAMOB && b_v3d->camera) {
+    const blender::rctf camera_border = BKE_camera_view_border(
+        &b_scene, b_depsgraph, b_v3d, b_rv3d, width, height, false, false, true);
+    bcam->viewport_camera_border = blender_camera_border_normalized(camera_border, width, height);
   }
 
-  /* Determine viewport subset matching camera border. */
-  blender_camera_border_subset(b_engine,
-                               b_render,
-                               b_scene,
-                               b_data,
-                               b_v3d,
-                               b_rv3d,
-                               *b_ob,
-                               width,
-                               height,
-                               bcam->border,
-                               &bcam->border);
-  bcam->border = bcam->border.clamp();
+  /* Determine border to render. */
+  blender::rctf border;
+  if (BKE_camera_view_render_border(
+          &b_scene, b_depsgraph, b_v3d, b_rv3d, width, height, &border, nullptr))
+  {
+    bcam->border = blender_camera_border_normalized(border, width, height);
+    bcam->border = bcam->border.clamp();
+  }
 }
 
-void BlenderSync::sync_view(blender::View3D *b_v3d,
+void BlenderSync::sync_view(const blender::Depsgraph *b_depsgraph,
+                            blender::View3D *b_v3d,
                             blender::RegionView3D *b_rv3d,
                             const int width,
                             const int height)
@@ -1164,8 +1140,8 @@ void BlenderSync::sync_view(blender::View3D *b_v3d,
   BlenderCamera bcam(b_render_settings);
   blender_camera_from_view(
       &bcam, *b_engine, b_render_settings, *b_scene, *b_data, b_v3d, b_rv3d, width, height);
-  blender_camera_border(
-      &bcam, *b_engine, b_render_settings, *b_scene, *b_data, b_v3d, b_rv3d, width, height);
+  blender_camera_border(&bcam, b_depsgraph, *b_scene, b_v3d, b_rv3d, width, height);
+  bcam.motion_steps = scene->need_motion() == Scene::MOTION_PASS_INTERACTIVE ? 2 : 0;
   blender::PointerRNA scene_rna_ptr = RNA_id_pointer_create(&b_scene->id);
   blender::PointerRNA cscene = RNA_pointer_get(&scene_rna_ptr, "cycles");
   blender_camera_sync(scene->camera, scene, &bcam, width, height, "", &cscene);

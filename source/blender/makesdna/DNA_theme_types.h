@@ -67,15 +67,16 @@ typedef struct uiFontStyle {
   float points;
   /** Style hint. */
   short italic, bold;
-  /** Value is amount of pixels blur. */
-  short shadow;
-  /** Shadow offset in pixels. */
-  short shadx, shady;
+  /* Deprecated text shadow settings, only read in versioning. */
+  /** Moved to #ThemeUI::text_shadow_type. */
+  short shadow_legacy;
+  /** Moved to #ThemeUI::text_shadow_offset. */
+  short shadx_legacy, shady_legacy;
   char _pad0[2];
-  /** Total alpha. */
-  float shadowalpha;
-  /** 1 value, typically white or black anyway. */
-  float shadowcolor;
+  /** Moved to use the alpha value of #ThemeUI::text_shadow_color. */
+  float shadowalpha_legacy;
+  /** Moved to #ThemeUI::text_shadow_color. */
+  float shadowcolor_legacy;
   /** Weight class 100-900, 400 is normal. */
   int character_weight;
 } uiFontStyle;
@@ -238,7 +239,12 @@ typedef struct ThemeUI {
   unsigned char transparent_checker_primary[4], transparent_checker_secondary[4];
   unsigned char transparent_checker_size;
   unsigned char link[4];
-  char _pad1[1];
+
+  /* Text Shadow. */
+  /** Shadow type, see #FontShadowType. */
+  unsigned char text_shadow_type;
+  unsigned char text_shadow_color[4];
+  short text_shadow_offset[2];
 
   float icon_alpha;
   float icon_saturation;
@@ -299,18 +305,12 @@ typedef struct ThemeSpace {
   char background_type;
   char _pad0[3];
 
-  /** Panel title. */
-  unsigned char title[4];
+  /* General text color. */
   unsigned char text[4];
   unsigned char text_hi[4];
 
-  /* header colors */
-  /** Region background. */
+  /* Header background. */
   unsigned char header[4];
-  /** Unused. */
-  unsigned char header_title[4];
-  unsigned char header_text[4];
-  unsigned char header_text_hi[4];
 
   /* button/tool regions */
   unsigned char shade1[4];
@@ -318,7 +318,7 @@ typedef struct ThemeSpace {
 
   unsigned char hilite[4];
   unsigned char grid[4], grid_major[4];
-  char _pad5[4];
+  float grid_axis_brightness;
 
   unsigned char view_overlay[4];
 
@@ -357,6 +357,7 @@ typedef struct ThemeSpace {
   unsigned char console_cursor[4], console_select[4];
 
   unsigned char vertex_size, edge_width, outline_width, obcenter_dia, facedot_size;
+  /** Deprecated, moved to #UserDef::noodle_curving. */
   unsigned char noodle_curving;
   unsigned char grid_levels;
   char _pad2[2];

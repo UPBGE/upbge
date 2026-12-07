@@ -12,8 +12,9 @@
 
 #include "DNA_meshdata_types.h"
 
-#include "BLI_math_geom.h"
-#include "BLI_math_vector.h"
+#include "BLI_map.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_customdata.hh"
@@ -42,8 +43,7 @@ enum {
 void bmo_extrude_discrete_faces_exec(BMesh *bm, BMOperator *op)
 {
   const bool use_select_history = BMO_slot_bool_get(op->slots_in, "use_select_history");
-  GHash *select_history_map = nullptr;
-
+  Map<BMElem *, BMEditSelection *> select_history_map;
   BMOIter siter;
   BMFace *f_org;
 
@@ -61,9 +61,9 @@ void bmo_extrude_discrete_faces_exec(BMesh *bm, BMOperator *op)
     f_new = BM_face_copy(bm, f_org, true, true);
     BMO_face_flag_enable(bm, f_new, EXT_KEEP);
 
-    if (select_history_map) {
-      BMEditSelection *ese;
-      ese = static_cast<BMEditSelection *>(BLI_ghash_lookup(select_history_map, f_org));
+    if (!select_history_map.is_empty()) {
+      BMEditSelection *ese = select_history_map.lookup_default(reinterpret_cast<BMElem *>(f_org),
+                                                               nullptr);
       if (ese) {
         ese->ele = reinterpret_cast<BMElem *>(f_new);
       }
@@ -91,24 +91,20 @@ void bmo_extrude_discrete_faces_exec(BMesh *bm, BMOperator *op)
       l_side_iter = l_side_iter->next;
       BM_elem_attrs_copy(bm, l_org, l_side_iter);
 
-      if (select_history_map) {
+      if (!select_history_map.is_empty()) {
         BMEditSelection *ese;
 
-        ese = static_cast<BMEditSelection *>(BLI_ghash_lookup(select_history_map, l_org->v));
+        ese = select_history_map.lookup_default(reinterpret_cast<BMElem *>(l_org->v), nullptr);
         if (ese) {
           ese->ele = reinterpret_cast<BMElem *>(l_new->v);
         }
-        ese = static_cast<BMEditSelection *>(BLI_ghash_lookup(select_history_map, l_org->e));
+        ese = select_history_map.lookup_default(reinterpret_cast<BMElem *>(l_org->e), nullptr);
         if (ese) {
           ese->ele = reinterpret_cast<BMElem *>(l_new->e);
         }
       }
 
     } while (((void)(l_new = l_new->next), (l_org = l_org->next)) != l_org_first);
-  }
-
-  if (select_history_map) {
-    BLI_ghash_free(select_history_map, nullptr, nullptr);
   }
 
   BMO_op_callf(bm, op->flag, "delete geom=%ff context=%i", EXT_DEL, DEL_ONLYFACES);
@@ -136,7 +132,7 @@ static void bm_extrude_copy_face_loop_attributes(BMesh *bm, BMFace *f)
   BMLoop *l_other_0;
   BMLoop *l_other_1;
 
-  if (UNLIKELY(l_first_0 == l_first_0->radial_next)) {
+  if (l_first_0 == l_first_0->radial_next) [[unlikely]] {
     return;
   }
 
@@ -155,13 +151,11 @@ static void bm_extrude_copy_face_loop_attributes(BMesh *bm, BMFace *f)
 }
 
 /* Disable the skin root flag on the input vert, assumes that the vert
- * data includes an CD_MVERT_SKIN layer */
+ * data includes a "skin_modifier_root" layer. */
 static void bm_extrude_disable_skin_root(BMesh *bm, BMVert *v)
 {
-  MVertSkin *vs;
-
-  vs = static_cast<MVertSkin *>(CustomData_bmesh_get(&bm->vdata, v->head.data, CD_MVERT_SKIN));
-  vs->flag &= ~MVERT_SKIN_ROOT;
+  const int offset = CustomData_get_offset_named(&bm->vdata, CD_PROP_BOOL, "skin_modifier_root");
+  BM_ELEM_CD_SET_BOOL(v, offset, false);
 }
 
 void bmo_extrude_edge_only_exec(BMesh *bm, BMOperator *op)
@@ -171,6 +165,7 @@ void bmo_extrude_edge_only_exec(BMesh *bm, BMOperator *op)
   BMFace *f;
   BMEdge *e, *e_new;
   const bool use_normal_flip = BMO_slot_bool_get(op->slots_in, "use_normal_flip");
+  const short mat_nr = BMO_slot_int_get(op->slots_in, "mat_nr");
 
   BMO_ITER (e, &siter, op->slots_in, "edges", BM_EDGE) {
     BMO_edge_flag_enable(bm, e, EXT_INPUT);
@@ -187,11 +182,11 @@ void bmo_extrude_edge_only_exec(BMesh *bm, BMOperator *op)
 
   BMO_op_exec(bm, &dupeop);
 
-  /* disable root flag on all new skin nodes */
-  if (CustomData_has_layer(&bm->vdata, CD_MVERT_SKIN)) {
-    BMVert *v;
-    BMO_ITER (v, &siter, dupeop.slots_out, "geom.out", BM_VERT) {
-      bm_extrude_disable_skin_root(bm, v);
+  /* Disable root flag on original skin nodes. */
+  if (CustomData_has_layer_named(&bm->vdata, CD_PROP_BOOL, "skin_modifier_root")) {
+    BMO_ITER (e, &siter, op->slots_in, "edges", BM_EDGE) {
+      bm_extrude_disable_skin_root(bm, e->v1);
+      bm_extrude_disable_skin_root(bm, e->v2);
     }
   }
 
@@ -216,6 +211,7 @@ void bmo_extrude_edge_only_exec(BMesh *bm, BMOperator *op)
     }
     /* not sure what to do about example face, pass nullptr for now */
     f = BM_face_create_verts(bm, f_verts, 4, nullptr, BM_CREATE_NOP, true);
+    f->mat_nr = mat_nr;
     bm_extrude_copy_face_loop_attributes(bm, f);
 
     if (BMO_edge_flag_test(bm, e, EXT_INPUT)) {
@@ -239,8 +235,9 @@ void bmo_extrude_vert_indiv_exec(BMesh *bm, BMOperator *op)
   BMOIter siter;
   BMVert *v, *dupev;
   BMEdge *e;
-  const bool has_vskin = CustomData_has_layer(&bm->vdata, CD_MVERT_SKIN);
-  GHash *select_history_map = nullptr;
+  const bool has_vskin = CustomData_has_layer_named(
+      &bm->vdata, CD_PROP_BOOL, "skin_modifier_root");
+  Map<BMElem *, BMEditSelection *> select_history_map;
 
   if (use_select_history) {
     select_history_map = BM_select_history_map_create(bm);
@@ -256,9 +253,9 @@ void bmo_extrude_vert_indiv_exec(BMesh *bm, BMOperator *op)
       bm_extrude_disable_skin_root(bm, v);
     }
 
-    if (select_history_map) {
-      BMEditSelection *ese;
-      ese = static_cast<BMEditSelection *>(BLI_ghash_lookup(select_history_map, v));
+    if (!select_history_map.is_empty()) {
+      BMEditSelection *ese = select_history_map.lookup_default(reinterpret_cast<BMElem *>(v),
+                                                               nullptr);
       if (ese) {
         ese->ele = reinterpret_cast<BMElem *>(dupev);
       }
@@ -273,10 +270,6 @@ void bmo_extrude_vert_indiv_exec(BMesh *bm, BMOperator *op)
 
     e = BM_edge_create(bm, v, dupev, nullptr, BM_CREATE_NOP);
     BMO_edge_flag_enable(bm, e, EXT_KEEP);
-  }
-
-  if (select_history_map) {
-    BLI_ghash_free(select_history_map, nullptr, nullptr);
   }
 
   BMO_slot_buffer_from_enabled_flag(bm, op, op->slots_out, "verts.out", BM_VERT, EXT_KEEP);
@@ -332,6 +325,7 @@ void bmo_extrude_face_region_exec(BMesh *bm, BMOperator *op)
                                                           "use_normal_from_adjacent");
   const bool use_dissolve_ortho_edges = BMO_slot_bool_get(op->slots_in,
                                                           "use_dissolve_ortho_edges");
+  const short mat_nr = BMO_slot_int_get(op->slots_in, "mat_nr");
 
   /* initialize our sub-operators */
   BMO_op_initf(bm,
@@ -414,9 +408,13 @@ void bmo_extrude_face_region_exec(BMesh *bm, BMOperator *op)
   BMO_slot_copy(op, slots_in, "geom", &dupeop, slots_in, "geom");
   BMO_op_exec(bm, &dupeop);
 
-  /* disable root flag on all new skin nodes */
-  if (CustomData_has_layer(&bm->vdata, CD_MVERT_SKIN)) {
-    BMO_ITER (v, &siter, dupeop.slots_out, "geom.out", BM_VERT) {
+  /* Disable root flag on original skin nodes. */
+  if (CustomData_has_layer_named(&bm->vdata, CD_PROP_BOOL, "skin_modifier_root")) {
+    BMO_ITER (e, &siter, op->slots_in, "geom", BM_EDGE) {
+      bm_extrude_disable_skin_root(bm, e->v1);
+      bm_extrude_disable_skin_root(bm, e->v2);
+    }
+    BMO_ITER (v, &siter, op->slots_in, "geom", BM_VERT) {
       bm_extrude_disable_skin_root(bm, v);
     }
   }
@@ -572,6 +570,7 @@ void bmo_extrude_face_region_exec(BMesh *bm, BMOperator *op)
     f = BM_face_create_verts(bm, f_verts, 4, nullptr, BM_CREATE_NOP, true);
 #endif
 
+    f->mat_nr = mat_nr;
     bm_extrude_copy_face_loop_attributes(bm, f);
     if (join_face) {
       BMVert *v1 = e->v1;

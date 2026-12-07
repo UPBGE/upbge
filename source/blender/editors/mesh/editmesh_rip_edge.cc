@@ -15,7 +15,7 @@
 #include "BKE_editmesh.hh"
 #include "BKE_layer.hh"
 
-#include "BLI_math_geom.h"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
 
 #include "WM_types.hh"
@@ -50,8 +50,7 @@ static wmOperatorStatus edbm_rip_edge_exec(bContext *C, wmOperator *op)
   normalize_v3(ray_dir);
 
   for (Object *obedit : objects) {
-    BMEditMesh *em = BKE_editmesh_from_object(obedit);
-    BMesh *bm = em->bm;
+    BMesh *bm = BKE_editmesh_bmesh_ensure(obedit);
 
     BMIter viter;
     BMVert *v;

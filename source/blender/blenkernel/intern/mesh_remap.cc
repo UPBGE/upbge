@@ -15,29 +15,33 @@
 #include "MEM_guardedalloc.h"
 
 #include "BLI_array.hh"
-#include "BLI_astar.h"
+#include "BLI_astar.hh"
 #include "BLI_bit_vector.hh"
 #include "BLI_index_mask.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_solvers.h"
-#include "BLI_math_statistics.h"
-#include "BLI_math_vector.h"
-#include "BLI_memarena.h"
-#include "BLI_polyfill_2d.h"
-#include "BLI_rand.h"
-#include "BLI_utildefines.h"
+#include "BLI_math_geom.hh"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_solvers.hh"
+#include "BLI_math_statistics.hh"
+#include "BLI_math_vector.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_memarena.hh"
+#include "BLI_polyfill_2d.hh"
+#include "BLI_rand_c.hh"
+#include "BLI_utildefines.hh"
+#include "BLI_vector.hh"
 
 #include "DNA_modifier_enums.h"
 
 #include "BKE_attribute.hh"
+#include "BKE_bvh.hh"
 #include "BKE_bvhutils.hh"
 #include "BKE_customdata.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_mapping.hh"
 #include "BKE_mesh_remap.hh" /* own include */
 
-#include "BLI_strict_flags.h" /* IWYU pragma: keep. Keep last. */
+#include "BLI_strict_flags.hh" /* IWYU pragma: keep. Keep last. */
 
 namespace blender {
 
@@ -46,6 +50,21 @@ static CLG_LogRef LOG = {"geom.mesh"};
 /* -------------------------------------------------------------------- */
 /** \name Some Generic Helpers
  * \{ */
+
+static bool mesh_remap_bvh_query_nearest(const bke::bvh::Tree &tree,
+                                         const float3 &co,
+                                         const float max_dist,
+                                         int *r_index,
+                                         float *r_hit_dist)
+{
+  const std::optional<bke::bvh::ClosestPointResult> nearest = tree.closest_point(co, max_dist);
+  if (!nearest) {
+    return false;
+  }
+  *r_index = int(nearest->index);
+  *r_hit_dist = math::distance(co, nearest->position);
+  return true;
+}
 
 static bool mesh_remap_bvhtree_query_nearest(bke::BVHTreeFromMesh *treedata,
                                              BVHTreeNearest *nearest,
@@ -121,26 +140,23 @@ float BKE_mesh_remap_calc_difference_from_mesh(const SpaceTransform *space_trans
                                                const Span<float3> vert_positions_dst,
                                                const Mesh *me_src)
 {
-  BVHTreeNearest nearest = {0};
   float hit_dist;
 
   float result = 0.0f;
   int i;
 
-  bke::BVHTreeFromMesh treedata = me_src->bvh_verts();
-  nearest.index = -1;
+  const bke::bvh::Tree &tree = me_src->bvh_verts();
 
   for (i = 0; i < vert_positions_dst.size(); i++) {
-    float tmp_co[3];
-
-    copy_v3_v3(tmp_co, vert_positions_dst[i]);
+    float3 tmp_co = vert_positions_dst[i];
 
     /* Convert the vertex to tree coordinates, if needed. */
     if (space_transform) {
       BLI_space_transform_apply(space_transform, tmp_co);
     }
 
-    if (mesh_remap_bvhtree_query_nearest(&treedata, &nearest, tmp_co, FLT_MAX, &hit_dist)) {
+    int index;
+    if (mesh_remap_bvh_query_nearest(tree, tmp_co, FLT_MAX, &index, &hit_dist)) {
       result += 1.0f / (hit_dist + 1.0f);
     }
     else {
@@ -349,48 +365,38 @@ static int mesh_remap_interp_face_data_get(const IndexRange face,
                                            const Span<int> corner_verts,
                                            const Span<float3> positions_src,
                                            const float point[3],
-                                           size_t *buff_size,
-                                           float (**vcos)[3],
+                                           Vector<float3> &vcos,
                                            const bool use_loops,
-                                           int **indices,
-                                           float **weights,
+                                           Vector<int> &indices,
+                                           Vector<float> &weights,
                                            const bool do_weights,
                                            int *r_closest_index)
 {
-  float (*vco)[3];
   float ref_dist_sq = FLT_MAX;
-  int *index;
   const int sources_num = int(face.size());
-  int i;
 
-  if (size_t(sources_num) > *buff_size) {
-    *buff_size = size_t(sources_num);
-    *vcos = static_cast<float (*)[3]>(
-        MEM_realloc_uninitialized(*vcos, sizeof(**vcos) * *buff_size));
-    *indices = static_cast<int *>(
-        MEM_realloc_uninitialized(*indices, sizeof(**indices) * *buff_size));
-    if (do_weights) {
-      *weights = static_cast<float *>(
-          MEM_realloc_uninitialized(*weights, sizeof(**weights) * *buff_size));
-    }
+  vcos.resize(sources_num);
+  indices.resize(sources_num);
+  if (do_weights) {
+    weights.resize(sources_num);
   }
 
-  for (i = 0, vco = *vcos, index = *indices; i < sources_num; i++, vco++, index++) {
+  for (const int64_t i : face.index_range()) {
     const int vert = corner_verts[face[i]];
-    *index = use_loops ? int(face[i]) : vert;
-    copy_v3_v3(*vco, positions_src[vert]);
+    indices[i] = use_loops ? int(face[i]) : vert;
+    vcos[i] = positions_src[vert];
     if (r_closest_index) {
       /* Find closest vert/loop in this case. */
-      const float dist_sq = len_squared_v3v3(point, *vco);
+      const float dist_sq = len_squared_v3v3(point, vcos[i]);
       if (dist_sq < ref_dist_sq) {
         ref_dist_sq = dist_sq;
-        *r_closest_index = *index;
+        *r_closest_index = indices[i];
       }
     }
   }
 
   if (do_weights) {
-    interp_weights_poly_v3(*weights, *vcos, sources_num, point);
+    math::interp_weights_poly(weights, vcos, float3(point));
   }
 
   return sources_num;
@@ -467,20 +473,19 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
     float tmp_co[3], tmp_no[3];
 
     if (mode == MREMAP_MODE_VERT_NEAREST) {
-      treedata = me_src->bvh_verts();
-      nearest.index = -1;
+      const bke::bvh::Tree &tree = me_src->bvh_verts();
 
       for (i = 0; i < vert_positions_dst.size(); i++) {
-        copy_v3_v3(tmp_co, vert_positions_dst[i]);
+        float3 co = vert_positions_dst[i];
 
         /* Convert the vertex to tree coordinates, if needed. */
         if (space_transform) {
-          BLI_space_transform_apply(space_transform, tmp_co);
+          BLI_space_transform_apply(space_transform, co);
         }
 
-        if (mesh_remap_bvhtree_query_nearest(&treedata, &nearest, tmp_co, max_dist_sq, &hit_dist))
-        {
-          mesh_remap_item_define(r_map, i, hit_dist, 0, 1, &nearest.index, &full_weight);
+        int index;
+        if (mesh_remap_bvh_query_nearest(tree, co, max_dist, &index, &hit_dist)) {
+          mesh_remap_item_define(r_map, i, hit_dist, 0, 1, &index, &full_weight);
         }
         else {
           /* No source for this dest vertex! */
@@ -492,26 +497,25 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
       const Span<int2> edges_src = me_src->edges();
       const Span<float3> positions_src = me_src->vert_positions();
 
-      treedata = me_src->bvh_edges();
-      nearest.index = -1;
+      const bke::bvh::Tree &tree = me_src->bvh_edges();
 
       for (i = 0; i < vert_positions_dst.size(); i++) {
-        copy_v3_v3(tmp_co, vert_positions_dst[i]);
+        float3 co = vert_positions_dst[i];
 
         /* Convert the vertex to tree coordinates, if needed. */
         if (space_transform) {
-          BLI_space_transform_apply(space_transform, tmp_co);
+          BLI_space_transform_apply(space_transform, co);
         }
 
-        if (mesh_remap_bvhtree_query_nearest(&treedata, &nearest, tmp_co, max_dist_sq, &hit_dist))
-        {
-          const int2 &edge = edges_src[nearest.index];
+        int edge_index;
+        if (mesh_remap_bvh_query_nearest(tree, co, max_dist, &edge_index, &hit_dist)) {
+          const int2 &edge = edges_src[edge_index];
           const float *v1cos = positions_src[edge[0]];
           const float *v2cos = positions_src[edge[1]];
 
           if (mode == MREMAP_MODE_VERT_EDGE_NEAREST) {
-            const float dist_v1 = len_squared_v3v3(tmp_co, v1cos);
-            const float dist_v2 = len_squared_v3v3(tmp_co, v2cos);
+            const float dist_v1 = len_squared_v3v3(co, v1cos);
+            const float dist_v2 = len_squared_v3v3(co, v2cos);
             const int index = (dist_v1 > dist_v2) ? edge[1] : edge[0];
             mesh_remap_item_define(r_map, i, hit_dist, 0, 1, &index, &full_weight);
           }
@@ -523,7 +527,7 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
             indices[1] = edge[1];
 
             /* Weight is inverse of point factor here... */
-            weights[0] = line_point_factor_v3(tmp_co, v2cos, v1cos);
+            weights[0] = line_point_factor_v3(co, v2cos, v1cos);
             CLAMP(weights[0], 0.0f, 1.0f);
             weights[1] = 1.0f - weights[0];
 
@@ -547,10 +551,9 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
       const Span<float3> vert_normals_dst = me_dst->vert_normals();
       const Span<int> tri_faces = me_src->corner_tri_faces();
 
-      size_t tmp_buff_size = MREMAP_DEFAULT_BUFSIZE;
-      float (*vcos)[3] = MEM_new_array_uninitialized<float[3]>(tmp_buff_size, __func__);
-      int *indices = MEM_new_array_uninitialized<int>(tmp_buff_size, __func__);
-      float *weights = MEM_new_array_uninitialized<float>(tmp_buff_size, __func__);
+      Vector<float3> vcos;
+      Vector<int> indices;
+      Vector<float> weights;
 
       treedata = me_src->bvh_corner_tris();
 
@@ -573,15 +576,15 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
                                                                     corner_verts_src,
                                                                     positions_src,
                                                                     rayhit.co,
-                                                                    &tmp_buff_size,
-                                                                    &vcos,
+                                                                    vcos,
                                                                     false,
-                                                                    &indices,
-                                                                    &weights,
+                                                                    indices,
+                                                                    weights,
                                                                     true,
                                                                     nullptr);
 
-            mesh_remap_item_define(r_map, i, hit_dist, 0, sources_num, indices, weights);
+            mesh_remap_item_define(
+                r_map, i, hit_dist, 0, sources_num, indices.data(), weights.data());
           }
           else {
             /* No source for this dest vertex! */
@@ -611,11 +614,10 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
                                               corner_verts_src,
                                               positions_src,
                                               nearest.co,
-                                              &tmp_buff_size,
-                                              &vcos,
+                                              vcos,
                                               false,
-                                              &indices,
-                                              &weights,
+                                              indices,
+                                              weights,
                                               false,
                                               &index);
 
@@ -626,15 +628,15 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
                                                                       corner_verts_src,
                                                                       positions_src,
                                                                       nearest.co,
-                                                                      &tmp_buff_size,
-                                                                      &vcos,
+                                                                      vcos,
                                                                       false,
-                                                                      &indices,
-                                                                      &weights,
+                                                                      indices,
+                                                                      weights,
                                                                       true,
                                                                       nullptr);
 
-              mesh_remap_item_define(r_map, i, hit_dist, 0, sources_num, indices, weights);
+              mesh_remap_item_define(
+                  r_map, i, hit_dist, 0, sources_num, indices.data(), weights.data());
             }
           }
           else {
@@ -643,10 +645,6 @@ void BKE_mesh_remap_calc_verts_from_mesh(const int mode,
           }
         }
       }
-
-      MEM_delete(vcos);
-      MEM_delete(indices);
-      MEM_delete(weights);
     }
     else {
       CLOG_WARN(&LOG, "Unsupported mesh-to-mesh vertex mapping mode (%d)!", mode);
@@ -707,8 +705,7 @@ void BKE_mesh_remap_calc_edges_from_mesh(const int mode,
       const GroupedSpan<int> vert_to_edge_src_map = bke::mesh::build_vert_to_edge_map(
           edges_src, num_verts_src, vert_to_edge_src_offsets, vert_to_edge_src_indices);
 
-      treedata = me_src->bvh_verts();
-      nearest.index = -1;
+      const bke::bvh::Tree &tree = me_src->bvh_verts();
 
       for (i = 0; i < edges_dst.size(); i++) {
         const int2 &e_dst = edges_dst[i];
@@ -721,18 +718,17 @@ void BKE_mesh_remap_calc_edges_from_mesh(const int mode,
 
           /* Compute closest verts only once! */
           if (v_dst_to_src_map[vidx_dst].hit_dist == -1.0f) {
-            copy_v3_v3(tmp_co, vert_positions_dst[vidx_dst]);
+            float3 co = vert_positions_dst[vidx_dst];
 
             /* Convert the vertex to tree coordinates, if needed. */
             if (space_transform) {
-              BLI_space_transform_apply(space_transform, tmp_co);
+              BLI_space_transform_apply(space_transform, co);
             }
 
-            if (mesh_remap_bvhtree_query_nearest(
-                    &treedata, &nearest, tmp_co, max_dist_sq, &hit_dist))
-            {
+            int index;
+            if (mesh_remap_bvh_query_nearest(tree, co, max_dist, &index, &hit_dist)) {
               v_dst_to_src_map[vidx_dst].hit_dist = hit_dist;
-              v_dst_to_src_map[vidx_dst].index = nearest.index;
+              v_dst_to_src_map[vidx_dst].index = index;
             }
             else {
               /* No source for this dest vert! */
@@ -810,23 +806,20 @@ void BKE_mesh_remap_calc_edges_from_mesh(const int mode,
       MEM_delete(v_dst_to_src_map);
     }
     else if (mode == MREMAP_MODE_EDGE_NEAREST) {
-      treedata = me_src->bvh_edges();
-      nearest.index = -1;
+      const bke::bvh::Tree &tree = me_src->bvh_edges();
 
       for (i = 0; i < edges_dst.size(); i++) {
-        interp_v3_v3v3(tmp_co,
-                       vert_positions_dst[edges_dst[i][0]],
-                       vert_positions_dst[edges_dst[i][1]],
-                       0.5f);
+        float3 co = math::midpoint(vert_positions_dst[edges_dst[i][0]],
+                                   vert_positions_dst[edges_dst[i][1]]);
 
         /* Convert the vertex to tree coordinates, if needed. */
         if (space_transform) {
-          BLI_space_transform_apply(space_transform, tmp_co);
+          BLI_space_transform_apply(space_transform, co);
         }
 
-        if (mesh_remap_bvhtree_query_nearest(&treedata, &nearest, tmp_co, max_dist_sq, &hit_dist))
-        {
-          mesh_remap_item_define(r_map, i, hit_dist, 0, 1, &nearest.index, &full_weight);
+        int index;
+        if (mesh_remap_bvh_query_nearest(tree, co, max_dist, &index, &hit_dist)) {
+          mesh_remap_item_define(r_map, i, hit_dist, 0, 1, &index, &full_weight);
         }
         else {
           /* No source for this dest edge! */
@@ -897,7 +890,8 @@ void BKE_mesh_remap_calc_edges_from_mesh(const int mode,
       /* Here it's simpler to just allocate for all edges :/ */
       float *weights = MEM_new_array_uninitialized<float>(size_t(numedges_src), __func__);
 
-      treedata = me_src->bvh_edges();
+      /* This mode casts rays against the edges, which #Mesh::bvh_edges() doesn't yet support. */
+      treedata = me_src->bvh_edges_legacy();
 
       const Span<float3> vert_normals_dst = me_dst->vert_normals();
 
@@ -1024,7 +1018,7 @@ static void mesh_island_to_astar_graph_edge_process(MeshIslandStore *islands,
     const int pidx_isld = islands ? face_island_index_map[pidx] : pidx;
     void *custom_data = is_edge_innercut ? POINTER_FROM_INT(edge_idx) : POINTER_FROM_INT(-1);
 
-    if (UNLIKELY(islands && (islands->items_to_islands[face.start()] != island_index))) {
+    if (islands && (islands->items_to_islands[face.start()] != island_index)) [[unlikely]] {
       /* face not in current island, happens with border edges... */
       face_island_indices[i] = -1;
       continue;
@@ -1214,6 +1208,9 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
   }
   else {
     Array<bke::BVHTreeFromMesh> treedata;
+    /** Trees owned for each island, referenced by #vert_trees. */
+    Array<bke::bvh::Tree> island_vert_trees;
+    Array<const bke::bvh::Tree *> vert_trees;
     BVHTreeNearest nearest = {0};
     BVHTreeRayHit rayhit = {0};
     int num_trees = 0;
@@ -1262,21 +1259,14 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
     Span<int3> corner_tris_src;
     Span<int> tri_faces_src;
 
-    size_t buff_size_interp = MREMAP_DEFAULT_BUFSIZE;
-    float (*vcos_interp)[3] = nullptr;
-    int *indices_interp = nullptr;
-    float *weights_interp = nullptr;
+    Vector<float3> vcos_interp;
+    Vector<int> indices_interp;
+    Vector<float> weights_interp;
 
     int tindex, pidx_dst, lidx_dst, plidx_dst, pidx_src, lidx_src, plidx_src;
 
-    IslandResult **islands_res;
-    size_t islands_res_buff_size = MREMAP_DEFAULT_BUFSIZE;
-
-    if (!use_from_vert) {
-      vcos_interp = MEM_new_array_uninitialized<float[3]>(buff_size_interp, __func__);
-      indices_interp = MEM_new_array_uninitialized<int>(buff_size_interp, __func__);
-      weights_interp = MEM_new_array_uninitialized<float>(buff_size_interp, __func__);
-    }
+    /* Results for each corner of the current destination face, for each island tree. */
+    Array<Vector<IslandResult>> islands_res;
 
     {
       const bool need_lnors_src = (mode & MREMAP_USE_LOOP) && (mode & MREMAP_USE_NORMAL);
@@ -1381,7 +1371,9 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
 
     /* Build our BVHtrees, either from verts or tessfaces. */
     if (use_from_vert) {
+      vert_trees.reinitialize(num_trees);
       if (use_islands) {
+        island_vert_trees.reinitialize(num_trees);
         BitVector<> verts_active(num_verts_src);
 
         for (tindex = 0; tindex < num_trees; tindex++) {
@@ -1395,13 +1387,14 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
             }
           }
           IndexMaskMemory memory;
-          treedata[tindex] = bke::bvhtree_from_mesh_verts_ex(
+          island_vert_trees[tindex] = bke::bvh::Tree::from_points(
               positions_src, IndexMask::from_bits(verts_active, memory));
+          vert_trees[tindex] = &island_vert_trees[tindex];
         }
       }
       else {
         BLI_assert(num_trees == 1);
-        treedata[0] = me_src->bvh_verts();
+        vert_trees[0] = &me_src->bvh_verts();
       }
     }
     else { /* We use faces. */
@@ -1434,11 +1427,7 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
     }
 
     /* And check each dest face! */
-    islands_res = MEM_new_array_uninitialized<IslandResult *>(size_t(num_trees), __func__);
-    for (tindex = 0; tindex < num_trees; tindex++) {
-      islands_res[tindex] = MEM_new_array_uninitialized<IslandResult>(islands_res_buff_size,
-                                                                      __func__);
-    }
+    islands_res.reinitialize(num_trees);
     const Span<int> tri_faces = me_src->corner_tri_faces();
 
     for (pidx_dst = 0; pidx_dst < faces_dst.size(); pidx_dst++) {
@@ -1457,12 +1446,8 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
         }
       }
 
-      if (size_t(face_dst.size()) > islands_res_buff_size) {
-        islands_res_buff_size = size_t(face_dst.size()) + MREMAP_DEFAULT_BUFSIZE;
-        for (tindex = 0; tindex < num_trees; tindex++) {
-          islands_res[tindex] = static_cast<IslandResult *>(MEM_realloc_uninitialized(
-              islands_res[tindex], sizeof(**islands_res) * islands_res_buff_size));
-        }
+      for (Vector<IslandResult> &island_res : islands_res) {
+        island_res.resize(face_dst.size());
       }
 
       for (tindex = 0; tindex < num_trees; tindex++) {
@@ -1473,15 +1458,16 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
           if (use_from_vert) {
             Span<int> vert_to_refelem_map_src;
 
-            copy_v3_v3(tmp_co, vert_positions_dst[vert_dst]);
-            nearest.index = -1;
+            float3 co = vert_positions_dst[vert_dst];
 
             /* Convert the vertex to tree coordinates, if needed. */
             if (space_transform) {
-              BLI_space_transform_apply(space_transform, tmp_co);
+              BLI_space_transform_apply(space_transform, co);
             }
 
-            if (mesh_remap_bvhtree_query_nearest(tdata, &nearest, tmp_co, max_dist_sq, &hit_dist))
+            int nearest_vert_src;
+            if (mesh_remap_bvh_query_nearest(
+                    *vert_trees[tindex], co, max_dist, &nearest_vert_src, &hit_dist))
             {
               float (*nor_dst)[3];
               Span<float3> nors_src;
@@ -1496,12 +1482,12 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
                 }
                 nor_dst = &tmp_no;
                 nors_src = loop_normals_src;
-                vert_to_refelem_map_src = vert_to_corner_map_src[nearest.index];
+                vert_to_refelem_map_src = vert_to_corner_map_src[nearest_vert_src];
               }
-              else { /* if (mode == MREMAP_MODE_LOOP_NEAREST_POLYNOR) { */
+              else { /* `mode == MREMAP_MODE_LOOP_NEAREST_POLYNOR` */
                 nor_dst = &pnor_dst;
                 nors_src = face_normals_src;
-                vert_to_refelem_map_src = vert_to_face_map_src[nearest.index];
+                vert_to_refelem_map_src = vert_to_face_map_src[nearest_vert_src];
               }
 
               for (const int index_src : vert_to_refelem_map_src) {
@@ -1556,7 +1542,7 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
                 const IndexRange face_src = faces_src[best_index_src];
                 for (plidx_src = 0; plidx_src < face_src.size(); plidx_src++) {
                   const int vert_src = corner_verts_src[face_src.start() + plidx_src];
-                  if (vert_src == nearest.index) {
+                  if (vert_src == nearest_vert_src) {
                     best_index_src = plidx_src + int(face_src.start());
                     break;
                   }
@@ -1901,11 +1887,10 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
                                                 corner_verts_src,
                                                 positions_src,
                                                 hit_co,
-                                                &buff_size_interp,
-                                                &vcos_interp,
+                                                vcos_interp,
                                                 true,
-                                                &indices_interp,
-                                                &weights_interp,
+                                                indices_interp,
+                                                weights_interp,
                                                 false,
                                                 &best_loop_index_src);
 
@@ -1922,11 +1907,10 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
                                                                         corner_verts_src,
                                                                         positions_src,
                                                                         hit_co,
-                                                                        &buff_size_interp,
-                                                                        &vcos_interp,
+                                                                        vcos_interp,
                                                                         true,
-                                                                        &indices_interp,
-                                                                        &weights_interp,
+                                                                        indices_interp,
+                                                                        weights_interp,
                                                                         true,
                                                                         nullptr);
 
@@ -1935,8 +1919,8 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
                                        isld_res->hit_dist,
                                        best_island_index,
                                        sources_num,
-                                       indices_interp,
-                                       weights_interp);
+                                       indices_interp.data(),
+                                       weights_interp.data());
               }
 
               pidx_src_prev = pidx_src;
@@ -1956,12 +1940,10 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
     }
 
     for (tindex = 0; tindex < num_trees; tindex++) {
-      MEM_delete(islands_res[tindex]);
       if (isld_steps_src) {
         BLI_astar_graph_free(&as_graphdata[tindex]);
       }
     }
-    MEM_delete(islands_res);
     BKE_mesh_loop_islands_free(&island_store);
     if (isld_steps_src) {
       MEM_delete(as_graphdata);
@@ -1973,15 +1955,6 @@ void BKE_mesh_remap_calc_loops_from_mesh(const int mode,
     }
     if (face_to_corner_tri_map_src_buff) {
       MEM_delete(face_to_corner_tri_map_src_buff);
-    }
-    if (vcos_interp) {
-      MEM_delete(vcos_interp);
-    }
-    if (indices_interp) {
-      MEM_delete(indices_interp);
-    }
-    if (weights_interp) {
-      MEM_delete(weights_interp);
     }
   }
 }
@@ -2085,10 +2058,9 @@ void BKE_mesh_remap_calc_faces_from_mesh(const int mode,
       int *indices = MEM_new_array_uninitialized<int>(numfaces_src, __func__);
       float *weights = MEM_new_array_uninitialized<float>(numfaces_src, __func__);
 
-      size_t tmp_face_size = MREMAP_DEFAULT_BUFSIZE;
-      float (*face_vcos_2d)[2] = MEM_new_array_uninitialized<float[2]>(tmp_face_size, __func__);
+      Vector<float2, MREMAP_DEFAULT_BUFSIZE> face_vcos_2d;
       /* Tessellated 2D face, always (num_loops - 2) triangles. */
-      int (*tri_vidx_2d)[3] = MEM_new_array_uninitialized<int[3]>(tmp_face_size - 2, __func__);
+      Vector<uint3, MREMAP_DEFAULT_BUFSIZE> tri_vidx_2d;
 
       for (const int64_t i : faces_dst.index_range()) {
         /* For each dst face, we sample some rays from it (2D grid in pnor space)
@@ -2122,13 +2094,8 @@ void BKE_mesh_remap_calc_faces_from_mesh(const int mode,
 
         std::fill_n(weights, int(numfaces_src), 0.0f);
 
-        if (UNLIKELY(size_t(face.size()) > tmp_face_size)) {
-          tmp_face_size = size_t(face.size());
-          face_vcos_2d = static_cast<float (*)[2]>(
-              MEM_realloc_uninitialized(face_vcos_2d, sizeof(*face_vcos_2d) * tmp_face_size));
-          tri_vidx_2d = static_cast<int (*)[3]>(
-              MEM_realloc_uninitialized(tri_vidx_2d, sizeof(*tri_vidx_2d) * (tmp_face_size - 2)));
-        }
+        face_vcos_2d.resize(face.size());
+        tri_vidx_2d.resize(tris_num);
 
         axis_dominant_v3_to_m3(to_pnor_2d_mat, tmp_no);
         invert_m3_m3(from_pnor_2d_mat, to_pnor_2d_mat);
@@ -2163,33 +2130,26 @@ void BKE_mesh_remap_calc_faces_from_mesh(const int mode,
         }
         tot_rays *= tot_rays;
 
-        face_area_2d_inv = area_poly_v2(face_vcos_2d, uint(face.size()));
+        face_area_2d_inv = math::area_poly(face_vcos_2d);
         /* In case we have a null-area degenerated face... */
         face_area_2d_inv = 1.0f / max_ff(face_area_2d_inv, 1e-9f);
 
         /* Tessellate our face. */
         if (face.size() == 3) {
-          tri_vidx_2d[0][0] = 0;
-          tri_vidx_2d[0][1] = 1;
-          tri_vidx_2d[0][2] = 2;
+          tri_vidx_2d[0] = uint3(0, 1, 2);
         }
         if (face.size() == 4) {
-          tri_vidx_2d[0][0] = 0;
-          tri_vidx_2d[0][1] = 1;
-          tri_vidx_2d[0][2] = 2;
-          tri_vidx_2d[1][0] = 0;
-          tri_vidx_2d[1][1] = 2;
-          tri_vidx_2d[1][2] = 3;
+          tri_vidx_2d[0] = uint3(0, 1, 2);
+          tri_vidx_2d[1] = uint3(0, 2, 3);
         }
         else {
-          BLI_polyfill_calc(
-              face_vcos_2d, uint(face.size()), -1, reinterpret_cast<uint(*)[3]>(tri_vidx_2d));
+          BLI_polyfill_calc(face_vcos_2d, -1, tri_vidx_2d);
         }
 
         for (j = 0; j < tris_num; j++) {
-          float *v1 = face_vcos_2d[tri_vidx_2d[j][0]];
-          float *v2 = face_vcos_2d[tri_vidx_2d[j][1]];
-          float *v3 = face_vcos_2d[tri_vidx_2d[j][2]];
+          const float2 &v1 = face_vcos_2d[tri_vidx_2d[j][0]];
+          const float2 &v2 = face_vcos_2d[tri_vidx_2d[j][1]];
+          const float2 &v3 = face_vcos_2d[tri_vidx_2d[j][2]];
           int rays_num;
 
           /* All this allows us to get 'absolute' number of rays for each tri,
@@ -2244,8 +2204,6 @@ void BKE_mesh_remap_calc_faces_from_mesh(const int mode,
         }
       }
 
-      MEM_delete(tri_vidx_2d);
-      MEM_delete(face_vcos_2d);
       MEM_delete(indices);
       MEM_delete(weights);
       BLI_rng_free(rng);

@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup shdnodes
+ */
+
 #include "node_shader_util.hh"
 #include "node_util.hh"
 
@@ -67,7 +71,7 @@ static int node_shader_gpu_tex_environment(GPUMaterial *mat,
   }
 
   if (!in[0].link) {
-    GPU_link(mat, "node_tex_coord_position", &in[0].link);
+    GPU_link(mat, "node_tex_coord_position", GPU_shading_data(), &in[0].link);
     node_shader_gpu_bump_tex_coord(mat, node, &in[0].link);
   }
 
@@ -110,9 +114,15 @@ static int node_shader_gpu_tex_environment(GPUMaterial *mat,
   }
 
   /* Sample texture with correct interpolation. */
-  GPU_link(mat, gpu_fn, in[0].link, GPU_image(mat, ima, iuser, sampler), &out[0].link, &outalpha);
+  GPU_link(mat,
+           gpu_fn,
+           in[0].link,
+           GPU_image(mat, ima, iuser, sampler),
+           GPU_kernel_globals(),
+           &out[0].link,
+           &outalpha);
 
-  if (out[0].hasoutput && ima) {
+  if (out[0].hasoutput && out[0].link && ima) {
     if (ELEM(ima->alpha_mode, IMA_ALPHA_IGNORE, IMA_ALPHA_CHANNEL_PACKED) ||
         IMB_colormanagement_space_name_is_data(ima->colorspace_settings.name))
     {
@@ -193,7 +203,7 @@ void register_node_type_sh_tex_environment()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeTexEnvironment", SH_NODE_TEX_ENVIRONMENT);
+  sh_node_type_base(&ntype, "ShaderNodeTexEnvironment"_ustr, SH_NODE_TEX_ENVIRONMENT);
   ntype.ui_name = "Environment Texture";
   ntype.ui_description =
       "Sample an image file as an environment texture. Typically used to light the scene with the "
@@ -202,11 +212,13 @@ void register_node_type_sh_tex_environment()
   ntype.nclass = NODE_CLASS_TEXTURE;
   ntype.declare = file_ns::node_declare;
   ntype.initfunc = file_ns::node_shader_init_tex_environment;
-  bke::node_type_storage(
-      ntype, "NodeTexEnvironment", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTexEnvironment",
+                         node_free_standard_storage<NodeTexEnvironment>,
+                         node_copy_standard_storage<NodeTexEnvironment>);
   ntype.gpu_fn = file_ns::node_shader_gpu_tex_environment;
   ntype.labelfunc = node_image_label;
-  bke::node_type_size_preset(ntype, bke::eNodeSizePreset::Large);
+  ntype.default_width = bke::NodeWidth::_240;
   ntype.materialx_fn = file_ns::node_shader_materialx;
 
   bke::node_register_type(ntype);

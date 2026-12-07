@@ -8,6 +8,8 @@
  * Mirror calculation for edit-mode and object mode.
  */
 
+#include <optional>
+
 #include "MEM_guardedalloc.h"
 
 #include "DNA_object_types.h"
@@ -16,7 +18,8 @@
 #include "BKE_mesh.hh"
 #include "BKE_mesh_types.hh"
 
-#include "BLI_kdtree.hh"
+#include "BLI_array.hh"
+#include "BLI_kdtree_new.hh"
 
 #include "ED_mesh.hh"
 
@@ -28,23 +31,35 @@ namespace blender {
 
 #define KD_THRESH 0.00002f
 
-static struct {
-  KDTree_3d *tree;
-} MirrKdStore = {nullptr};
+struct MirrorSpatialTable {
+  Array<float3> positions;
+  KDTree<float3> tree;
 
-void ED_mesh_mirror_spatial_table_begin(Object *ob, BMEditMesh *em, Mesh *mesh_eval)
+  explicit MirrorSpatialTable(Array<float3> positions_)
+      : positions(std::move(positions_)), tree(positions)
+  {
+  }
+};
+
+static std::optional<MirrorSpatialTable> &mirror_spatial_table()
+{
+  static std::optional<MirrorSpatialTable> table;
+  return table;
+}
+
+void ED_mesh_mirror_spatial_table_begin(Object *ob, Mesh *mesh_eval)
 {
   Mesh *mesh = id_cast<Mesh *>(ob->data);
-  const bool use_em = (!mesh_eval && em && mesh->runtime->edit_mesh.get() == em);
-  const int totvert = use_em    ? em->bm->totvert :
-                      mesh_eval ? mesh_eval->verts_num :
-                                  mesh->verts_num;
+  EditMesh *em = BKE_editmesh_from_object(ob);
+  const bool use_em = (!mesh_eval && em);
+  BMesh *bm = use_em ? BKE_editmesh_bmesh_ensure(ob) : nullptr;
+  const int totvert = use_em ? bm->totvert : mesh_eval ? mesh_eval->verts_num : mesh->verts_num;
 
-  if (MirrKdStore.tree) { /* happens when entering this call without ending it */
+  if (mirror_spatial_table()) { /* happens when entering this call without ending it */
     ED_mesh_mirror_spatial_table_end(ob);
   }
 
-  MirrKdStore.tree = kdtree_3d_new(totvert);
+  Array<float3> positions(totvert);
 
   if (use_em) {
     BMVert *eve;
@@ -52,38 +67,32 @@ void ED_mesh_mirror_spatial_table_begin(Object *ob, BMEditMesh *em, Mesh *mesh_e
     int i;
 
     /* this needs to be valid for index lookups later (callers need) */
-    BM_mesh_elem_table_ensure(em->bm, BM_VERT);
+    BM_mesh_elem_table_ensure(bm, BM_VERT);
 
-    BM_ITER_MESH_INDEX (eve, &iter, em->bm, BM_VERTS_OF_MESH, i) {
-      kdtree_3d_insert(MirrKdStore.tree, i, eve->co);
+    BM_ITER_MESH_INDEX (eve, &iter, bm, BM_VERTS_OF_MESH, i) {
+      positions[i] = eve->co;
     }
   }
   else {
-    const Span<float3> positions = mesh_eval ? mesh_eval->vert_positions() :
-                                               mesh->vert_positions();
-    for (int i = 0; i < totvert; i++) {
-      kdtree_3d_insert(MirrKdStore.tree, i, positions[i]);
-    }
+    positions.as_mutable_span().copy_from(mesh_eval ? mesh_eval->vert_positions() :
+                                                      mesh->vert_positions());
   }
 
-  kdtree_3d_balance(MirrKdStore.tree);
+  mirror_spatial_table().emplace(std::move(positions));
 }
 
-int ED_mesh_mirror_spatial_table_lookup(Object *ob,
-                                        BMEditMesh *em,
-                                        Mesh *mesh_eval,
-                                        const float co[3])
+int ED_mesh_mirror_spatial_table_lookup(Object *ob, Mesh *mesh_eval, const float co[3])
 {
-  if (MirrKdStore.tree == nullptr) {
-    ED_mesh_mirror_spatial_table_begin(ob, em, mesh_eval);
+  if (!mirror_spatial_table()) {
+    ED_mesh_mirror_spatial_table_begin(ob, mesh_eval);
   }
 
-  if (MirrKdStore.tree) {
-    KDTreeNearest_3d nearest;
-    const int i = kdtree_3d_find_nearest(MirrKdStore.tree, co, &nearest);
+  if (const std::optional<MirrorSpatialTable> &table = mirror_spatial_table()) {
+    float distance_sq;
+    const int i = table->tree.find_nearest(co, std::numeric_limits<float>::max(), &distance_sq);
 
     if (i != -1) {
-      if (nearest.dist < KD_THRESH) {
+      if (distance_sq < math::square(KD_THRESH)) {
         return i;
       }
     }
@@ -94,10 +103,7 @@ int ED_mesh_mirror_spatial_table_lookup(Object *ob,
 void ED_mesh_mirror_spatial_table_end(Object * /*ob*/)
 {
   /* TODO: store this in object/object-data (keep unused argument for now). */
-  if (MirrKdStore.tree) {
-    kdtree_3d_free(MirrKdStore.tree);
-    MirrKdStore.tree = nullptr;
-  }
+  mirror_spatial_table().reset();
 }
 
 /** \} */
@@ -139,15 +145,15 @@ static int mirrtopo_vert_sort(const void *v1, const void *v2)
   return 0;
 }
 
-bool ED_mesh_mirrtopo_recalc_check(BMEditMesh *em, Mesh *mesh, MirrTopoStore_t *mesh_topo_store)
+bool ED_mesh_mirrtopo_recalc_check(BMesh *bm, Mesh *mesh, MirrTopoStore_t *mesh_topo_store)
 {
-  const bool is_editmode = em != nullptr;
+  const bool is_editmode = bm != nullptr;
   int totvert;
   int totedge;
 
-  if (em) {
-    totvert = em->bm->totvert;
-    totedge = em->bm->totedge;
+  if (bm) {
+    totvert = bm->totvert;
+    totedge = bm->totedge;
   }
   else {
     totvert = mesh->verts_num;
@@ -163,15 +169,15 @@ bool ED_mesh_mirrtopo_recalc_check(BMEditMesh *em, Mesh *mesh, MirrTopoStore_t *
   return false;
 }
 
-void ED_mesh_mirrtopo_init(BMEditMesh *em,
+void ED_mesh_mirrtopo_init(BMesh *bm,
                            Mesh *mesh,
                            MirrTopoStore_t *mesh_topo_store,
-                           const bool skip_em_vert_array_init)
+                           const bool skip_bm_vert_array_init)
 {
-  if (em) {
+  if (bm) {
     BLI_assert(mesh == nullptr);
   }
-  const bool is_editmode = (em != nullptr);
+  const bool is_editmode = (bm != nullptr);
 
   /* Edit-mode variables. */
   BMEdge *eed;
@@ -189,10 +195,10 @@ void ED_mesh_mirrtopo_init(BMEditMesh *em,
 
   mesh_topo_store->prev_is_editmode = is_editmode;
 
-  if (em) {
-    BM_mesh_elem_index_ensure(em->bm, BM_VERT);
+  if (bm) {
+    BM_mesh_elem_index_ensure(bm, BM_VERT);
 
-    totvert = em->bm->totvert;
+    totvert = bm->totvert;
   }
   else {
     totvert = mesh->verts_num;
@@ -201,10 +207,10 @@ void ED_mesh_mirrtopo_init(BMEditMesh *em,
   MirrTopoHash_t *topo_hash = MEM_new_array_zeroed<MirrTopoHash_t>(totvert, __func__);
 
   /* Initialize the vert-edge-user counts used to detect unique topology */
-  if (em) {
-    totedge = em->bm->totedge;
+  if (bm) {
+    totedge = bm->totedge;
 
-    BM_ITER_MESH (eed, &iter, em->bm, BM_EDGES_OF_MESH) {
+    BM_ITER_MESH (eed, &iter, bm, BM_EDGES_OF_MESH) {
       const int i1 = BM_elem_index_get(eed->v1), i2 = BM_elem_index_get(eed->v2);
       topo_hash[i1]++;
       topo_hash[i2]++;
@@ -228,8 +234,8 @@ void ED_mesh_mirrtopo_init(BMEditMesh *em,
     tot_unique_edges = 0;
 
     /* This can make really big numbers, wrapping around here is fine */
-    if (em) {
-      BM_ITER_MESH (eed, &iter, em->bm, BM_EDGES_OF_MESH) {
+    if (bm) {
+      BM_ITER_MESH (eed, &iter, bm, BM_EDGES_OF_MESH) {
         const int i1 = BM_elem_index_get(eed->v1), i2 = BM_elem_index_get(eed->v2);
         topo_hash[i1] += topo_hash_prev[i2] * topo_pass;
         topo_hash[i2] += topo_hash_prev[i1] * topo_pass;
@@ -275,9 +281,9 @@ void ED_mesh_mirrtopo_init(BMEditMesh *em,
   /* since we are looping through verts, initialize these values here too */
   intptr_t *index_lookup = MEM_new_array_uninitialized<intptr_t>(totvert, "mesh_topo_lookup");
 
-  if (em) {
-    if (skip_em_vert_array_init == false) {
-      BM_mesh_elem_table_ensure(em->bm, BM_VERT);
+  if (bm) {
+    if (skip_bm_vert_array_init == false) {
+      BM_mesh_elem_table_ensure(bm, BM_VERT);
     }
   }
 
@@ -296,8 +302,8 @@ void ED_mesh_mirrtopo_init(BMEditMesh *em,
   /* Get the pairs out of the sorted hashes.
    * NOTE: `totvert + 1` means we can use the previous 2,
    * but you can't ever access the last 'a' index of #MirrTopoPairs. */
-  if (em) {
-    BMVert **vtable = em->bm->vtable;
+  if (bm) {
+    BMVert **vtable = bm->vtable;
     for (a = 1; a <= totvert; a++) {
       // printf("I %d %ld %d\n",
       //        (a - last), MirrTopoPairs[a].hash, MirrTopoPairs[a].v_index);
@@ -353,232 +359,6 @@ void ED_mesh_mirrtopo_free(MirrTopoStore_t *mesh_topo_store)
   MEM_SAFE_DELETE(mesh_topo_store->index_lookup);
   mesh_topo_store->prev_vert_tot = -1;
   mesh_topo_store->prev_edge_tot = -1;
-}
-
-/** \} */
-
-/* -------------------------------------------------------------------- */
-/** \name EditMeshSymmetryHelper API
- * \{ */
-
-std::optional<EditMeshSymmetryHelper> EditMeshSymmetryHelper::create_if_needed(Object *ob,
-                                                                               uchar htype)
-{
-  BLI_assert(htype != 0);
-  BLI_assert((htype & ~(BM_VERT | BM_EDGE | BM_FACE)) == 0);
-
-  if (!ob || !ob->data) {
-    return std::nullopt;
-  }
-  Mesh *mesh = id_cast<Mesh *>(ob->data);
-  BMEditMesh *em = BKE_editmesh_from_object(ob);
-
-  if (!em || !em->bm || mesh->symmetry == 0) {
-    return std::nullopt;
-  }
-  return EditMeshSymmetryHelper(ob, htype);
-}
-
-EditMeshSymmetryHelper::EditMeshSymmetryHelper(Object *ob, uchar htype)
-    : em_(BKE_editmesh_from_object(ob)), mesh_(id_cast<Mesh *>(ob->data)), htype_(htype)
-{
-  BMesh *bmesh = em_->bm;
-  use_topology_mirror_ = (mesh_->editflag & ME_EDIT_MIRROR_TOPO) != 0;
-
-  Set<BMVert *> processed_verts;
-  Set<BMEdge *> processed_edges;
-  Set<BMFace *> processed_faces;
-
-  BMIter iter;
-
-  for (int axis = 0; axis < 3; axis++) {
-    if (mesh_->symmetry & (ME_SYMMETRY_X << axis)) {
-      EDBM_verts_mirror_cache_begin(em_,
-                                    axis,
-                                    (htype_ & BM_VERT) != 0,
-                                    (htype_ & BM_EDGE) != 0,
-                                    (htype_ & BM_FACE) != 0,
-                                    use_topology_mirror_);
-
-      if (htype_ & BM_VERT) {
-        BMVert *v_curr;
-        BM_ITER_MESH (v_curr, &iter, bmesh, BM_VERTS_OF_MESH) {
-          if (processed_verts.contains(v_curr)) {
-            continue;
-          }
-          BMVert *v_mirr = EDBM_verts_mirror_get(em_, v_curr);
-          if (v_mirr && v_mirr != v_curr) {
-            BMVert *v_mirr_check = EDBM_verts_mirror_get(em_, v_mirr);
-            if (v_mirr_check == v_curr) {
-              vert_to_mirror_map_.lookup_or_add(v_curr, {}).append(v_mirr);
-              vert_to_mirror_map_.lookup_or_add(v_mirr, {}).append(v_curr);
-              processed_verts.add(v_curr);
-              processed_verts.add(v_mirr);
-            }
-          }
-        }
-      }
-
-      if (htype_ & BM_EDGE) {
-        BMEdge *e_curr;
-        BM_ITER_MESH (e_curr, &iter, bmesh, BM_EDGES_OF_MESH) {
-          if (processed_edges.contains(e_curr)) {
-            continue;
-          }
-          BMEdge *e_mirr = EDBM_verts_mirror_get_edge(em_, e_curr);
-          if (e_mirr && e_mirr != e_curr) {
-            BMEdge *e_mirr_check = EDBM_verts_mirror_get_edge(em_, e_mirr);
-            if (e_mirr_check == e_curr) {
-              edge_to_mirror_map_.lookup_or_add(e_curr, {}).append(e_mirr);
-              edge_to_mirror_map_.lookup_or_add(e_mirr, {}).append(e_curr);
-              processed_edges.add(e_curr);
-              processed_edges.add(e_mirr);
-            }
-          }
-        }
-      }
-
-      if (htype_ & BM_FACE) {
-        BMFace *f_curr;
-        BM_ITER_MESH (f_curr, &iter, bmesh, BM_FACES_OF_MESH) {
-          if (processed_faces.contains(f_curr)) {
-            continue;
-          }
-          BMFace *f_mirr = EDBM_verts_mirror_get_face(em_, f_curr);
-          if (f_mirr && f_mirr != f_curr) {
-            BMFace *f_mirr_check = EDBM_verts_mirror_get_face(em_, f_mirr);
-            if (f_mirr_check == f_curr) {
-              face_to_mirror_map_.lookup_or_add(f_curr, {}).append(f_mirr);
-              face_to_mirror_map_.lookup_or_add(f_mirr, {}).append(f_curr);
-              processed_faces.add(f_curr);
-              processed_faces.add(f_mirr);
-            }
-          }
-        }
-      }
-
-      EDBM_verts_mirror_cache_end(em_);
-    }
-  }
-}
-void EditMeshSymmetryHelper::apply_on_mirror_verts(BMVert *v, FunctionRef<void(BMVert *)> op) const
-{
-  BLI_assert((this->htype_ & BM_VERT) != 0);
-  const Vector<BMVert *> *mirrors = this->vert_to_mirror_map_.lookup_ptr(v);
-  if (mirrors) {
-    for (BMVert *v_mirr : *mirrors) {
-      op(v_mirr);
-    }
-  }
-}
-
-void EditMeshSymmetryHelper::apply_on_mirror_edges(BMEdge *e, FunctionRef<void(BMEdge *)> op) const
-{
-  BLI_assert((this->htype_ & BM_EDGE) != 0);
-  const Vector<BMEdge *> *mirrors = this->edge_to_mirror_map_.lookup_ptr(e);
-  if (mirrors) {
-    for (BMEdge *e_mirr : *mirrors) {
-      op(e_mirr);
-    }
-  }
-}
-
-void EditMeshSymmetryHelper::apply_on_mirror_faces(BMFace *f, FunctionRef<void(BMFace *)> op) const
-{
-  BLI_assert((this->htype_ & BM_FACE) != 0);
-  const Vector<BMFace *> *mirrors = this->face_to_mirror_map_.lookup_ptr(f);
-  if (mirrors) {
-    for (BMFace *f_mirr : *mirrors) {
-      op(f_mirr);
-    }
-  }
-}
-
-bool EditMeshSymmetryHelper::any_mirror_vert_selected(BMVert *v, const char hflag) const
-{
-  BLI_assert((this->htype_ & BM_VERT) != 0);
-  const Vector<BMVert *> *mirrors = this->vert_to_mirror_map_.lookup_ptr(v);
-  if (mirrors) {
-    for (BMVert *v_mirr : *mirrors) {
-      if (BM_elem_flag_test(v_mirr, hflag) && !BM_elem_flag_test(v_mirr, BM_ELEM_HIDDEN)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-bool EditMeshSymmetryHelper::any_mirror_edge_selected(BMEdge *e, const char hflag) const
-{
-  BLI_assert((this->htype_ & BM_EDGE) != 0);
-  const Vector<BMEdge *> *mirrors = this->edge_to_mirror_map_.lookup_ptr(e);
-  if (mirrors) {
-    for (BMEdge *e_mirr : *mirrors) {
-      if (BM_elem_flag_test(e_mirr, hflag) && !BM_elem_flag_test(e_mirr, BM_ELEM_HIDDEN)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-bool EditMeshSymmetryHelper::any_mirror_face_selected(BMFace *f, const char hflag) const
-{
-  BLI_assert((this->htype_ & BM_FACE) != 0);
-  const Vector<BMFace *> *mirrors = this->face_to_mirror_map_.lookup_ptr(f);
-  if (mirrors) {
-    for (BMFace *f_mirr : *mirrors) {
-      if (BM_elem_flag_test(f_mirr, hflag) && !BM_elem_flag_test(f_mirr, BM_ELEM_HIDDEN)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-void EditMeshSymmetryHelper::set_hflag_on_mirror_verts(BMVert *v,
-                                                       const char hflag,
-                                                       const bool value) const
-{
-  apply_on_mirror_verts(v, [this, hflag, value](BMVert *v_mirr) {
-    if (hflag & BM_ELEM_SELECT) {
-      BM_vert_select_set(this->em_->bm, v_mirr, value);
-    }
-    const char hflag_test = char(hflag & ~BM_ELEM_SELECT);
-    if (hflag_test) {
-      BM_elem_flag_set(v_mirr, hflag_test, value);
-    }
-  });
-}
-
-void EditMeshSymmetryHelper::set_hflag_on_mirror_edges(BMEdge *e,
-                                                       char hflag,
-                                                       const bool value) const
-{
-  apply_on_mirror_edges(e, [this, hflag, value](BMEdge *e_mirr) {
-    if (hflag & BM_ELEM_SELECT) {
-      BM_edge_select_set(this->em_->bm, e_mirr, value);
-    }
-    char hflag_test = char(hflag & ~BM_ELEM_SELECT);
-    if (hflag_test) {
-      BM_elem_flag_set(e_mirr, hflag_test, value);
-    }
-  });
-}
-
-void EditMeshSymmetryHelper::set_hflag_on_mirror_faces(BMFace *f,
-                                                       const char hflag,
-                                                       const bool value) const
-{
-  apply_on_mirror_faces(f, [this, hflag, value](BMFace *f_mirr) {
-    if (hflag & BM_ELEM_SELECT) {
-      BM_face_select_set(this->em_->bm, f_mirr, value);
-    }
-    char hflag_test = char(hflag & ~BM_ELEM_SELECT);
-    if (hflag_test) {
-      BM_elem_flag_set(f_mirr, hflag_test, value);
-    }
-  });
 }
 
 /** \} */

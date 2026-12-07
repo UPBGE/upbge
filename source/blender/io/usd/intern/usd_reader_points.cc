@@ -67,7 +67,7 @@ void USDPointsReader::read_geometry(bke::GeometrySet &geometry_set,
 
   if (pointcloud->totpoint != usd_positions.size()) {
     /* Size changed so we must reallocate. */
-    pointcloud = BKE_pointcloud_new_nomain(usd_positions.size());
+    pointcloud = BKE_pointcloud_new_nomain(PointCloudType::Points, usd_positions.size());
   }
 
   /* Update point positions and radii */
@@ -79,14 +79,18 @@ void USDPointsReader::read_geometry(bke::GeometrySet &geometry_set,
   points_prim_.GetWidthsAttr().Get(&usd_widths, params.motion_sample_time);
 
   if (!usd_widths.empty()) {
-    MutableSpan<float> radii = pointcloud->radius_for_write();
     Span<float> widths = Span(usd_widths.cdata(), usd_widths.size());
 
     const pxr::TfToken widths_interp = points_prim_.GetWidthsInterpolation();
     if (widths_interp == pxr::UsdGeomTokens->constant) {
-      radii.fill(widths[0] / 2.0f);
+      set_single_value(pointcloud->attributes_for_write(),
+                       "radius",
+                       bke::AttrDomain::Point,
+                       bke::AttrType::Float,
+                       bke::AttributeInitValue(widths[0] / 2.0f));
     }
     else {
+      MutableSpan<float> radii = pointcloud->radius_for_write();
       for (const int i_point : IndexRange(std::min(radii.size(), widths.size()))) {
         radii[i_point] = widths[i_point] / 2.0f;
       }
@@ -111,7 +115,7 @@ void USDPointsReader::read_ids(PointCloud *pointcloud, const pxr::UsdTimeCode ti
 
   if (!usd_ids.empty()) {
     bke::MutableAttributeAccessor attributes = pointcloud->attributes_for_write();
-    bke::SpanAttributeWriter<int> ids = attributes.lookup_or_add_for_write_only_span<int>(
+    bke::SpanAttributeWriter<int> ids = attributes.ensure_for_write_only_span<int>(
         "id", bke::AttrDomain::Point);
 
     const Span<int64_t> usd_data(usd_ids.cdata(), usd_ids.size());
@@ -131,8 +135,8 @@ void USDPointsReader::read_velocities(PointCloud *pointcloud, const pxr::UsdTime
 
   if (!velocities.empty()) {
     bke::MutableAttributeAccessor attributes = pointcloud->attributes_for_write();
-    bke::SpanAttributeWriter<float3> velocity =
-        attributes.lookup_or_add_for_write_only_span<float3>("velocity", bke::AttrDomain::Point);
+    bke::SpanAttributeWriter<float3> velocity = attributes.ensure_for_write_only_span<float3>(
+        "velocity", bke::AttrDomain::Point);
 
     Span<pxr::GfVec3f> usd_data(velocities.cdata(), velocities.size());
     velocity.span.copy_from(usd_data.cast<float3>());

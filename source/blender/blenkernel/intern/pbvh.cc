@@ -6,18 +6,20 @@
  * \ingroup bke
  */
 
+#include <algorithm>
 #include <cfloat>
+#include <utility>
 
 #include "BLI_array_utils.hh"
 #include "BLI_bit_span_ops.hh"
 #include "BLI_bounds.hh"
-#include "BLI_math_geom.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_math_geom_c.hh"
+#include "BLI_math_matrix_c.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_stack.hh"
 #include "BLI_task.hh"
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 #include "BLI_vector_set.hh"
 
@@ -34,17 +36,13 @@
 
 #include "DEG_depsgraph_query.hh"
 
+#include "PRF_profile.hh"
+
 #include "bmesh.hh"
 
 #include "pbvh_intern.hh"
 
 namespace blender {
-
-// #define DEBUG_BUILD_TIME
-
-#ifdef DEBUG_BUILD_TIME
-#  include "BLI_timeit.hh"
-#endif
 
 namespace bke::pbvh {
 
@@ -85,9 +83,7 @@ BLI_NOINLINE static void build_mesh_leaf_nodes(const int verts_num,
                                                const Span<int> corner_verts,
                                                MutableSpan<MeshNode> nodes)
 {
-#ifdef DEBUG_BUILD_TIME
-  SCOPED_TIMER_AVERAGED(__func__);
-#endif
+  PRF_scope(ProfileCategory::Core);
   Array<Array<int>> verts_per_node(nodes.size(), NoInitialization());
   threading::parallel_for(nodes.index_range(), 8, [&](const IndexRange range) {
     Set<int> verts;
@@ -153,6 +149,7 @@ static void build_nodes_recursive_mesh(const Span<int> material_indices,
                                        MutableSpan<int> faces,
                                        Vector<MeshNode> &nodes)
 {
+  PRF_scope(ProfileCategory::Core);
   BLI_assert(parent_index >= -1);
 
   MeshNode &node = nodes[node_index];
@@ -225,9 +222,7 @@ static void build_nodes_recursive_mesh(const Span<int> material_indices,
 
 Tree Tree::from_spatially_organized_mesh(const Mesh &mesh)
 {
-#ifdef DEBUG_BUILD_TIME
-  SCOPED_TIMER_AVERAGED(__func__);
-#endif
+  PRF_scope(ProfileCategory::Core);
 
   Tree pbvh(Type::Mesh);
   const Span<float3> vert_positions = mesh.vert_positions();
@@ -308,9 +303,7 @@ Tree Tree::from_spatially_organized_mesh(const Mesh &mesh)
 
 Tree Tree::from_mesh(const Mesh &mesh)
 {
-#ifdef DEBUG_BUILD_TIME
-  SCOPED_TIMER_AVERAGED(__func__);
-#endif
+  PRF_scope(ProfileCategory::Core);
   if (mesh.runtime->spatial_groups) {
     return from_spatially_organized_mesh(mesh);
   }
@@ -322,7 +315,7 @@ Tree Tree::from_mesh(const Mesh &mesh)
     return pbvh;
   }
 
-  constexpr int leaf_limit = 2500;
+  constexpr int leaf_limit = MESH_LEAF_LIMIT;
   static_assert(leaf_limit < std::numeric_limits<MeshNode::LocalVertMapIndexT>::max());
 
   Array<float3> face_centers(faces.size());
@@ -352,9 +345,6 @@ Tree Tree::from_mesh(const Mesh &mesh)
   Vector<MeshNode> &nodes = std::get<Vector<MeshNode>>(pbvh.nodes_);
   nodes.resize(1);
   {
-#ifdef DEBUG_BUILD_TIME
-    SCOPED_TIMER_AVERAGED("build_nodes_recursive_mesh");
-#endif
     build_nodes_recursive_mesh(
         material_index, leaf_limit, 0, -1, bounds, face_centers, 0, pbvh.prim_indices_, nodes);
   }
@@ -389,6 +379,7 @@ static void build_nodes_recursive_grids(const Span<int> material_indices,
                                         MutableSpan<int> faces,
                                         Vector<GridsNode> &nodes)
 {
+  PRF_scope(ProfileCategory::Core);
   BLI_assert(parent_index >= -1);
 
   GridsNode &node = nodes[node_index];
@@ -473,9 +464,7 @@ static Bounds<float3> calc_face_grid_bounds(const OffsetIndices<int> faces,
 
 Tree Tree::from_grids(const Mesh &base_mesh, const SubdivCCG &subdiv_ccg)
 {
-#ifdef DEBUG_BUILD_TIME
-  SCOPED_TIMER_AVERAGED(__func__);
-#endif
+  PRF_scope(ProfileCategory::Core);
   Tree pbvh(Type::Grids);
   const OffsetIndices faces = base_mesh.faces();
   if (faces.is_empty()) {
@@ -519,9 +508,6 @@ Tree Tree::from_grids(const Mesh &base_mesh, const SubdivCCG &subdiv_ccg)
   Vector<GridsNode> &nodes = std::get<Vector<GridsNode>>(pbvh.nodes_);
   nodes.resize(1);
   {
-#ifdef DEBUG_BUILD_TIME
-    SCOPED_TIMER_AVERAGED("build_nodes_recursive_grids");
-#endif
     build_nodes_recursive_grids(
         material_index, leaf_limit, 0, -1, bounds, face_centers, 0, face_indices, nodes);
   }
@@ -748,139 +734,53 @@ static Node *pbvh_iter_next(PBVHIter *iter, Node::Flags leaf_flag)
   return nullptr;
 }
 
-static Node *pbvh_iter_next_occluded(PBVHIter *iter)
-{
-  while (!iter->stack.is_empty()) {
-    StackItem item = iter->stack.pop();
-    Node *node = item.node;
-
-    /* on a mesh with no faces this can happen
-     * can remove this check if we know meshes have at least 1 face */
-    if (node == nullptr) {
-      return nullptr;
-    }
-
-    if (iter->scb && !iter->scb(*node)) {
-      continue; /* don't traverse, outside of search zone */
-    }
-
-    if (node->flag_ & Node::Leaf) {
-      /* immediately hit leaf node */
-      return node;
-    }
-
-    std::visit(
-        [&](auto &nodes) {
-          iter->stack.push({&nodes[node->children_offset_ + 1], false});
-          iter->stack.push({&nodes[node->children_offset_], false});
-        },
-        iter->pbvh->nodes_);
-  }
-
-  return nullptr;
-}
-
-struct NodeTree {
-  Node *data;
-
-  NodeTree *left;
-  NodeTree *right;
-};
-
-static void node_tree_insert(NodeTree *tree, NodeTree *new_node)
-{
-  if (new_node->data->tmin_ < tree->data->tmin_) {
-    if (tree->left) {
-      node_tree_insert(tree->left, new_node);
-    }
-    else {
-      tree->left = new_node;
-    }
-  }
-  else {
-    if (tree->right) {
-      node_tree_insert(tree->right, new_node);
-    }
-    else {
-      tree->right = new_node;
-    }
-  }
-}
-
-static void traverse_tree(NodeTree *tree,
-                          const FunctionRef<void(Node &node, float *tmin)> hit_fn,
-                          float *tmin)
-{
-  if (tree->left) {
-    traverse_tree(tree->left, hit_fn, tmin);
-  }
-
-  hit_fn(*tree->data, tmin);
-
-  if (tree->right) {
-    traverse_tree(tree->right, hit_fn, tmin);
-  }
-}
-
-static void free_tree(NodeTree *tree)
-{
-  if (tree->left) {
-    free_tree(tree->left);
-    tree->left = nullptr;
-  }
-
-  if (tree->right) {
-    free_tree(tree->right);
-    tree->right = nullptr;
-  }
-
-  ::free(tree);
-}
-
-}  // namespace bke::pbvh
-
-float BKE_pbvh_node_get_tmin(const bke::pbvh::Node *node)
-{
-  return node->tmin_;
-}
-
-namespace bke::pbvh {
-
+/** \todo Return distance by value from hit_fn. */
 static void search_callback_occluded(Tree &pbvh,
-                                     const FunctionRef<bool(Node &)> scb,
-                                     const FunctionRef<void(Node &node, float *tmin)> hit_fn)
+                                     const FunctionRef<std::optional<float>(const Node &)> scb,
+                                     const FunctionRef<void(Node &node, float *distance)> hit_fn)
 {
   if (tree_is_empty(pbvh)) {
     return;
   }
-  PBVHIter iter;
-  Node *node;
-  NodeTree *tree = nullptr;
 
-  pbvh_iter_begin(&iter, pbvh, scb);
+  /* Gather leaf nodes intersecting the ray along with the distance from the ray to the bounds. */
+  Vector<std::pair<float, Node *>, 100> hits;
+  Stack<Node *, 100> stack;
+  stack.push(&first_node(pbvh));
+  while (!stack.is_empty()) {
+    Node *node = stack.pop();
 
-  while ((node = pbvh_iter_next_occluded(&iter))) {
-    if (node->flag_ & Node::Leaf) {
-      NodeTree *new_node = static_cast<NodeTree *>(malloc(sizeof(NodeTree)));
-
-      new_node->data = node;
-
-      new_node->left = nullptr;
-      new_node->right = nullptr;
-
-      if (tree) {
-        node_tree_insert(tree, new_node);
-      }
-      else {
-        tree = new_node;
-      }
+    const std::optional node_distance = scb(*node);
+    if (!node_distance) {
+      continue; /* don't traverse, outside of search zone */
     }
+
+    if (node->flag_ & Node::Leaf) {
+      hits.append({*node_distance, node});
+      continue;
+    }
+
+    std::visit(
+        [&](auto &nodes) {
+          stack.push(&nodes[node->children_offset_ + 1]);
+          stack.push(&nodes[node->children_offset_]);
+        },
+        pbvh.nodes_);
   }
 
-  if (tree) {
-    float tmin = FLT_MAX;
-    traverse_tree(tree, hit_fn, &tmin);
-    free_tree(tree);
+  std::ranges::stable_sort(hits,
+                           [](const std::pair<float, Node *> &a,
+                              const std::pair<float, Node *> &b) { return a.first < b.first; });
+
+  /* Visit the nodes nearest to farthest. #hit_fn narrows #distance whenever it finds a closer hit,
+   * so once a node's bounds start further away than the closest hit so far, neither it nor any
+   * later node will contribute. */
+  float distance = FLT_MAX;
+  for (const auto &[node_distance, node] : hits) {
+    if (node_distance >= distance) {
+      break;
+    }
+    hit_fn(*node, &distance);
   }
 }
 
@@ -1075,20 +975,10 @@ static void normals_calc_faces(const Span<float3> positions,
                                const Span<int> face_indices,
                                MutableSpan<float3> face_normals)
 {
+  PRF_scope(ProfileCategory::Core);
   for (const int i : face_indices) {
     face_normals[i] = mesh::face_normal_calc(positions, corner_verts.slice(faces[i]));
   }
-}
-
-static void calc_boundary_face_normals(const Span<float3> positions,
-                                       const OffsetIndices<int> faces,
-                                       const Span<int> corner_verts,
-                                       const Span<int> face_indices,
-                                       MutableSpan<float3> face_normals)
-{
-  threading::parallel_for(face_indices.index_range(), 512, [&](const IndexRange range) {
-    normals_calc_faces(positions, faces, corner_verts, face_indices.slice(range), face_normals);
-  });
 }
 
 static void calc_node_face_normals(const Span<float3> positions,
@@ -1110,6 +1000,7 @@ static void normals_calc_verts_simple(const GroupedSpan<int> vert_to_face_map,
                                       const Span<int> verts,
                                       MutableSpan<float3> vert_normals)
 {
+  PRF_scope(ProfileCategory::Core);
   for (const int vert : verts) {
     float3 normal(0.0f);
     for (const int face : vert_to_face_map[vert]) {
@@ -1123,10 +1014,10 @@ static void normals_calc_verts_simple(const GroupedSpan<int> vert_to_face_map,
   }
 }
 
-static void calc_boundary_vert_normals(const GroupedSpan<int> vert_to_face_map,
-                                       const Span<float3> face_normals,
-                                       const Span<int> verts,
-                                       MutableSpan<float3> vert_normals)
+static void calc_shared_vert_normals(const GroupedSpan<int> vert_to_face_map,
+                                     const Span<float3> face_normals,
+                                     const Span<int> verts,
+                                     MutableSpan<float3> vert_normals)
 {
   threading::parallel_for(verts.index_range(), 1024, [&](const IndexRange range) {
     normals_calc_verts_simple(vert_to_face_map, face_normals, verts.slice(range), vert_normals);
@@ -1146,23 +1037,68 @@ static void calc_node_vert_normals(const GroupedSpan<int> vert_to_face_map,
       exec_mode::grain_size(1));
 }
 
+/**
+ * Gather the vertices of the tagged nodes that are owned by another node. They're deduplicated
+ * because a vertex can be shared by more than two nodes, and to make the parallel writes in
+ * #calc_shared_vert_normals thread-safe.
+ */
+static Vector<int> gather_shared_verts(const Span<MeshNode> nodes,
+                                       const IndexMask &nodes_to_update,
+                                       const int verts_num)
+{
+  PRF_scope_with_name("shared_verts", ProfileCategory::Core);
+  int shared_verts_num = 0;
+  nodes_to_update.foreach_index(
+      [&](const int i) { shared_verts_num += nodes[i].shared_verts().size(); });
+
+  /* Avoid the overhead of a mesh-sized BitVector when the final number of indices is very small.
+   * Though that overhead is quite low, so our threshold to use a BitVector instead is low. */
+  if (int64_t(shared_verts_num) * 1024 < verts_num) {
+    VectorSet<int> verts;
+    verts.reserve(shared_verts_num);
+    nodes_to_update.foreach_index(
+        [&](const int i) { verts.add_multiple(nodes[i].shared_verts()); });
+    return verts.extract_vector();
+  }
+
+  Vector<int> verts;
+  verts.reserve(shared_verts_num);
+  BitVector<> visited(verts_num);
+  nodes_to_update.foreach_index([&](const int i) {
+    for (const int vert : nodes[i].shared_verts()) {
+      MutableBitRef visited_vert = visited[vert];
+      if (!visited_vert) {
+        visited_vert.set();
+        verts.append_unchecked(vert);
+      }
+    }
+  });
+  return verts;
+}
+
 static void update_normals_mesh(Object &object_orig,
                                 Object &object_eval,
                                 const Span<MeshNode> nodes,
                                 const IndexMask &nodes_to_update)
 {
+  PRF_scope(ProfileCategory::Core);
   /* Position changes are tracked on a per-node level, so all the vertex and face normals for every
-   * affected node are recalculated. However, the additional complexity comes from the fact that
-   * changing vertex normals also changes surrounding face normals. Those changed face normals then
-   * change the normals of all connected vertices, which can be in other nodes. So the set of
-   * vertices that need recalculated normals can propagate into unchanged/untagged Tree nodes.
+   * affected node are recalculated.
    *
-   * Currently we have no good way of finding neighboring Tree nodes, so we use the vertex to
-   * face topology map to find the neighboring vertices that need normal recalculation.
+   * Node bounds are built from #MeshNode::all_verts(), and nodes are tagged whenever their bounds
+   * intersect the changed region. Therefore every face touching a moved vertex is inside a tagged
+   * node. Callers that tag nodes without a bounds intersection test must uphold the same
+   * guarantee.
    *
-   * Those boundary face and vertex indices are deduplicated with #VectorSet in order to avoid
-   * duplicate work recalculation for the same vertex, and to make parallel storage for vertices
-   * during recalculation thread-safe. */
+   * A face normal only depends on the positions of its own vertices, so the faces of the tagged
+   * nodes are exactly the faces with changed normals.
+   *
+   * A vertex normal depends on the normals of the surrounding faces though, so every vertex of
+   * those faces changes, including vertices that didn't move themselves. Such a vertex is still
+   * part of the tagged node containing the changed face, but only #MeshNode::verts() is
+   * recalculated for each node, which skips the vertices owned by a different node. That owner may
+   * not be tagged, since it doesn't necessarily contain a face touching a moved vertex. So the
+   * shared vertices of the tagged nodes are gathered and updated separately. */
   Mesh &mesh = *id_cast<Mesh *>(object_orig.data);
   const Span<float3> positions = bke::pbvh::vert_positions_eval_from_eval(object_eval);
   const OffsetIndices faces = mesh.faces();
@@ -1174,15 +1110,7 @@ static void update_normals_mesh(Object &object_orig,
   SharedCache<Vector<float3>> &face_normals_cache = face_normals_cache_eval_for_write(object_orig,
                                                                                       object_eval);
 
-  VectorSet<int> boundary_faces;
-  nodes_to_update.foreach_index([&](const int i) {
-    const MeshNode &node = nodes[i];
-    for (const int vert : node.vert_indices_.as_span().drop_front(node.unique_verts_num_)) {
-      boundary_faces.add_multiple(vert_to_face_map[vert]);
-    }
-  });
-
-  VectorSet<int> boundary_verts;
+  Vector<int> shared_verts;
 
   threading::parallel_invoke(
       [&]() {
@@ -1195,17 +1123,10 @@ static void update_normals_mesh(Object &object_orig,
         else {
           face_normals_cache.update([&](Vector<float3> &r_data) {
             calc_node_face_normals(positions, faces, corner_verts, nodes, nodes_to_update, r_data);
-            calc_boundary_face_normals(positions, faces, corner_verts, boundary_faces, r_data);
           });
         }
       },
-      [&]() {
-        /* Update all normals connected to affected faces, even if not explicitly tagged. */
-        boundary_verts.reserve(boundary_faces.size());
-        for (const int face : boundary_faces) {
-          boundary_verts.add_multiple(corner_verts.slice(faces[face]));
-        }
-      });
+      [&]() { shared_verts = gather_shared_verts(nodes, nodes_to_update, positions.size()); });
   const Span<float3> face_normals = face_normals_cache.data();
 
   if (vert_normals_cache.is_dirty()) {
@@ -1218,13 +1139,17 @@ static void update_normals_mesh(Object &object_orig,
   else {
     vert_normals_cache.update([&](Vector<float3> &r_data) {
       calc_node_vert_normals(vert_to_face_map, face_normals, nodes, nodes_to_update, r_data);
-      calc_boundary_vert_normals(vert_to_face_map, face_normals, boundary_verts, r_data);
+      /* Calculated after the node vertices on purpose: a shared vertex may also be owned by
+       * another tagged node, in which case its normal is calculated twice rather than from two
+       * threads at the same time. */
+      calc_shared_vert_normals(vert_to_face_map, face_normals, shared_verts, r_data);
     });
   }
 }
 
 void Tree::update_normals(Object &object_orig, Object &object_eval)
 {
+  PRF_scope(ProfileCategory::Core);
   IndexMaskMemory memory;
   const IndexMask nodes_to_update = IndexMask::from_bits(normals_dirty_, memory);
 
@@ -1383,6 +1308,7 @@ void Tree::update_bounds_bmesh(const BMesh & /*bm*/)
 
 void Tree::update_bounds(const Depsgraph &depsgraph, const Object &object)
 {
+  PRF_scope(ProfileCategory::Core);
   switch (this->type()) {
     case Type::Mesh: {
       const Span<float3> positions = bke::pbvh::vert_positions_eval(depsgraph, object);
@@ -1578,6 +1504,7 @@ static void update_visibility_bmesh(const MutableSpan<BMeshNode> nodes, const In
 
 void Tree::update_visibility(const Object &object)
 {
+  PRF_scope(ProfileCategory::Core);
   IndexMaskMemory memory;
   const IndexMask node_mask = IndexMask::from_bits(visibility_dirty_, memory);
   if (node_mask.is_empty()) {
@@ -1626,7 +1553,7 @@ int count_grid_quads(const BitGroupVector<> &grid_hidden,
     /* grid hidden are present, have to check each element */
     for (int y = 0; y < gridsize - skip; y += skip) {
       for (int x = 0; x < gridsize - skip; x += skip) {
-        if (!paint_is_grid_face_hidden(gh, gridsize, x, y)) {
+        if (!BKE_paint_is_grid_face_hidden(gh, gridsize, x, y)) {
           totquad++;
         }
       }
@@ -1772,27 +1699,30 @@ struct RaycastData {
   bool original;
 };
 
-static bool ray_aabb_intersect(Node &node, const RaycastData &rcd)
+static std::optional<float> ray_aabb_intersect(const Node &node, const RaycastData &rcd)
 {
-  if (rcd.original) {
-    return isect_ray_aabb_v3(&rcd.ray, node.bounds_orig_.min, node.bounds_orig_.max, &node.tmin_);
+  const Bounds<float3> &bounds = rcd.original ? node.bounds_orig_ : node.bounds_;
+  float distance;
+  if (!isect_ray_aabb_v3(&rcd.ray, bounds.min, bounds.max, &distance)) {
+    return std::nullopt;
   }
-  return isect_ray_aabb_v3(&rcd.ray, node.bounds_.min, node.bounds_.max, &node.tmin_);
+  return distance;
 }
 
 void raycast(Tree &pbvh,
-             const FunctionRef<void(Node &node, float *tmin)> hit_fn,
+             const FunctionRef<void(Node &node, float *distance)> hit_fn,
              const float3 &ray_start,
              const float3 &ray_normal,
              bool original)
 {
+  PRF_scope(ProfileCategory::Core);
   RaycastData rcd;
 
   isect_ray_aabb_v3_precalc(&rcd.ray, ray_start, ray_normal);
   rcd.original = original;
 
   search_callback_occluded(
-      pbvh, [&](Node &node) { return ray_aabb_intersect(node, rcd); }, hit_fn);
+      pbvh, [&](const Node &node) { return ray_aabb_intersect(node, rcd); }, hit_fn);
 }
 
 bool ray_face_intersection_quad(const float3 &ray_start,
@@ -2085,7 +2015,7 @@ bool node_raycast_grids(const SubdivCCG &subdiv_ccg,
       for (const short y : IndexRange(grid_size - 1)) {
         for (const short x : IndexRange(grid_size - 1)) {
           if (!grid_hidden.is_empty()) {
-            if (paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
+            if (BKE_paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
               continue;
             }
           }
@@ -2120,7 +2050,7 @@ bool node_raycast_grids(const SubdivCCG &subdiv_ccg,
       for (const short y : IndexRange(grid_size - 1)) {
         for (const short x : IndexRange(grid_size - 1)) {
           if (!grid_hidden.is_empty()) {
-            if (paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
+            if (BKE_paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
               continue;
             }
           }
@@ -2240,31 +2170,23 @@ void clip_ray_ortho(
 
 /* -------------------------------------------------------------------- */
 
-static bool nearest_to_ray_aabb_dist_sq(Node *node,
-                                        const DistRayAABB_Precalc &dist_ray_to_aabb_precalc,
-                                        const bool original)
+static std::optional<float> nearest_to_ray_aabb_dist_sq(
+    const Node &node, const DistRayAABB_Precalc &dist_ray_to_aabb_precalc, const bool original)
 {
-  const float *bb_min, *bb_max;
-
-  if (original) {
-    /* BKE_pbvh_node_get_original_BB */
-    bb_min = node->bounds_orig_.min;
-    bb_max = node->bounds_orig_.max;
-  }
-  else {
-    bb_min = node->bounds_.min;
-    bb_max = node->bounds_.max;
-  }
+  const Bounds<float3> &bounds = original ? node.bounds_orig_ : node.bounds_;
 
   float co_dummy[3], depth;
-  node->tmin_ = dist_squared_ray_to_aabb_v3(
-      &dist_ray_to_aabb_precalc, bb_min, bb_max, co_dummy, &depth);
+  const float distance = dist_squared_ray_to_aabb_v3(
+      &dist_ray_to_aabb_precalc, bounds.min, bounds.max, co_dummy, &depth);
   /* Ideally we would skip distances outside the range. */
-  return depth > 0.0f;
+  if (depth <= 0.0f) {
+    return std::nullopt;
+  }
+  return distance;
 }
 
 void find_nearest_to_ray(Tree &pbvh,
-                         const FunctionRef<void(Node &node, float *tmin)> fn,
+                         const FunctionRef<void(Node &node, float *distance)> fn,
                          const float3 &ray_start,
                          const float3 &ray_normal,
                          const bool original)
@@ -2274,7 +2196,9 @@ void find_nearest_to_ray(Tree &pbvh,
 
   search_callback_occluded(
       pbvh,
-      [&](Node &node) { return nearest_to_ray_aabb_dist_sq(&node, ray_dist_precalc, original); },
+      [&](const Node &node) {
+        return nearest_to_ray_aabb_dist_sq(node, ray_dist_precalc, original);
+      },
       fn);
 }
 
@@ -2357,7 +2281,7 @@ static bool pbvh_grids_node_nearest_to_ray(const SubdivCCG &subdiv_ccg,
       for (const short y : IndexRange(grid_size - 1)) {
         for (const short x : IndexRange(grid_size - 1)) {
           if (!grid_hidden.is_empty()) {
-            if (paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
+            if (BKE_paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
               continue;
             }
           }
@@ -2381,7 +2305,7 @@ static bool pbvh_grids_node_nearest_to_ray(const SubdivCCG &subdiv_ccg,
       for (const short y : IndexRange(grid_size - 1)) {
         for (const short x : IndexRange(grid_size - 1)) {
           if (!grid_hidden.is_empty()) {
-            if (paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
+            if (BKE_paint_is_grid_face_hidden(grid_hidden[grid], grid_size, x, y)) {
               continue;
             }
           }
@@ -2580,7 +2504,7 @@ void BKE_pbvh_sync_visibility_from_verts(Object &object)
         attributes.remove(".hide_poly");
       }
       else {
-        SpanAttributeWriter<bool> hide_poly = attributes.lookup_or_add_for_write_span<bool>(
+        SpanAttributeWriter<bool> hide_poly = attributes.ensure_for_write_span<bool>(
             ".hide_poly", AttrDomain::Face, AttributeInitConstruct());
         hide_poly.span.fill(false);
         index_mask::masked_fill(hide_poly.span, true, hidden_faces);

@@ -48,8 +48,11 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Curve"_ustr)
       .supported_type({GeometryComponent::Type::Curve, GeometryComponent::Type::GreasePencil})
       .description("Curves to resample");
-  b.add_output<decl::Geometry>("Curve"_ustr).propagate_all().align_with_previous();
-  b.add_input<decl::Bool>("Selection"_ustr).default_value(true).field_on_all().hide_value();
+  b.add_output<decl::Geometry>("Curve"_ustr).propagate_all_geometry().align_with_previous();
+  b.add_input<decl::Bool>("Selection"_ustr)
+      .default_value(true)
+      .evaluated_geometry_field()
+      .hide_value();
   b.add_input<decl::Menu>("Mode"_ustr)
       .static_items(mode_items)
       .optional_label()
@@ -58,13 +61,13 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(10)
       .min(1)
       .max(100000)
-      .field_on_all()
+      .evaluated_geometry_field()
       .usage_by_single_menu(GEO_NODE_CURVE_RESAMPLE_COUNT);
   b.add_input<decl::Float>("Length"_ustr)
       .default_value(0.1f)
       .min(0.01f)
       .subtype(PROP_DISTANCE)
-      .field_on_all()
+      .evaluated_geometry_field()
       .usage_by_single_menu(GEO_NODE_CURVE_RESAMPLE_LENGTH);
 }
 
@@ -196,22 +199,25 @@ static void node_rna(StructRNA *srna)
                        "Keep Last Segment",
                        "Do not collapse curves to single points if they are shorter than the "
                        "given length. The collapsing behavior exists for compatibility reasons.",
-                       NOD_storage_boolean_accessors(keep_last_segment, 1));
+                       NOD_storage_boolean_accessors(keep_last_segment, 1),
+                       true);
 }
 
 static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_node_type_base(&ntype, "GeometryNodeResampleCurve", GEO_NODE_RESAMPLE_CURVE);
+  geo_node_type_base(&ntype, "GeometryNodeResampleCurve"_ustr, GEO_NODE_RESAMPLE_CURVE);
   ntype.ui_name = "Resample Curve";
   ntype.ui_description = "Generate a poly spline for each input spline";
   ntype.enum_name_legacy = "RESAMPLE_CURVE";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   ntype.declare = node_declare;
   ntype.draw_buttons_ex = node_layout_ex;
-  bke::node_type_storage(
-      ntype, "NodeGeometryCurveResample", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryCurveResample",
+                         node_free_standard_storage<NodeGeometryCurveResample>,
+                         node_copy_standard_storage<NodeGeometryCurveResample>);
   ntype.initfunc = node_init;
   ntype.geometry_node_execute = node_geo_exec;
   bke::node_register_type(ntype);

@@ -42,8 +42,15 @@ extern "C" {
   extern char datatoc_##filename_underscore[];
 #include "glsl_compositor_source_list.h"
 #include "glsl_draw_source_list.h"
+#include "glsl_eevee_source_list.h"
+#include "glsl_eevee_game_source_list.h" /* UPBGE */
+#include "glsl_gpencil_source_list.h"
 #include "glsl_gpu_source_list.h"
+#include "glsl_image_source_list.h"
 #include "glsl_ocio_source_list.h"
+#include "glsl_overlay_source_list.h"
+#include "glsl_select_id_source_list.h"
+#include "glsl_workbench_source_list.h"
 #ifdef WITH_OPENSUBDIV
 #  include "glsl_osd_source_list.h"
 #endif
@@ -171,6 +178,16 @@ struct GPUSource {
         return GPU_MAT3;
       case metadata::Type::float4x4:
         return GPU_MAT4;
+      case metadata::Type::int1:
+        return GPU_INT;
+      case metadata::Type::int2:
+        return GPU_INT2;
+      case metadata::Type::int3:
+        return GPU_INT3;
+      case metadata::Type::int4:
+        return GPU_INT4;
+      case metadata::Type::bool1:
+        return GPU_BOOL;
       case metadata::Type::sampler1DArray:
         return GPU_TEX1D_ARRAY;
       case metadata::Type::sampler2DArray:
@@ -181,6 +198,10 @@ struct GPUSource {
         return GPU_TEX3D;
       case metadata::Type::Closure:
         return GPU_CLOSURE;
+      case metadata::Type::KernelGlobals:
+        return GPU_KERNEL_GLOBALS;
+      case metadata::Type::ShadingData:
+        return GPU_SHADING_DATA;
     }
     BLI_assert_unreachable();
     return GPU_NONE;
@@ -244,35 +265,87 @@ struct GPUSource {
           shader::PrintfFormat::Block::ArgumentType::NONE;
       int64_t start = 0, end = 0, cursor = -1;
       while ((end = format.find_first_of('%', cursor + 1)) != -1) {
+        if (format[end + 1] == '%') {
+          /* Escaped `%%` stays in the current block. */
+          cursor = end + 1;
+          continue;
+        }
+
         if (end - start > 0) {
           /* Add the previous block without the newly found % character. */
           fmt.format_blocks.append({type, format.substr(start, end - start)});
         }
-        /* Format type of the next block. */
-        /* TODO(fclem): This doesn't support advance formats like `%3.2f`. */
-        switch (format[end + 1]) {
-          case 's':
-            type = shader::PrintfFormat::Block::ArgumentType::STRING;
-            break;
-          case 'x':
-          case 'u':
-            type = shader::PrintfFormat::Block::ArgumentType::UINT;
-            break;
-          case 'd':
-            type = shader::PrintfFormat::Block::ArgumentType::INT;
-            break;
-          case 'f':
-            type = shader::PrintfFormat::Block::ArgumentType::FLOAT;
-            break;
-          default:
-            BLI_assert_msg(0, "Printing format unsupported");
-            break;
+        /* Matches: %[flags][width][.precision][length]specifier */
+        static const std::regex fmt_regex(
+            "%([-+0 #]*)(\\d+|\\*)?(?:\\.(\\d+|\\*))?(hh|h|l|ll|L|j|z|t)?([diuoxXfFeEgGaAcsp])");
+        /* Find format type of the next block. */
+        std::smatch match;
+        if (std::regex_search(format.cbegin() + end,
+                              format.cend(),
+                              match,
+                              fmt_regex,
+                              std::regex_constants::match_continuous))
+        {
+          /* Group 5 captures the conversion specifier character. */
+          char specifier = match[5].str()[0];
+
+          /* Arguments are always 32 bits. Rewrite formats that make the CPU printf read a larger
+           * argument, e.g. `%ld` or `%p`. `h` and `hh` are valid for promoted integers. */
+          if (specifier == 'p') {
+            format[end + match.position(5)] = 'x';
+          }
+          /* Remove length modifier, always expect 32bit, even for short and char. */
+          if (match[4].matched) {
+            format.erase(end + match.position(4), match.length(4));
+          }
+
+          switch (specifier) {
+            case 's':
+              type = shader::PrintfFormat::Block::ArgumentType::STRING;
+              break;
+            case 'x':
+            case 'X':
+            case 'u':
+            case 'o':
+            case 'p':
+              type = shader::PrintfFormat::Block::ArgumentType::UINT;
+              break;
+            case 'd':
+            case 'i':
+            case 'c':
+              type = shader::PrintfFormat::Block::ArgumentType::INT;
+              break;
+            case 'f':
+            case 'F':
+            case 'e':
+            case 'E':
+            case 'g':
+            case 'G':
+            case 'a':
+            case 'A':
+              type = shader::PrintfFormat::Block::ArgumentType::FLOAT;
+              break;
+            default:
+              BLI_assert_msg(0, "Printing format unsupported");
+              break;
+          }
+        }
+        else {
+          BLI_assert_msg(0, "Invalid print format specifier");
+          break;
         }
         /* Start of the next block. */
         start = end;
         cursor = end;
       }
       fmt.format_blocks.append({type, format.substr(start, format.size() - start)});
+
+      /* Blocks without argument are printed as is, so unescape `%%`. */
+      for (shader::PrintfFormat::Block &block : fmt.format_blocks) {
+        if (block.type == shader::PrintfFormat::Block::ArgumentType::NONE) {
+          block.fmt = std::regex_replace(block.fmt, std::regex("%%"), "%");
+        }
+      }
 
       format_map->add(format_hash, fmt);
     }
@@ -283,7 +356,7 @@ struct GPUSource {
                     GPUFunctionDictionary *g_functions)
   {
     GPUFunction *func = MEM_new<GPUFunction>(__func__);
-    name.copy_utf8_truncated(func->name, sizeof(func->name));
+    name.copy_utf8_truncated(func->name);
     func->source = reinterpret_cast<void *>(this);
     func->totparam = 0;
     for (auto arg : arguments) {
@@ -351,7 +424,7 @@ struct GPUSource {
       dependencies.append_non_duplicates(dict.lookup("gpu_shader_print_lib.glsl"));
     }
     if (flag_is_set(builtins, BuiltinBits::USE_DEBUG_DRAW)) {
-      dependencies.append_non_duplicates(dict.lookup("draw_debug_draw_lib.glsl"));
+      dependencies.append_non_duplicates(dict.lookup("draw_debug_draw.bsl.hh"));
     }
 
     for (auto dependency_name : dependencies_names) {
@@ -376,13 +449,15 @@ struct GPUSource {
   }
 
   void source_get(Vector<StringRefNull> &result,
+                  Vector<StringRefNull> &included,
                   const shader::GeneratedSourceList &generated_sources,
                   const GPUSourceDictionary &dict,
                   const GPUSource &from) const
   {
 #define CLOG_FILE_INCLUDE(_from, _include) \
   if (CLOG_CHECK(&LOG, CLG_LEVEL_TRACE) && \
-      (from).filename.c_str() != (_include).filename.c_str()) { \
+      (from).filename.c_str() != (_include).filename.c_str()) \
+  { \
     const char *from_filename = (_from).filename.c_str(); \
     const char *include_filename = (_include).filename.c_str(); \
     const int from_size = int((_from).source.size()); \
@@ -398,11 +473,23 @@ struct GPUSource {
     CLG_log_raw(LOG.type, style.c_str()); \
   }
 
+    const shader::GeneratedSource *gen_src = nullptr;
+    if (flag_is_set(this->builtins, shader::BuiltinBits::RUNTIME_GENERATED)) {
+      /* Linear lookup since we won't have more than a few per shaders.
+       * Also avoid the complexity of a Map in info creation. */
+      for (const shader::GeneratedSource &generated_src : generated_sources) {
+        if (generated_src.filename == this->filename) {
+          gen_src = &generated_src;
+          break;
+        }
+      }
+    }
+
     /* Check if this file was already included. */
-    for (const StringRefNull &source_content : result) {
+    for (const StringRefNull &source_content : included) {
       /* Yes, compare pointer instead of string for speed.
        * Each source is guaranteed to be unique and non-moving during the building process. */
-      if (source_content.c_str() == this->source.c_str()) {
+      if (source_content.c_str() == (gen_src ? gen_src->content.c_str() : this->source.c_str())) {
         /* Already included. */
         CLOG_FILE_INCLUDE(from, *this);
         return;
@@ -410,45 +497,44 @@ struct GPUSource {
     }
 
     if (!flag_is_set(this->builtins, shader::BuiltinBits::RUNTIME_GENERATED)) {
+      included.append(this->source);
       for (const auto &dependency : this->dependencies) {
         /* WATCH: Recursive. */
-        dependency->source_get(result, generated_sources, dict, *this);
+        dependency->source_get(result, included, generated_sources, dict, *this);
       }
       CLOG_FILE_INCLUDE(from, *this);
       result.append(this->source);
       return;
     }
 
-    /* Linear lookup since we won't have more than a few per shaders.
-     * Also avoid the complexity of a Map in info creation. */
-    for (const shader::GeneratedSource &generated_src : generated_sources) {
-      if (generated_src.filename == this->filename) {
-        /* Include dependencies before the generated file. */
-        for (const auto &dependency_name : generated_src.dependencies) {
-          BLI_assert_msg(dependency_name != this->filename, "Recursive include");
+    if (gen_src) {
+      included.append(gen_src->content);
+      /* Include dependencies before the generated file. */
+      for (const auto &dependency_name : gen_src->dependencies) {
+        BLI_assert_msg(dependency_name != this->filename, "Recursive include");
 
-          GPUSource *dependency_source = dict.lookup_default(dependency_name, nullptr);
-          if (dependency_source == nullptr) {
-            /* Will certainly fail compilation. But avoid crashing the application. */
-            std::cerr << "Generated dependency not found : " + dependency_name << std::endl;
-            return;
-          }
-          /* WATCH: Recursive. */
-          dependency_source->source_get(result, generated_sources, dict, *this);
+        GPUSource *dependency_source = dict.lookup_default(dependency_name, nullptr);
+        if (dependency_source == nullptr) {
+          /* Will certainly fail compilation. But avoid crashing the application. */
+          std::cerr << "Generated dependency not found : " + dependency_name << std::endl;
+          return;
         }
-        CLOG_FILE_INCLUDE(from, *this);
-        result.append(generated_src.content);
-        return;
+        /* WATCH: Recursive. */
+        dependency_source->source_get(result, included, generated_sources, dict, *this);
       }
+      CLOG_FILE_INCLUDE(from, *this);
+      result.append(gen_src->content);
+      return;
     }
 
     std::cerr << "warn: Generated source not provided. Using fallback for : " << this->filename
               << std::endl;
+    included.append(this->source);
     /* Dependencies for generated sources are not folded on startup.
      * This allows for different set of dependencies at runtime. */
     for (const auto &dependency : this->dependencies) {
       /* WATCH: Recursive. */
-      dependency->source_get(result, generated_sources, dict, *this);
+      dependency->source_get(result, included, generated_sources, dict, *this);
     }
     CLOG_FILE_INCLUDE(from, *this);
     result.append(this->source);
@@ -459,7 +545,9 @@ struct GPUSource {
              const shader::GeneratedSourceList &generated_sources,
              const GPUSourceDictionary &dict) const
   {
-    source_get(result, generated_sources, dict, *this);
+    /* List of visited files. Avoid infinite or double includes. */
+    Vector<StringRefNull> included;
+    source_get(result, included, generated_sources, dict, *this);
   }
 
   shader::BuiltinBits builtins_get() const
@@ -484,8 +572,15 @@ namespace shader {
 
 #include "glsl_compositor_metadata_list.hh"
 #include "glsl_draw_metadata_list.hh"
+#include "glsl_eevee_metadata_list.hh"
+#include "glsl_eevee_game_metadata_list.hh" /* UPBGE */
+#include "glsl_gpencil_metadata_list.hh"
 #include "glsl_gpu_metadata_list.hh"
+#include "glsl_image_metadata_list.hh"
 #include "glsl_ocio_metadata_list.hh"
+#include "glsl_overlay_metadata_list.hh"
+#include "glsl_select_id_metadata_list.hh"
+#include "glsl_workbench_metadata_list.hh"
 #ifdef WITH_OPENSUBDIV
 #  include "glsl_osd_metadata_list.hh"
 #endif
@@ -521,10 +616,18 @@ void gpu_shader_dependency_init()
                                    g_formats, \
                                    gpu::shader::metadata_##filename_underscore));
 
+#include "glsl_gpu_source_list.h"
+
 #include "glsl_compositor_source_list.h"
 #include "glsl_draw_source_list.h"
-#include "glsl_gpu_source_list.h"
+#include "glsl_eevee_source_list.h"
+#include "glsl_eevee_game_source_list.h" /* UPBGE */
+#include "glsl_gpencil_source_list.h"
+#include "glsl_image_source_list.h"
 #include "glsl_ocio_source_list.h"
+#include "glsl_overlay_source_list.h"
+#include "glsl_select_id_source_list.h"
+#include "glsl_workbench_source_list.h"
 #ifdef WITH_OPENSUBDIV
 #  include "glsl_osd_source_list.h"
 #endif
@@ -532,7 +635,7 @@ void gpu_shader_dependency_init()
 #ifdef WITH_OPENSUBDIV
   osd_patch_basis = openSubdiv_getGLSLPatchBasisSource();
   osd_patch_basis = shader::SourceProcessor(
-                        osd_patch_basis, "osd_patch_basis.glsl", gpu::shader::Language::GLSL)
+                        osd_patch_basis, "osd_patch_basis.glsl", gpu::shader::Language::GLSL, {})
                         .remove_comments();
   auto source_ptr_opt = g_sources->pop_try("osd_patch_basis.glsl");
   if (source_ptr_opt) {
@@ -561,7 +664,11 @@ void gpu_shader_dependency_init()
      * See gpu_shader_dependency_force_gpu_print_injection(). */
     for (auto *value : g_sources->values()) {
       if (flag_is_set(value->builtins, shader::BuiltinBits::USE_PRINTF)) {
-        if (value->filename.startswith("gpu_shader_material_")) {
+        if (value->filename.startswith("gpu_shader_material_") ||
+            value->filename.startswith("eevee_surf_") ||
+            value->filename.startswith("eevee_geom_") ||
+            value->filename.startswith("eevee_gbuffer_"))
+        {
           force_printf_injection = true;
           break;
         }

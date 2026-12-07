@@ -43,7 +43,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Transformation matrix containing the location, rotation and scale of the object");
   b.add_output<decl::Vector>("Location"_ustr);
-  b.add_output<decl::Rotation>("Rotation"_ustr).available(is_geometry);
+  b.add_output<decl::Rotation>("Rotation"_ustr);
   b.add_output<decl::Vector>("Scale"_ustr);
   b.add_output<decl::Geometry>("Geometry"_ustr).available(is_geometry);
 }
@@ -199,11 +199,22 @@ class ObjectInfoOperation : public NodeOperation {
       location_result.set_single_value(location);
     }
 
+    Result &rotation_result = this->get_result("Rotation");
+    if (rotation_result.should_compute()) {
+      rotation_result.allocate_single_value();
+      rotation_result.set_single_value(rotation);
+    }
+
     Result &scale_result = this->get_result("Scale");
     if (scale_result.should_compute()) {
       scale_result.allocate_single_value();
       scale_result.set_single_value(scale);
     }
+  }
+
+  bool uses_asynchronous_execution() const override
+  {
+    return false;
   }
 };
 
@@ -255,8 +266,7 @@ static void node_gather_link_searches(nodes::GatherLinkSearchOpParams &params)
     return;
   }
 
-  static Set<UString> skip_socket_identifiers = {
-      "As Instance"_ustr, "Rotation"_ustr, "Geometry"_ustr};
+  static Set<UString> skip_socket_identifiers = {"As Instance"_ustr, "Geometry"_ustr};
   nodes::search_filtered_link_ops_for_basic_node(params, skip_socket_identifiers);
 }
 
@@ -264,14 +274,16 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  geo_cmp_node_type_base(&ntype, "GeometryNodeObjectInfo", GEO_NODE_OBJECT_INFO);
+  geo_cmp_node_type_base(&ntype, "GeometryNodeObjectInfo"_ustr, GEO_NODE_OBJECT_INFO);
   ntype.ui_name = "Object Info";
   ntype.ui_description = "Retrieve information from an object";
   ntype.enum_name_legacy = "OBJECT_INFO";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.initfunc = node_node_init;
-  bke::node_type_storage(
-      ntype, "NodeGeometryObjectInfo", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryObjectInfo",
+                         node_free_standard_storage<NodeGeometryObjectInfo>,
+                         node_copy_standard_storage<NodeGeometryObjectInfo>);
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;
   ntype.declare = node_declare;

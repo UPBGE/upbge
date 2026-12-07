@@ -24,13 +24,15 @@ struct ImBuf;
 struct Scopes;
 struct rctf;
 
+enum eBezTriple_Handle : uint8_t;
+
 void BKE_curvemapping_set_defaults(CurveMapping *cumap,
                                    int tot,
                                    float minx,
                                    float miny,
                                    float maxx,
                                    float maxy,
-                                   short default_handle_type);
+                                   eBezTriple_Handle default_handle_type);
 CurveMapping *BKE_curvemapping_add(int tot, float minx, float miny, float maxx, float maxy);
 void BKE_curvemapping_free_data_single(CurveMapping *cumap, int index);
 void BKE_curvemapping_free_data(CurveMapping *cumap);
@@ -39,6 +41,8 @@ void BKE_curvemapping_copy_data_single(
     CurveMapping *target, const CurveMapping *cumap, int to_idx, int from_idx, bool make_copy);
 void BKE_curvemapping_copy_data(CurveMapping *target, const CurveMapping *cumap);
 CurveMapping *BKE_curvemapping_copy(const CurveMapping *cumap);
+/** Checks if two curve mappings are equal. Ignores UI state. */
+bool BKE_curvemapping_equals(const CurveMapping *a, const CurveMapping *b);
 void BKE_curvemapping_set_black_white_ex(const float black[3],
                                          const float white[3],
                                          float r_bwmul[3]);
@@ -121,6 +125,11 @@ void BKE_curvemapping_evaluateRGBF(const CurveMapping *cumap,
 void BKE_curvemapping_evaluate_premulRGB(const CurveMapping *cumap,
                                          unsigned char vecout_byte[3],
                                          const unsigned char vecin_byte[3]);
+void BKE_curvemapping_evaluateRGBF_ex(const CurveMapping *cumap,
+                                      float vecout[3],
+                                      const float vecin[3],
+                                      const float black[3],
+                                      const float bwmul[3]);
 /**
  * Same as #BKE_curvemapping_evaluate_premulRGBF
  * but black/bwmul are passed as args for the compositor
@@ -177,7 +186,8 @@ void BKE_curvemapping_compute_slopes(const CurveMapping *curve_mapping,
  * - The start point is at (0, 0).
  * - The end point is at (1, 1).
  * Note that this could return false even if the curve map is identity, this happens in the case
- * when more than 2 points exist in the curve map but all points are collinear. */
+ * when more than 2 points exist in the curve map but all points are collinear.
+ */
 bool BKE_curvemapping_is_map_identity(const CurveMapping *curve_mapping, int index);
 
 /**
@@ -193,6 +203,8 @@ void BKE_curvemapping_curves_blend_write(BlendWriter *writer, const CurveMapping
  * \note `cumap` itself has been read already.
  */
 void BKE_curvemapping_blend_read(BlendDataReader *reader, CurveMapping *cumap);
+
+void BKE_curvemapping_idproperty_type_register();
 
 void BKE_histogram_update_sample_line(Histogram *hist,
                                       ImBuf *ibuf,

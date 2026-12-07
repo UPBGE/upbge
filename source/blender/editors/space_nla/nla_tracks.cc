@@ -14,7 +14,7 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 
 #include "BKE_anim_data.hh"
 #include "BKE_context.hh"
@@ -58,7 +58,10 @@ namespace blender {
  * --> Most tracks are now selection only.
  */
 
-static int mouse_nla_tracks(bContext *C, bAnimContext *ac, int track_index, short selectmode)
+static int mouse_nla_tracks(bContext *C,
+                            bAnimContext *ac,
+                            const int track_index,
+                            const eEditKeyframes_Select selectmode)
 {
   ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
 
@@ -296,7 +299,7 @@ static wmOperatorStatus nlatracks_mouseclick_invoke(bContext *C,
   View2D *v2d;
   int track_index;
   int notifierFlags = 0;
-  short selectmode;
+  eEditKeyframes_Select selectmode;
   float x, y;
 
   /* get editor data */
@@ -380,7 +383,7 @@ static wmOperatorStatus nlatracks_pushdown_exec(bContext *C, wmOperator *op)
     PointerRNA adt_ptr = {};
 
     /* active animdata block */
-    if (nla_panel_context(C, &adt_ptr, nullptr, nullptr) == 0 || (adt_ptr.data == nullptr)) {
+    if (nla_panel_context(C, &adt_ptr, nullptr, nullptr) == 0 || !adt_ptr) {
       BKE_report(op->reports,
                  RPT_ERROR,
                  "No active AnimData block to use "
@@ -491,7 +494,7 @@ static bool nla_action_unlink_poll(bContext *C)
 {
   if (ED_operator_nla_active(C)) {
     PointerRNA adt_ptr;
-    return (nla_panel_context(C, &adt_ptr, nullptr, nullptr) && (adt_ptr.data != nullptr));
+    return (nla_panel_context(C, &adt_ptr, nullptr, nullptr) && adt_ptr);
   }
 
   /* something failed... */
@@ -626,7 +629,7 @@ bool nlaedit_add_tracks_empty(bAnimContext *ac)
     BLI_assert(adt->flag & ADT_UI_SELECTED);
 
     /* ensure it is empty */
-    if (BLI_listbase_is_empty(&adt->nla_tracks)) {
+    if (adt->nla_tracks.is_empty()) {
       /* add new track to this AnimData block then */
       new_track = BKE_nlatrack_new_tail(&adt->nla_tracks, ID_IS_OVERRIDE_LIBRARY(ale.id));
       BKE_nlatrack_set_active(&adt->nla_tracks, new_track);

@@ -15,6 +15,8 @@
 
 #include "IMB_imbuf.hh"
 
+#include "PRF_profile.hh"
+
 #include "SEQ_render.hh"
 
 #include "effects.hh"
@@ -24,7 +26,7 @@ namespace blender::seq {
 struct WipeData {
   WipeData(const WipeVars *wipe, int width, int height, float fac)
   {
-    this->type = eEffectWipeType(wipe->wipetype);
+    this->type = wipe->wipetype;
     this->forward = wipe->forward != 0;
     this->size = float2(width, height);
 
@@ -205,35 +207,38 @@ static void do_wipe_effect(
   });
 }
 
-static ImBuf *do_wipe_effect(const RenderData *context,
-                             SeqRenderState * /*state*/,
-                             Strip *strip,
-                             float /*timeline_frame*/,
-                             float fac,
-                             ImBuf *ibuf1,
-                             ImBuf *ibuf2)
+static SeqResult do_wipe_effect(const RenderData *context,
+                                SeqRenderState * /*state*/,
+                                Strip *strip,
+                                float /*timeline_frame*/,
+                                float fac,
+                                const SeqResult &ibuf1,
+                                const SeqResult &ibuf2)
 {
-  ImBuf *out = prepare_effect_imbufs(context, ibuf1, ibuf2);
+  PRF_scope_with_name("SeqFxWipe", ProfileCategory::Draw);
+  SeqResult out = prepare_effect_imbufs(context, ibuf1, ibuf2);
 
-  if (out->float_buffer.data) {
+  if (out.image->float_data()) {
     do_wipe_effect(strip,
                    fac,
                    context->rectx,
                    context->recty,
-                   ibuf1->float_buffer.data,
-                   ibuf2->float_buffer.data,
-                   out->float_buffer.data);
+                   ibuf1.image->float_data(),
+                   ibuf2.image->float_data(),
+                   out.image->float_data_for_write());
   }
   else {
     do_wipe_effect(strip,
                    fac,
                    context->rectx,
                    context->recty,
-                   ibuf1->byte_buffer.data,
-                   ibuf2->byte_buffer.data,
-                   out->byte_buffer.data);
+                   ibuf1.image->byte_data(),
+                   ibuf2.image->byte_data(),
+                   out.image->byte_data_for_write());
   }
 
+  out.is_opaque_before_transform = !ibuf1.image->can_contain_alpha() &&
+                                   !ibuf2.image->can_contain_alpha();
   return out;
 }
 
@@ -241,6 +246,7 @@ void wipe_effect_get_handle(EffectHandle &rval)
 {
   rval.init = init_wipe_effect;
   rval.free = free_wipe_effect;
+  rval.copy = copy_effect_data<WipeVars>;
   rval.early_out = early_out_fade;
   rval.execute = do_wipe_effect;
 }

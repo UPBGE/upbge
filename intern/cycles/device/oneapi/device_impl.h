@@ -16,7 +16,7 @@ CCL_NAMESPACE_BEGIN
 class DeviceQueue;
 
 using OneAPIDeviceIteratorCallback =
-    void (*)(const char *, const char *, const int, bool, bool, bool, void *);
+    void (*)(const char *, const char *, const int, bool, bool, bool, bool, void *);
 
 class OneapiDevice : public GPUDevice {
  private:
@@ -28,21 +28,19 @@ class OneapiDevice : public GPUDevice {
 #    else
   RTCScene embree_traversable = nullptr;
 #    endif
-#    if RTC_VERSION >= 40302
+#    if RTC_VERSION >= 40302 && RTC_VERSION < 40400
   thread_mutex scene_data_mutex;
   vector<RTCScene> all_embree_scenes;
 #    endif
 #  endif
-  using ConstMemMap = map<string, unique_ptr<device_vector<uchar>>>;
-  ConstMemMap const_mem_map_;
-  void *kg_memory_ = nullptr;
-  void *kg_memory_device_ = nullptr;
-  size_t kg_memory_size_ = 0;
+  /* KernelParamsOneAPI of this device (see kernel/device/oneapi/globals.h). */
+  void *kernel_params_ = nullptr;
   size_t max_memory_on_device_ = 0;
   std::string oneapi_error_string_;
   bool use_hardware_raytracing = false;
-  unsigned int kernel_features = 0;
+  uint64_t kernel_features = 0;
   int scene_max_shaders_ = 0;
+  OneAPIKernelInfo kernel_infos_[DEVICE_KERNEL_NUM] = {};
   /* On some driver versions, usage of Intel oneAPI extension for host->GPU copy optimization
    * is causing crashes and failures. As a result, to ensure functionality, we disable
    * this extension as a workaround. This class member variable is controlling this behavior
@@ -54,7 +52,7 @@ class OneapiDevice : public GPUDevice {
   size_t get_free_mem() const;
 
  public:
-  BVHLayoutMask get_bvh_layout_mask(const uint requested_features) const override;
+  BVHLayoutMask get_bvh_layout_mask(const uint64_t requested_features) const override;
 
   OneapiDevice(const DeviceInfo &info, Stats &stats, Profiler &profiler, bool headless);
 
@@ -64,15 +62,15 @@ class OneapiDevice : public GPUDevice {
 #  endif
   bool check_peer_access(Device *peer_device) override;
 
-  bool load_kernels(const uint requested_features) override;
+  bool load_kernels(uint64_t requested_features) override;
 
-  void reserve_private_memory(const uint kernel_features);
+  void reserve_private_memory(uint64_t kernel_features);
 
   string oneapi_error_message();
 
   int scene_max_shaders();
 
-  void *kernel_globals_device_pointer();
+  void *kernel_params_device_pointer();
 
   /* All memory types. */
   void mem_alloc(device_memory &mem) override;
@@ -113,7 +111,7 @@ class OneapiDevice : public GPUDevice {
 
   /* Shared memory. */
   bool shared_alloc(void *&shared_pointer, const size_t size) override;
-  void shared_free(void *shared_pointer) override;
+  void shared_free(void *shared_pointer, const size_t size) override;
   void *shared_to_device_pointer(const void *shared_pointer) override;
 
   /* Memory copy. */
@@ -138,12 +136,8 @@ class OneapiDevice : public GPUDevice {
   size_t get_memcapacity();
   int get_num_multiprocessors();
   int get_max_num_threads_per_multiprocessor();
+  size_t get_local_mem_size();
   bool queue_synchronize(SyclQueue *queue);
-  bool kernel_globals_size(size_t &kernel_global_size);
-  void set_global_memory(SyclQueue *queue,
-                         void *kernel_globals,
-                         const char *memory_name,
-                         void *memory_device_pointer);
   bool enqueue_kernel(KernelContext *kernel_context,
                       const int kernel,
                       const size_t global_size,
@@ -156,7 +150,7 @@ class OneapiDevice : public GPUDevice {
   SyclQueue *sycl_queue();
 
  protected:
-  bool can_use_hardware_raytracing_for_features(const uint requested_features) const;
+  bool can_use_hardware_raytracing_for_features(uint64_t requested_features) const;
   void check_usm(SyclQueue *queue, const void *usm_ptr, bool allow_host);
   bool create_queue(SyclQueue *&external_queue,
                     const int device_index,

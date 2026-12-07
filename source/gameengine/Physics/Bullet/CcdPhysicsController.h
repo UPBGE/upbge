@@ -44,8 +44,6 @@ struct SimpleDeformModifierDataBGE;
 }  // namespace blender
 
 extern btScalar gDeactivationTime;
-extern float gLinearSleepingTreshold;
-extern float gAngularSleepingTreshold;
 extern bool gDisableDeactivation;
 class CcdPhysicsEnvironment;
 class CcdPhysicsController;
@@ -87,7 +85,9 @@ class CcdShapeConstructionInfo : public CM_RefCount<CcdShapeConstructionInfo> {
         m_triangleIndexVertexArray(nullptr),
         m_forceReInstance(false),
         m_weldingThreshold1(0.0f),
-        m_shapeProxy(nullptr)
+        m_shapeProxy(nullptr),
+        m_decimatedMesh(nullptr),
+        m_lastCollapseFactor(1.0f)
   {
     m_childTrans.setIdentity();
   }
@@ -139,6 +139,8 @@ class CcdShapeConstructionInfo : public CM_RefCount<CcdShapeConstructionInfo> {
     return true;
   }
 
+  /* Initialize the physics shape with evaluated mesh (at conversion time, RAS_MeshObject snapshot
+   * matches the evaluated mesh). */
   bool SetMesh(class KX_Scene *kxscene,
                class RAS_MeshObject *mesh,
                bool polytope);
@@ -148,10 +150,15 @@ class CcdShapeConstructionInfo : public CM_RefCount<CcdShapeConstructionInfo> {
     return m_meshObject;
   }
 
-  /* For gpu reinstance (no topology changes) */
-  bool UpdateMeshGPU(class KX_GameObject *gameobj);
-
+  /* Update m_vertexArray (physics positions) from updated positions (GPU vbo or CPU mesh_eval->vertex_positions)
+   * Use both for convex hull and triangle mesh */
+  void UpdateVertexArray(blender::Mesh *source_mesh, std::vector<float> *vbo_positions = nullptr);
+  /* Update other physics arrays (m_polygonIndexArray, m_triFaceArray, m_triFaceUVcoArray...).
+   * Used only for triangle mesh shapes. Can only be called after UpdateVertexArray. */
+  void UpdateOtherArrays(blender::Mesh *source_mesh);
+  /* Don't recreate the full physics shape (no ReplaceControllerShape)*/
   void updateIndexedMeshVertexBase();
+
   bool GetForceReInstance()
   {
     return m_forceReInstance;
@@ -162,6 +169,10 @@ class CcdShapeConstructionInfo : public CM_RefCount<CcdShapeConstructionInfo> {
   }
   /**********************/
 
+  /* Generates a decimated Mesh * from non decimated Mesh * to update physics shape */
+  void DecimateMesh(blender::Mesh *mesh, float collapseFactor, bool force = false);
+
+  /* Used after first physics shape initialization to recreate or update the physics shape */
   bool UpdateMesh(class KX_GameObject *from_gameobj,
                   class RAS_MeshObject *from_meshobj,
                   bool evaluatedMesh = false);
@@ -208,6 +219,9 @@ class CcdShapeConstructionInfo : public CM_RefCount<CcdShapeConstructionInfo> {
     m_weldingThreshold1 = threshold * threshold;
   }
 
+  /// Sample-based topology signature (cheap/not 100% accurate)
+  unsigned int m_topologySignature = 0u;
+
  protected:
   static std::map<RAS_MeshObject *, CcdShapeConstructionInfo *> m_meshShapeMap;
   /// Keep a pointer to the original mesh
@@ -217,12 +231,25 @@ class CcdShapeConstructionInfo : public CM_RefCount<CcdShapeConstructionInfo> {
   /// for compound shapes
   std::vector<CcdShapeConstructionInfo *> m_shapeArray;
   /// use gimpact for concave dynamic/moving collision detection
+  /// for btGImpactMeshShape, Always call updateBound() after setMargin().
+  /// When m_forceReInstance is true, the physics shape will be re-instanced from scratch
+  /// (ReplaceControllerShape) when the mesh is updated (topology change). If topology does'nt
+  /// change, it is possible to update without recreating everything (UpdateShapeFromShapeInfo)
   bool m_forceReInstance;
   /// welding closeby vertices together can improve softbody stability etc.
   float m_weldingThreshold1;
   /// only used for PHY_SHAPE_PROXY, pointer to actual shape info
   CcdShapeConstructionInfo *m_shapeProxy;
+  /// Use a decimated Mesh * instead of the real rendered Mesh * to update physics shape (short
+  /// circuit ReinstancePhysicsMesh)
+  blender::Mesh *m_decimatedMesh = nullptr;
+  /// Map between evaluated_mesh vertex index and decimated mesh vertex index.
+  std::map<int, int> m_vertIndexMap = {};
+  /// Between 0.0 and 1.0, the factor used to decimate the mesh for physics shape update (0.0 means
+  /// maximum decimation, 1.0 means no decimation).
+  float m_lastCollapseFactor = 1.0f;
 };
+
 
 struct CcdConstructionInfo {
 
@@ -401,6 +428,8 @@ struct CcdConstructionInfo {
   int m_soft_collisionflags;
   /// number of iterations to refine collision clusters
   int m_soft_numclusteriterations;
+  /// soft body indices mapping (mesh vertices -> softbody nodes)
+  std::vector<int> m_soft_indices;
 
   int m_collisionFlags;
   bool m_bDyna;
@@ -582,6 +611,10 @@ class CcdPhysicsController : public PHY_IPhysicsController {
   btCollisionObject *m_object;
   CcdCharacter *m_characterController;
 
+  /// Note: In old bge, softbodies had "deformers" (RAS_Deformer, KX_SoftBodyDeformer...);
+  /// In 2.8+, we add a temporary (same lifecycle than physics controller) modifier
+  /// (MOD_deform_bge) to the KX_GameObject's Object to imitate Blender way of doing deformations;
+  /// (it ensures we have an unique rendered mesh for each replica).
   blender::SimpleDeformModifierDataBGE *m_sbModifier;
   float (*m_sbCoords)[3];
 
@@ -694,8 +727,8 @@ class CcdPhysicsController : public PHY_IPhysicsController {
    */
   virtual bool SynchronizeMotionStates(float time);
 
-  virtual void UpdateSoftBody();
-  virtual void SetSoftBodyTransform(const MT_Vector3 &pos, const MT_Matrix3x3 &ori);
+  /// Update SoftBody rendered mesh from bullet softbody simulation.
+  virtual void UpdateSoftBodyRenderedMesh();
   virtual void RemoveSoftBodyModifier(blender::Object *ob);
 
   /**
@@ -909,7 +942,8 @@ class CcdPhysicsController : public PHY_IPhysicsController {
   virtual bool ReinstancePhysicsShape(KX_GameObject *from_gameobj,
                                       RAS_MeshObject *from_meshobj,
                                       bool dupli = false,
-                                      bool evaluatedMesh = false);
+                                      bool evaluatedMesh = false,
+                                      float collapseFactor = 1.0f);
 
   virtual bool ReplacePhysicsShape(PHY_IPhysicsController *phyctrl);
 

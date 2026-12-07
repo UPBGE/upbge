@@ -2,6 +2,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup geo
+ */
+
 #include "BLI_array_utils.hh"
 #include "BLI_math_color.hh"
 #include "BLI_math_quaternion.hh"
@@ -28,7 +32,7 @@ static fn::Field<int> get_count_input_max_one(const fn::Field<int> &count_field)
 {
   return fn::Field<int>(
       fn::FieldOperation::from(fn::multi_function::registry::lookup("max(int, int)"_ustr),
-                               {fn::make_constant_field(1), count_field}));
+                               {fn::Field<int>(1), count_field}));
 }
 
 static int get_count_from_length(const float curve_length,
@@ -37,7 +41,7 @@ static int get_count_from_length(const float curve_length,
 {
   /* Find the number of sampled segments by dividing the total length by
    * the sample length. Then there is one more sampled point than segment. */
-  if (UNLIKELY(sample_length == 0.0f)) {
+  if (sample_length == 0.0f) [[unlikely]] {
     return 1;
   }
   const int count = int(curve_length / sample_length) + 1;
@@ -54,9 +58,9 @@ static fn::Field<int> get_count_input_from_length(const fn::Field<float> &length
 
   auto get_count_op = fn::FieldOperation::from(
       get_count_fn,
-      {fn::Field<float>(std::make_shared<bke::CurveLengthFieldInput>()),
+      {fn::Field<float>::from_input<bke::CurveLengthFieldInput>(),
        length_field,
-       fn::make_constant_field(keep_last_segment)});
+       fn::Field<bool>(keep_last_segment)});
 
   return fn::Field<int>(std::move(get_count_op));
 }
@@ -118,12 +122,13 @@ static void retrieve_attribute_spans(const Span<StringRef> names,
       continue;
     }
 
-    src_arrays.append(std::move(src_attribute));
-
-    bke::GSpanAttributeWriter dst_attribute = dst_attributes.lookup_or_add_for_write_only_span(
-        names[i], bke::AttrDomain::Point, data_type);
-    dst_arrays.append(dst_attribute.span);
-    dst_writers.append(std::move(dst_attribute));
+    if (bke::GSpanAttributeWriter dst_attribute = dst_attributes.lookup_or_add_for_write_only_span(
+            names[i], bke::AttrDomain::Point, data_type))
+    {
+      src_arrays.append(std::move(src_attribute));
+      dst_arrays.append(dst_attribute.span);
+      dst_writers.append(std::move(dst_attribute));
+    }
   }
 }
 
@@ -190,17 +195,21 @@ static void gather_point_attributes_to_interpolate(
   bke::MutableAttributeAccessor dst_attributes = dst_curves.attributes_for_write();
   if (output_ids.tangent_id) {
     result.src_evaluated_tangents = src_curves.evaluated_tangents();
-    bke::GSpanAttributeWriter dst_attribute = dst_attributes.lookup_or_add_for_write_only_span(
-        *output_ids.tangent_id, bke::AttrDomain::Point, bke::AttrType::Float3);
-    result.dst_tangents = dst_attribute.span.typed<float3>();
-    result.dst_attributes.append(std::move(dst_attribute));
+    if (bke::GSpanAttributeWriter dst_attribute = dst_attributes.lookup_or_add_for_write_only_span(
+            *output_ids.tangent_id, bke::AttrDomain::Point, bke::AttrType::Float3))
+    {
+      result.dst_tangents = dst_attribute.span.typed<float3>();
+      result.dst_attributes.append(std::move(dst_attribute));
+    }
   }
   if (output_ids.normal_id) {
     result.src_evaluated_normals = src_curves.evaluated_normals();
-    bke::GSpanAttributeWriter dst_attribute = dst_attributes.lookup_or_add_for_write_only_span(
-        *output_ids.normal_id, bke::AttrDomain::Point, bke::AttrType::Float3);
-    result.dst_normals = dst_attribute.span.typed<float3>();
-    result.dst_attributes.append(std::move(dst_attribute));
+    if (bke::GSpanAttributeWriter dst_attribute = dst_attributes.lookup_or_add_for_write_only_span(
+            *output_ids.normal_id, bke::AttrDomain::Point, bke::AttrType::Float3))
+    {
+      result.dst_normals = dst_attribute.span.typed<float3>();
+      result.dst_attributes.append(std::move(dst_attribute));
+    }
   }
 }
 

@@ -28,7 +28,7 @@ class BVHEmbree : public BVH {
              const bool rtc_device_is_sycl_ = false);
   void refit(Progress &progress);
 
-#  if defined(WITH_EMBREE_GPU) && RTC_VERSION >= 40302
+#  if defined(WITH_EMBREE_GPU) && RTC_VERSION >= 40302 && RTC_VERSION < 40400
   RTCError offload_scenes_to_gpu(const vector<RTCScene> &scenes);
 #  endif
 
@@ -46,6 +46,7 @@ class BVHEmbree : public BVH {
   void add_instance(Object *ob, const int i);
   void add_curves(const Object *ob, const Hair *hair, const int i);
   void add_points(const Object *ob, const PointCloud *pointcloud, const int i);
+  void add_gsplats(const Object *ob, const PointCloud *pointcloud, const int i);
   void add_triangles(const Object *ob, const Mesh *mesh, const int i);
 
  private:

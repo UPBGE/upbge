@@ -12,11 +12,11 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_ghash.h"
-#include "BLI_listbase.h"
-#include "BLI_math_color.h"
-#include "BLI_math_vector.h"
-#include "BLI_utildefines.h"
+#include "BLI_ghash.hh"
+#include "BLI_listbase.hh"
+#include "BLI_math_color_c.hh"
+#include "BLI_math_vector_c.hh"
+#include "BLI_utildefines.hh"
 
 #include "IMB_interp.hh"
 
@@ -60,14 +60,10 @@ static wmOperatorStatus brush_scale_size_exec(bContext *C, wmOperator *op)
   Brush *brush = BKE_paint_brush(paint);
   float scalar = RNA_float_get(op->ptr, "scalar");
 
-  /* Grease Pencil brushes in Paint mode do not use unified size. */
-  const bool use_unified_size = !(brush && brush->gpencil_settings &&
-                                  brush->ob_mode == OB_MODE_PAINT_GREASE_PENCIL);
-
   if (brush) {
     /* Pixel diameter. */
     {
-      const int old_size = (use_unified_size) ? BKE_brush_size_get(paint, brush) : brush->size;
+      const int old_size = BKE_brush_size_get(paint, brush);
       int size = int(scalar * old_size);
 
       if (abs(old_size - size) < U.pixelsize) {
@@ -79,30 +75,16 @@ static wmOperatorStatus brush_scale_size_exec(bContext *C, wmOperator *op)
         }
       }
 
-      if (use_unified_size) {
-        BKE_brush_size_set(paint, brush, size);
-      }
-      else {
-        brush->size = max_ii(size, 1);
-        BKE_brush_tag_unsaved_changes(brush);
-      }
+      BKE_brush_size_set(paint, brush, size);
     }
 
     /* Unprojected diameter. */
     {
-      float unprojected_size = scalar * (use_unified_size ?
-                                             BKE_brush_unprojected_size_get(paint, brush) :
-                                             brush->unprojected_size);
+      float unprojected_size = scalar * BKE_brush_unprojected_size_get(paint, brush);
 
       unprojected_size = std::max(unprojected_size, 0.001f);
 
-      if (use_unified_size) {
-        BKE_brush_unprojected_size_set(paint, brush, unprojected_size);
-      }
-      else {
-        brush->unprojected_size = unprojected_size;
-        BKE_brush_tag_unsaved_changes(brush);
-      }
+      BKE_brush_unprojected_size_set(paint, brush, unprojected_size);
     }
 
     WM_main_add_notifier(NC_BRUSH | NA_EDITED, brush);
@@ -127,414 +109,6 @@ static void BRUSH_OT_scale_size(wmOperatorType *ot)
   RNA_def_float(ot->srna, "scalar", 1, 0, 2, "Scalar", "Factor to scale brush size by", 0, 2);
 }
 
-/* Palette operators */
-
-static wmOperatorStatus palette_new_exec(bContext *C, wmOperator * /*op*/)
-{
-  Paint *paint = BKE_paint_get_active_from_context(C);
-  Main *bmain = CTX_data_main(C);
-  Palette *palette;
-
-  palette = BKE_palette_add(bmain, "Palette");
-
-  BKE_paint_palette_set(paint, palette);
-
-  return OPERATOR_FINISHED;
-}
-
-static void PALETTE_OT_new(wmOperatorType *ot)
-{
-  /* identifiers */
-  ot->name = "Add New Palette";
-  ot->description = "Add new palette";
-  ot->idname = "PALETTE_OT_new";
-
-  /* API callbacks. */
-  ot->exec = palette_new_exec;
-
-  /* flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-}
-
-static bool palette_poll(bContext *C)
-{
-  Paint *paint = BKE_paint_get_active_from_context(C);
-
-  if (paint && paint->palette != nullptr && ID_IS_EDITABLE(paint->palette) &&
-      !ID_IS_OVERRIDE_LIBRARY(paint->palette))
-  {
-    return true;
-  }
-
-  return false;
-}
-
-static wmOperatorStatus palette_color_add_exec(bContext *C, wmOperator * /*op*/)
-{
-  Paint *paint = BKE_paint_get_active_from_context(C);
-  PaintMode mode = BKE_paintmode_get_active_from_context(C);
-  Palette *palette = paint->palette;
-  PaletteColor *color;
-
-  color = BKE_palette_color_add(palette);
-  palette->active_color = BLI_listbase_count(&palette->colors) - 1;
-
-  const Brush *brush = BKE_paint_brush_for_read(paint);
-  if (brush) {
-    if (ELEM(mode,
-             PaintMode::Texture3D,
-             PaintMode::Texture2D,
-             PaintMode::Vertex,
-             PaintMode::Sculpt,
-             PaintMode::GPencil,
-             PaintMode::VertexGPencil))
-    {
-      copy_v3_v3(color->color, BKE_brush_color_get(paint, brush));
-      color->value = 0.0;
-    }
-    else if (mode == PaintMode::Weight) {
-      zero_v3(color->color);
-      color->value = brush->weight;
-    }
-  }
-
-  return OPERATOR_FINISHED;
-}
-
-static void PALETTE_OT_color_add(wmOperatorType *ot)
-{
-  /* identifiers */
-  ot->name = "New Palette Color";
-  ot->description = "Add new color to active palette";
-  ot->idname = "PALETTE_OT_color_add";
-
-  /* API callbacks. */
-  ot->exec = palette_color_add_exec;
-  ot->poll = palette_poll;
-  /* flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-}
-
-static wmOperatorStatus palette_color_delete_exec(bContext *C, wmOperator * /*op*/)
-{
-  Paint *paint = BKE_paint_get_active_from_context(C);
-  Palette *palette = paint->palette;
-  PaletteColor *color = static_cast<PaletteColor *>(
-      BLI_findlink(&palette->colors, palette->active_color));
-
-  if (color) {
-    BKE_palette_color_remove(palette, color);
-  }
-
-  return OPERATOR_FINISHED;
-}
-
-static void PALETTE_OT_color_delete(wmOperatorType *ot)
-{
-  /* identifiers */
-  ot->name = "Delete Palette Color";
-  ot->description = "Remove active color from palette";
-  ot->idname = "PALETTE_OT_color_delete";
-
-  /* API callbacks. */
-  ot->exec = palette_color_delete_exec;
-  ot->poll = palette_poll;
-  /* flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-}
-
-/* --- Extract Palette from Image. */
-static bool palette_extract_img_poll(bContext *C)
-{
-  SpaceLink *sl = CTX_wm_space_data(C);
-  if ((sl != nullptr) && (sl->spacetype == SPACE_IMAGE)) {
-    SpaceImage *sima = CTX_wm_space_image(C);
-    Image *image = sima->image;
-    ImageUser iuser = sima->iuser;
-    return BKE_image_has_ibuf(image, &iuser);
-  }
-
-  return false;
-}
-
-static wmOperatorStatus palette_extract_img_exec(bContext *C, wmOperator *op)
-{
-  const int threshold = RNA_int_get(op->ptr, "threshold");
-
-  Main *bmain = CTX_data_main(C);
-  bool done = false;
-
-  SpaceImage *sima = CTX_wm_space_image(C);
-  Image *image = sima->image;
-  ImageUser iuser = sima->iuser;
-  void *lock;
-  ImBuf *ibuf;
-  GHash *color_table = BLI_ghash_int_new(__func__);
-
-  ibuf = BKE_image_acquire_ibuf(image, &iuser, &lock);
-
-  if (ibuf && ibuf->byte_buffer.data) {
-    /* Extract all colors. */
-    const int range = int(pow(10.0f, threshold));
-    for (int row = 0; row < ibuf->y; row++) {
-      for (int col = 0; col < ibuf->x; col++) {
-        float color[3];
-        IMB_sampleImageAtLocation(ibuf, float(col), float(row), color);
-        /* Convert to sRGB for hex. */
-        IMB_colormanagement_scene_linear_to_srgb_v3(color, color);
-        for (int i = 0; i < 3; i++) {
-          color[i] = truncf(color[i] * range) / range;
-        }
-
-        uint key = rgb_to_cpack(color[0], color[1], color[2]);
-        if (!BLI_ghash_haskey(color_table, POINTER_FROM_INT(key))) {
-          BLI_ghash_insert(color_table, POINTER_FROM_INT(key), POINTER_FROM_INT(key));
-        }
-      }
-    }
-
-    done = BKE_palette_from_hash(bmain, color_table, image->id.name + 2);
-  }
-
-  /* Free memory. */
-  BLI_ghash_free(color_table, nullptr, nullptr);
-  BKE_image_release_ibuf(image, ibuf, lock);
-
-  if (done) {
-    BKE_reportf(op->reports, RPT_INFO, "Palette created");
-  }
-
-  return OPERATOR_FINISHED;
-}
-
-static void PALETTE_OT_extract_from_image(wmOperatorType *ot)
-{
-  PropertyRNA *prop;
-
-  /* identifiers */
-  ot->name = "Extract Palette from Image";
-  ot->idname = "PALETTE_OT_extract_from_image";
-  ot->description = "Extract all colors used in Image and create a Palette";
-
-  /* API callbacks. */
-  ot->exec = palette_extract_img_exec;
-  ot->poll = palette_extract_img_poll;
-
-  /* flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-
-  /* properties */
-  prop = RNA_def_int(ot->srna, "threshold", 1, 1, 1, "Threshold", "", 1, 1);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
-}
-
-/* Sort Palette color by Hue and Saturation. */
-static wmOperatorStatus palette_sort_exec(bContext *C, wmOperator *op)
-{
-  const int type = RNA_enum_get(op->ptr, "type");
-
-  Paint *paint = BKE_paint_get_active_from_context(C);
-  Palette *palette = paint->palette;
-
-  if (palette == nullptr) {
-    return OPERATOR_CANCELLED;
-  }
-
-  tPaletteColorHSV *color_array = nullptr;
-  tPaletteColorHSV *col_elm = nullptr;
-
-  const int totcol = BLI_listbase_count(&palette->colors);
-
-  if (totcol > 0) {
-    color_array = MEM_new_array<tPaletteColorHSV>(totcol, __func__);
-    /* Put all colors in an array. */
-    int t = 0;
-    for (PaletteColor &color : palette->colors) {
-      float h, s, v;
-      rgb_to_hsv(color.color[0], color.color[1], color.color[2], &h, &s, &v);
-      col_elm = &color_array[t];
-      copy_v3_v3(col_elm->rgb, color.color);
-      col_elm->value = color.value;
-      col_elm->h = h;
-      col_elm->s = s;
-      col_elm->v = v;
-      t++;
-    }
-    /* Sort */
-    if (type == 1) {
-      BKE_palette_sort_hsv(color_array, totcol);
-    }
-    else if (type == 2) {
-      BKE_palette_sort_svh(color_array, totcol);
-    }
-    else if (type == 3) {
-      BKE_palette_sort_vhs(color_array, totcol);
-    }
-    else {
-      BKE_palette_sort_luminance(color_array, totcol);
-    }
-
-    /* Clear old color swatches. */
-    for (PaletteColor &color : palette->colors.items_mutable()) {
-      BKE_palette_color_remove(palette, &color);
-    }
-
-    /* Recreate swatches sorted. */
-    for (int i = 0; i < totcol; i++) {
-      col_elm = &color_array[i];
-      PaletteColor *palcol = BKE_palette_color_add(palette);
-      if (palcol) {
-        copy_v3_v3(palcol->color, col_elm->rgb);
-      }
-    }
-  }
-
-  /* Free memory. */
-  if (totcol > 0) {
-    MEM_SAFE_DELETE(color_array);
-  }
-
-  WM_event_add_notifier(C, NC_BRUSH | NA_EDITED, nullptr);
-
-  return OPERATOR_FINISHED;
-}
-
-static void PALETTE_OT_sort(wmOperatorType *ot)
-{
-  static const EnumPropertyItem sort_type[] = {
-      {1, "HSV", 0, "Hue, Saturation, Value", ""},
-      {2, "SVH", 0, "Saturation, Value, Hue", ""},
-      {3, "VHS", 0, "Value, Hue, Saturation", ""},
-      {4, "LUMINANCE", 0, "Luminance", ""},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-
-  /* identifiers */
-  ot->name = "Sort Palette";
-  ot->idname = "PALETTE_OT_sort";
-  ot->description = "Sort Palette Colors";
-
-  /* API callbacks. */
-  ot->exec = palette_sort_exec;
-  ot->poll = palette_poll;
-
-  /* flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-
-  ot->prop = RNA_def_enum(ot->srna, "type", sort_type, 1, "Type", "");
-}
-
-/* Move colors in palette. */
-static wmOperatorStatus palette_color_move_exec(bContext *C, wmOperator *op)
-{
-  Paint *paint = BKE_paint_get_active_from_context(C);
-  Palette *palette = paint->palette;
-  PaletteColor *palcolor = static_cast<PaletteColor *>(
-      BLI_findlink(&palette->colors, palette->active_color));
-
-  if (palcolor == nullptr) {
-    return OPERATOR_CANCELLED;
-  }
-
-  const int direction = RNA_enum_get(op->ptr, "type");
-
-  BLI_assert(ELEM(direction, -1, 0, 1)); /* we use value below */
-  if (BLI_listbase_link_move(&palette->colors, palcolor, direction)) {
-    palette->active_color += direction;
-    WM_event_add_notifier(C, NC_BRUSH | NA_EDITED, nullptr);
-  }
-
-  return OPERATOR_FINISHED;
-}
-
-static void PALETTE_OT_color_move(wmOperatorType *ot)
-{
-  static const EnumPropertyItem slot_move[] = {
-      {-1, "UP", 0, "Up", ""},
-      {1, "DOWN", 0, "Down", ""},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-
-  /* identifiers */
-  ot->name = "Move Palette Color";
-  ot->idname = "PALETTE_OT_color_move";
-  ot->description = "Move the active Color up/down in the list";
-
-  /* API callbacks. */
-  ot->exec = palette_color_move_exec;
-  ot->poll = palette_poll;
-
-  /* flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-
-  ot->prop = RNA_def_enum(ot->srna, "type", slot_move, 0, "Type", "");
-}
-
-/* Join Palette swatches. */
-static wmOperatorStatus palette_join_exec(bContext *C, wmOperator *op)
-{
-  Main *bmain = CTX_data_main(C);
-  Paint *paint = BKE_paint_get_active_from_context(C);
-  Palette *palette = paint->palette;
-  Palette *palette_join = nullptr;
-  bool done = false;
-
-  char name[MAX_ID_NAME - 2];
-  RNA_string_get(op->ptr, "palette", name);
-
-  if ((palette == nullptr) || (name[0] == '\0')) {
-    return OPERATOR_CANCELLED;
-  }
-
-  palette_join = id_cast<Palette *>(BKE_libblock_find_name(bmain, ID_PAL, name));
-  if (palette_join == nullptr) {
-    return OPERATOR_CANCELLED;
-  }
-
-  const int totcol = BLI_listbase_count(&palette_join->colors);
-
-  if (totcol > 0) {
-    for (PaletteColor &color : palette_join->colors) {
-      PaletteColor *palcol = BKE_palette_color_add(palette);
-      if (palcol) {
-        copy_v3_v3(palcol->color, color.color);
-        palcol->value = color.value;
-        done = true;
-      }
-    }
-  }
-
-  if (done) {
-    /* Clear old color swatches. */
-    for (PaletteColor &color : palette_join->colors.items_mutable()) {
-      BKE_palette_color_remove(palette_join, &color);
-    }
-
-    /* Notifier. */
-    WM_event_add_notifier(C, NC_BRUSH | NA_EDITED, nullptr);
-  }
-
-  return OPERATOR_FINISHED;
-}
-
-static void PALETTE_OT_join(wmOperatorType *ot)
-{
-  /* identifiers */
-  ot->name = "Join Palette Swatches";
-  ot->idname = "PALETTE_OT_join";
-  ot->description = "Join Palette Swatches";
-
-  /* API callbacks. */
-  ot->exec = palette_join_exec;
-  ot->poll = palette_poll;
-
-  /* flags */
-  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-
-  /* properties */
-  RNA_def_string(ot->srna, "palette", nullptr, MAX_ID_NAME - 2, "Palette", "Name of the Palette");
-}
-
 /***** Stencil Control *****/
 
 enum StencilControlMode {
@@ -549,27 +123,28 @@ enum StencilTextureMode {
 };
 
 enum StencilConstraint {
+  STENCIL_CONSTRAINT_NONE = 0,
   STENCIL_CONSTRAINT_X = 1,
   STENCIL_CONSTRAINT_Y = 2,
 };
 
 struct StencilControlData {
-  float init_mouse[2];
-  float init_spos[2];
-  float init_sdim[2];
-  float init_rot;
-  float init_angle;
-  float lenorig;
-  float area_size[2];
-  StencilControlMode mode;
-  StencilConstraint constrain_mode;
+  float init_mouse[2] = {0};
+  float init_spos[2] = {0};
+  float init_sdim[2] = {0};
+  float init_rot = 0.0f;
+  float init_angle = 0.0f;
+  float lenorig = 0.0f;
+  float area_size[2] = {0};
+  StencilControlMode mode = STENCIL_TRANSLATE;
+  StencilConstraint constrain_mode = STENCIL_CONSTRAINT_NONE;
   /** We are tweaking mask or color stencil. */
-  int mask;
-  Brush *br;
-  float *dim_target;
-  float *rot_target;
-  float *pos_target;
-  short launch_event;
+  int mask = 0;
+  Brush *br = nullptr;
+  float *dim_target = nullptr;
+  float *rot_target = nullptr;
+  float *pos_target = nullptr;
+  short launch_event = 0;
 };
 
 static void stencil_set_target(StencilControlData *scd)
@@ -624,7 +199,7 @@ static wmOperatorStatus stencil_control_invoke(bContext *C, wmOperator *op, cons
     }
   }
 
-  scd = MEM_new_uninitialized<StencilControlData>(__func__);
+  scd = MEM_new<StencilControlData>(__func__);
   scd->mask = mask;
   scd->br = br;
 
@@ -632,7 +207,7 @@ static wmOperatorStatus stencil_control_invoke(bContext *C, wmOperator *op, cons
 
   stencil_set_target(scd);
 
-  scd->mode = StencilControlMode(RNA_enum_get(op->ptr, "mode"));
+  scd->mode = RNA_enum_get<StencilControlMode>(op->ptr, "mode");
   scd->launch_event = WM_userdef_event_type_from_keymap_type(event->type);
   scd->area_size[0] = region->winx;
   scd->area_size[1] = region->winy;
@@ -738,7 +313,7 @@ static wmOperatorStatus stencil_control_modal(bContext *C, wmOperator *op, const
       if (event->val == KM_PRESS) {
 
         if (scd->constrain_mode == STENCIL_CONSTRAINT_X) {
-          scd->constrain_mode = StencilConstraint(0);
+          scd->constrain_mode = STENCIL_CONSTRAINT_NONE;
         }
         else {
           scd->constrain_mode = STENCIL_CONSTRAINT_X;
@@ -750,7 +325,7 @@ static wmOperatorStatus stencil_control_modal(bContext *C, wmOperator *op, const
     case EVT_YKEY:
       if (event->val == KM_PRESS) {
         if (scd->constrain_mode == STENCIL_CONSTRAINT_Y) {
-          scd->constrain_mode = StencilConstraint(0);
+          scd->constrain_mode = STENCIL_CONSTRAINT_NONE;
         }
         else {
           scd->constrain_mode = STENCIL_CONSTRAINT_Y;
@@ -1078,6 +653,24 @@ void ED_operatortypes_paint()
   WM_operatortype_append(mask::PAINT_OT_mask_box_gesture);
   WM_operatortype_append(mask::PAINT_OT_mask_line_gesture);
   WM_operatortype_append(mask::PAINT_OT_mask_polyline_gesture);
+}
+
+static wmKeyMap *paint_stroke_modal_keymap(wmKeyConfig *keyconf)
+{
+  static const EnumPropertyItem modal_items[] = {
+      {PAINT_STROKE_MODAL_CANCEL, "CANCEL", 0, "Cancel", "Cancel and undo a stroke in progress"},
+      {0}};
+
+  static const char *name = "Paint Stroke Modal";
+
+  wmKeyMap *keymap = WM_modalkeymap_find(keyconf, name);
+
+  /* This function is called for each space-type, only needs to add map once. */
+  if (!keymap) {
+    keymap = WM_modalkeymap_ensure(keyconf, name, modal_items);
+  }
+
+  return keymap;
 }
 
 void ED_keymap_paint(wmKeyConfig *keyconf)

@@ -2,9 +2,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0 */
 
-#include "BLI_tempfile.h"
+#include "BLI_tempfile.hh"
 
-#include "BLI_fileops.h"
+#include "BLI_fileops.hh"
 #include "BLI_path_utils.hh"
 
 #include "testing/testing.h"
@@ -14,7 +14,7 @@ namespace blender::tests {
 TEST(BLI_tempfile, BLI_temp_directory_path_get)
 {
   char temp_dir[FILE_MAX];
-  BLI_temp_directory_path_get(temp_dir, sizeof(temp_dir));
+  BLI_temp_directory_path_get(temp_dir);
 
   ASSERT_STRNE(temp_dir, "");
 

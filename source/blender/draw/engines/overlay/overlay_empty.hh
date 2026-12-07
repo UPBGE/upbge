@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "BKE_image_gpu.hh"
+
 #include "DRW_render.hh"
 #include "overlay_base.hh"
 #include "overlay_image.hh"
@@ -123,6 +125,14 @@ class Empties : Overlay {
     const select::ID select_id = res.select_id(ob_ref);
     if (ob_ref.object->empty_drawtype == OB_EMPTY_IMAGE) {
       image_sync(ob_ref, select_id, manager, res, state, call_buffers_.image_buf);
+      return;
+    }
+    /* Only draw the empty overlay if it's not a collection instance and the evaluated geometry set
+     * is empty. Since we draw overlays for e.g. generated geometry, it is redundant to draw the
+     * empty overlay here. */
+    const bool empty_has_geometry = ob_ref.object->runtime->geometry_set_eval &&
+                                    !ob_ref.object->runtime->geometry_set_eval->is_empty();
+    if (empty_has_geometry && ob_ref.object->instance_collection == nullptr) {
       return;
     }
     object_sync(select_id,
@@ -275,8 +285,13 @@ class Empties : Overlay {
     const bool use_alpha_blend = (ob_ref.object->empty_image_flag &
                                   OB_EMPTY_IMAGE_USE_ALPHA_BLEND) != 0;
     const bool use_alpha_premult = ima && (ima->alpha_mode == IMA_ALPHA_PREMUL);
+    const bool hide_surface_pick = ob_ref.object->visibility_flag & OB_HIDE_SURFACE_PICK;
 
     if (!show_frame) {
+      return;
+    }
+
+    if (hide_surface_pick && (state.is_depth_only_drawing || res.is_selection())) {
       return;
     }
 
@@ -286,9 +301,14 @@ class Empties : Overlay {
       int2 size = int2(0);
       if (ima != nullptr) {
         ImageUser iuser = *ob->iuser;
+        /* Match the depsgraph, which keeps the stored frame without Auto Refresh. */
+        if (iuser.flag & (IMA_ANIM_ALWAYS | IMA_NEED_FRAME_RECALC)) {
+          BKE_image_user_frame_calc(ima, &iuser, state.cfra);
+        }
         Images::stereo_setup(state.scene, state.v3d, ima, &iuser);
-        tex = BKE_image_get_gpu_texture(ima, &iuser);
+        tex = BKE_image_acquire_gpu_texture(ima, &iuser);
         if (tex) {
+          DRW_manager_get()->hold_texture(tex);
           size = int2(GPU_texture_original_width(tex), GPU_texture_original_height(tex));
         }
       }
@@ -313,8 +333,9 @@ class Empties : Overlay {
     if (show_image && tex && ((ob->color[3] > 0.0f) || !use_alpha_blend)) {
       /* Use the actual depth if we are doing depth tests to determine the distance to the
        * object. */
-      char depth_mode = state.is_depth_only_drawing ? char(OB_EMPTY_IMAGE_DEPTH_DEFAULT) :
-                                                      ob->empty_image_depth;
+      const eObject_EmptyImageDepth depth_mode = state.is_depth_only_drawing ?
+                                                     OB_EMPTY_IMAGE_DEPTH_DEFAULT :
+                                                     ob->empty_image_depth;
       PassMain::Sub &pass = create_subpass(state, *ob, use_alpha_blend, mat, res);
       pass.bind_texture("img_tx", tex);
       pass.push_constant("img_premultiplied", use_alpha_premult);
@@ -337,8 +358,9 @@ class Empties : Overlay {
     if (in_front) {
       return create_subpass(state, mat, res, images_front_ps_, true);
     }
-    const char depth_mode = state.is_depth_only_drawing ? char(OB_EMPTY_IMAGE_DEPTH_DEFAULT) :
-                                                          ob.empty_image_depth;
+    const eObject_EmptyImageDepth depth_mode = state.is_depth_only_drawing ?
+                                                   OB_EMPTY_IMAGE_DEPTH_DEFAULT :
+                                                   ob.empty_image_depth;
     switch (depth_mode) {
       case OB_EMPTY_IMAGE_DEPTH_BACK:
         return create_subpass(state, mat, res, images_back_ps_, false);

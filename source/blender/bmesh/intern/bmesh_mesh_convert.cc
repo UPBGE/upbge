@@ -76,17 +76,17 @@
 #include "DNA_key_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_meshdata_types.h"
-#include "DNA_modifier_types.h"
 #include "DNA_object_types.h"
 
 #include "MEM_guardedalloc.h"
 
 #include "BLI_array.hh"
+#include "BLI_array_utils.hh"
 #include "BLI_index_range.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_vector.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_span.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_task.hh"
 #include "BLI_vector.hh"
@@ -96,6 +96,7 @@
 #include "BKE_attribute_legacy_convert.hh"
 #include "BKE_attribute_math.hh"
 #include "BKE_customdata.hh"
+#include "BKE_editmesh.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_runtime.hh"
 #include "BKE_multires.hh"
@@ -226,17 +227,16 @@ static Vector<MeshToBMeshLayerInfo> mesh_to_bm_copy_info_calc(const Mesh &mesh,
     MeshToBMeshLayerInfo info{};
     info.type = type;
     info.bmesh_offset = bm_layer.offset;
-    if (const bke::Attribute *attr = storage.lookup(layer_name)) {
+    const bke::Attribute *attr = storage.lookup(layer_name);
+    if (attr && attr->domain() == domain) {
       switch (attr->storage_type()) {
-        case bke::AttrStorageType::Array: {
-          const auto &array_data = std::get<bke::Attribute::ArrayData>(attr->data());
-          info.mesh_data = array_data.data;
+        case bke::GList::StorageType::Array: {
+          info.mesh_data = std::get<GSpan>(attr->data().values()).data();
           info.mesh_stride = bke::attribute_type_to_cpp_type(attr->data_type()).size;
           break;
         }
-        case bke::AttrStorageType::Single: {
-          const auto &single_data = std::get<bke::Attribute::SingleData>(attr->data());
-          info.mesh_data = single_data.value;
+        case bke::GList::StorageType::Single: {
+          info.mesh_data = std::get<GPointer>(attr->data().values()).get();
           info.mesh_stride = 0;
           break;
         }
@@ -304,6 +304,12 @@ static CustomData get_mesh_to_bm_custom_data(const Mesh &mesh,
     }
     CustomData_add_layer_named(
         &custom_data, eCustomDataType(layer.type), CD_SET_DEFAULT, 0, layer.name);
+    if (layer.type == CD_MDISPS && layer.flag & CD_FLAG_EXTERNAL) {
+      const int new_layer_i = CustomData_get_layer_index(&custom_data, layer.type);
+      BLI_assert(new_layer_i != -1);
+      CustomDataLayer &new_layer = custom_data.layers[new_layer_i];
+      new_layer.flag = layer.flag;
+    }
   }
   return custom_data;
 }
@@ -326,6 +332,11 @@ void BM_mesh_bm_from_me(BMesh *bm, const Mesh *mesh, const BMeshFromMeshParams *
   CustomData mesh_pdata = get_mesh_to_bm_custom_data(*mesh, bke::AttrDomain::Face, mask.pmask);
   CustomData mesh_ldata = get_mesh_to_bm_custom_data(*mesh, bke::AttrDomain::Corner, mask.lmask);
 
+  const CustomData &mesh_data = get_mesh_custom_data(*mesh, AttrDomain::Corner);
+  if (mesh_data.external) {
+    mesh_ldata.external = MEM_dupalloc(mesh_data.external);
+  }
+
   Vector<std::string> temporary_layers_to_delete;
 
   for (const int layer_index :
@@ -347,6 +358,8 @@ void BM_mesh_bm_from_me(BMesh *bm, const Mesh *mesh, const BMeshFromMeshParams *
     for (const std::string &name : temporary_layers_to_delete) {
       CustomData_free_layer_named(&mesh_ldata, name);
     }
+
+    MEM_SAFE_DELETE(mesh_ldata.external);
 
     MEM_SAFE_DELETE(mesh_vdata.layers);
     MEM_SAFE_DELETE(mesh_edata.layers);
@@ -410,7 +423,7 @@ void BM_mesh_bm_from_me(BMesh *bm, const Mesh *mesh, const BMeshFromMeshParams *
     /* Evaluated meshes can be topologically inconsistent with their shape keys.
      * Shape keys are also already integrated into the state of the evaluated
      * mesh, so considering them here would kind of apply them twice. */
-    tot_shape_keys = BLI_listbase_count(&mesh->key->block);
+    tot_shape_keys = mesh->key->block.count();
 
     /* Original meshes must never contain a shape-key custom-data layers.
      *
@@ -475,9 +488,7 @@ void BM_mesh_bm_from_me(BMesh *bm, const Mesh *mesh, const BMeshFromMeshParams *
 
     int i;
     KeyBlock *block;
-    for (i = 0, block = static_cast<KeyBlock *>(mesh->key->block.first); i < tot_shape_keys;
-         block = block->next, i++)
-    {
+    for (i = 0, block = mesh->key->block.first(); i < tot_shape_keys; block = block->next, i++) {
       if (is_new) {
         CustomData_add_layer_named(&bm->vdata, CD_SHAPEKEY, CD_SET_DEFAULT, 0, block->name);
         int j = CustomData_get_layer_index_n(&bm->vdata, CD_SHAPEKEY, i);
@@ -615,7 +626,7 @@ void BM_mesh_bm_from_me(BMesh *bm, const Mesh *mesh, const BMeshFromMeshParams *
       ftable[i] = f;
     }
 
-    if (UNLIKELY(f == nullptr)) {
+    if (f == nullptr) [[unlikely]] {
       printf(
           "%s: Warning! Bad face in mesh"
           " \"%s\" at index %d!, skipping\n",
@@ -721,11 +732,13 @@ void BM_mesh_bm_from_me(BMesh *bm, const Mesh *mesh, const BMeshFromMeshParams *
 
 /**
  * \brief BMesh -> Mesh
+ *
+ * The current index of every vertex that existed in the mesh the #BMesh was created from, or -1
+ * when it has been removed since.
  */
-static BMVert **bm_to_mesh_vertex_map(BMesh *bm, const int old_verts_num)
+static Array<int> bm_to_mesh_vertex_map(BMesh *bm, const int old_verts_num)
 {
   const int cd_shape_keyindex_offset = CustomData_get_offset(&bm->vdata, CD_SHAPE_KEYINDEX);
-  BMVert **vertMap = nullptr;
   BMVert *eve;
   int i = 0;
   BMIter iter;
@@ -733,7 +746,7 @@ static BMVert **bm_to_mesh_vertex_map(BMesh *bm, const int old_verts_num)
   /* Caller needs to ensure this. */
   BLI_assert(old_verts_num > 0);
 
-  vertMap = MEM_new_array_zeroed<BMVert *>(old_verts_num, "vertMap");
+  Array<int> old_to_new(old_verts_num, -1);
   if (cd_shape_keyindex_offset != -1) {
     BM_ITER_MESH_INDEX (eve, &iter, bm, BM_VERTS_OF_MESH, i) {
       const int keyi = BM_ELEM_CD_GET_INT(eve, cd_shape_keyindex_offset);
@@ -741,24 +754,18 @@ static BMVert **bm_to_mesh_vertex_map(BMesh *bm, const int old_verts_num)
           /* Not fool-proof, but chances are if we have many verts with the same index,
            * we will want to use the first one,
            * since the second is more likely to be a duplicate. */
-          (vertMap[keyi] == nullptr))
+          (old_to_new[keyi] == -1))
       {
-        vertMap[keyi] = eve;
+        old_to_new[keyi] = i;
       }
     }
   }
   else {
-    BM_ITER_MESH_INDEX (eve, &iter, bm, BM_VERTS_OF_MESH, i) {
-      if (i < old_verts_num) {
-        vertMap[i] = eve;
-      }
-      else {
-        break;
-      }
-    }
+    array_utils::fill_index_range<int>(
+        old_to_new.as_mutable_span().take_front(std::min(old_verts_num, bm->totvert)));
   }
 
-  return vertMap;
+  return old_to_new;
 }
 
 /* -------------------------------------------------------------------- */
@@ -872,7 +879,7 @@ static int bm_to_mesh_shape_layer_index_from_kb(BMesh *bm, KeyBlock *currkey)
  * basis are typically copied into the `positions` array since it makes sense for the meshes
  * vertex coordinates to match the "Basis" key.
  * When enabled, skip this step and copy #BMVert.co directly to the mesh position.
- * See #BMeshToMeshParams.active_shapekey_to_mvert doc-string.
+ * See #BMeshToMeshParams.active_shapekey_to_mvert docstring.
  */
 static void bm_to_mesh_shape(BMesh *bm,
                              Key *key,
@@ -892,7 +899,7 @@ static void bm_to_mesh_shape(BMesh *bm,
     }
 
     KeyBlock *currkey;
-    for (currkey = static_cast<KeyBlock *>(key->block.first); currkey; currkey = currkey->next) {
+    for (currkey = key->block.first(); currkey; currkey = currkey->next) {
       if (currkey->uid == bm->vdata.layers[i].uid) {
         break;
       }
@@ -994,7 +1001,10 @@ static void bm_to_mesh_shape(BMesh *bm,
         /* Use memory in-place. */
       }
       else {
-        currkey.data = MEM_realloc_uninitialized(currkey.data, key->elemsize * bm->totvert);
+        /* All values are written below, so the old data doesn't have to be copied. */
+        BLI_assert(key->elemsize == sizeof(float3));
+        MEM_delete(static_cast<float3 *>(currkey.data));
+        currkey.data = MEM_new_array_uninitialized<float3>(bm->totvert, __func__);
         currkey.totelem = bm->totvert;
       }
       currkey_data = static_cast<float (*)[3]>(currkey.data);
@@ -1070,9 +1080,7 @@ static void bm_to_mesh_shape(BMesh *bm,
       }
 
       currkey.totelem = bm->totvert;
-      if (currkey.data) {
-        MEM_delete_void(currkey.data);
-      }
+      MEM_delete(static_cast<float3 *>(currkey.data));
       currkey.data = currkey_data;
     }
   }
@@ -1104,68 +1112,11 @@ static void bmesh_to_mesh_calc_object_remap(Main &bmain,
                                             BMesh &bm,
                                             const int old_totvert)
 {
-  BMVert **vertMap = nullptr;
-  BMVert *eve;
-
-  for (Object &ob : bmain.objects) {
-    if ((ob.parent) && (ob.parent->data == id_cast<ID *>(&mesh)) &&
-        ELEM(ob.partype, PARVERT1, PARVERT3))
-    {
-
-      if (vertMap == nullptr) {
-        vertMap = bm_to_mesh_vertex_map(&bm, old_totvert);
-      }
-
-      if (ob.par1 < old_totvert) {
-        eve = vertMap[ob.par1];
-        if (eve) {
-          ob.par1 = BM_elem_index_get(eve);
-        }
-      }
-      if (ob.par2 < old_totvert) {
-        eve = vertMap[ob.par2];
-        if (eve) {
-          ob.par2 = BM_elem_index_get(eve);
-        }
-      }
-      if (ob.par3 < old_totvert) {
-        eve = vertMap[ob.par3];
-        if (eve) {
-          ob.par3 = BM_elem_index_get(eve);
-        }
-      }
-    }
-    if (ob.data == id_cast<ID *>(&mesh)) {
-      for (ModifierData &md : ob.modifiers) {
-        if (md.type == eModifierType_Hook) {
-          HookModifierData *hmd = reinterpret_cast<HookModifierData *>(&md);
-
-          if (vertMap == nullptr) {
-            vertMap = bm_to_mesh_vertex_map(&bm, old_totvert);
-          }
-          int i, j;
-          for (i = j = 0; i < hmd->indexar_num; i++) {
-            if (hmd->indexar[i] < old_totvert) {
-              eve = vertMap[hmd->indexar[i]];
-
-              if (eve) {
-                hmd->indexar[j++] = BM_elem_index_get(eve);
-              }
-            }
-            else {
-              j++;
-            }
-          }
-
-          hmd->indexar_num = j;
-        }
-      }
-    }
+  const Vector<Object *> objects = bke::mesh_find_objects_with_vert_references(bmain, mesh);
+  if (objects.is_empty()) {
+    return;
   }
-
-  if (vertMap) {
-    MEM_delete(vertMap);
-  }
+  bke::mesh_remap_object_vert_indices(objects, mesh, bm_to_mesh_vertex_map(&bm, old_totvert));
 }
 
 struct BMeshToMeshLayerInfo {
@@ -1233,7 +1184,7 @@ static Vector<BMeshToMeshLayerInfo> bm_to_mesh_copy_info_calc(const CustomData &
     BMeshToMeshLayerInfo info{};
     info.type = cd_type;
     info.bmesh_offset = bm_layer.offset;
-    info.mesh_data = std::get<bke::Attribute::ArrayData>(attr.data_for_write()).data;
+    info.mesh_data = std::get<GMutableSpan>(attr.data().values_for_write()).data();
     info.elem_size = bke::attribute_type_to_cpp_type(attr.data_type()).size;
     infos.append(info);
   }
@@ -1382,10 +1333,8 @@ class AttrSingleValueChecker {
     spans_.reinitialize(attrs_.size());
     can_be_single_.reinitialize(attrs_.size());
     for (const int attr_i : attrs_.index_range()) {
-      BLI_assert(attrs_[attr_i]->storage_type() == bke::AttrStorageType::Array);
-      const auto &data = std::get<bke::Attribute::ArrayData>(attrs_[attr_i]->data());
-      const CPPType &type = bke::attribute_type_to_cpp_type(attrs_[attr_i]->data_type());
-      spans_[attr_i] = GSpan(type, data.data, data.size);
+      BLI_assert(attrs_[attr_i]->storage_type() == bke::GList::StorageType::Array);
+      spans_[attr_i] = std::get<GSpan>(attrs_[attr_i]->data().values());
       can_be_single_[attr_i] = attrs_[attr_i]->data_type() != bke::AttrType::String;
     }
   }
@@ -1420,7 +1369,8 @@ class AttrSingleValueChecker {
       }
       if (can_be_single_[attr_i]) {
         const GPointer value(spans_[attr_i].type(), spans_[attr_i][0]);
-        attrs_[attr_i]->assign_data(bke::Attribute::SingleData::from_value(value));
+        attrs_[attr_i]->assign_data(bke::GList(
+            *value.type(), bke::GList::SingleData::ForValue(value), spans_[attr_i].size()));
       }
     }
   }
@@ -1606,6 +1556,12 @@ static void add_bm_cd_to_mesh(const BMesh &bm,
         continue;
       }
       CustomData_add_layer_named(&mesh_data, cd_type, CD_CONSTRUCT, domain_size, layer.name);
+      if (layer.type == CD_MDISPS && layer.flag & CD_FLAG_EXTERNAL) {
+        const int new_layer_i = CustomData_get_layer_index(&mesh_data, layer.type);
+        BLI_assert(new_layer_i != -1);
+        CustomDataLayer &new_layer = mesh_data.layers[new_layer_i];
+        new_layer.flag = layer.flag;
+      }
     }
   }
 }
@@ -1650,6 +1606,13 @@ static void bm_to_mesh_loops(Mesh &mesh,
 void BM_mesh_bm_to_me(Main *bmain, BMesh *bm, Mesh *mesh, const BMeshToMeshParams *params)
 {
   const int old_verts_num = mesh->verts_num;
+  AttributeOwner owner = AttributeOwner::from_id(&mesh->id);
+  const std::string attributes_active_name = BKE_attributes_active_name_get(owner).value_or("");
+
+  if (attributes_active_name.empty()) {
+    BLI_assert(mesh->attributes_active_index == -1);
+    mesh->attributes_active_index = -1;
+  }
 
   BKE_mesh_clear_geometry(mesh);
 
@@ -1712,6 +1675,13 @@ void BM_mesh_bm_to_me(Main *bmain, BMesh *bm, Mesh *mesh, const BMeshToMeshParam
   {
     CustomData_MeshMasks mask = CD_MASK_MESH;
     CustomData_MeshMasks_update(&mask, &params->cd_mask_extra);
+
+    const CustomData &bm_data = get_bm_custom_data(*bm, AttrDomain::Corner);
+    CustomData &mesh_data = get_mesh_custom_data(*mesh, AttrDomain::Corner);
+    if (bm_data.external) {
+      mesh_data.external = MEM_dupalloc(bm_data.external);
+    }
+
     add_bm_cd_to_mesh(*bm, bke::AttrDomain::Point, mask.vmask, *mesh);
     add_bm_cd_to_mesh(*bm, bke::AttrDomain::Edge, mask.emask, *mesh);
     add_bm_cd_to_mesh(*bm, bke::AttrDomain::Face, mask.pmask, *mesh);
@@ -1744,43 +1714,39 @@ void BM_mesh_bm_to_me(Main *bmain, BMesh *bm, Mesh *mesh, const BMeshToMeshParam
   bke::SpanAttributeWriter<bool> uv_select_face;
   bke::SpanAttributeWriter<int> material_index;
   if (need_select_vert) {
-    select_vert = attrs.lookup_or_add_for_write_only_span<bool>(".select_vert", AttrDomain::Point);
+    select_vert = attrs.ensure_for_write_only_span<bool>(".select_vert", AttrDomain::Point);
   }
   if (need_hide_vert) {
-    hide_vert = attrs.lookup_or_add_for_write_only_span<bool>(".hide_vert", AttrDomain::Point);
+    hide_vert = attrs.ensure_for_write_only_span<bool>(".hide_vert", AttrDomain::Point);
   }
   if (need_select_edge) {
-    select_edge = attrs.lookup_or_add_for_write_only_span<bool>(".select_edge", AttrDomain::Edge);
+    select_edge = attrs.ensure_for_write_only_span<bool>(".select_edge", AttrDomain::Edge);
   }
   if (need_sharp_edge) {
-    sharp_edge = attrs.lookup_or_add_for_write_only_span<bool>("sharp_edge", AttrDomain::Edge);
+    sharp_edge = attrs.ensure_for_write_only_span<bool>("sharp_edge", AttrDomain::Edge);
   }
   if (need_uv_seams) {
-    uv_seams = attrs.lookup_or_add_for_write_only_span<bool>("uv_seam", AttrDomain::Edge);
+    uv_seams = attrs.ensure_for_write_only_span<bool>("uv_seam", AttrDomain::Edge);
   }
   if (need_hide_edge) {
-    hide_edge = attrs.lookup_or_add_for_write_only_span<bool>(".hide_edge", AttrDomain::Edge);
+    hide_edge = attrs.ensure_for_write_only_span<bool>(".hide_edge", AttrDomain::Edge);
   }
   if (need_select_poly) {
-    select_poly = attrs.lookup_or_add_for_write_only_span<bool>(".select_poly", AttrDomain::Face);
+    select_poly = attrs.ensure_for_write_only_span<bool>(".select_poly", AttrDomain::Face);
   }
   if (need_hide_poly) {
-    hide_poly = attrs.lookup_or_add_for_write_only_span<bool>(".hide_poly", AttrDomain::Face);
+    hide_poly = attrs.ensure_for_write_only_span<bool>(".hide_poly", AttrDomain::Face);
   }
   if (need_sharp_face) {
-    sharp_face = attrs.lookup_or_add_for_write_only_span<bool>("sharp_face", AttrDomain::Face);
+    sharp_face = attrs.ensure_for_write_only_span<bool>("sharp_face", AttrDomain::Face);
   }
   if (need_uv_select) {
-    uv_select_vert = attrs.lookup_or_add_for_write_only_span<bool>(".uv_select_vert",
-                                                                   AttrDomain::Corner);
-    uv_select_edge = attrs.lookup_or_add_for_write_only_span<bool>(".uv_select_edge",
-                                                                   AttrDomain::Corner);
-    uv_select_face = attrs.lookup_or_add_for_write_only_span<bool>(".uv_select_face",
-                                                                   AttrDomain::Face);
+    uv_select_vert = attrs.ensure_for_write_only_span<bool>(".uv_select_vert", AttrDomain::Corner);
+    uv_select_edge = attrs.ensure_for_write_only_span<bool>(".uv_select_edge", AttrDomain::Corner);
+    uv_select_face = attrs.ensure_for_write_only_span<bool>(".uv_select_face", AttrDomain::Face);
   }
   if (need_material_index) {
-    material_index = attrs.lookup_or_add_for_write_only_span<int>("material_index",
-                                                                  AttrDomain::Face);
+    material_index = attrs.ensure_for_write_only_span<int>("material_index", AttrDomain::Face);
   }
 
   attrs.add<float3>("position", bke::AttrDomain::Point, bke::AttributeInitConstruct());
@@ -1923,18 +1889,30 @@ void BM_mesh_bm_to_me(Main *bmain, BMesh *bm, Mesh *mesh, const BMeshToMeshParam
   edge_single_checker.optimize_storage();
   face_single_checker.optimize_storage();
   corner_single_checker.optimize_storage();
+
+  /* Conversion to edit-mesh may have modified the attribute layers.
+   * Re-resolve the active attribute by name to keep it stable. */
+  if (!attributes_active_name.empty()) {
+    BLI_assert(bke::allow_procedural_attribute_access(attributes_active_name));
+    BKE_attributes_active_set(owner, attributes_active_name);
+  }
+  else {
+    BLI_assert(mesh->attributes_active_index == -1);
+    mesh->attributes_active_index = -1;
+  }
 }
 
-void BM_mesh_bm_to_me_compact(BMesh &bm,
-                              Mesh &mesh,
-                              const CustomData_MeshMasks *mask,
-                              const bool add_mesh_attributes)
+static void mesh_bm_to_me_compact(BMesh &bm,
+                                  Mesh &mesh,
+                                  const CustomData_MeshMasks *mask,
+                                  const bool only_select_and_hide)
 {
   /* NOTE: The function is called from multiple threads with the same input BMesh and different
    * mesh objects. */
 
   /* Must be an empty mesh. */
   BLI_assert(mesh.verts_num == 0);
+
   /* Just in case, clear the derived geometry caches from the input mesh. */
   BKE_mesh_runtime_clear_geometry(&mesh);
 
@@ -1945,7 +1923,8 @@ void BM_mesh_bm_to_me_compact(BMesh &bm,
   mesh.faces_num = bm.totface;
 
   /* Will have been cleared when clearing geometry. */
-  const bool need_uv_select = CustomData_has_layer(&bm.ldata, CD_PROP_FLOAT2);
+  const bool need_uv_select = !only_select_and_hide &&
+                              CustomData_has_layer(&bm.ldata, CD_PROP_FLOAT2);
   if (need_uv_select && bm.uv_select_sync_valid) {
     mesh.flag |= ME_FLAG_UV_SELECT_SYNC_VALID;
   }
@@ -2001,22 +1980,35 @@ void BM_mesh_bm_to_me_compact(BMesh &bm,
       });
   bm.elem_index_dirty &= ~(BM_VERT | BM_EDGE | BM_FACE | BM_LOOP);
 
-  if (add_mesh_attributes) {
+  if (only_select_and_hide) {
+    need_material_index = false;
+    need_sharp_edge = false;
+    need_sharp_face = false;
+    need_uv_seams = false;
+  }
+  else {
     const CustomData_MeshMasks &mask_final = mask ? *mask : CD_MASK_DERIVEDMESH;
+
+    const CustomData &bm_data = get_bm_custom_data(bm, AttrDomain::Corner);
+    CustomData &mesh_data = get_mesh_custom_data(mesh, AttrDomain::Corner);
+    if (bm_data.external) {
+      mesh_data.external = MEM_dupalloc(bm_data.external);
+    }
+
     add_bm_cd_to_mesh(bm, bke::AttrDomain::Point, mask_final.vmask, mesh);
     add_bm_cd_to_mesh(bm, bke::AttrDomain::Edge, mask_final.emask, mesh);
     add_bm_cd_to_mesh(bm, bke::AttrDomain::Face, mask_final.pmask, mesh);
     add_bm_cd_to_mesh(bm, bke::AttrDomain::Corner, mask_final.lmask, mesh);
-  }
 
-  if (const char *name = CustomData_get_active_layer_name(&bm.ldata, CD_PROP_FLOAT2)) {
-    MEM_SAFE_DELETE(mesh.active_uv_map_attribute);
-    mesh.active_uv_map_attribute = BLI_strdup(name);
-  }
+    if (const char *name = CustomData_get_active_layer_name(&bm.ldata, CD_PROP_FLOAT2)) {
+      MEM_SAFE_DELETE(mesh.active_uv_map_attribute);
+      mesh.active_uv_map_attribute = BLI_strdup(name);
+    }
 
-  if (const char *name = CustomData_get_render_layer_name(&bm.ldata, CD_PROP_FLOAT2)) {
-    MEM_SAFE_DELETE(mesh.default_uv_map_attribute);
-    mesh.default_uv_map_attribute = BLI_strdup(name);
+    if (const char *name = CustomData_get_render_layer_name(&bm.ldata, CD_PROP_FLOAT2)) {
+      MEM_SAFE_DELETE(mesh.default_uv_map_attribute);
+      mesh.default_uv_map_attribute = BLI_strdup(name);
+    }
   }
 
   /* Add optional mesh attributes before parallel iteration. */
@@ -2036,49 +2028,40 @@ void BM_mesh_bm_to_me_compact(BMesh &bm,
   bke::SpanAttributeWriter<int> material_index;
 
   bke::MutableAttributeAccessor attrs = mesh.attributes_for_write();
-  if (add_mesh_attributes) {
-    if (need_select_vert) {
-      select_vert = attrs.lookup_or_add_for_write_only_span<bool>(".select_vert",
-                                                                  AttrDomain::Point);
-    }
-    if (need_hide_vert) {
-      hide_vert = attrs.lookup_or_add_for_write_only_span<bool>(".hide_vert", AttrDomain::Point);
-    }
-    if (need_select_edge) {
-      select_edge = attrs.lookup_or_add_for_write_only_span<bool>(".select_edge",
-                                                                  AttrDomain::Edge);
-    }
-    if (need_sharp_edge) {
-      sharp_edge = attrs.lookup_or_add_for_write_only_span<bool>("sharp_edge", AttrDomain::Edge);
-    }
-    if (need_uv_seams) {
-      uv_seams = attrs.lookup_or_add_for_write_only_span<bool>("uv_seam", AttrDomain::Edge);
-    }
-    if (need_hide_edge) {
-      hide_edge = attrs.lookup_or_add_for_write_only_span<bool>(".hide_edge", AttrDomain::Edge);
-    }
-    if (need_select_poly) {
-      select_poly = attrs.lookup_or_add_for_write_only_span<bool>(".select_poly",
-                                                                  AttrDomain::Face);
-    }
-    if (need_hide_poly) {
-      hide_poly = attrs.lookup_or_add_for_write_only_span<bool>(".hide_poly", AttrDomain::Face);
-    }
-    if (need_sharp_face) {
-      sharp_face = attrs.lookup_or_add_for_write_only_span<bool>("sharp_face", AttrDomain::Face);
-    }
-    if (need_uv_select) {
-      uv_select_vert = attrs.lookup_or_add_for_write_only_span<bool>(".uv_select_vert",
-                                                                     AttrDomain::Corner);
-      uv_select_edge = attrs.lookup_or_add_for_write_only_span<bool>(".uv_select_edge",
-                                                                     AttrDomain::Corner);
-      uv_select_face = attrs.lookup_or_add_for_write_only_span<bool>(".uv_select_face",
-                                                                     AttrDomain::Face);
-    }
-    if (need_material_index) {
-      material_index = attrs.lookup_or_add_for_write_only_span<int>("material_index",
-                                                                    AttrDomain::Face);
-    }
+  if (need_select_vert) {
+    select_vert = attrs.ensure_for_write_only_span<bool>(".select_vert", AttrDomain::Point);
+  }
+  if (need_hide_vert) {
+    hide_vert = attrs.ensure_for_write_only_span<bool>(".hide_vert", AttrDomain::Point);
+  }
+  if (need_select_edge) {
+    select_edge = attrs.ensure_for_write_only_span<bool>(".select_edge", AttrDomain::Edge);
+  }
+  if (need_sharp_edge) {
+    sharp_edge = attrs.ensure_for_write_only_span<bool>("sharp_edge", AttrDomain::Edge);
+  }
+  if (need_uv_seams) {
+    uv_seams = attrs.ensure_for_write_only_span<bool>("uv_seam", AttrDomain::Edge);
+  }
+  if (need_hide_edge) {
+    hide_edge = attrs.ensure_for_write_only_span<bool>(".hide_edge", AttrDomain::Edge);
+  }
+  if (need_select_poly) {
+    select_poly = attrs.ensure_for_write_only_span<bool>(".select_poly", AttrDomain::Face);
+  }
+  if (need_hide_poly) {
+    hide_poly = attrs.ensure_for_write_only_span<bool>(".hide_poly", AttrDomain::Face);
+  }
+  if (need_sharp_face) {
+    sharp_face = attrs.ensure_for_write_only_span<bool>("sharp_face", AttrDomain::Face);
+  }
+  if (need_uv_select) {
+    uv_select_vert = attrs.ensure_for_write_only_span<bool>(".uv_select_vert", AttrDomain::Corner);
+    uv_select_edge = attrs.ensure_for_write_only_span<bool>(".uv_select_edge", AttrDomain::Corner);
+    uv_select_face = attrs.ensure_for_write_only_span<bool>(".uv_select_face", AttrDomain::Face);
+  }
+  if (need_material_index) {
+    material_index = attrs.ensure_for_write_only_span<int>("material_index", AttrDomain::Face);
   }
 
   attrs.add<float3>("position", bke::AttrDomain::Point, bke::AttributeInitConstruct());
@@ -2150,26 +2133,24 @@ void BM_mesh_bm_to_me_compact(BMesh &bm,
         }
       });
 
-  if (add_mesh_attributes) {
-    select_vert.finish();
-    hide_vert.finish();
-    select_edge.finish();
-    hide_edge.finish();
-    sharp_edge.finish();
-    uv_seams.finish();
-    select_poly.finish();
-    hide_poly.finish();
-    sharp_face.finish();
-    uv_select_vert.finish();
-    uv_select_edge.finish();
-    uv_select_face.finish();
-    material_index.finish();
+  select_vert.finish();
+  hide_vert.finish();
+  select_edge.finish();
+  hide_edge.finish();
+  sharp_edge.finish();
+  uv_seams.finish();
+  select_poly.finish();
+  hide_poly.finish();
+  sharp_face.finish();
+  uv_select_vert.finish();
+  uv_select_edge.finish();
+  uv_select_face.finish();
+  material_index.finish();
 
-    vert_single_checker.optimize_storage();
-    edge_single_checker.optimize_storage();
-    face_single_checker.optimize_storage();
-    corner_single_checker.optimize_storage();
-  }
+  vert_single_checker.optimize_storage();
+  edge_single_checker.optimize_storage();
+  face_single_checker.optimize_storage();
+  corner_single_checker.optimize_storage();
 }
 
 void BM_mesh_bm_to_me_for_eval(BMesh &bm, Mesh &mesh, const CustomData_MeshMasks *cd_mask_extra)
@@ -2182,7 +2163,12 @@ void BM_mesh_bm_to_me_for_eval(BMesh &bm, Mesh &mesh, const CustomData_MeshMasks
   }
   mask.vmask &= ~CD_MASK_SHAPEKEY;
 
-  BM_mesh_bm_to_me_compact(bm, mesh, &mask, true);
+  mesh_bm_to_me_compact(bm, mesh, &mask, false);
+}
+
+void BM_mesh_bm_to_me_only_select_and_hide(BMesh &bm, Mesh &mesh)
+{
+  mesh_bm_to_me_compact(bm, mesh, nullptr, true);
 }
 
 }  // namespace blender

@@ -9,12 +9,15 @@ __all__ = (
     "cursor_motion_data_y",
     "cursor_motion_data_xy",
     "cursor_motion_data_circle",
+    "delete_all",
     "get_area_center",
     "get_area_center_from_spacetype",
     "get_window_area_by_type",
     "get_window_size_in_pixels",
     "idle_until",
     "keep_open",
+    "poll_sweep",
+    "set_and_maximize_view3d_area",
     "test_window",
 )
 
@@ -52,6 +55,22 @@ def call_menu(e, text: str):
     yield e.f3()
     yield e.text_unicode(text.replace(" -> ", " \u25b8 "))
     yield e.ret()
+
+
+def delete_all(e):
+    """
+    Delete all objects in the scene.
+    """
+    yield e.a()                         # Select all.
+    yield e.delete().ret()              # Delete all.
+
+
+def set_and_maximize_view3d_area(e):
+    """
+    Set the 3D viewport and set the area full-screen to hide all other regions.
+    """
+    yield e.shift.f5()                  # 3D Viewport.
+    yield e.ctrl.alt.space()            # Full-screen.
 
 
 def get_window_area_by_type(window, space_type):
@@ -194,3 +213,101 @@ def cursor_motion_data_circle(center, radius):
     return [
         (int(center[0] + -radius * sin(phi)), int(center[1] + radius * cos(phi))) for phi in angles
     ]
+
+
+# Grid helpers
+def largest_area(screen):
+    """
+    Return the currently largest visible area in the screen.
+    """
+    return max(
+        screen.areas,
+        key=lambda a: a.width * a.height
+    )
+
+
+def split_area(area, direction='VERTICAL', factor=0.5):
+    """
+    Split an area using Blender's screen split operator.
+
+    :param area: area to split.
+    :param direction: plit direction: 'VERTICAL' / 'HORIZONTAL'.
+    :param factor: Split ratio in normalized coordinates.
+        Default 0.5 creates an even split.
+    """
+
+    import bpy
+    with bpy.context.temp_override(area=area):
+
+        bpy.ops.screen.area_split(
+            direction=direction,
+            factor=factor,
+        )
+
+
+def build_grid(screen, target_count):
+    """
+    Dynamically construct a visible grid of areas.
+    """
+    while len(screen.areas) < target_count:
+        prev_count = len(screen.areas)
+        area = largest_area(screen)
+        direction = (
+            'VERTICAL'
+            if area.width >= area.height
+            else 'HORIZONTAL'
+        )
+
+        split_area(area, direction, 0.5)
+        yield
+        if len(screen.areas) == prev_count:
+            raise Exception(f"Area split did not increase area count (stuck at {prev_count}). ")
+
+
+def poll_sweep(window, area):
+    """
+    Sweep every registered operator's poll() across a set of editor types,
+    reusing a single area (avoids GPU/area-count exhaustion -- see
+    test_open_editor_types()).
+
+    :arg window: window to run the sweep in (used for the temp_override).
+    :arg area: a single area, reused across every editor type.
+    """
+    import bpy
+
+    UNSETTABLE_EDITOR_TYPES = {'EMPTY', 'TOPBAR', 'STATUSBAR'}
+
+    area_types = [
+        item.identifier
+        for item in bpy.types.Area.bl_rna.properties["type"].enum_items
+        if item.identifier not in UNSETTABLE_EDITOR_TYPES
+    ]
+
+    for area_type in area_types:
+        area.type = area_type
+        yield None  # Give Blender a tick to process the editor switch.
+
+        region = next(r for r in area.regions if r.type == 'WINDOW')
+
+        failures = []
+        total = 0
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            for mod_name in dir(bpy.ops):
+                mod = getattr(bpy.ops, mod_name)
+                for op_name in dir(mod):
+                    idname = f"{mod_name}.{op_name}"
+                    op = getattr(mod, op_name)
+                    total += 1
+                    try:
+                        result = op.poll()
+                        # NOTE: BPY currently loses the Python type information when converting
+                        # the poll result, so this cannot detect invalid return types yet.
+                        # Keep the check so it catches them once BPY preserves the type.
+                        if not isinstance(result, bool):
+                            failures.append(
+                                f"{area_type}: {idname} poll returned {result!r} (expected bool)"
+                            )
+                    except Exception as ex:
+                        failures.append(f"{area_type}: {idname} poll raised {ex!r}")
+
+        yield area_type, failures, total

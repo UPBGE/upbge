@@ -74,7 +74,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(FLT_MAX)
       .description("Minimum density of a volume cell to contain a grid point")
       .usage_by_single_menu(GEO_NODE_DISTRIBUTE_POINTS_IN_VOLUME_DENSITY_GRID);
-  b.add_output<decl::Geometry>("Points"_ustr).propagate_all();
+  b.add_output<decl::Geometry>("Points"_ustr).propagate_all_geometry();
 }
 
 static void node_init(bNodeTree * /*tree*/, bNode *node)
@@ -223,7 +223,7 @@ static void node_geo_exec(GeoNodeExecParams params)
       }
     }
 
-    PointCloud *pointcloud = BKE_pointcloud_new_nomain(positions.size());
+    PointCloud *pointcloud = BKE_pointcloud_new_nomain(PointCloudType::Points, positions.size());
     bke::MutableAttributeAccessor point_attributes = pointcloud->attributes_for_write();
     pointcloud->positions_for_write().copy_from(positions);
     point_attributes.add<float>("radius", bke::AttrDomain::Point, bke::AttributeInitValue(0.05f));
@@ -245,17 +245,17 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(
-      &ntype, "GeometryNodeDistributePointsInVolume", GEO_NODE_DISTRIBUTE_POINTS_IN_VOLUME);
+      &ntype, "GeometryNodeDistributePointsInVolume"_ustr, GEO_NODE_DISTRIBUTE_POINTS_IN_VOLUME);
   ntype.ui_name = "Distribute Points in Volume";
   ntype.ui_description = "Generate points inside a volume";
   ntype.enum_name_legacy = "DISTRIBUTE_POINTS_IN_VOLUME";
   ntype.nclass = NODE_CLASS_GEOMETRY;
   bke::node_type_storage(ntype,
                          "NodeGeometryDistributePointsInVolume",
-                         node_free_standard_storage,
-                         node_copy_standard_storage);
+                         node_free_standard_storage<NodeGeometryDistributePointsInVolume>,
+                         node_copy_standard_storage<NodeGeometryDistributePointsInVolume>);
   ntype.initfunc = node_init;
-  bke::node_type_size(ntype, 170, 100, 320);
+  ntype.default_width = bke::NodeWidth::_180;
   ntype.declare = node_declare;
   ntype.geometry_node_execute = node_geo_exec;
   bke::node_register_type(ntype);

@@ -14,9 +14,11 @@
 
 #include <Python.h>
 
-#include "BLI_utildefines.h"
+#include "BLI_utildefines.hh"
 
 #include "GPU_batch.hh"
+#include "GPU_platform.hh"
+#include "GPU_shader.hh"
 #include "GPU_state.hh"
 
 #include "../generic/py_capi_utils.hh"
@@ -63,7 +65,7 @@ static PyObject *pygpu_batch__tp_new(PyTypeObject * /*type*/, PyObject *args, Py
 
   static const char *_keywords[] = {"type", "buf", "elem", nullptr};
   static _PyArg_Parser _parser = {
-      "|$" /* Optional keyword only arguments. */
+      "|$" /* Optional, keyword only arguments. */
       "O&" /* `type` */
       "O!" /* `buf` */
       "O&" /* `elem` */
@@ -172,6 +174,49 @@ static PyObject *pygpu_batch_vertbuf_add(BPyGPUBatch *self, BPyGPUVertBuf *py_bu
   Py_RETURN_NONE;
 }
 
+/**
+ * Hold a reference to `py_shader` in the batch `references` list,
+ * replacing any previously referenced shader.
+ */
+static void pygpu_batch_shader_set_reference_only(BPyGPUBatch *self, BPyGPUShader *py_shader)
+{
+#ifdef USE_GPU_PY_REFERENCES
+  /* Remove existing user (if any), hold new user. */
+  int i = PyList_GET_SIZE(self->references);
+  while (--i != -1) {
+    PyObject *py_shader_test = PyList_GET_ITEM(self->references, i);
+    if (BPyGPUShader_Check(py_shader_test)) {
+      PyList_SET_ITEM(self->references, i, reinterpret_cast<PyObject *>(py_shader));
+      Py_INCREF(py_shader);
+      Py_DECREF(py_shader_test);
+      /* Only ever reference one shader. */
+      break;
+    }
+  }
+  if (i == -1) {
+    /* No references set in the loop, so add it here. */
+    PyList_Append(self->references, reinterpret_cast<PyObject *>(py_shader));
+  }
+#else
+  UNUSED_VARS(self, py_shader);
+#endif
+}
+
+/**
+ * A safe version of #GPU_batch_set_shader that holds a reference to keep the shader alive.
+ */
+static void pygpu_batch_shader_set(BPyGPUBatch *self, BPyGPUShader *py_shader)
+{
+  /* Assign & bind even when unchanged as scripts may rely on the bind side-effect. */
+  const bool shader_changed = self->batch->shader != py_shader->shader;
+
+  GPU_batch_set_shader(self->batch, py_shader->shader);
+
+  if (shader_changed) {
+    pygpu_batch_shader_set_reference_only(self, py_shader);
+  }
+}
+
 PyDoc_STRVAR(
     /* Wrap. */
     pygpu_batch_program_set_doc,
@@ -203,27 +248,7 @@ static PyObject *pygpu_batch_program_set(BPyGPUBatch *self, BPyGPUShader *py_sha
     return nullptr;
   }
 
-  gpu::Shader *shader = py_shader->shader;
-  GPU_batch_set_shader(self->batch, shader);
-
-#ifdef USE_GPU_PY_REFERENCES
-  /* Remove existing user (if any), hold new user. */
-  int i = PyList_GET_SIZE(self->references);
-  while (--i != -1) {
-    PyObject *py_shader_test = PyList_GET_ITEM(self->references, i);
-    if (BPyGPUShader_Check(py_shader_test)) {
-      PyList_SET_ITEM(self->references, i, (PyObject *)py_shader);
-      Py_INCREF(py_shader);
-      Py_DECREF(py_shader_test);
-      /* Only ever reference one shader. */
-      break;
-    }
-  }
-  if (i == -1) {
-    /* No references set in the loop, so add it here. */
-    PyList_Append(self->references, reinterpret_cast<PyObject *>(py_shader));
-  }
-#endif
+  pygpu_batch_shader_set(self, py_shader);
 
   Py_RETURN_NONE;
 }
@@ -284,12 +309,41 @@ static const char *pygpu_shader_check_compatibility(gpu::Batch *batch)
   return nullptr;
 }
 
+/**
+ * Return true if the batch draws points with a shader that doesn't write `gl_PointSize`.
+ */
+static bool pygpu_batch_point_shader_mismatch(BPyGPUBatch *self)
+{
+  if (self->batch->prim_type != GPU_PRIM_POINTS || self->batch->shader == nullptr) {
+    return false;
+  }
+  return !GPU_shader_is_point_shader(self->batch->shader);
+}
+
+/**
+ * Warn that a point batch uses a shader that doesn't write `gl_PointSize`.
+ *
+ * The warning is emitted on every backend, as the calling code still needs to be adapted.
+ */
+static void pygpu_batch_warn_missing_point_size()
+{
+  PyErr_WarnEx(PyExc_UserWarning,
+               "Drawing points requires a shader that writes `gl_PointSize`, otherwise the point "
+               "size is undefined. The draw call is skipped on Vulkan and Metal. Set "
+               "`gl_PointSize` in the vertex shader, or use a builtin point shader such as "
+               "`POINT_FLAT_COLOR` or `POINT_UNIFORM_COLOR`.",
+               1);
+}
+
 PyDoc_STRVAR(
     /* Wrap. */
     pygpu_batch_draw_doc,
     ".. method:: draw(shader=None)\n"
     "\n"
     "   Run the drawing shader with the parameters assigned to the batch.\n"
+    "\n"
+    "   On Vulkan and Metal, point batches require a shader that writes ``gl_PointSize``,\n"
+    "   otherwise the draw is skipped.\n"
     "\n"
     "   :param shader: Shader that performs the drawing operations.\n"
     "      If ``None`` is passed, the last shader set to this batch will run.\n"
@@ -329,8 +383,8 @@ static PyObject *pygpu_batch_draw(BPyGPUBatch *self, PyObject *args, PyObject *k
       return nullptr;
     }
   }
-  else if (self->batch->shader != py_shader->shader) {
-    GPU_batch_set_shader(self->batch, py_shader->shader);
+  else {
+    pygpu_batch_shader_set(self, py_shader);
   }
 
   /* Emit a warning when trying to draw wide lines as it is too late to automatically switch to a
@@ -393,6 +447,15 @@ static PyObject *pygpu_batch_draw(BPyGPUBatch *self, PyObject *args, PyObject *k
     }
   }
 
+  /* Points require a shader that writes `gl_PointSize`, otherwise the draw is undefined. */
+  if (pygpu_batch_point_shader_mismatch(self)) {
+    pygpu_batch_warn_missing_point_size();
+    /* OpenGL has a global point size and can still draw the points. */
+    if (!GPU_type_matches_ex(GPU_DEVICE_ANY, GPU_OS_ANY, GPU_DRIVER_ANY, GPU_BACKEND_OPENGL)) {
+      Py_RETURN_NONE;
+    }
+  }
+
   if (const char *error = pygpu_shader_check_compatibility(self->batch)) {
     PyErr_SetString(PyExc_RuntimeError, error);
     return nullptr;
@@ -408,8 +471,11 @@ PyDoc_STRVAR(
     ".. method:: draw_instanced(program, *, instance_start=0, instance_count=0)\n"
     "\n"
     "   Draw multiple instances of the drawing program with the parameters assigned\n"
-    "   to the batch. In the vertex shader, ``gl_InstanceID`` will contain the instance\n"
-    "   number being drawn.\n"
+    "   to the batch. In the vertex shader, ``gpu_InstanceIndex`` will contain the instance\n"
+    "   number being drawn including the ``instance_start``.\n"
+    "\n"
+    "   On Vulkan and Metal, point batches require a shader that writes ``gl_PointSize``,\n"
+    "   otherwise the draw is skipped.\n"
     "\n"
     "   :param program: Program that performs the drawing operations.\n"
     "   :type program: :class:`gpu.types.GPUShader`\n"
@@ -428,7 +494,7 @@ static PyObject *pygpu_batch_draw_instanced(BPyGPUBatch *self, PyObject *args, P
   static const char *_keywords[] = {"program", "instance_start", "instance_count", nullptr};
   static _PyArg_Parser _parser = {
       "O!" /* `program` */
-      "|$" /* Optional keyword only arguments. */
+      "|$" /* Optional, keyword only arguments. */
       "i"  /* `instance_start` */
       "i"  /* `instance_count` */
       ":GPUBatch.draw_instanced",
@@ -441,7 +507,15 @@ static PyObject *pygpu_batch_draw_instanced(BPyGPUBatch *self, PyObject *args, P
     return nullptr;
   }
 
-  GPU_batch_set_shader(self->batch, py_program->shader);
+  pygpu_batch_shader_set(self, py_program);
+  /* Points require a shader that writes `gl_PointSize`, otherwise the draw is undefined. */
+  if (pygpu_batch_point_shader_mismatch(self)) {
+    pygpu_batch_warn_missing_point_size();
+    /* OpenGL has a global point size and can still draw the points. */
+    if (!GPU_type_matches_ex(GPU_DEVICE_ANY, GPU_OS_ANY, GPU_DRIVER_ANY, GPU_BACKEND_OPENGL)) {
+      Py_RETURN_NONE;
+    }
+  }
   GPU_batch_draw_instance_range(self->batch, instance_start, instance_count);
   Py_RETURN_NONE;
 }
@@ -453,6 +527,9 @@ PyDoc_STRVAR(
     "\n"
     "   Run the drawing program with the parameters assigned to the batch. "
     "Only draw the ``elem_count`` elements of the index buffer starting at ``elem_start``.\n"
+    "\n"
+    "   On Vulkan and Metal, point batches require a shader that writes ``gl_PointSize``,\n"
+    "   otherwise the draw is skipped.\n"
     "\n"
     "   :param program: Program that performs the drawing operations.\n"
     "   :type program: :class:`gpu.types.GPUShader`\n"
@@ -472,7 +549,7 @@ static PyObject *pygpu_batch_draw_range(BPyGPUBatch *self, PyObject *args, PyObj
   static const char *_keywords[] = {"program", "elem_start", "elem_count", nullptr};
   static _PyArg_Parser _parser = {
       "O!" /* `program` */
-      "|$" /* Optional keyword only arguments. */
+      "|$" /* Optional, keyword only arguments. */
       "i"  /* `elem_start` */
       "i"  /* `elem_count` */
       ":GPUBatch.draw_range",
@@ -485,7 +562,15 @@ static PyObject *pygpu_batch_draw_range(BPyGPUBatch *self, PyObject *args, PyObj
     return nullptr;
   }
 
-  GPU_batch_set_shader(self->batch, py_program->shader);
+  pygpu_batch_shader_set(self, py_program);
+  /* Points require a shader that writes `gl_PointSize`, otherwise the draw is undefined. */
+  if (pygpu_batch_point_shader_mismatch(self)) {
+    pygpu_batch_warn_missing_point_size();
+    /* OpenGL has a global point size and can still draw the points. */
+    if (!GPU_type_matches_ex(GPU_DEVICE_ANY, GPU_OS_ANY, GPU_DRIVER_ANY, GPU_BACKEND_OPENGL)) {
+      Py_RETURN_NONE;
+    }
+  }
   GPU_batch_draw_range(self->batch, elem_start, elem_count);
   Py_RETURN_NONE;
 }

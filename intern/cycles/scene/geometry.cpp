@@ -81,6 +81,60 @@ void Geometry::clear(bool preserve_shaders)
   tag_modified();
 }
 
+const packed_float3 *Geometry::get_position() const
+{
+  const Attribute *attr = attributes.find(ATTR_STD_POSITION);
+  return attr ? attr->data<packed_float3>() : nullptr;
+}
+
+packed_float3 *Geometry::get_position_for_write()
+{
+  Attribute *attr = attributes.add(ATTR_STD_POSITION);
+  attr->modified = true;
+  tag_modified();
+  return attr->data_for_write<packed_float3>();
+}
+
+void Geometry::tag_position_modified()
+{
+  Attribute *attr = attributes.add(ATTR_STD_POSITION);
+  attr->modified = true;
+  tag_modified();
+}
+
+bool Geometry::position_is_modified() const
+{
+  Attribute *attr = attributes.find(ATTR_STD_POSITION);
+  return (attr) ? attr->modified : false;
+}
+
+const float *Geometry::get_radius() const
+{
+  const Attribute *attr = attributes.find(ATTR_STD_RADIUS);
+  return attr ? attr->data<float>() : nullptr;
+}
+
+float *Geometry::get_radius_for_write()
+{
+  Attribute *attr = attributes.add(ATTR_STD_RADIUS);
+  attr->modified = true;
+  tag_modified();
+  return attr->data_for_write<float>();
+}
+
+void Geometry::tag_radius_modified()
+{
+  Attribute *attr = attributes.add(ATTR_STD_RADIUS);
+  attr->modified = true;
+  tag_modified();
+}
+
+bool Geometry::radius_is_modified() const
+{
+  Attribute *attr = attributes.find(ATTR_STD_RADIUS);
+  return (attr) ? attr->modified : false;
+}
+
 float Geometry::motion_time(const int step) const
 {
   return (motion_steps > 1) ? 2.0f * step / (motion_steps - 1) - 1.0f : 0.0f;
@@ -141,7 +195,11 @@ bool Geometry::has_true_displacement() const
 
 bool Geometry::has_motion_blur() const
 {
-  return (use_motion_blur && attributes.find(ATTR_STD_MOTION_VERTEX_POSITION));
+  if (!use_motion_blur) {
+    return false;
+  }
+  const Attribute *attr_P = attributes.find(ATTR_STD_POSITION);
+  return attr_P && attr_P->has_motion();
 }
 
 void Geometry::tag_update(Scene *scene, bool rebuild)
@@ -172,6 +230,46 @@ GeometryManager::GeometryManager()
 }
 
 GeometryManager::~GeometryManager() = default;
+
+void GeometryManager::update_interactive_motion(Scene *scene)
+{
+  bool update = false;
+
+  parallel_for(blocked_range<size_t>(0, scene->geometry.size(), 32),
+               [&](const blocked_range<size_t> &r) {
+                 for (size_t i = r.begin(); i != r.end(); i++) {
+                   Geometry *geom = scene->geometry[i];
+
+                   Attribute *attr_P = geom->attributes.find(ATTR_STD_POSITION);
+                   if (attr_P == nullptr || !attr_P->has_motion()) {
+                     continue;
+                   }
+
+                   /* Compares pointers in case center and prev are implicitly shared. */
+                   const void *center = attr_P->data();
+                   const void *prev = attr_P->data(1);
+                   if (center == prev ||
+                       std::memcmp(center, prev, attr_P->data_sizeof() * attr_P->size) == 0) {
+                     continue;
+                   }
+
+                   if (geom->is_mesh()) {
+                     static_cast<Mesh *>(geom)->copy_center_to_motion_step(0);
+                   }
+                   else if (geom->is_hair()) {
+                     static_cast<Hair *>(geom)->copy_center_to_motion_step(0);
+                   }
+                   else if (geom->is_pointcloud()) {
+                     static_cast<PointCloud *>(geom)->copy_center_to_motion_step(0);
+                   }
+                   attr_P->modified = update = true;
+                 }
+               });
+
+  if (update) {
+    tag_update(scene, TRANSFORM_MODIFIED);
+  }
+}
 
 void GeometryManager::update_osl_globals(Device *device, Scene *scene)
 {
@@ -233,6 +331,14 @@ static void update_device_flags_attribute(uint32_t &device_update_flags,
         device_update_flags |= ATTR_NORMAL_MODIFIED;
         break;
       }
+      case AttrKernelDataType::QUATERNION: {
+        device_update_flags |= ATTR_QUATERNION_MODIFIED;
+        break;
+      }
+      case AttrKernelDataType::SPHERICAL_HARMONICS_REST: {
+        device_update_flags |= ATTR_SPHERICAL_HARMONICS_REST_MODIFIED;
+        break;
+      }
       case AttrKernelDataType::NUM: {
         break;
       }
@@ -261,15 +367,19 @@ static void update_attribute_realloc_flags(uint32_t &device_update_flags,
   if (attributes.modified(AttrKernelDataType::NORMAL)) {
     device_update_flags |= ATTR_NORMAL_NEEDS_REALLOC;
   }
+  if (attributes.modified(AttrKernelDataType::QUATERNION)) {
+    device_update_flags |= ATTR_QUATERNION_NEEDS_REALLOC;
+  }
+  if (attributes.modified(AttrKernelDataType::SPHERICAL_HARMONICS_REST)) {
+    device_update_flags |= ATTR_SPHERICAL_HARMONICS_REST_NEEDS_REALLOC;
+  }
 }
 
 void GeometryManager::geom_calc_offset(Scene *scene, BVHLayout bvh_layout)
 {
-  size_t vert_size = 0;
   size_t tri_size = 0;
 
   size_t curve_size = 0;
-  size_t curve_key_size = 0;
   size_t curve_segment_size = 0;
 
   size_t point_size = 0;
@@ -285,13 +395,11 @@ void GeometryManager::geom_calc_offset(Scene *scene, BVHLayout bvh_layout)
 
       prim_offset_changed = (mesh->prim_offset != tri_size);
 
-      mesh->vert_offset = vert_size;
       mesh->prim_offset = tri_size;
 
       mesh->face_offset = face_size;
       mesh->corner_offset = corner_size;
 
-      vert_size += mesh->verts.size();
       tri_size += mesh->num_triangles();
 
       face_size += mesh->get_num_subd_faces();
@@ -301,18 +409,23 @@ void GeometryManager::geom_calc_offset(Scene *scene, BVHLayout bvh_layout)
       Hair *hair = static_cast<Hair *>(geom);
 
       prim_offset_changed = (hair->curve_segment_offset != curve_segment_size);
-      hair->curve_key_offset = curve_key_size;
       hair->curve_segment_offset = curve_segment_size;
       hair->prim_offset = curve_size;
 
       curve_size += hair->num_curves();
-      curve_key_size += hair->get_curve_keys().size();
       curve_segment_size += hair->num_segments();
     }
     else if (geom->is_pointcloud()) {
       PointCloud *pointcloud = static_cast<PointCloud *>(geom);
 
       prim_offset_changed = (pointcloud->prim_offset != point_size);
+
+      /* Changing Render As on point cloud is likely to change its underlying BVH type (i.e. Render
+       * As Points uses hardware-accelerated point primitives, and Render As GSplats uses custom
+       * primitives). */
+      if (pointcloud->render_as_is_modified()) {
+        geom->need_update_rebuild = true;
+      }
 
       pointcloud->prim_offset = point_size;
       point_size += pointcloud->num_points();
@@ -380,7 +493,7 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
         /* Attributes might need to be tessellated if added. */
         if (geom->is_mesh()) {
           Mesh *mesh = static_cast<Mesh *>(geom);
-          if (mesh->need_tesselation()) {
+          if (mesh->need_tessellation()) {
             mesh->tag_modified();
           }
         }
@@ -392,7 +505,7 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
         /* Attributes might need to be tessellated if added. */
         if (geom->is_mesh()) {
           Mesh *mesh = static_cast<Mesh *>(geom);
-          if (mesh->need_tesselation()) {
+          if (mesh->need_tessellation()) {
             mesh->tag_modified();
           }
         }
@@ -402,7 +515,7 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
         /* tag displacement related sockets as modified */
         if (geom->is_mesh()) {
           Mesh *mesh = static_cast<Mesh *>(geom);
-          mesh->tag_verts_modified();
+          mesh->tag_position_modified();
           mesh->tag_subd_dicing_rate_modified();
           mesh->tag_subd_max_level_modified();
           mesh->tag_subd_objecttoworld_modified();
@@ -459,6 +572,11 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
     }
     else if (prev_has_volume) {
       scene->volume_manager->tag_update({geom});
+    }
+
+    if (geom->has_volume != prev_has_volume) {
+      /* Camera inside volume detection depends on which geometry has volumes. */
+      scene->camera->need_flags_update = true;
     }
 
     if (geom->is_hair()) {
@@ -525,19 +643,16 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
     dscene->prim_time.tag_realloc();
 
     if (device_update_flags & DEVICE_MESH_DATA_NEEDS_REALLOC) {
-      dscene->tri_verts.tag_realloc();
       dscene->tri_vindex.tag_realloc();
       dscene->tri_shader.tag_realloc();
     }
 
     if (device_update_flags & DEVICE_CURVE_DATA_NEEDS_REALLOC) {
       dscene->curves.tag_realloc();
-      dscene->curve_keys.tag_realloc();
       dscene->curve_segments.tag_realloc();
     }
 
     if (device_update_flags & DEVICE_POINT_DATA_NEEDS_REALLOC) {
-      dscene->points.tag_realloc();
       dscene->points_shader.tag_realloc();
     }
   }
@@ -565,6 +680,9 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
   if (device_update_flags & ATTR_FLOAT3_NEEDS_REALLOC) {
     dscene->attributes_map.tag_realloc();
     dscene->attributes_float3.tag_realloc();
+    dscene->tri_verts.tag_realloc();
+    dscene->curve_keys.tag_realloc();
+    dscene->points.tag_realloc();
   }
   else if (device_update_flags & ATTR_FLOAT3_MODIFIED) {
     dscene->attributes_float3.tag_modified();
@@ -594,21 +712,34 @@ void GeometryManager::device_update_preprocess(Device *device, Scene *scene, Pro
     dscene->attributes_normal.tag_modified();
   }
 
+  if (device_update_flags & ATTR_QUATERNION_NEEDS_REALLOC) {
+    dscene->attributes_map.tag_realloc();
+    dscene->attributes_quaternion.tag_realloc();
+  }
+  else if (device_update_flags & ATTR_QUATERNION_MODIFIED) {
+    dscene->attributes_quaternion.tag_modified();
+  }
+
+  if (device_update_flags & ATTR_SPHERICAL_HARMONICS_REST_NEEDS_REALLOC) {
+    dscene->attributes_map.tag_realloc();
+    dscene->attributes_spherical_harmonics_rest.tag_realloc();
+  }
+  else if (device_update_flags & ATTR_SPHERICAL_HARMONICS_REST_MODIFIED) {
+    dscene->attributes_spherical_harmonics_rest.tag_modified();
+  }
+
   if (device_update_flags & DEVICE_MESH_DATA_MODIFIED) {
     /* if anything else than vertices or shaders are modified, we would need to reallocate, so
      * these are the only arrays that can be updated */
-    dscene->tri_verts.tag_modified();
     dscene->tri_shader.tag_modified();
   }
 
   if (device_update_flags & DEVICE_CURVE_DATA_MODIFIED) {
-    dscene->curve_keys.tag_modified();
     dscene->curves.tag_modified();
     dscene->curve_segments.tag_modified();
   }
 
   if (device_update_flags & DEVICE_POINT_DATA_MODIFIED) {
-    dscene->points.tag_modified();
     dscene->points_shader.tag_modified();
   }
 
@@ -728,7 +859,7 @@ void GeometryManager::device_update(Device *device,
           Mesh *mesh = static_cast<Mesh *>(geom);
 
           /* Test if we need tessellation and setup normals if required. */
-          if (mesh->need_tesselation()) {
+          if (mesh->need_tessellation()) {
             num_tessellation++;
             /* OPENSUBDIV Catmull-Clark does not make use of input normals and will overwrite them.
              */
@@ -747,6 +878,11 @@ void GeometryManager::device_update(Device *device,
           if (mesh->has_true_displacement()) {
             true_displacement_used = true;
           }
+        }
+        else if (geom->is_pointcloud()) {
+          /* Precompute gsplat bounding sphere for faster access to its bounds. */
+          PointCloud *pointcloud = static_cast<PointCloud *>(geom);
+          pointcloud->update_gsplat_radii();
         }
       }
 
@@ -805,8 +941,10 @@ void GeometryManager::device_update(Device *device,
     }
 
     Mesh *mesh = static_cast<Mesh *>(geom);
+    /* Apply generated attribute if needed or remove if not needed */
+    mesh->update_generated(scene);
 
-    if (num_tessellation && mesh->need_tesselation()) {
+    if (num_tessellation && mesh->need_tessellation()) {
       {
         const thread_scoped_lock status_lock(status_mutex);
         string msg = "Tessellating ";
@@ -833,8 +971,6 @@ void GeometryManager::device_update(Device *device,
       mesh->tessellate(subd_params);
     }
 
-    /* Apply generated attribute if needed or remove if not needed */
-    mesh->update_generated(scene);
     /* Apply tangents for generated and UVs (if any need them) or remove if not needed */
     mesh->update_tangents(scene, true);
     if (!mesh->has_true_displacement()) {
@@ -895,7 +1031,13 @@ void GeometryManager::device_update(Device *device,
     return;
   }
 
-  {
+  /* Attributes must be uploaded to the device before displacement and hair shadow
+   * transparency, which run shader evaluation. Otherwise the upload is deferred
+   * until after BVH building. */
+  const bool need_attributes_before_bvh = true_displacement_used ||
+                                          curve_need_update_shadow_transparency;
+
+  if (need_attributes_before_bvh) {
     const scoped_callback_timer timer([scene](double time) {
       if (scene->update_stats) {
         scene->update_stats->geometry.times.add_entry({"device_update (attributes)", time});
@@ -968,20 +1110,12 @@ void GeometryManager::device_update(Device *device,
     return;
   }
 
-  /* Device re-update after applying transforms and displacement. */
+  /* Displacement and hair shadow transparency modified the geometry. Free device buffers
+   * that need to be reallocated, so the BVH and attributes are rebuilt from the updated
+   * data below. Freeing the attribute buffers uploaded earlier also keeps them from
+   * overlapping with the temporary BVH building buffers, lowering peak memory usage. */
   if (displacement_done || curve_shadow_transparency_done) {
-    const scoped_callback_timer timer([scene](double time) {
-      if (scene->update_stats) {
-        scene->update_stats->geometry.times.add_entry(
-            {"device_update (displacement: attributes)", time});
-      }
-    });
     device_free(device, dscene, false);
-
-    device_update_attributes(device, dscene, scene, progress);
-    if (progress.get_cancel()) {
-      return;
-    }
   }
 
   /* Update the BVH even when there is no geometry so the kernel's BVH data is still valid,
@@ -1065,6 +1199,22 @@ void GeometryManager::device_update(Device *device,
   dscene->data.bvh.bvh_layout = BVHParams::best_bvh_layout(
       scene->params.bvh_layout, device->get_bvh_layout_mask(dscene->data.kernel_features));
 
+  /* Upload attributes to the device.
+   *
+   * This is deferred until after BVH building so the attribute buffers do not overlap with
+   * the temporary buffers allocated during BVH building. */
+  {
+    const scoped_callback_timer timer([scene](double time) {
+      if (scene->update_stats) {
+        scene->update_stats->geometry.times.add_entry({"device_update (attributes)", time});
+      }
+    });
+    device_update_attributes(device, dscene, scene, progress);
+    if (progress.get_cancel()) {
+      return;
+    }
+  }
+
   {
     const scoped_callback_timer timer([scene](double time) {
       if (scene->update_stats) {
@@ -1100,9 +1250,9 @@ void GeometryManager::device_update(Device *device,
   dscene->prim_index.clear_modified();
   dscene->prim_object.clear_modified();
   dscene->prim_time.clear_modified();
-  dscene->tri_verts.clear_modified();
   dscene->tri_shader.clear_modified();
   dscene->tri_vindex.clear_modified();
+  dscene->tri_verts.clear_modified();
   dscene->curves.clear_modified();
   dscene->curve_keys.clear_modified();
   dscene->curve_segments.clear_modified();
@@ -1115,6 +1265,8 @@ void GeometryManager::device_update(Device *device,
   dscene->attributes_float4.clear_modified();
   dscene->attributes_uchar4.clear_modified();
   dscene->attributes_normal.clear_modified();
+  dscene->attributes_quaternion.clear_modified();
+  dscene->attributes_spherical_harmonics_rest.clear_modified();
 }
 
 void GeometryManager::device_free(Device *device, DeviceScene *dscene, bool force_free)
@@ -1127,9 +1279,9 @@ void GeometryManager::device_free(Device *device, DeviceScene *dscene, bool forc
   dscene->prim_index.free_if_need_realloc(force_free);
   dscene->prim_object.free_if_need_realloc(force_free);
   dscene->prim_time.free_if_need_realloc(force_free);
-  dscene->tri_verts.free_if_need_realloc(force_free);
   dscene->tri_shader.free_if_need_realloc(force_free);
   dscene->tri_vindex.free_if_need_realloc(force_free);
+  dscene->tri_verts.free_if_need_realloc(force_free);
   dscene->curves.free_if_need_realloc(force_free);
   dscene->curve_keys.free_if_need_realloc(force_free);
   dscene->curve_segments.free_if_need_realloc(force_free);
@@ -1142,6 +1294,8 @@ void GeometryManager::device_free(Device *device, DeviceScene *dscene, bool forc
   dscene->attributes_float4.free_if_need_realloc(force_free);
   dscene->attributes_uchar4.free_if_need_realloc(force_free);
   dscene->attributes_normal.free_if_need_realloc(force_free);
+  dscene->attributes_quaternion.free_if_need_realloc(force_free);
+  dscene->attributes_spherical_harmonics_rest.free_if_need_realloc(force_free);
 
   /* Signal for shaders like displacement not to do ray tracing. */
   dscene->data.bvh.bvh_layout = BVH_LAYOUT_NONE;

@@ -15,6 +15,7 @@
 #include "BLI_function_ref.hh"
 
 #include "DNA_space_types.h"
+#include "DNA_workspace_types.h"
 #include "DNA_world_types.h"
 
 #include "GPU_matrix.hh"
@@ -23,6 +24,7 @@
 #include "DRW_render.hh"
 #include "UI_resources.hh"
 #include "draw_manager.hh"
+#include "draw_meshlet.hh"
 #include "draw_pass.hh"
 #include "draw_view_data.hh"
 #include "gpu_shader_create_info.hh"
@@ -132,6 +134,7 @@ struct State {
   const SpaceLink *space_data = nullptr;
   const ARegion *region = nullptr;
   const RegionView3D *rv3d = nullptr;
+  const bToolRef *active_tool = nullptr;
   DRWTextStore *dt = nullptr;
   View3DOverlay overlay = {};
   eSpace_Type space_type = SPACE_EMPTY;
@@ -327,15 +330,6 @@ struct VertexTriple {
  * Contains all overlay generic geometry batches.
  */
 class ShapeCache {
- private:
-  struct BatchDeleter {
-    void operator()(gpu::Batch *shader)
-    {
-      GPU_BATCH_DISCARD_SAFE(shader);
-    }
-  };
-  using BatchPtr = std::unique_ptr<gpu::Batch, BatchDeleter>;
-
  public:
   BatchPtr bone_box;
   BatchPtr bone_box_wire;
@@ -443,8 +437,10 @@ class ShaderModule {
   }
 
   const SelectionType selection_type_;
-  /** TODO: Support clipping. This global state should be set by the overlay::Instance and switch
-   * to the shader variations that use clipping. */
+  /**
+   * TODO: Support clipping. This global state should be set by the overlay::Instance and switch
+   * to the shader variations that use clipping.
+   */
   const bool clipping_enabled_;
 
  public:
@@ -454,6 +450,7 @@ class ShaderModule {
   StaticShader attribute_viewer_mesh = shader_clippable("overlay_viewer_attribute_mesh");
   StaticShader attribute_viewer_pointcloud = shader_clippable(
       "overlay_viewer_attribute_pointcloud");
+  StaticShader attribute_viewer_gsplat = shader_clippable("overlay_viewer_attribute_gsplat");
   StaticShader attribute_viewer_curve = shader_clippable("overlay_viewer_attribute_curve");
   StaticShader attribute_viewer_curves = shader_clippable("overlay_viewer_attribute_curves");
   StaticShader background_fill = {"overlay_background"};
@@ -480,17 +477,15 @@ class ShaderModule {
   StaticShader mesh_edit_facedot = shader_clippable("overlay_edit_mesh_facedot");
   StaticShader mesh_edit_vert = shader_clippable("overlay_edit_mesh_vert");
   StaticShader mesh_edit_skin_root = shader_clippable("overlay_edit_mesh_skin_root");
-  StaticShader mesh_face_normal = shader_clippable("overlay_mesh_face_normal");
-  StaticShader mesh_face_normal_subdiv = shader_clippable("overlay_mesh_face_normal_subdiv");
-  StaticShader mesh_loop_normal = shader_clippable("overlay_mesh_loop_normal");
-  StaticShader mesh_loop_normal_subdiv = shader_clippable("overlay_mesh_loop_normal_subdiv");
-  StaticShader mesh_vert_normal = shader_clippable("overlay_mesh_vert_normal");
-  StaticShader mesh_vert_normal_subdiv = shader_clippable("overlay_mesh_vert_normal_subdiv");
+  StaticShader mesh_face_normal = shader_clippable("overlay_edit_mesh_normals_face");
+  StaticShader mesh_loop_normal = shader_clippable("overlay_edit_mesh_normals_loop");
+  StaticShader mesh_vert_normal = shader_clippable("overlay_edit_mesh_normals_vert");
   StaticShader motion_path_line = shader_clippable("overlay_motion_path_line");
   StaticShader motion_path_vert = shader_clippable("overlay_motion_path_point");
   StaticShader outline_detect = {"overlay_outline_detect"};
   StaticShader outline_prepass_curves = shader_clippable("overlay_outline_prepass_curves");
   StaticShader outline_prepass_gpencil = shader_clippable("overlay_outline_prepass_gpencil");
+  StaticShader outline_prepass_gsplat = shader_clippable("overlay_outline_prepass_gsplat");
   StaticShader outline_prepass_mesh = shader_clippable("overlay_outline_prepass_mesh");
   StaticShader outline_prepass_pointcloud = shader_clippable("overlay_outline_prepass_pointcloud");
   StaticShader outline_prepass_wire = shader_clippable("overlay_outline_prepass_wire");
@@ -499,10 +494,9 @@ class ShaderModule {
   StaticShader paint_region_vert = shader_clippable("overlay_paint_point");
   StaticShader paint_texture = shader_clippable("overlay_paint_texture");
   StaticShader paint_weight = shader_clippable("overlay_paint_weight");
-  /* TODO(fclem): Specialization constant. */
-  StaticShader paint_weight_fake_shading = shader_clippable("overlay_paint_weight_fake_shading");
   StaticShader particle_edit_vert = shader_clippable("overlay_edit_particle_point");
   StaticShader particle_edit_edge = shader_clippable("overlay_edit_particle_strand");
+  StaticShader gsplat_points = shader_clippable("overlay_edit_gsplat");
   StaticShader pointcloud_points = shader_clippable("overlay_edit_pointcloud");
   StaticShader sculpt_curves = shader_clippable("overlay_sculpt_curves_selection");
   StaticShader sculpt_curves_cage = shader_clippable("overlay_sculpt_curves_cage");
@@ -532,38 +526,37 @@ class ShaderModule {
   StaticShader armature_stick = shader_selectable("overlay_armature_stick");
   StaticShader armature_wire = shader_selectable("overlay_armature_wire");
   StaticShader depth_curves = shader_selectable("overlay_depth_curves");
-  StaticShader depth_grease_pencil = shader_selectable("overlay_depth_gpencil");
+  StaticShader depth_grease_pencil = shader_selectable("overlay_depth_grease_pencil");
   StaticShader depth_mesh = shader_selectable("overlay_depth_mesh");
   StaticShader depth_mesh_conservative = shader_selectable("overlay_depth_mesh_conservative");
   StaticShader depth_pointcloud = shader_selectable("overlay_depth_pointcloud");
+  StaticShader depth_gsplat = shader_selectable("overlay_depth_gsplat");
   StaticShader extra_shape = shader_selectable("overlay_extra");
-  StaticShader extra_point = shader_selectable("overlay_extra_point");
+  StaticShader extra_point_with_outline = shader_selectable("overlay_extra_point_outline");
   StaticShader extra_wire = shader_selectable("overlay_extra_wire");
-  StaticShader extra_wire_object = shader_selectable("overlay_extra_wire_object");
-  StaticShader extra_loose_points = shader_selectable("overlay_extra_loose_point");
+  StaticShader extra_points = shader_selectable("overlay_extra_point");
   StaticShader extra_grid = shader_selectable("overlay_extra_grid");
   StaticShader extra_ground_line = shader_selectable("overlay_extra_groundline");
   StaticShader image_plane = shader_selectable("overlay_image");
   StaticShader image_plane_depth_bias = shader_selectable("overlay_image_depth_bias");
-  StaticShader particle_dot = shader_selectable("overlay_particle_dot");
+  StaticShader lattice = shader_selectable("overlay_lattice");
+  StaticShader particle_dot = shader_selectable("overlay_particle_point_dot");
   StaticShader particle_shape = shader_selectable("overlay_particle_shape");
-  StaticShader particle_hair = shader_selectable("overlay_particle_hair");
-  StaticShader wireframe_mesh = shader_selectable("overlay_wireframe");
+  StaticShader particle_hair = shader_selectable("overlay_particle_strand");
+  StaticShader wireframe_mesh = shader_selectable("overlay_wireframe_mesh");
   /* Draw objects without edges for the wireframe overlay. */
   StaticShader wireframe_points = shader_selectable("overlay_wireframe_points");
   StaticShader wireframe_points_with_radius = shader_selectable(
       "overlay_wireframe_points_with_radius");
   StaticShader wireframe_curve = shader_selectable("overlay_wireframe_curve");
+  StaticShader wireframe_gsplat = shader_selectable("overlay_wireframe_gsplat");
 
-  StaticShader fluid_grid_lines_flags = shader_selectable_no_clip(
-      "overlay_volume_gridlines_flags");
-  StaticShader fluid_grid_lines_flat = shader_selectable_no_clip("overlay_volume_gridlines_flat");
-  StaticShader fluid_grid_lines_range = shader_selectable_no_clip(
-      "overlay_volume_gridlines_range");
-  StaticShader fluid_velocity_streamline = shader_selectable_no_clip(
-      "overlay_volume_velocity_streamline");
-  StaticShader fluid_velocity_mac = shader_selectable_no_clip("overlay_volume_velocity_mac");
-  StaticShader fluid_velocity_needle = shader_selectable_no_clip("overlay_volume_velocity_needle");
+  StaticShader fluid_grid_lines_flags = shader_selectable("overlay_volume_gridlines_flags");
+  StaticShader fluid_grid_lines_flat = shader_selectable("overlay_volume_gridlines_flat");
+  StaticShader fluid_grid_lines_range = shader_selectable("overlay_volume_gridlines_range");
+  StaticShader fluid_velocity_streamline = shader_selectable("overlay_volume_velocity_streamline");
+  StaticShader fluid_velocity_mac = shader_selectable("overlay_volume_velocity_mac");
+  StaticShader fluid_velocity_needle = shader_selectable("overlay_volume_velocity_needle");
 
   /** Module */
   /** Only to be used by Instance constructor. */
@@ -586,7 +579,7 @@ struct GreasePencilDepthPlane {
   /* Center and size of the bounding box of the Grease Pencil object. */
   Bounds<float3> bounds;
   /* Grease-pencil object resource handle. */
-  ResourceHandleRange handle;
+  ResourceHandle handle;
 };
 
 struct Resources : public select::SelectMap {
@@ -669,6 +662,7 @@ struct Resources : public select::SelectMap {
   ColorBand weight_ramp_copy = {};
   /** Baked color ramp texture from theme and user settings. Maps weight [0..1] to color. */
   Texture weight_ramp_tx = {"weight_ramp"};
+  Texture default_ramp_tx = {"default_ramp"};
 
   Vector<MovieClip *> bg_movie_clips;
 
@@ -711,13 +705,13 @@ struct Resources : public select::SelectMap {
     shaders->depth_curves.ensure_compile_async();
     shaders->depth_grease_pencil.ensure_compile_async();
     shaders->depth_mesh.ensure_compile_async();
+    shaders->depth_gsplat.ensure_compile_async();
     shaders->depth_pointcloud.ensure_compile_async();
     shaders->extra_grid.ensure_compile_async();
     shaders->extra_ground_line.ensure_compile_async();
-    shaders->extra_loose_points.ensure_compile_async();
-    shaders->extra_point.ensure_compile_async();
+    shaders->extra_points.ensure_compile_async();
+    shaders->extra_point_with_outline.ensure_compile_async();
     shaders->extra_shape.ensure_compile_async();
-    shaders->extra_wire_object.ensure_compile_async();
     shaders->extra_wire.ensure_compile_async();
     shaders->fluid_grid_lines_flags.ensure_compile_async();
     shaders->fluid_grid_lines_flat.ensure_compile_async();
@@ -726,7 +720,9 @@ struct Resources : public select::SelectMap {
     shaders->fluid_velocity_needle.ensure_compile_async();
     shaders->fluid_velocity_streamline.ensure_compile_async();
     shaders->grid.ensure_compile_async();
+    shaders->gsplat_points.ensure_compile_async();
     shaders->image_plane_depth_bias.ensure_compile_async();
+    shaders->lattice.ensure_compile_async();
     shaders->lattice_points.ensure_compile_async();
     shaders->lattice_wire.ensure_compile_async();
     shaders->legacy_curve_edit_handles.ensure_compile_async();
@@ -745,10 +741,10 @@ struct Resources : public select::SelectMap {
     shaders->outline_detect.ensure_compile_async();
     shaders->outline_prepass_curves.ensure_compile_async();
     shaders->outline_prepass_gpencil.ensure_compile_async();
+    shaders->outline_prepass_gsplat.ensure_compile_async();
     shaders->outline_prepass_mesh.ensure_compile_async();
     shaders->outline_prepass_pointcloud.ensure_compile_async();
     shaders->outline_prepass_wire.ensure_compile_async();
-    shaders->paint_weight_fake_shading.ensure_compile_async();
     shaders->particle_dot.ensure_compile_async();
     shaders->particle_edit_edge.ensure_compile_async();
     shaders->particle_edit_vert.ensure_compile_async();
@@ -783,18 +779,18 @@ struct Resources : public select::SelectMap {
 
     if (state.xray_enabled) {
       /* For X-ray we render the scene to a separate depth buffer. */
-      this->xray_depth_tx.acquire(render_size, gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
+      this->xray_depth_tx.acquire_2d(render_size, gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
       this->depth_target_tx.wrap(this->xray_depth_tx);
       /* TODO(fclem): Remove mandatory allocation. */
-      this->xray_depth_in_front_tx.acquire(render_size,
-                                           gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
+      this->xray_depth_in_front_tx.acquire_2d(render_size,
+                                              gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
       this->depth_target_in_front_tx.wrap(this->xray_depth_in_front_tx);
     }
     else {
       /* TODO(fclem): Remove mandatory allocation. */
       if (!this->depth_in_front_tx.is_valid()) {
-        this->depth_in_front_alloc_tx.acquire(render_size,
-                                              gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
+        this->depth_in_front_alloc_tx.acquire_2d(render_size,
+                                                 gpu::TextureFormat::SFLOAT_32_DEPTH_UINT_8);
         this->depth_in_front_tx.wrap(this->depth_in_front_alloc_tx);
       }
       this->depth_target_tx.wrap(this->depth_tx);
@@ -804,14 +800,14 @@ struct Resources : public select::SelectMap {
     /* TODO: Better semantics using a switch? */
     if (!this->color_overlay_tx.is_valid()) {
       /* Likely to be the selection case. Allocate dummy texture and bind only depth buffer. */
-      this->color_overlay_alloc_tx.acquire(int2(1, 1), gpu::TextureFormat::SRGBA_8_8_8_8);
-      this->color_render_alloc_tx.acquire(int2(1, 1), gpu::TextureFormat::SRGBA_8_8_8_8);
+      this->color_overlay_alloc_tx.acquire_2d(int2(1, 1), gpu::TextureFormat::SRGBA_8_8_8_8);
+      this->color_render_alloc_tx.acquire_2d(int2(1, 1), gpu::TextureFormat::SRGBA_8_8_8_8);
 
       this->color_overlay_tx.wrap(this->color_overlay_alloc_tx);
       this->color_render_tx.wrap(this->color_render_alloc_tx);
 
-      this->line_tx.acquire(int2(1, 1), gpu::TextureFormat::UNORM_8_8_8_8);
-      this->overlay_tx.acquire(int2(1, 1), gpu::TextureFormat::SRGBA_8_8_8_8);
+      this->line_tx.acquire_2d(int2(1, 1), gpu::TextureFormat::UNORM_8_8);
+      this->overlay_tx.acquire_2d(int2(1, 1), gpu::TextureFormat::SRGBA_8_8_8_8);
 
       this->overlay_fb.ensure(GPU_ATTACHMENT_TEXTURE(this->depth_target_tx));
       this->overlay_line_fb.ensure(GPU_ATTACHMENT_TEXTURE(this->depth_target_tx));
@@ -821,8 +817,8 @@ struct Resources : public select::SelectMap {
     else {
       eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
                                GPU_TEXTURE_USAGE_ATTACHMENT;
-      this->line_tx.acquire(render_size, gpu::TextureFormat::UNORM_8_8_8_8, usage);
-      this->overlay_tx.acquire(render_size, gpu::TextureFormat::SRGBA_8_8_8_8, usage);
+      this->line_tx.acquire_2d(render_size, gpu::TextureFormat::UNORM_8_8, usage);
+      this->overlay_tx.acquire_2d(render_size, gpu::TextureFormat::SRGBA_8_8_8_8, usage);
 
       this->overlay_fb.ensure(GPU_ATTACHMENT_TEXTURE(this->depth_target_tx),
                               GPU_ATTACHMENT_TEXTURE(this->overlay_tx));
@@ -898,7 +894,7 @@ struct Resources : public select::SelectMap {
 
   const float4 &object_wire_color(const ObjectRef &ob_ref, ThemeColorID theme_id) const
   {
-    if (UNLIKELY(ob_ref.object->base_flag & BASE_FROM_SET)) {
+    if (ob_ref.object->base_flag & BASE_FROM_SET) [[unlikely]] {
       return theme.colors.wire;
     }
     switch (theme_id) {
@@ -988,14 +984,14 @@ struct Resources : public select::SelectMap {
 /* Reference to a flat object.
  * Allow deferred rendering condition of flat object for special purpose. */
 struct FlatObjectRef {
-  gpu::Batch *geom;
+  Batch *geom;
   ResourceHandleRange handle;
   int flattened_axis_id;
 
   /* Returns flat axis index if only one axis is flat. Returns -1 otherwise. */
-  static int flat_axis_index_get(const Object *ob)
+  static int flat_axis_index_get(const ObjectRef &ob_ref)
   {
-    BLI_assert(ELEM(ob->type,
+    BLI_assert(ELEM(ob_ref.object->type,
                     OB_MESH,
                     OB_CURVES_LEGACY,
                     OB_SURF,
@@ -1004,8 +1000,19 @@ struct FlatObjectRef {
                     OB_POINTCLOUD,
                     OB_VOLUME));
 
-    float dim[3];
-    BKE_object_dimensions_get(ob, dim);
+    float3 dim;
+    if (!ob_ref.is_dupli()) {
+      BKE_object_dimensions_get(ob_ref.object, dim);
+    }
+    else {
+      /* BKE_object_dimensions_get can't be used with dupli objects.
+       * Just use mesh bounds instead of object bounds. */
+      std::optional<Bounds<float3>> bounds = BKE_object_boundbox_get(ob_ref.object);
+      if (!bounds) {
+        return -1;
+      }
+      dim = bounds->size();
+    }
 
     /* Small epsilon relative to object size to handle float errors in flat axis detection after
      * rotation. See #139555. */
@@ -1024,7 +1031,7 @@ struct FlatObjectRef {
     return -1;
   }
 
-  using Callback = FunctionRef<void(gpu::Batch *geom, ResourceID handle)>;
+  using Callback = FunctionRef<void(Batch *geom, ResourceID handle)>;
 
   /* Execute callback for every handles that is orthogonal to the view.
    * Note: Only works in orthogonal view. */
@@ -1070,7 +1077,7 @@ template<typename InstanceDataT> struct ShapeInstanceBuf : private select::Selec
     data_buf.append(data);
   }
 
-  void end_sync(PassSimple::Sub &pass, gpu::Batch *shape)
+  void end_sync(PassSimple::Sub &pass, Batch *shape)
   {
     if (data_buf.is_empty()) {
       return;
@@ -1082,7 +1089,7 @@ template<typename InstanceDataT> struct ShapeInstanceBuf : private select::Selec
   }
 
   void end_sync(PassSimple::Sub &pass,
-                gpu::Batch *shape,
+                Batch *shape,
                 GPUPrimType primitive_type,
                 uint primitive_len)
   {

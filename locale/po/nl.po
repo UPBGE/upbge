@@ -1,10 +1,10 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.2.0 Alpha (b'227100a72567')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'62e45a516c66')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-03-30 09:56+0000\n"
-"PO-Revision-Date: 2026-02-14 01:12+0000\n"
+"POT-Creation-Date: 2026-11-30 08:37+0000\n"
+"PO-Revision-Date: 2026-07-08 11:12+0000\n"
 "Last-Translator: Timo Hoetmer <timo@timohoetmer.nl>\n"
 "Language-Team: Dutch <https://translate.blender.org/projects/blender-ui/ui/nl/>\n"
 "Language: nl\n"
@@ -12,7 +12,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 5.15.2"
+"X-Generator: Weblate 2026.6.1"
 
 
 msgid "Shader AOV"
@@ -455,6 +455,16 @@ msgstr "Licht Probe"
 
 
 msgctxt "ID"
+msgid "Line Style"
+msgstr "Lijnstijl"
+
+
+msgctxt "ID"
+msgid "Mask"
+msgstr "Masker"
+
+
+msgctxt "ID"
 msgid "Material"
 msgstr "Materiaal"
 
@@ -495,8 +505,18 @@ msgstr "Deeltje"
 
 
 msgctxt "ID"
+msgid "Point Cloud"
+msgstr "Punten Wolk"
+
+
+msgctxt "ID"
 msgid "Scene"
-msgstr "Scene"
+msgstr "Scène"
+
+
+msgctxt "ID"
+msgid "Screen"
+msgstr "Scherm"
 
 
 msgctxt "ID"
@@ -512,6 +532,11 @@ msgstr "Luidspreker"
 msgctxt "ID"
 msgid "Text"
 msgstr "Tekst"
+
+
+msgctxt "ID"
+msgid "Texture"
+msgstr "Textuur"
 
 
 msgctxt "ID"
@@ -547,6 +572,10 @@ msgid "Active slot for this action"
 msgstr "Actieve slot voor deze actie"
 
 
+msgid "Action Strip"
+msgstr "Actie Strook"
+
+
 msgid "Keyframe"
 msgstr "Keyframe"
 
@@ -557,6 +586,14 @@ msgstr "Strook met een set F-Curves voor elk actieslot"
 
 msgid "Keyframe Animation Strip"
 msgstr "Keyframe Animatie Strook"
+
+
+msgid "Action Strips"
+msgstr "Actie Stroken"
+
+
+msgid "Collection of animation strips"
+msgstr "Collectie van animatie stroken"
 
 
 msgid "Add-on"
@@ -613,6 +650,10 @@ msgstr "Volledig"
 
 msgid "Optimize all kernels. Fastest rendering, may result in extra background CPU usage"
 msgstr "Optimaliseer alle kernels. De snelste weergave, kan resulteren in extra CPU-gebruik op de achtergrond"
+
+
+msgid "MetalRT"
+msgstr "MetalRT"
 
 
 msgid "MetalRT for ray tracing uses less memory for scenes which use curves extensively, and can give better performance in specific cases"
@@ -695,8 +736,20 @@ msgid "Show only hotkeys that have this text in their name"
 msgstr "Toon enkel sneltoetsen die deze tekst in hun naam hebben"
 
 
+msgid "Hide Mix Nodes"
+msgstr "Verberg Mix Nodes"
+
+
+msgid "When merging nodes with the Ctrl+Numpad0 hotkey (and similar) specify whether to collapse them or show the full node with options expanded"
+msgstr "Geef aan bij het samenvoegen van nodes met de Ctrl+Numpad0 hotkey (en vergelijkbaar) of ze moeten worden samengevoegd of dat de volledige node met opties uitgevouwen moet worden weergeven"
+
+
 msgid "Always"
 msgstr "Altijd"
+
+
+msgid "Always collapse the new merge nodes"
+msgstr "Vouw de nieuwe samenvoeg nodes altijd samen"
 
 
 msgid "Non-Shader"
@@ -733,14 +786,6 @@ msgstr "Onderkant"
 
 msgid "Place the Mix node at the same height as the lowest node"
 msgstr "Plaats de Mix node op dezelfde hoogte als de laagste node"
-
-
-msgid "Show Hotkey List"
-msgstr "Toon Hotkey Lijst"
-
-
-msgid "Expand this box into a list of all the hotkeys for functions in this addon"
-msgstr "Bereid deze box uit tot een lijst van alle sneltoetsen voor functies in deze addon"
 
 
 msgid "Fribidi Library"
@@ -903,6 +948,10 @@ msgid "The list of slots in this animation data-block"
 msgstr "De lijst aan slots in dit animatie data-blok"
 
 
+msgid "Tweak Mode Action Storage"
+msgstr "Modus Actie Opslag Aanpassen"
+
+
 msgid "Drivers"
 msgstr "Drivers"
 
@@ -935,6 +984,10 @@ msgid "NLA stack is evaluated when evaluating this block"
 msgstr "NLA stack wordt geëvalueerd wanneer je dit blok evalueert"
 
 
+msgid "Use NLA Tweak Mode"
+msgstr "Gebruik NLA Aanpas Modus"
+
+
 msgid "Collection of Driver F-Curves"
 msgstr "Collectie van Driver F-Curves"
 
@@ -961,6 +1014,10 @@ msgstr "Bewegingspad Instellingen"
 
 msgid "Motion Path settings for animation visualization"
 msgstr "Bewegingspad instellingen voor animatie visualisatie"
+
+
+msgid "Bake Location"
+msgstr "Bake Locatie"
 
 
 msgid "Heads"
@@ -1023,8 +1080,16 @@ msgid "All Keys"
 msgstr "Alle Toetsen"
 
 
+msgid "From the first keyframe to the last"
+msgstr "Van de eerste keyframe tot de laatste"
+
+
 msgid "Selected Keys"
 msgstr "Geselecteerde Toetsen"
+
+
+msgid "From the first selected keyframe to the last"
+msgstr "Van de eerst geselecteerde keyframe tot de laatste"
 
 
 msgid "Scene Frame Range"
@@ -1047,6 +1112,14 @@ msgid "Show frame numbers on Motion Paths"
 msgstr "Toon frame nummers op Bewegingspaden"
 
 
+msgid "All Action Keyframes"
+msgstr "Alle Actie Keyframes"
+
+
+msgid "Show Keyframe Numbers"
+msgstr "Toon Keyframe Nummers"
+
+
 msgid "Paths Type"
 msgstr "Paden Type"
 
@@ -1057,6 +1130,14 @@ msgstr "Rond Frame"
 
 msgid "In Range"
 msgstr "In Bereik"
+
+
+msgid "Display Paths of poses within specified range"
+msgstr "Toon Paden van poses binnen gespecificeerd bereik"
+
+
+msgid "Bake to active Camera"
+msgstr "Bake naar Actieve Camera"
 
 
 msgid "Collection of related sketches on a particular frame"
@@ -1435,6 +1516,34 @@ msgid "Active EditBone"
 msgstr "Actieve EditBone"
 
 
+msgid "Is Editable"
+msgstr "Is Bewerkbaar"
+
+
+msgid "Show assets from all of the listed asset libraries"
+msgstr "Toon assets van alle vermelde asset bibliotheken"
+
+
+msgid "Show the assets currently available in this Blender session"
+msgstr "Toon de assets momenteel beschikbaar in deze Blender sessie"
+
+
+msgid "Essentials"
+msgstr "Essenties"
+
+
+msgid "Custom"
+msgstr "Aangepast"
+
+
+msgid "Show assets from the asset libraries configured in the Preferences"
+msgstr "Toon assets van de asset-bibliotheek ingesteld in Voorkeuren"
+
+
+msgid "User Library"
+msgstr "Gebruikersbibliotheek"
+
+
 msgid "User Asset Libraries"
 msgstr "Gebruiker Asset Bibliotheken"
 
@@ -1457,6 +1566,18 @@ msgstr "Beschrijving"
 
 msgid "The type of license this asset is distributed under. An empty license name does not necessarily indicate that this is free of licensing terms. Contact the author if any clarification is needed."
 msgstr "Het type licentie waaronder deze asset gedistribueerd wordt. Een lege licentie-naam betekent niet gelijk dat deze vrij van licentievoorwaarden is. Neem contact op met de maker als er verduidelijking nodig is."
+
+
+msgid "Link"
+msgstr "Koppel"
+
+
+msgid "Append"
+msgstr "Bijvoegen"
+
+
+msgid "Append (Reuse Data)"
+msgstr "Bijvoegen (Hergebruik Data)"
 
 
 msgid "Tags"
@@ -1497,30 +1618,6 @@ msgstr "Regio's voor snelle toegang naar assets"
 
 msgid "Choose the asset library to display assets from"
 msgstr "Kies het asset-bibliotheek om assets van te tonen"
-
-
-msgid "Show assets from all of the listed asset libraries"
-msgstr "Toon assets van alle vermelde asset bibliotheken"
-
-
-msgid "Show the assets currently available in this Blender session"
-msgstr "Toon de assets momenteel beschikbaar in deze Blender sessie"
-
-
-msgid "Essentials"
-msgstr "Essenties"
-
-
-msgid "Show the basic building blocks and utilities coming with Blender"
-msgstr "Toon de basis-bouwblokken en utilities die met Blender komen"
-
-
-msgid "Custom"
-msgstr "Aangepast"
-
-
-msgid "Show assets from the asset libraries configured in the Preferences"
-msgstr "Toon assets van de asset-bibliotheek ingesteld in Voorkeuren"
 
 
 msgid "Activate Operator"
@@ -2524,10 +2621,6 @@ msgid "A color space, view or display was not found, which likely means the Open
 msgstr "Er was geen kleurruimte, beeld of weergave gevonden, wat waarschijnlijk betekent dat de OpenColorIO config gebruikt om dit blend bestand te creëren mist"
 
 
-msgid "ACEScg"
-msgstr "ACEScg"
-
-
 msgid "Only link data, instead of appending it"
 msgstr "Alleen data linken, in plaats van het bij te voegen"
 
@@ -2669,8 +2762,12 @@ msgid "Collection of source libraries, i.e. blendfile paths"
 msgstr "Collectie van bron bibliotheken, d.w.z. blendbestand paden"
 
 
-msgid "Blendfile Import Context Library"
-msgstr "Blendbestand Importeer Context Bibliotheek"
+msgid "Blender"
+msgstr "Blender"
+
+
+msgid "Path"
+msgstr "Pad"
 
 
 msgid "Blender RNA"
@@ -3309,10 +3406,6 @@ msgid "Index"
 msgstr "Index"
 
 
-msgid "Is Editable"
-msgstr "Is Bewerkbaar"
-
-
 msgid "Visible"
 msgstr "Zichtbaar"
 
@@ -3424,14 +3517,6 @@ msgstr "Actieve Laag"
 
 msgid "Random Settings"
 msgstr "Willekeurige Instellingen"
-
-
-msgid "Mode Type"
-msgstr "Type Modus"
-
-
-msgid "Fill"
-msgstr "Vul"
 
 
 msgid "Object Path"
@@ -3778,10 +3863,6 @@ msgid "Color management specific to display device"
 msgstr "Kleurmanagement specifiek aan dit scherm"
 
 
-msgid "Display"
-msgstr "Weergave"
-
-
 msgid "Display Emulation"
 msgstr "Emulatie Weergeven"
 
@@ -3802,96 +3883,16 @@ msgid "Is Data"
 msgstr "Is Data"
 
 
-msgid "Input Color Space"
-msgstr "Input Kleurruimte"
-
-
-msgid "ACES 1.3 sRGB"
-msgstr "ACES 1.3 sRGB"
-
-
-msgid "ACES 1.0 Output Transform for SDR D65 video, limited to Rec.709 gamut"
-msgstr "ACES 1.0 Output Transformatie voor SDR D65 video, beperkt tot Rec.709 gamut"
-
-
-msgid "ACES 2.0 sRGB"
-msgstr "ACES 2.0 sRGB"
-
-
-msgid "ACES 2 Output Transform for 100 nit SDR Rec709"
-msgstr "ACES 2 Output Transformatie voor 100 nit SDR Rec709"
-
-
-msgid "ACES2065-1"
-msgstr "ACES2065-1"
-
-
-msgid "ACEScc"
-msgstr "ACEScc"
-
-
 msgid "ACES color correction space, using AP1 primaries."
 msgstr "ACES kleurcorrectie ruimte, met gebruik van AP1 primaries."
-
-
-msgid "ACEScct"
-msgstr "ACEScct"
-
-
-msgid "AgX Base sRGB"
-msgstr "AgX Base sRGB"
-
-
-msgid "AgX Base Image Encoding for sRGB Display"
-msgstr "AgX Base Image Encoding voor sRGB Scherm"
-
-
-msgid "AgX Log"
-msgstr "AgX Log"
-
-
-msgid "Khronos PBR Neutral sRGB"
-msgstr "Khronos PBR Neutral sRGB"
-
-
-msgid "Khronos PBR Neutral Image Encoding for sRGB Display"
-msgstr "Khronos PBR Neutral Image Encoding voor sRGB Scherm"
-
-
-msgid "Linear CIE-XYZ D65"
-msgstr "Linear CIE-XYZ D65"
-
-
-msgid "Linear CIE-XYZ E"
-msgstr "Linear CIE-XYZ E"
-
-
-msgid "Linear DCI-P3 D65"
-msgstr "Linear DCI-P3 D65"
-
-
-msgid "Rec.1886"
-msgstr "Rec.1886"
 
 
 msgid "BT.1886 2.4 Exponent EOTF Display, commonly used for TVs"
 msgstr "BT.1886 2.4 Exponent EOTF Scherm, vaak gebruikt voor TVs"
 
 
-msgid "Rec.2020"
-msgstr "Rec.2020"
-
-
 msgid "BT.2020 2.4 Exponent EOTF Display"
 msgstr "BT.2020 2.4 Exponent EOTF Scherm"
-
-
-msgid "Rec.2100-HLG"
-msgstr "Rec.2100-HLG"
-
-
-msgid "Rec.2100-PQ"
-msgstr "Rec.2100-PQ"
 
 
 msgid "Color management settings used for displaying images on the display"
@@ -3918,10 +3919,6 @@ msgid "Is HDR"
 msgstr "Is HDR"
 
 
-msgid "Look"
-msgstr "Kijk"
-
-
 msgid "Additional transform applied before view transform for artistic needs"
 msgstr "Extra transformatie toegepast vóór de weergavetransformatie voor artistieke behoeften"
 
@@ -3944,10 +3941,6 @@ msgstr "Gebruik RGB curved voor pre-weergave transformatie"
 
 msgid "Use White Balance"
 msgstr "Gebruik Witbalans"
-
-
-msgid "View"
-msgstr "Weergave"
 
 
 msgid "Temperature"
@@ -4221,6 +4214,10 @@ msgstr "Splits"
 
 msgid "Plane"
 msgstr "Vlak"
+
+
+msgid "View"
+msgstr "Weergave"
 
 
 msgid "Segments"
@@ -4572,18 +4569,6 @@ msgid "Title"
 msgstr "Titel"
 
 
-msgid "Link"
-msgstr "Koppel"
-
-
-msgid "Append"
-msgstr "Bijvoegen"
-
-
-msgid "Append (Reuse Data)"
-msgstr "Bijvoegen (Hergebruik Data)"
-
-
 msgid "Additional"
 msgstr "Aanvullende"
 
@@ -4710,6 +4695,10 @@ msgstr "Mask"
 
 msgid "Sound"
 msgstr "Geluid"
+
+
+msgid "Dynamic"
+msgstr "Dynamisch"
 
 
 msgid "Inclusive"
@@ -4882,10 +4871,6 @@ msgstr "Lokaal"
 
 msgid "Global"
 msgstr "Globaal"
-
-
-msgid "Dynamic"
-msgstr "Dynamisch"
 
 
 msgid "Color Type"
@@ -5097,10 +5082,6 @@ msgstr "Half"
 
 msgid "Fill Caps"
 msgstr "Vul Kap"
-
-
-msgid "Path"
-msgstr "Pad"
 
 
 msgid "Follow"
@@ -5369,6 +5350,10 @@ msgstr "Globale Z"
 
 msgid "Simple"
 msgstr "Simpel"
+
+
+msgid "Display"
+msgstr "Weergave"
 
 
 msgid "Distribution"
@@ -5775,14 +5760,6 @@ msgid "Dots"
 msgstr "Stippen"
 
 
-msgid "Names"
-msgstr "Namen"
-
-
-msgid "Show/Hide"
-msgstr "Toon/Verberg"
-
-
 msgid "Import"
 msgstr "Importeren"
 
@@ -5807,6 +5784,14 @@ msgid "Select Linked"
 msgstr "Selecteer Aaneengesloten"
 
 
+msgid "Linked"
+msgstr "Gekoppeld"
+
+
+msgid "Layout"
+msgstr "Indeling"
+
+
 msgid "Light"
 msgstr "Licht"
 
@@ -5827,6 +5812,10 @@ msgid "Quick Effects"
 msgstr "Snelle Effecten"
 
 
+msgid "Show/Hide"
+msgstr "Toon/Verberg"
+
+
 msgid "Convert"
 msgstr "Converteer"
 
@@ -5835,12 +5824,12 @@ msgid "Hooks"
 msgstr "Haken"
 
 
-msgid "Layout"
-msgstr "Indeling"
-
-
 msgid "Clear Transform"
 msgstr "Maak Transformatie Leeg"
+
+
+msgid "Names"
+msgstr "Namen"
 
 
 msgctxt "MovieClip"
@@ -5891,6 +5880,10 @@ msgid "Generate"
 msgstr "Genereer"
 
 
+msgid "Save & Load"
+msgstr "Opslaan & Laden"
+
+
 msgid "Select Handle"
 msgstr "Selecteer Handle"
 
@@ -5901,10 +5894,6 @@ msgstr "Tekst naar 3D Object"
 
 msgid "Python"
 msgstr "Python"
-
-
-msgid "Blender"
-msgstr "Blender"
 
 
 msgid "System"
@@ -5929,10 +5918,6 @@ msgstr "Herstellen"
 
 msgid "Help"
 msgstr "Help"
-
-
-msgid "Save & Load"
-msgstr "Opslaan & Laden"
 
 
 msgctxt "Operator"
@@ -6034,6 +6019,10 @@ msgstr "Knip Randen"
 
 msgid "Grow"
 msgstr "Groeien"
+
+
+msgid "Fill"
+msgstr "Vul"
 
 
 msgctxt "Curve"
@@ -6302,10 +6291,6 @@ msgid "Hide the socket input value"
 msgstr "Verberg de aansluiting invoer waarde"
 
 
-msgid "Linked"
-msgstr "Gekoppeld"
-
-
 msgid "Is Output"
 msgstr "Is Uitvoer"
 
@@ -6365,11 +6350,6 @@ msgstr "Pas Project Toe"
 msgctxt "Operator"
 msgid "Import BVH"
 msgstr "Importeer BVH"
-
-
-msgctxt "Operator"
-msgid "Import SVG"
-msgstr "Importeer SVG"
 
 
 msgctxt "Operator"
@@ -6540,11 +6520,6 @@ msgstr "Afbreken"
 
 msgid "Generated"
 msgstr "Gegenereerd"
-
-
-msgctxt "Operator"
-msgid "Make Markers Local"
-msgstr "Maak Markeringen Lokaal"
 
 
 msgctxt "Operator"
@@ -6721,6 +6696,10 @@ msgid "Add Bone"
 msgstr "Voeg Bot Toe"
 
 
+msgid "Search"
+msgstr "Zoeken"
+
+
 msgctxt "Operator"
 msgid "Extrude"
 msgstr "Uitrekken"
@@ -6799,8 +6778,8 @@ msgstr "Keer Richting Om"
 
 
 msgctxt "Operator"
-msgid "Accept"
-msgstr "Accepteer"
+msgid "Select Directory"
+msgstr "Selecteer Map"
 
 
 msgctxt "Operator"
@@ -6939,6 +6918,10 @@ msgstr "Zoom Uit"
 msgctxt "Operator"
 msgid "Export"
 msgstr "Exporteren"
+
+
+msgid "Filepath"
+msgstr "Bestandspad"
 
 
 msgctxt "Operator"
@@ -7205,11 +7188,6 @@ msgid "(De)select All Files"
 msgstr "(De)selecteer Alle Bestanden"
 
 
-msgctxt "Operator"
-msgid "Select Directory"
-msgstr "Selecteer Map"
-
-
 msgid "Previous Line"
 msgstr "Vorige Lijn"
 
@@ -7353,6 +7331,11 @@ msgstr "Verberg Curves"
 
 msgid "Next Keyframe"
 msgstr "Volgende Sleutelframe"
+
+
+msgctxt "Operator"
+msgid "Local View"
+msgstr "Lokale Scherm"
 
 
 msgctxt "Operator"
@@ -8329,6 +8312,10 @@ msgid "Delete Hierarchy"
 msgstr "Verwijder Hiërarchie"
 
 
+msgid "Rename"
+msgstr "Hernoemen"
+
+
 msgid "Delete selected objects and collections"
 msgstr "Verwijder geselecteerde objecten en collecties"
 
@@ -8348,10 +8335,6 @@ msgstr "Maak Lokaal"
 
 msgid "Paste"
 msgstr "Plakken"
-
-
-msgid "Rename"
-msgstr "Hernoemen"
 
 
 msgid "Reload"
@@ -8889,6 +8872,10 @@ msgid "Select Handles"
 msgstr "Selecteer Handles"
 
 
+msgid "Movie"
+msgstr "Film"
+
+
 msgctxt "Operator"
 msgid "Select Handle"
 msgstr "Selecteer Handle"
@@ -8963,10 +8950,6 @@ msgstr "Vind Volgende"
 msgctxt "Operator"
 msgid "Jump"
 msgstr "Spring"
-
-
-msgid "Filepath"
-msgstr "Bestandspad"
 
 
 msgctxt "Operator"
@@ -9187,11 +9170,6 @@ msgid "Fly Navigation"
 msgstr "Vlieg Navigatie"
 
 
-msgctxt "Operator"
-msgid "Local View"
-msgstr "Lokale Scherm"
-
-
 msgid "Move the view"
 msgstr "Verplaats de weergave"
 
@@ -9240,10 +9218,6 @@ msgstr "Link de objecten of data-blokken in plaats van bij te voegen"
 
 msgid "Set \"Fake User\" for appended items (except objects and collections)"
 msgstr "Stel \"Neppe Gebruiker\" in voor bijgevoegde items (behalve objecten en collecties)"
-
-
-msgid "Localize all appended data, including those indirectly linked from other libraries"
-msgstr "Lokaliseer alle bijgevoegde data, inclusief data direct gelinkt van andere bibliotheken"
 
 
 msgctxt "ID"
@@ -10116,10 +10090,6 @@ msgid "Show collections"
 msgstr "Keer collecties"
 
 
-msgid "Sort Alphabetically"
-msgstr "Sorteer Alfabetisch"
-
-
 msgid "Scene Properties"
 msgstr "Scene-eigenschappen"
 
@@ -10251,10 +10221,6 @@ msgid "Summary"
 msgstr "Overzicht"
 
 
-msgid "Selected File"
-msgstr "Geselecteerde Bestand"
-
-
 msgid "Background Type"
 msgstr "Achtergrond Type"
 
@@ -10360,8 +10326,8 @@ msgid "Light"
 msgstr "Licht"
 
 
-msgid "Search"
-msgstr "Zoeken"
+msgid "Cancel"
+msgstr "Annuleren"
 
 
 msgctxt "WindowManager"
@@ -10449,6 +10415,10 @@ msgid "Animation Channels"
 msgstr "Animatie Kanalen"
 
 
+msgid "Close"
+msgstr "Sluit"
+
+
 msgctxt "Operator"
 msgid "All"
 msgstr "Alles"
@@ -10461,11 +10431,6 @@ msgstr "Niets"
 
 msgid ":"
 msgstr ":"
-
-
-msgctxt "Operator"
-msgid "Report a Bug"
-msgstr "Een Bug Melden"
 
 
 msgid "Noise Threshold"
@@ -10539,13 +10504,13 @@ msgid "Documentation"
 msgstr "Documentatie"
 
 
+msgctxt "Operator"
+msgid "Report a Bug"
+msgstr "Een Bug Melden"
+
+
 msgid "File:"
 msgstr "Bestand:"
-
-
-msgctxt "Operator"
-msgid "Apply"
-msgstr "Toevoegen"
 
 
 msgid "Options:"
@@ -10586,6 +10551,11 @@ msgstr "Geen andere objecten geselecteerd"
 msgctxt "Operator"
 msgid "Open..."
 msgstr "Open..."
+
+
+msgctxt "Operator"
+msgid "Close"
+msgstr "Sluiten"
 
 
 msgctxt "Operator"
@@ -10962,11 +10932,6 @@ msgstr "Verberg Niet Geselecteerde Curven"
 
 
 msgctxt "Operator"
-msgid "Cleanup"
-msgstr "Maak Schoon"
-
-
-msgctxt "Operator"
 msgid "Back"
 msgstr "Terug"
 
@@ -10974,11 +10939,6 @@ msgstr "Terug"
 msgctxt "Operator"
 msgid "Forward"
 msgstr "Vooruit"
-
-
-msgctxt "Operator"
-msgid "New Folder"
-msgstr "Nieuwe Map"
 
 
 msgid "When Appending"
@@ -11003,6 +10963,11 @@ msgstr "Geluidsbestanden"
 
 msgid "Text Files"
 msgstr "Tekstbestanden"
+
+
+msgctxt "Operator"
+msgid "New Folder"
+msgstr "Nieuwe Map"
 
 
 msgctxt "Operator"
@@ -11094,11 +11059,6 @@ msgstr "Geluid"
 
 
 msgctxt "Operator"
-msgid "Rename..."
-msgstr "Hernoem..."
-
-
-msgctxt "Operator"
 msgid "Fit"
 msgstr "Passend"
 
@@ -11120,6 +11080,11 @@ msgstr "Synchroniseer Selectie"
 msgctxt "Operator"
 msgid "Refresh All"
 msgstr "Ververs Alles"
+
+
+msgctxt "Operator"
+msgid "Text"
+msgstr "Tekst"
 
 
 msgctxt "Operator"
@@ -11148,6 +11113,11 @@ msgstr "Interactieve Spiegel"
 
 
 msgctxt "Operator"
+msgid "Rename..."
+msgstr "Hernoem..."
+
+
+msgctxt "Operator"
 msgid "Left"
 msgstr "Links"
 
@@ -11165,11 +11135,6 @@ msgstr "Beide Zijden"
 msgctxt "Operator"
 msgid "Color"
 msgstr "Kleur"
-
-
-msgctxt "Operator"
-msgid "Text"
-msgstr "Tekst"
 
 
 msgctxt "Operator"
@@ -11354,6 +11319,10 @@ msgstr "B"
 
 msgid "Double Click Speed"
 msgstr "Snelheid Dubbelklik"
+
+
+msgid " Preferences"
+msgstr " Voorkeuren"
 
 
 msgid "Use Light"
@@ -11675,16 +11644,6 @@ msgstr "Spiegel Punten"
 
 
 msgctxt "Operator"
-msgid "Delete Segment"
-msgstr "Verwijder Segment"
-
-
-msgctxt "Operator"
-msgid "Delete Point"
-msgstr "Verwijder Punt"
-
-
-msgctxt "Operator"
 msgid "Hide Active Layer"
 msgstr "Verberg Actieve Laag"
 
@@ -11692,11 +11651,6 @@ msgstr "Verberg Actieve Laag"
 msgctxt "Operator"
 msgid "Hide Inactive Layers"
 msgstr "Verberg Inactieve Lagen"
-
-
-msgctxt "Operator"
-msgid "Close"
-msgstr "Sluiten"
 
 
 msgid "To 3D Cursor"
@@ -11750,12 +11704,8 @@ msgstr "Locaties"
 
 
 msgctxt "Operator"
-msgid "Quick Edit"
-msgstr "Snel Bewerken"
-
-
-msgid "User Library"
-msgstr "Gebruikersbibliotheek"
+msgid "Apply"
+msgstr "Toevoegen"
 
 
 msgid "Documents"
@@ -11794,6 +11744,11 @@ msgstr "Glad"
 
 msgid "LineStyle"
 msgstr "LijnStijl"
+
+
+msgctxt "Key"
+msgid "Key"
+msgstr "Sleutel"
 
 
 msgid "lattices"
@@ -11842,10 +11797,6 @@ msgstr "Verwijder Aanpasser"
 
 msgid "Too many points selected: %d"
 msgstr "Teveel punten geselecteerd: %d"
-
-
-msgid "Cancel"
-msgstr "Annuleren"
 
 
 msgctxt "Curve"
@@ -11906,10 +11857,6 @@ msgid "Nothing selected"
 msgstr "Niets geselecteerd"
 
 
-msgid "Pin"
-msgstr "Prik"
-
-
 msgctxt "Operator"
 msgid "Replace Keyframes"
 msgstr "Vervang Sleutelframes"
@@ -11944,8 +11891,8 @@ msgid "OK"
 msgstr "OK"
 
 
-msgid "Movie"
-msgstr "Film"
+msgid "Look"
+msgstr "Kijk"
 
 
 msgid "Zoom in"
@@ -12089,10 +12036,6 @@ msgid "New"
 msgstr "Nieuw"
 
 
-msgid "File Not Found"
-msgstr "Bestand Niet Gevonden"
-
-
 msgid "Today"
 msgstr "Vandaag"
 
@@ -12150,8 +12093,8 @@ msgid "Seams"
 msgstr "Naden"
 
 
-msgid "Close"
-msgstr "Sluit"
+msgid "No edges selected"
+msgstr "Geen randen geselecteerd"
 
 
 msgid "No face selected"
@@ -12176,10 +12119,6 @@ msgstr "Gebruik draaipunt"
 
 msgid "Set and use 3D cursor"
 msgstr "Plaats en gebruik 3D cursor"
-
-
-msgid "No edges selected"
-msgstr "Geen randen geselecteerd"
 
 
 msgid "No faces filled"
@@ -12275,6 +12214,10 @@ msgstr "Voeg Werkplaats toe"
 
 msgid "File not found '%s'"
 msgstr "Bestand niet gevonden '%s'"
+
+
+msgid " Materials,"
+msgstr " Materialen,"
 
 
 msgid "Active Keyframe"
@@ -12373,12 +12316,12 @@ msgid "Mask not found"
 msgstr "Masker niet gevonden"
 
 
-msgid "Mean Crease:"
-msgstr "Gemiddelde Vouw:"
-
-
 msgid "Dimensions:"
 msgstr "Dimensies:"
+
+
+msgid "Mean Crease:"
+msgstr "Gemiddelde Vouw:"
 
 
 msgid "User Perspective"
@@ -12396,11 +12339,6 @@ msgstr "Pak Bestand Uit"
 
 msgid "Flame"
 msgstr "Vlam"
-
-
-msgctxt "Key"
-msgid "Key"
-msgstr "Sleutel"
 
 
 msgid "Point is not found in given spline"
@@ -12497,12 +12435,12 @@ msgid "Don't Save"
 msgstr "Niet Opslaan"
 
 
+msgid "File Not Found"
+msgstr "Bestand Niet Gevonden"
+
+
 msgid "unable to open the file"
 msgstr "kan het bestand niet openen"
-
-
-msgid "This may lead to unexpected behavior"
-msgstr "Dit kan leiden tot onverwacht gedrag"
 
 
 msgid "Save changes before closing?"

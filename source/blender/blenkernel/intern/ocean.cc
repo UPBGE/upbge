@@ -20,11 +20,11 @@
 #include "DNA_modifier_types.h"
 #include "DNA_scene_types.h"
 
-#include "BLI_math_vector.h"
+#include "BLI_math_vector_c.hh"
 #include "BLI_path_utils.hh"
-#include "BLI_rand.h"
-#include "BLI_task.h"
-#include "BLI_utildefines.h"
+#include "BLI_rand_c.hh"
+#include "BLI_task_c.hh"
+#include "BLI_utildefines.hh"
 
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
@@ -33,10 +33,11 @@
 
 #include "IMB_imbuf.hh"
 #include "IMB_imbuf_types.hh"
+#include "IMB_interp.hh"
 
 #include "RE_texture.h"
 
-#include "BLI_hash.h"
+#include "BLI_hash_c.hh"
 
 namespace blender {
 
@@ -136,7 +137,7 @@ static void init_complex(fftw_complex cmpl, float real, float image)
   cmpl[1] = image;
 }
 
-static void add_comlex_c(fftw_complex res, const fftw_complex cmpl1, const fftw_complex cmpl2)
+static void add_complex_c(fftw_complex res, const fftw_complex cmpl1, const fftw_complex cmpl2)
 {
   res[0] = cmpl1[0] + cmpl2[0];
   res[1] = cmpl1[1] + cmpl2[1];
@@ -434,7 +435,7 @@ static void ocean_compute_htilda(void *__restrict userdata,
     mul_complex_c(exp_param1, o->_h0[i * o->_N + j], exp_param1);
     mul_complex_c(exp_param2, conj_param, exp_param2);
 
-    add_comlex_c(o->_htilda[i * (1 + o->_N / 2) + j], exp_param1, exp_param2);
+    add_complex_c(o->_htilda[i * (1 + o->_N / 2) + j], exp_param1, exp_param2);
     mul_complex_f(o->_fft_in[i * (1 + o->_N / 2) + j], o->_htilda[i * (1 + o->_N / 2) + j], scale);
   }
 }
@@ -1145,7 +1146,7 @@ static void cache_filepath(
       break;
   }
 
-  BLI_path_join(cachepath, sizeof(cachepath), dirname, filename);
+  BLI_path_join(cachepath, dirname, filename);
 
   const Vector<bke::path_templates::Error> errors = BKE_image_path_from_imtype(
       filepath, cachepath, relbase, nullptr, frame, R_IMF_IMTYPE_OPENEXR, true, true, "");
@@ -1245,29 +1246,30 @@ void BKE_ocean_cache_eval_uv(OceanCache *och, OceanResult *ocr, int f, float u, 
     v += 1.0f;
   }
 
+  const float texel_x = u * res_x - 0.5f;
+  const float texel_y = v * res_y - 0.5f;
   if (och->ibufs_disp[f]) {
-    ibuf_sample(och->ibufs_disp[f], u, v, (1.0f / float(res_x)), (1.0f / float(res_y)), result);
+    imbuf::interpolate_bilinear_fl(och->ibufs_disp[f], result, texel_x, texel_y);
     copy_v3_v3(ocr->disp, result);
   }
 
   if (och->ibufs_foam[f]) {
-    ibuf_sample(och->ibufs_foam[f], u, v, (1.0f / float(res_x)), (1.0f / float(res_y)), result);
+    imbuf::interpolate_bilinear_fl(och->ibufs_foam[f], result, texel_x, texel_y);
     ocr->foam = result[0];
   }
 
   if (och->ibufs_spray[f]) {
-    ibuf_sample(och->ibufs_spray[f], u, v, (1.0f / float(res_x)), (1.0f / float(res_y)), result);
+    imbuf::interpolate_bilinear_fl(och->ibufs_spray[f], result, texel_x, texel_y);
     copy_v3_v3(ocr->Eplus, result);
   }
 
   if (och->ibufs_spray_inverse[f]) {
-    ibuf_sample(
-        och->ibufs_spray_inverse[f], u, v, (1.0f / float(res_x)), (1.0f / float(res_y)), result);
+    imbuf::interpolate_bilinear_fl(och->ibufs_spray_inverse[f], result, texel_x, texel_y);
     copy_v3_v3(ocr->Eminus, result);
   }
 
   if (och->ibufs_norm[f]) {
-    ibuf_sample(och->ibufs_norm[f], u, v, (1.0f / float(res_x)), (1.0f / float(res_y)), result);
+    imbuf::interpolate_bilinear_fl(och->ibufs_norm[f], result, texel_x, texel_y);
     copy_v3_v3(ocr->normal, result);
   }
 }
@@ -1288,23 +1290,23 @@ void BKE_ocean_cache_eval_ij(OceanCache *och, OceanResult *ocr, int f, int i, in
   j = j % res_y;
 
   if (och->ibufs_disp[f]) {
-    copy_v3_v3(ocr->disp, &och->ibufs_disp[f]->float_buffer.data[4 * (res_x * j + i)]);
+    copy_v3_v3(ocr->disp, &och->ibufs_disp[f]->float_data()[4 * (res_x * j + i)]);
   }
 
   if (och->ibufs_foam[f]) {
-    ocr->foam = och->ibufs_foam[f]->float_buffer.data[4 * (res_x * j + i)];
+    ocr->foam = och->ibufs_foam[f]->float_data()[4 * (res_x * j + i)];
   }
 
   if (och->ibufs_spray[f]) {
-    copy_v3_v3(ocr->Eplus, &och->ibufs_spray[f]->float_buffer.data[4 * (res_x * j + i)]);
+    copy_v3_v3(ocr->Eplus, &och->ibufs_spray[f]->float_data()[4 * (res_x * j + i)]);
   }
 
   if (och->ibufs_spray_inverse[f]) {
-    copy_v3_v3(ocr->Eminus, &och->ibufs_spray_inverse[f]->float_buffer.data[4 * (res_x * j + i)]);
+    copy_v3_v3(ocr->Eminus, &och->ibufs_spray_inverse[f]->float_data()[4 * (res_x * j + i)]);
   }
 
   if (och->ibufs_norm[f]) {
-    copy_v3_v3(ocr->normal, &och->ibufs_norm[f]->float_buffer.data[4 * (res_x * j + i)]);
+    copy_v3_v3(ocr->normal, &och->ibufs_norm[f]->float_data()[4 * (res_x * j + i)]);
   }
 }
 
@@ -1364,19 +1366,19 @@ void BKE_ocean_simulate_cache(OceanCache *och, int frame)
    * files were saved with default settings too. */
 
   cache_filepath(filepath, och->bakepath, och->relbase, frame, CACHE_TYPE_DISPLACE);
-  och->ibufs_disp[f] = IMB_load_image_from_filepath(filepath, 0);
+  och->ibufs_disp[f] = IMB_load_image_from_filepath(filepath, ImBufFlags::Zero);
 
   cache_filepath(filepath, och->bakepath, och->relbase, frame, CACHE_TYPE_FOAM);
-  och->ibufs_foam[f] = IMB_load_image_from_filepath(filepath, 0);
+  och->ibufs_foam[f] = IMB_load_image_from_filepath(filepath, ImBufFlags::Zero);
 
   cache_filepath(filepath, och->bakepath, och->relbase, frame, CACHE_TYPE_SPRAY);
-  och->ibufs_spray[f] = IMB_load_image_from_filepath(filepath, 0);
+  och->ibufs_spray[f] = IMB_load_image_from_filepath(filepath, ImBufFlags::Zero);
 
   cache_filepath(filepath, och->bakepath, och->relbase, frame, CACHE_TYPE_SPRAY_INVERSE);
-  och->ibufs_spray_inverse[f] = IMB_load_image_from_filepath(filepath, 0);
+  och->ibufs_spray_inverse[f] = IMB_load_image_from_filepath(filepath, ImBufFlags::Zero);
 
   cache_filepath(filepath, och->bakepath, och->relbase, frame, CACHE_TYPE_NORMAL);
-  och->ibufs_norm[f] = IMB_load_image_from_filepath(filepath, 0);
+  och->ibufs_norm[f] = IMB_load_image_from_filepath(filepath, ImBufFlags::Zero);
 }
 
 void BKE_ocean_bake(Ocean *o,
@@ -1388,7 +1390,7 @@ void BKE_ocean_bake(Ocean *o,
    * are enabled, take care that #BKE_ocean_eval_ij() initializes a member before use. */
   OceanResult ocr;
 
-  ImageFormatData imf = {0};
+  ImageFormatData imf = {};
 
   int f, i = 0, x, y, cancel = 0;
   float progress;
@@ -1422,22 +1424,27 @@ void BKE_ocean_bake(Ocean *o,
   for (f = och->start, i = 0; f <= och->end; f++, i++) {
 
     /* create a new imbuf to store image for this frame */
-    ibuf_foam = IMB_allocImBuf(res_x, res_y, 32, IB_float_data);
-    ibuf_disp = IMB_allocImBuf(res_x, res_y, 32, IB_float_data);
-    ibuf_normal = IMB_allocImBuf(res_x, res_y, 32, IB_float_data);
-    ibuf_spray = IMB_allocImBuf(res_x, res_y, 32, IB_float_data);
-    ibuf_spray_inverse = IMB_allocImBuf(res_x, res_y, 32, IB_float_data);
+    ibuf_foam = IMB_allocImBuf(res_x, res_y, ImBufFlags::FloatData);
+    ibuf_disp = IMB_allocImBuf(res_x, res_y, ImBufFlags::FloatData);
+    ibuf_normal = IMB_allocImBuf(res_x, res_y, ImBufFlags::FloatData);
+    ibuf_spray = IMB_allocImBuf(res_x, res_y, ImBufFlags::FloatData);
+    ibuf_spray_inverse = IMB_allocImBuf(res_x, res_y, ImBufFlags::FloatData);
 
     BKE_ocean_simulate(o, och->time[i], och->wave_scale, och->chop_amount);
 
     /* add new foam */
+    float *ibuf_disp_data = ibuf_disp->float_data_for_write();
+    float *ibuf_foam_data = ibuf_foam->float_data_for_write();
+    float *ibuf_spray_data = ibuf_spray->float_data_for_write();
+    float *ibuf_spray_inverse_data = ibuf_spray_inverse->float_data_for_write();
+    float *ibuf_normal_data = ibuf_normal->float_data_for_write();
     for (y = 0; y < res_y; y++) {
       for (x = 0; x < res_x; x++) {
 
         BKE_ocean_eval_ij(o, &ocr, x, y);
 
         /* add to the image */
-        rgb_to_rgba_unit_alpha(&ibuf_disp->float_buffer.data[4 * (res_x * y + x)], ocr.disp);
+        rgb_to_rgba_unit_alpha(&ibuf_disp_data[4 * (res_x * y + x)], ocr.disp);
 
         if (o->_do_jacobian) {
           /* TODO(@ideasman42): cleanup unused code. */
@@ -1480,19 +1487,17 @@ void BKE_ocean_bake(Ocean *o,
 
           // foam_result = min_ff(foam_result, 1.0f);
 
-          value_to_rgba_unit_alpha(&ibuf_foam->float_buffer.data[4 * (res_x * y + x)],
-                                   foam_result);
+          value_to_rgba_unit_alpha(&ibuf_foam_data[4 * (res_x * y + x)], foam_result);
 
           /* spray map baking */
           if (o->_do_spray) {
-            rgb_to_rgba_unit_alpha(&ibuf_spray->float_buffer.data[4 * (res_x * y + x)], ocr.Eplus);
-            rgb_to_rgba_unit_alpha(&ibuf_spray_inverse->float_buffer.data[4 * (res_x * y + x)],
-                                   ocr.Eminus);
+            rgb_to_rgba_unit_alpha(&ibuf_spray_data[4 * (res_x * y + x)], ocr.Eplus);
+            rgb_to_rgba_unit_alpha(&ibuf_spray_inverse_data[4 * (res_x * y + x)], ocr.Eminus);
           }
         }
 
         if (o->_do_normals) {
-          rgb_to_rgba_unit_alpha(&ibuf_normal->float_buffer.data[4 * (res_x * y + x)], ocr.normal);
+          rgb_to_rgba_unit_alpha(&ibuf_normal_data[4 * (res_x * y + x)], ocr.normal);
         }
       }
     }

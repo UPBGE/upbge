@@ -31,10 +31,12 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 
+#include "BKE_bvh.hh"
 #include "BKE_mesh.hh"
 #include "BKE_object_types.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_bvh.hh"
+#include "BKE_paint_types.hh"
 #include "BKE_subdiv_ccg.hh"
 
 #include "BLI_enumerable_thread_specific.hh"
@@ -54,6 +56,7 @@ inline namespace scene_project_cc {
 
 struct LocalData {
   Vector<float3> positions;
+  Vector<float3> local_positions;
   Vector<float3> ray_origins;
   Vector<float> hit_distances;
   Vector<float> factors;
@@ -64,21 +67,6 @@ struct LocalData {
 static inline float absolute_min_distance(const float d1, const float d2)
 {
   return math::abs(d1) < math::abs(d2) ? d1 : d2;
-}
-
-static inline void raycast(const float3 &ray_origin,
-                           const float3 &ray_normal,
-                           const bke::BVHTreeFromMesh &tree_data,
-                           BVHTreeRayHit &hit)
-{
-  hit.dist = BVH_RAYCAST_DIST_MAX;
-  BLI_bvhtree_ray_cast(tree_data.tree,
-                       ray_origin,
-                       ray_normal,
-                       0.0f,
-                       &hit,
-                       tree_data.raycast_callback,
-                       const_cast<bke::BVHTreeFromMesh *>(&tree_data));
 }
 
 /**
@@ -121,6 +109,7 @@ static void object_raycast(const ProjectBrushTarget &project_target,
                            const MutableSpan<float3> ray_origins,
                            const MutableSpan<float> best_hit_distances)
 {
+  PRF_scope(ProfileCategory::Editor);
   /* Positions and normal are in the coordinate system of the active object. Convert them to the
    * coordinate system of the target. */
   const float3 ray_direction = math::transform_direction(project_target.active_to_target_matrix,
@@ -130,15 +119,18 @@ static void object_raycast(const ProjectBrushTarget &project_target,
 
   threading::isolate_task([&]() {
     threading::parallel_for(positions.index_range(), 256, [&](IndexRange range) {
-      BVHTreeRayHit hit;
+      std::optional<bke::bvh::RayHit> hit;
 
       for (const int i : range) {
         if (factors[i] == 0.0f) {
           continue;
         }
 
-        raycast(ray_origins[i], ray_direction, project_target.tree_data, hit);
-        best_hit_distances[i] = absolute_min_distance(best_hit_distances[i], hit.dist);
+        hit = project_target.tree_data->ray_intersect(
+            bke::bvh::Ray(ray_origins[i], ray_direction));
+        if (hit) {
+          best_hit_distances[i] = absolute_min_distance(best_hit_distances[i], hit->distance);
+        }
       }
 
       if (bidirectional) {
@@ -147,8 +139,11 @@ static void object_raycast(const ProjectBrushTarget &project_target,
             continue;
           }
 
-          raycast(ray_origins[i], -ray_direction, project_target.tree_data, hit);
-          best_hit_distances[i] = absolute_min_distance(best_hit_distances[i], -hit.dist);
+          hit = project_target.tree_data->ray_intersect(
+              bke::bvh::Ray(ray_origins[i], -ray_direction));
+          if (hit) {
+            best_hit_distances[i] = absolute_min_distance(best_hit_distances[i], -hit->distance);
+          }
         }
       }
     });
@@ -168,6 +163,7 @@ static void scene_raycast(const Span<ProjectBrushTarget> project_targets,
                           const MutableSpan<float3> ray_origins,
                           const MutableSpan<float> r_hit_distances)
 {
+  PRF_scope(ProfileCategory::Editor);
   r_hit_distances.fill(BVH_RAYCAST_DIST_MAX);
 
   for (const int i : project_targets.index_range()) {
@@ -196,6 +192,7 @@ static void calc_translations(const float3 &normal,
                               const Span<float> hit_distances,
                               const MutableSpan<float3> r_translations)
 {
+  PRF_scope(ProfileCategory::Editor);
   for (const int i : factors.index_range()) {
     r_translations[i] = normal * hit_distances[i] * factors[i];
   }
@@ -217,48 +214,63 @@ static float3 calc_normal(const Brush &brush, const StrokeCache &cache)
 static void calc_faces(const Depsgraph &depsgraph,
                        const Sculpt &sd,
                        const Brush &brush,
+                       const float4x4 &mat,
                        const bool bidirectional,
                        const float3 &normal,
                        const MeshAttributeData &attribute_data,
                        const Span<float3> vert_normals,
                        const bke::pbvh::MeshNode &node,
                        Object &object,
-                       LocalData &tls,
                        const PositionDeformData &position_data)
 {
   SculptSession &ss = *object.runtime->sculpt_session;
   const Span<int> verts = node.verts();
 
-  calc_factors_common_mesh_indexed(depsgraph,
-                                   brush,
-                                   object,
-                                   attribute_data,
-                                   position_data.eval,
-                                   vert_normals,
-                                   node,
-                                   tls.factors,
-                                   tls.distances);
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> factors(verts.size());
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> distances(verts.size());
+  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt)) {
+    Array<float3, bke::pbvh::MESH_LEAF_LIMIT> local_positions(verts.size());
+    calc_cube_tip_factors_common_mesh_indexed(depsgraph,
+                                              brush,
+                                              object,
+                                              mat,
+                                              attribute_data,
+                                              position_data.eval,
+                                              vert_normals,
+                                              local_positions,
+                                              node,
+                                              factors,
+                                              distances);
+  }
+  else {
+    calc_factors_common_mesh_indexed(depsgraph,
+                                     brush,
+                                     object,
+                                     attribute_data,
+                                     position_data.eval,
+                                     vert_normals,
+                                     node,
+                                     factors,
+                                     distances);
+  }
 
-  tls.positions.resize(verts.size());
-  const MutableSpan<float3> positions = tls.positions;
-  gather_data_mesh(position_data.eval, verts, positions);
+  Array<float3, bke::pbvh::MESH_LEAF_LIMIT> positions(verts.size());
+  gather_data_mesh<float3>(position_data.eval, verts, positions);
 
-  tls.ray_origins.resize(verts.size());
-  tls.hit_distances.resize(verts.size());
-  const MutableSpan<float> hit_distances = tls.hit_distances;
+  Array<float3, bke::pbvh::MESH_LEAF_LIMIT> ray_origins(verts.size());
+  Array<float, bke::pbvh::MESH_LEAF_LIMIT> hit_distances(verts.size());
 
   scene_raycast(ss.cache->project_targets,
                 bidirectional,
                 brush.minimum_distance,
                 normal,
                 positions,
-                tls.factors,
-                tls.ray_origins,
+                factors,
+                ray_origins,
                 hit_distances);
 
-  tls.translations.resize(verts.size());
-  const MutableSpan<float3> translations = tls.translations;
-  calc_translations(normal, tls.factors, hit_distances, translations);
+  Array<float3, bke::pbvh::MESH_LEAF_LIMIT> translations(verts.size());
+  calc_translations(normal, factors, hit_distances, translations);
   scale_translations(translations, ss.cache->bstrength);
 
   clip_and_lock_translations(sd, ss, position_data.eval, verts, translations);
@@ -269,6 +281,7 @@ static void calc_grids(const Depsgraph &depsgraph,
                        const Sculpt &sd,
                        Object &object,
                        const Brush &brush,
+                       const float4x4 &mat,
                        const bool bidirectional,
                        const float3 &normal,
                        const bke::pbvh::GridsNode &node,
@@ -280,7 +293,25 @@ static void calc_grids(const Depsgraph &depsgraph,
   const Span<int> grids = node.grids();
   const MutableSpan<float3> positions = gather_grids_positions(subdiv_ccg, grids, tls.positions);
 
-  calc_factors_common_grids(depsgraph, brush, object, positions, node, tls.factors, tls.distances);
+  tls.factors.resize(positions.size());
+  tls.distances.resize(positions.size());
+  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt)) {
+    tls.local_positions.resize(positions.size());
+    const MutableSpan<float3> local_positions = tls.local_positions;
+    calc_cube_tip_factors_common_grids(depsgraph,
+                                       brush,
+                                       object,
+                                       mat,
+                                       positions,
+                                       local_positions,
+                                       node,
+                                       tls.factors,
+                                       tls.distances);
+  }
+  else {
+    calc_factors_common_grids(
+        depsgraph, brush, object, positions, node, tls.factors, tls.distances);
+  }
 
   tls.ray_origins.resize(positions.size());
   tls.hit_distances.resize(positions.size());
@@ -307,6 +338,7 @@ static void calc_bmesh(const Depsgraph &depsgraph,
                        const Sculpt &sd,
                        Object &object,
                        const Brush &brush,
+                       const float4x4 &mat,
                        const bool bidirectional,
                        const float3 &normal,
                        bke::pbvh::BMeshNode &node,
@@ -317,7 +349,25 @@ static void calc_bmesh(const Depsgraph &depsgraph,
   const Set<BMVert *, 0> &verts = BKE_pbvh_bmesh_node_unique_verts(&node);
   const MutableSpan positions = gather_bmesh_positions(verts, tls.positions);
 
-  calc_factors_common_bmesh(depsgraph, brush, object, positions, node, tls.factors, tls.distances);
+  tls.factors.resize(positions.size());
+  tls.distances.resize(positions.size());
+  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt)) {
+    tls.local_positions.resize(positions.size());
+    const MutableSpan<float3> local_positions = tls.local_positions;
+    calc_cube_tip_factors_common_bmesh(depsgraph,
+                                       brush,
+                                       object,
+                                       mat,
+                                       positions,
+                                       local_positions,
+                                       node,
+                                       tls.factors,
+                                       tls.distances);
+  }
+  else {
+    calc_factors_common_bmesh(
+        depsgraph, brush, object, positions, node, tls.factors, tls.distances);
+  }
 
   tls.ray_origins.resize(positions.size());
   tls.hit_distances.resize(positions.size());
@@ -347,12 +397,14 @@ void do_scene_project_brush(const Depsgraph &depsgraph,
                             Object &object,
                             const IndexMask &node_mask)
 {
+  PRF_scope(ProfileCategory::Editor);
   bke::pbvh::Tree &pbvh = *bke::object::pbvh_get(object);
   const Brush &brush = *BKE_paint_brush_for_read(&sd.paint);
   const StrokeCache &cache = *object.runtime->sculpt_session->cache;
 
   const bool bidirectional = brush.flag2 & BRUSH_PROJECT_USE_BIDIRECTIONAL;
   const float3 normal = calc_normal(brush, cache);
+  const float4x4 mat = cube_tip_init(object, brush);
 
   threading::EnumerableThreadSpecific<LocalData> all_tls;
   switch (pbvh.type()) {
@@ -365,17 +417,16 @@ void do_scene_project_brush(const Depsgraph &depsgraph,
 
       node_mask.foreach_index(
           [&](const int i) {
-            LocalData &tls = all_tls.local();
             calc_faces(depsgraph,
                        sd,
                        brush,
+                       mat,
                        bidirectional,
                        normal,
                        attribute_data,
                        vert_normals,
                        nodes[i],
                        object,
-                       tls,
                        position_data);
             bke::pbvh::update_node_bounds_mesh(position_data.eval, nodes[i]);
           },
@@ -389,7 +440,7 @@ void do_scene_project_brush(const Depsgraph &depsgraph,
       node_mask.foreach_index(
           [&](const int i) {
             LocalData &tls = all_tls.local();
-            calc_grids(depsgraph, sd, object, brush, bidirectional, normal, nodes[i], tls);
+            calc_grids(depsgraph, sd, object, brush, mat, bidirectional, normal, nodes[i], tls);
             bke::pbvh::update_node_bounds_grids(subdiv_ccg.grid_area, positions, nodes[i]);
           },
           exec_mode::grain_size(1));
@@ -400,7 +451,7 @@ void do_scene_project_brush(const Depsgraph &depsgraph,
       node_mask.foreach_index(
           [&](const int i) {
             LocalData &tls = all_tls.local();
-            calc_bmesh(depsgraph, sd, object, brush, bidirectional, normal, nodes[i], tls);
+            calc_bmesh(depsgraph, sd, object, brush, mat, bidirectional, normal, nodes[i], tls);
             bke::pbvh::update_node_bounds_bmesh(nodes[i]);
           },
           exec_mode::grain_size(1));

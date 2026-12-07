@@ -41,10 +41,11 @@
 #include "BKE_main.hh"
 #include "BKE_report.hh"
 #include "BKE_undo_system.hh"
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 #include "BLO_readfile.hh"
 #include "ED_screen.hh"
+#include "ED_undo.hh"
 #include "WM_api.hh"
 #include "WM_keymap.hh"
 #include "wm_window.hh"
@@ -52,7 +53,10 @@
 #include "CM_Message.h"
 #include "GHOST_ISystem.hh"
 #include "KX_Globals.h"
+#include "intern/GHOST_System.hh" /* For #GHOST_System::getEventManager. */
 #include "LA_BlenderLauncher.h"
+
+using namespace blender;
 
 extern "C" {
 
@@ -61,8 +65,6 @@ void StartKetsjiShell(blender::bContext *C,
                       blender::rcti *cam_frame,
                       int always_use_expand_framing);
 }
-
-using namespace blender;
 
 static BlendFileData *load_game_data(const char *filename)
 {
@@ -88,7 +90,7 @@ static BlendFileData *load_game_data(const char *filename)
 
 static void InitBlenderContextVariables(blender::bContext *C, blender::wmWindowManager *wm, blender::Scene *scene)
 {
-  blender::wmWindow *win = (blender::wmWindow *)wm->windows.first;
+  blender::wmWindow *win = wm->windows.first();
   blender::bScreen *screen = WM_window_get_active_screen(win);
 
   for (blender::ScrArea &sa : screen->areabase) {
@@ -147,7 +149,7 @@ static void RefreshContextAndScreen(blender::bContext *C, blender::wmWindowManag
 static void bge_blendfiledata_free(BlendFileData *bfd)
 {
   if (bfd->main) {
-    blender::wmWindowManager *wm = (blender::wmWindowManager *)bfd->main->wm.first;
+    blender::wmWindowManager *wm = bfd->main->wm.first();
     if (wm) {
       /* Null out borrowed runtime pointers so they are not freed
        * when the loaded WM is destroyed. */
@@ -197,7 +199,7 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
    * else this is causing issues with globalDict. (youle)
    */
   char *blend_name = blenderdata->filepath;
-  BLI_path_extension_ensure(blend_name, FILE_MAX, ".blend");
+  BLI_path_extension_ensure(MutableCStr(blend_name, FILE_MAX), ".blend");
 
   KX_SetOrigPath(std::string(blend_name));
 
@@ -215,16 +217,10 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
   gs.glslflag = startscene->gm.flag;
 
   if (startscene->gm.flag & GAME_USE_UNDO) {
-    BKE_undosys_step_push(CTX_wm_manager(C)->runtime->undo_stack, C, "bge_start");
-    /* Temp hack to fix issue with undo https://github.com/UPBGE/upbge/issues/1516 */
-    /* https://github.com/UPBGE/upbge/commit/1b4d5c7a35597a70411515f721a405416244b540 */
-    BKE_undosys_step_push(CTX_wm_manager(C)->runtime->undo_stack, C, "pre");
+    ED_undo_push_old(C, "bge_start");
+    // Needs an extra step to decode "bge_start" at exit.
+    ED_undo_push_old(C, "pre");
   }
-
-  /* Make sure we'll use old undo at bge exit to properly restore scene
-   * See memfile_undo.c and search for keyword UPBGE
-   */
-  G.is_undo_at_exit = true;
 
   blender::wmWindowManager *wm_backup = CTX_wm_manager(C);
   blender::wmWindow *win_backup = CTX_wm_window(C);
@@ -290,8 +286,8 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
         /* If we don't change G_MAIN, bpy won't work in loaded .blends */
         BKE_blender_globals_main_swap(bfd->main);
         CTX_data_main_set(C, bfd->main);
-        blender::wmWindowManager *wm = (blender::wmWindowManager *)bfd->main->wm.first;
-        blender::wmWindow *win = (blender::wmWindow *)wm->windows.first;
+        blender::wmWindowManager *wm = bfd->main->wm.first();
+        blender::wmWindow *win = wm->windows.first();
         CTX_wm_manager_set(C, wm);
         CTX_wm_window_set(C, win);
         win->runtime->ghostwin = ghostwin_backup;
@@ -345,7 +341,6 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
                                                      blenderdata,
                                                      scene,
                                                      &gs,
-                                                     RAS_Rasterizer::RAS_STEREO_NOSTEREO,
                                                      0,
                                                      nullptr,
                                                      C,
@@ -413,7 +408,7 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
   InitBlenderContextVariables(C, wm_backup, startscene);
 
   /* Restore shading type we had before game start */
-  CTX_wm_view3d(C)->shading.type = shadingTypeBackup;
+  CTX_wm_view3d(C)->shading.type = eDrawType(shadingTypeBackup);
 
   /* Restore saved v3d->camera before bge start */
   CTX_wm_view3d(C)->camera = backup_cam;
@@ -432,9 +427,6 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
     }
   }
 
-  /* Make sure we'll use new undo in viewport because faster */
-  G.is_undo_at_exit = false;
-
 #ifdef WITH_PYTHON
 
   PyDict_Clear(globalDict);
@@ -446,4 +438,60 @@ extern "C" void StartKetsjiShell(blender::bContext *C,
 
   // Restore G_MAIN path.
   BLI_strncpy(G_MAIN->filepath, prevPathName, sizeof(G_MAIN->filepath));
+}
+
+extern "C" void BL_SetBlenderPlayerRunning(const bool running)
+{
+  GHOST_System *system = static_cast<GHOST_System *>(GHOST_ISystem::getSystem());
+
+  /* Blender's main thread blocks while the player runs, keep the compositor answered
+   * (only Wayland needs it). Normal Blender behavior is unaffected outside this window. */
+  system->setBlenderPlayerRunning(running);
+  if (running) {
+    return;
+  }
+
+  /* While the blenderplayer runs, Blender's main thread is blocked but its windows keep
+   * receiving input: pointer enter/leave, clicks on the frozen window, the release of the key
+   * that closed the player... Dispatched afterwards, that backlog acts on a UI state the user
+   * no longer sees. The embedded engine drops this input every frame, see
+   * #LA_BlenderLauncher::EngineNextFrame. Do the same here, but in GHOST's queue: pulling the
+   * events in without dispatching them runs no WM handler from inside the calling operator
+   * (on Windows/macOS dispatching a resize would run #wm_event_do_handlers re-entrantly).
+   *
+   * Window events (activate, size, close...) are kept and reach the WM on its next iteration
+   * as usual. Activation re-syncs modifier keys and cursor position (#ghost_event_proc), so
+   * dropping key and button releases leaves no stale state behind. */
+
+  /* One pass drains X11, Win32 and Cocoa. A Wayland pass either reads *or* dispatches, and
+   * its event thread may still hold a few events, the extra passes are no-ops elsewhere.
+   * Runs once per player session, cost is irrelevant. */
+  for (int pass = 0; pass < 4; pass++) {
+    system->processEvents(false);
+  }
+
+  static constexpr GHOST_TEventType input_types[] = {
+      GHOST_kEventCursorMove,
+      GHOST_kEventButtonDown,
+      GHOST_kEventButtonUp,
+      GHOST_kEventWheel,
+      GHOST_kEventTrackpad,
+#ifdef WITH_INPUT_NDOF
+      GHOST_kEventNDOFMotion,
+      GHOST_kEventNDOFButton,
+#endif
+      GHOST_kEventKeyDown,
+      GHOST_kEventKeyUp,
+      GHOST_kEventDraggingEntered,
+      GHOST_kEventDraggingUpdated,
+      GHOST_kEventDraggingExited,
+      GHOST_kEventDraggingDropDone,
+      GHOST_kEventImeCompositionStart,
+      GHOST_kEventImeComposition,
+      GHOST_kEventImeCompositionEnd,
+  };
+  GHOST_EventManager *event_manager = system->getEventManager();
+  for (const GHOST_TEventType type : input_types) {
+    event_manager->removeTypeEvents(type);
+  }
 }

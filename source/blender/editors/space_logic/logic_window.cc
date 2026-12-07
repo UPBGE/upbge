@@ -47,8 +47,8 @@
 
 #include "MEM_guardedalloc.h"
 
-#include "BLI_listbase.h"
-#include "BLI_string.h"
+#include "BLI_listbase.hh"
+#include "BLI_string.hh"
 #include "BLI_string_utils.hh"
 
 #include "BKE_action.hh"
@@ -77,293 +77,8 @@ namespace blender {
 
 using namespace blender::ui;
 
-#define B_REDR 1
-
-#define B_ADD_SENS 2703
-#define B_CHANGE_SENS 2704
-#define B_DEL_SENS 2705
-
-#define B_ADD_CONT 2706
-#define B_CHANGE_CONT 2707
-#define B_DEL_CONT 2708
-
-#define B_ADD_ACT 2709
-#define B_CHANGE_ACT 2710
-#define B_DEL_ACT 2711
-
-#define B_SOUNDACT_BROWSE 2712
-
-#define B_SETPROP 2714
-#define B_SETACTOR 2715
-#define B_SETMAINACTOR 2716
-#define B_SETDYNA 2717
-#define B_SET_STATE_BIT 2718
-#define B_INIT_STATE_BIT 2719
-
 /* proto */
 static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisflag);
-
-static void do_logic_buts(bContext *C, void */*arg*/, int event)
-{
-  Main *bmain = CTX_data_main(C);
-  bSensor *sens;
-  bController *cont;
-  bActuator *act;
-  Object *ob;
-  int didit, bit;
-
-  ob = CTX_data_active_object(C);
-  if (ob == nullptr)
-    return;
-
-  switch (event) {
-
-    case B_SETPROP:
-      /* check for inconsistent types */
-      ob->gameflag &= ~(OB_SECTOR | OB_MAINACTOR | OB_DYNAMIC | OB_ACTOR);
-      break;
-
-    case B_SETACTOR:
-    case B_SETDYNA:
-    case B_SETMAINACTOR:
-      ob->gameflag &= ~(OB_SECTOR | OB_PROP);
-      break;
-
-    case B_ADD_SENS:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        if (ob->scaflag & OB_ADDSENS) {
-          ob->scaflag &= ~OB_ADDSENS;
-          sens = BKE_sca_new_sensor(SENS_ALWAYS);
-          BLI_addtail(&(ob->sensors), sens);
-          BLI_uniquename(&ob->sensors,
-                         sens,
-                         DATA_("Sensor"),
-                         '.',
-                         offsetof(bSensor, name),
-                         sizeof(sens->name));
-          ob->scaflag |= OB_SHOWSENS;
-        }
-      }
-      ED_undo_push_old(C, "sensor add");
-      break;
-
-    case B_CHANGE_SENS:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        sens = static_cast<bSensor *>(ob->sensors.first);
-        while (sens) {
-          if (sens->type != sens->otype) {
-            BKE_sca_init_sensor(sens);
-            sens->otype = sens->type;
-            break;
-          }
-          sens = sens->next;
-        }
-      }
-      break;
-
-    case B_DEL_SENS:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        sens = static_cast<bSensor *>(ob->sensors.first);
-        while (sens) {
-          if (sens->flag & SENS_DEL) {
-            BLI_remlink(&(ob->sensors), sens);
-            BKE_sca_free_sensor(sens);
-            break;
-          }
-          sens = sens->next;
-        }
-      }
-      ED_undo_push_old(C, "sensor delete");
-      break;
-
-    case B_ADD_CONT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        if (ob->scaflag & OB_ADDCONT) {
-          ob->scaflag &= ~OB_ADDCONT;
-          cont = BKE_sca_new_controller(CONT_LOGIC_AND);
-          BLI_uniquename(&ob->controllers,
-                         cont,
-                         DATA_("Controller"),
-                         '.',
-                         offsetof(bController, name),
-                         sizeof(cont->name));
-          ob->scaflag |= OB_SHOWCONT;
-          BLI_addtail(&(ob->controllers), cont);
-          /* set the controller state mask from the current object state.
-           * A controller is always in a single state, so select the lowest bit set
-           * from the object state */
-          for (bit = 0; bit < 32; bit++) {
-            if (ob->state & (1 << bit))
-              break;
-          }
-          cont->state_mask = (1 << bit);
-          if (cont->state_mask == 0) {
-            /* shouldn't happen, object state is never 0 */
-            cont->state_mask = 1;
-          }
-        }
-      }
-      ED_undo_push_old(C, "controller add");
-      break;
-
-    case B_SET_STATE_BIT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        if (ob->scaflag & OB_ALLSTATE) {
-          ob->scaflag &= ~OB_ALLSTATE;
-          ob->state = 0x3FFFFFFF;
-        }
-      }
-      break;
-
-    case B_INIT_STATE_BIT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        if (ob->scaflag & OB_INITSTBIT) {
-          ob->scaflag &= ~OB_INITSTBIT;
-          ob->state = ob->init_state;
-          if (!ob->state)
-            ob->state = 1;
-        }
-      }
-      break;
-
-    case B_CHANGE_CONT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        cont = static_cast<bController *>(ob->controllers.first);
-        while (cont) {
-          if (cont->type != cont->otype) {
-            BKE_sca_init_controller(cont);
-            cont->otype = cont->type;
-            break;
-          }
-          cont = cont->next;
-        }
-      }
-      break;
-
-    case B_DEL_CONT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        cont = static_cast<bController *>(ob->controllers.first);
-        while (cont) {
-          if (cont->flag & CONT_DEL) {
-            BLI_remlink(&(ob->controllers), cont);
-            BKE_sca_unlink_controller(cont);
-            BKE_sca_free_controller(cont);
-            break;
-          }
-          cont = cont->next;
-        }
-      }
-      ED_undo_push_old(C, "controller delete");
-      break;
-
-    case B_ADD_ACT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        if (ob->scaflag & OB_ADDACT) {
-          ob->scaflag &= ~OB_ADDACT;
-          act = BKE_sca_new_actuator(ACT_OBJECT);
-          BLI_uniquename(&ob->actuators,
-                         act,
-                         DATA_("Actuator"),
-                         '.',
-                         offsetof(bActuator, name),
-                         sizeof(act->name));
-          BLI_addtail(&(ob->actuators), act);
-          ob->scaflag |= OB_SHOWACT;
-        }
-      }
-      ED_undo_push_old(C, "actuator add");
-      break;
-
-    case B_CHANGE_ACT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        act = static_cast<bActuator *>(ob->actuators.first);
-        while (act) {
-          if (act->type != act->otype) {
-            BKE_sca_init_actuator(act);
-            act->otype = act->type;
-            break;
-          }
-          act = act->next;
-        }
-      }
-      break;
-
-    case B_DEL_ACT:
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        act = static_cast<bActuator *>(ob->actuators.first);
-        while (act) {
-          if (act->flag & ACT_DEL) {
-            BLI_remlink(&(ob->actuators), act);
-            BKE_sca_unlink_actuator(act);
-            BKE_sca_free_actuator(act);
-            break;
-          }
-          act = act->next;
-        }
-      }
-      ED_undo_push_old(C, "actuator delete");
-      break;
-
-    case B_SOUNDACT_BROWSE:
-      /* since we don't know which... */
-      didit = 0;
-      for (ob = static_cast<Object *>(bmain->objects.first); ob;
-           ob = static_cast<Object *>(ob->id.next)) {
-        act = static_cast<bActuator *>(ob->actuators.first);
-        while (act) {
-          if (act->type == ACT_SOUND) {
-            bSoundActuator *sa = (bSoundActuator *)act->data;
-            if (sa->sndnr) {
-              ID *sound = (ID *)bmain->sounds.first;
-              int nr = 1;
-
-              if (sa->sndnr == -2) {
-                // XXX							activate_databrowse((ID *)bmain->sound.first, ID_SO, 0,
-                // B_SOUNDACT_BROWSE,
-                //											&sa->sndnr, do_logic_buts);
-                break;
-              }
-
-              while (sound) {
-                if (nr == sa->sndnr)
-                  break;
-                nr++;
-                sound = (ID *)sound->next;
-              }
-
-              if (sa->sound)
-                id_us_min(((ID *)sa->sound));
-
-              sa->sound = (bSound *)sound;
-
-              if (sound) {
-                id_us_plus(sound);
-              }
-
-              sa->sndnr = 0;
-              didit = 1;
-            }
-          }
-          act = act->next;
-        }
-        if (didit)
-          break;
-      }
-
-      break;
-  }
-}
 
 static const char *sensor_name(int type)
 {
@@ -483,12 +198,12 @@ static void set_sca_ob(Object *ob)
   bController *cont;
   bActuator *act;
 
-  cont = static_cast<bController *>(ob->controllers.first);
+  cont = ob->controllers.first();
   while (cont) {
     cont->mynew = (bController *)ob;
     cont = cont->next;
   }
-  act = static_cast<bActuator *>(ob->actuators.first);
+  act = ob->actuators.first();
   while (act) {
     act->mynew = (bActuator *)ob;
     act = act->next;
@@ -519,14 +234,14 @@ static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisf
   if (scene == nullptr)
     return nullptr;
 
-  ob = static_cast<Object *>(bmain->objects.first);
+  ob = bmain->objects.first();
   while (ob) {
     ob->scavisflag = 0;
     set_sca_ob(ob);
     ob = static_cast<Object *>(ob->id.next);
   }
 
-  for (base = static_cast<Base *>(view_layer->object_bases.first); base; base = base->next) {
+  for (base = view_layer->object_bases.first(); base; base = base->next) {
     if ((base->flag & BASE_ENABLED_AND_VISIBLE_IN_DEFAULT_VIEWPORT) && (base->flag & SELECT)) {
       if (scavisflag & BUTS_SENS_SEL)
         base->object->scavisflag |= OB_VIS_SENS;
@@ -553,13 +268,13 @@ static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisf
     while (do_it) {
       do_it = false;
 
-      ob = static_cast<Object *>(bmain->objects.first);
+      ob = bmain->objects.first();
       while (ob) {
 
         /* 1st case: select sensor when controller selected */
         if ((scavisflag & (BUTS_SENS_LINK | BUTS_SENS_STATE)) &&
             (ob->scavisflag & OB_VIS_SENS) == 0) {
-          sens = static_cast<bSensor *>(ob->sensors.first);
+          sens = ob->sensors.first();
           while (sens) {
             for (a = 0; a < sens->totlinks; a++) {
               if (sens->links[a]) {
@@ -579,7 +294,7 @@ static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisf
 
         /* 2nd case: select cont when act selected */
         if ((scavisflag & BUTS_CONT_LINK) && (ob->scavisflag & OB_VIS_CONT) == 0) {
-          cont = static_cast<bController *>(ob->controllers.first);
+          cont = ob->controllers.first();
           while (cont) {
             for (a = 0; a < cont->totlinks; a++) {
               if (cont->links[a]) {
@@ -599,7 +314,7 @@ static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisf
 
         /* 3rd case: select controller when sensor selected */
         if ((scavisflag & BUTS_CONT_LINK) && (ob->scavisflag & OB_VIS_SENS)) {
-          sens = static_cast<bSensor *>(ob->sensors.first);
+          sens = ob->sensors.first();
           while (sens) {
             for (a = 0; a < sens->totlinks; a++) {
               if (sens->links[a]) {
@@ -616,7 +331,7 @@ static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisf
 
         /* 4th case: select actuator when controller selected */
         if ((scavisflag & (BUTS_ACT_LINK | BUTS_ACT_STATE)) && (ob->scavisflag & OB_VIS_CONT)) {
-          cont = static_cast<bController *>(ob->controllers.first);
+          cont = ob->controllers.first();
           while (cont) {
             for (a = 0; a < cont->totlinks; a++) {
               if (cont->links[a]) {
@@ -636,7 +351,7 @@ static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisf
   }
 
   /* now we count */
-  ob = static_cast<Object *>(bmain->objects.first);
+  ob = bmain->objects.first();
   while (ob) {
     if (ob->scavisflag)
       (*count)++;
@@ -649,7 +364,7 @@ static ID **get_selected_and_linked_obs(bContext *C, short *count, short scavisf
   //*count = 24; /* temporal */
   idar = (ID **)MEM_new_zeroed((*count) * sizeof(void *), "idar");
 
-  ob = static_cast<Object *>(bmain->objects.first);
+  ob = bmain->objects.first();
   nr = 0;
 
   /* make the active object always the first one of the list */
@@ -713,7 +428,7 @@ static void do_sensor_menu(bContext *C, void */*arg*/, int event)
 
   for (a = 0; a < count; a++) {
     ob = (Object *)idar[a];
-    sens = (bSensor *)ob->sensors.first;
+    sens = ob->sensors.first();
     while (sens) {
       if (event == 2)
         sens->flag |= SENS_SHOW;
@@ -750,7 +465,6 @@ static Block *sensor_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_sensor_menu(&C, nullptr, 0); });
   but = uiDefBut(block,
            ButtonType::ButMenu,
@@ -763,7 +477,6 @@ static Block *sensor_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_sensor_menu(&C, nullptr, 1); });
   uiDefBut(
       block, ButtonType::SeprLine, "", 0, (short)(yco -= 6), 160, 6, nullptr, 0.0, 0.0, "");
@@ -778,7 +491,6 @@ static Block *sensor_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_sensor_menu(&C, nullptr, 2); });
   but = uiDefBut(block,
            ButtonType::ButMenu,
@@ -791,7 +503,6 @@ static Block *sensor_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_sensor_menu(&C, nullptr, 3); });
 
   block_direction_set(block, UI_DIR_UP);
@@ -820,7 +531,7 @@ static void do_controller_menu(bContext *C, void */*arg*/, int event)
 
   for (a = 0; a < count; a++) {
     ob = (Object *)idar[a];
-    cont = static_cast<bController *>(ob->controllers.first);
+    cont = ob->controllers.first();
     while (cont) {
       if (event == 2)
         cont->flag |= CONT_SHOW;
@@ -857,7 +568,6 @@ static Block *controller_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_controller_menu(&C, nullptr, 0);
   });
   but = uiDefBut(block,
@@ -871,7 +581,6 @@ static Block *controller_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_controller_menu(&C, nullptr, 1); });
   uiDefBut(
       block, ButtonType::SeprLine, "", 0, (short)(yco -= 6), 160, 6, nullptr, 0.0, 0.0, "");
@@ -886,7 +595,6 @@ static Block *controller_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_controller_menu(&C, nullptr, 2); });
   but = uiDefBut(block,
            ButtonType::ButMenu,
@@ -899,7 +607,6 @@ static Block *controller_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_controller_menu(&C, nullptr, 3); });
 
   block_direction_set(block, UI_DIR_UP);
@@ -928,7 +635,7 @@ static void do_actuator_menu(bContext *C, void */*arg*/, int event)
 
   for (a = 0; a < count; a++) {
     ob = (Object *)idar[a];
-    act = static_cast<bActuator *>(ob->actuators.first);
+    act = ob->actuators.first();
     while (act) {
       if (event == 2)
         act->flag |= ACT_SHOW;
@@ -965,7 +672,6 @@ static Block *actuator_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_actuator_menu(&C, nullptr, 0); });
   but = uiDefBut(block,
            ButtonType::ButMenu,
@@ -978,7 +684,6 @@ static Block *actuator_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_actuator_menu(&C, nullptr, 1); });
   uiDefBut(
       block, ButtonType::SeprLine, "", 0, (short)(xco -= 6), 160, 6, nullptr, 0.0, 0.0, "");
@@ -993,7 +698,6 @@ static Block *actuator_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_actuator_menu(&C, nullptr, 2); });
   but = uiDefBut(block,
            ButtonType::ButMenu,
@@ -1006,23 +710,12 @@ static Block *actuator_menu(bContext *C, ARegion *region, void */*arg*/)
            0.0,
            0.0,
            "");
-  button_retval_set(but, 1);
   button_func_set(but, [](bContext &C) { do_actuator_menu(&C, nullptr, 3); });
 
   block_direction_set(block, UI_DIR_UP);
   //UI_block_end(C, block);
 
   return block;
-}
-
-static void check_controller_state_mask(bContext */*C*/, void *arg1_but, void *arg2_mask)
-{
-  unsigned int *cont_mask = (unsigned int *)arg2_mask;
-  Button *but = (Button *)arg1_but;
-
-  /* a controller is always in a single state */
-  *cont_mask = (1 << but->retval);
-  but->retval = B_REDR;
 }
 
 static Block *controller_state_mask_menu(bContext *C, ARegion *region, void *arg_cont)
@@ -1041,7 +734,7 @@ static Block *controller_state_mask_menu(bContext *C, ARegion *region, void *arg
   for (offset = 0; offset < 15; offset += 5) {
     block_align_begin(block);
     for (stbit = 0; stbit < 5; stbit++) {
-      but = uiDefButBitI(block,
+      but = uiDefButBit(block,
                          ButtonType::Toggle,
                          (1 << (stbit + offset)),
                          "",
@@ -1053,11 +746,13 @@ static Block *controller_state_mask_menu(bContext *C, ARegion *region, void *arg
                          0,
                          0,
                          "");
-      button_retval_set(but, (stbit + offset));
-      button_func_set(but, check_controller_state_mask, but, &(cont->state_mask));
+      const int state_bit = stbit + offset;
+      button_func_set(but, [cont, state_bit](bContext & /*C*/) {
+        cont->state_mask = 1u << state_bit;
+      });
     }
     for (stbit = 0; stbit < 5; stbit++) {
-      but = uiDefButBitI(block,
+      but = uiDefButBit(block,
                          ButtonType::Toggle,
                          (1 << (stbit + offset + 15)),
                          "",
@@ -1069,8 +764,10 @@ static Block *controller_state_mask_menu(bContext *C, ARegion *region, void *arg
                          0,
                          0,
                          "");
-      button_retval_set(but, (stbit + offset + 15));
-      button_func_set(but, check_controller_state_mask, but, &(cont->state_mask));
+      const int state_bit = stbit + offset + 15;
+      button_func_set(but, [cont, state_bit](bContext & /*C*/) {
+        cont->state_mask = 1u << state_bit;
+      });
     }
   }
   block_align_end(block);
@@ -2616,7 +2313,6 @@ void logic_buttons(bContext *C, ARegion *region)
 
   BLI_snprintf(uiblockstr, sizeof(uiblockstr), "buttonswin %p", (void *)region);
   block = block_begin(C, region, uiblockstr, blender::ui::EmbossType::Emboss);
-  block_func_handle_set(block, do_logic_buts, nullptr);
   block_bounds_set_normal(block, U.widget_unit / 2);
 
   /* loop over all objects and set visible/linked flags for the logic bricks */
@@ -2631,20 +2327,20 @@ void logic_buttons(bContext *C, ARegion *region)
 
     /* clean ACT_LINKED and ACT_VISIBLE of all potentially visible actuators so that we can
      * determine which is actually linked/visible */
-    act = (bActuator *)ob->actuators.first;
+    act = ob->actuators.first();
     while (act) {
       act->flag &= ~(ACT_LINKED | ACT_VISIBLE);
       act = act->next;
     }
     /* same for sensors */
-    sens = (bSensor *)ob->sensors.first;
+    sens = ob->sensors.first();
     while (sens) {
       sens->flag &= ~(SENS_VISIBLE);
       sens = sens->next;
     }
 
     /* mark the linked and visible actuators */
-    cont = (bController *)ob->controllers.first;
+    cont = ob->controllers.first();
     while (cont) {
       flag = ACT_LINKED;
 
@@ -2710,7 +2406,7 @@ void logic_buttons(bContext *C, ARegion *region)
     split->prop(&settings_ptr, "show_state_panel", ITEM_R_NO_BG, "", ICON_DISCLOSURE_TRI_RIGHT);
 
     row = &split->row(true);
-    but = uiDefButBitS(block,
+    but = uiDefButBit(block,
                  ButtonType::Toggle,
                  OB_SHOWCONT,
                  ob->id.name + 2,
@@ -2722,8 +2418,6 @@ void logic_buttons(bContext *C, ARegion *region)
                  0,
                  31,
                  TIP_("Object name, click to show/hide controllers"));
-    button_retval_set(but, B_REDR);
-
     PointerRNA object_ptr = RNA_pointer_create_discrete((ID *)ob, RNA_Object, ob);
     row->context_ptr_set("object", &object_ptr);
     row->op_menu_enum(C, "LOGIC_OT_controller_add", "type", IFACE_("Add Controller"), ICON_NONE);
@@ -2757,7 +2451,7 @@ void logic_buttons(bContext *C, ARegion *region)
 
     layout->separator();
 
-    for (cont = (bController *)ob->controllers.first; cont; cont = cont->next) {
+    for (cont = ob->controllers.first(); cont; cont = cont->next) {
       PointerRNA ptr = RNA_pointer_create_discrete((ID *)ob, RNA_Controller, cont);
 
       if (!(ob->scaflag & OB_ALLSTATE) && !(ob->state & cont->state_mask))
@@ -2865,7 +2559,7 @@ void logic_buttons(bContext *C, ARegion *region)
       continue;
 
     row = &layout->row(true);
-    but = uiDefButBitS(block,
+    but = uiDefButBit(block,
                  ButtonType::Toggle,
                  OB_SHOWSENS,
                  ob->id.name + 2,
@@ -2877,8 +2571,6 @@ void logic_buttons(bContext *C, ARegion *region)
                  0,
                  31,
                  TIP_("Object name, click to show/hide sensors"));
-    button_retval_set(but, B_REDR);
-
     PointerRNA object_ptr = RNA_pointer_create_discrete((ID *)ob, RNA_Object, ob);
     row->context_ptr_set("object", &object_ptr);
     row->op_menu_enum(C, "LOGIC_OT_sensor_add", "type", IFACE_("Add Sensor"), ICON_NONE);
@@ -2888,7 +2580,7 @@ void logic_buttons(bContext *C, ARegion *region)
 
     layout->separator();
 
-    for (sens = (bSensor *)ob->sensors.first; sens; sens = sens->next) {
+    for (sens = ob->sensors.first(); sens; sens = sens->next) {
       PointerRNA ptr = RNA_pointer_create_discrete((ID *)ob, RNA_Sensor, sens);
 
       if ((ob->scaflag & OB_ALLSTATE) || !(slogic->scaflag & BUTS_SENS_STATE) ||
@@ -2982,7 +2674,7 @@ void logic_buttons(bContext *C, ARegion *region)
     }
 
     row = &layout->row(true);
-    but = uiDefButBitS(block,
+    but = uiDefButBit(block,
                  ButtonType::Toggle,
                  OB_SHOWACT,
                  ob->id.name + 2,
@@ -2994,7 +2686,6 @@ void logic_buttons(bContext *C, ARegion *region)
                  0,
                  31,
                  TIP_("Object name, click to show/hide actuators"));
-    button_retval_set(but, B_REDR);
     PointerRNA object_ptr = RNA_pointer_create_discrete((ID *)ob, RNA_Object, ob);
     row->context_ptr_set("object", &object_ptr);
     row->op_menu_enum(C, "LOGIC_OT_actuator_add", "type", IFACE_("Add Actuator"), ICON_NONE);
@@ -3004,7 +2695,7 @@ void logic_buttons(bContext *C, ARegion *region)
 
     layout->separator();
 
-    for (act = (bActuator *)ob->actuators.first; act; act = act->next) {
+    for (act = ob->actuators.first(); act; act = act->next) {
 
       PointerRNA ptr = RNA_pointer_create_discrete((ID *)ob, RNA_Actuator, act);
 

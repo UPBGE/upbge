@@ -33,7 +33,7 @@ static void node_declare(NodeDeclarationBuilder &b)
     }
 
     if (default_value->has_conflict()) {
-      row.label(IFACE_("Menu Error"), ICON_ERROR);
+      row.label(IFACE_("Menu Error"), ICON_STATUS_ERROR);
     }
     else {
       row.label(IFACE_("Menu Undefined"), ICON_QUESTION);
@@ -59,14 +59,16 @@ static void node_register()
 {
   static bke::bNodeType ntype;
 
-  common_node_type_base(&ntype, "FunctionNodeInputMenu");
+  common_node_type_base(&ntype, "FunctionNodeInputMenu"_ustr);
   ntype.ui_name = "Menu";
   ntype.ui_description = "Provide a menu value that can be connected to other nodes in the tree";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeInputMenu", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeInputMenu",
+                         node_free_standard_storage<NodeInputMenu>,
+                         node_copy_standard_storage<NodeInputMenu>);
   ntype.build_multi_function = node_build_multi_function;
   bke::node_register_type(ntype);
 }

@@ -16,6 +16,8 @@
 #  ifndef vsnprintf
 #    define vsnprintf _vsnprintf
 #  endif
+#else
+#  include <locale.h>
 #endif /* _WIN32 */
 
 CCL_NAMESPACE_BEGIN
@@ -202,6 +204,11 @@ string to_string(const char *str)
   return string(str);
 }
 
+string to_string(const float2 &v)
+{
+  return string_printf("%f,%f", v.x, v.y);
+}
+
 string to_string(const float4 &v)
 {
   return string_printf("%f,%f,%f,%f", v.x, v.y, v.z, v.w);
@@ -234,25 +241,76 @@ string string_remove_gpu_from_cpu_name(const string &s)
 
 /* Wide char strings helpers for Windows. */
 
-#ifdef _WIN32
+#ifndef _WIN32
+static locale_t utf8_locale_new()
+{
+  /* Try common locales that the DLSS libraries understands. */
+  static const char *names[] = {"en_US.UTF-8", "C.UTF-8"};
+
+  for (const char *name : names) {
+    locale_t locale = newlocale(LC_CTYPE_MASK, name, (locale_t) nullptr);
+    if (locale) {
+      return locale;
+    }
+  }
+
+  return (locale_t) nullptr;
+}
+#endif
 
 wstring string_to_wstring(const string &str)
 {
+#ifdef _WIN32
   const int length_wc = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), str.length(), nullptr, 0);
   wstring str_wc(length_wc, 0);
   MultiByteToWideChar(CP_UTF8, 0, str.c_str(), str.length(), &str_wc[0], length_wc);
+#else
+  locale_t new_locale = utf8_locale_new();
+  locale_t old_locale = new_locale ? uselocale(new_locale) : (locale_t) nullptr;
+  mbstate_t state = {};
+  const char *str_p = str.c_str();
+  const size_t length_wc = mbsrtowcs(nullptr, &str_p, 0, &state);
+  wstring str_wc;
+  if (length_wc != (size_t)-1) {
+    str_wc.resize(length_wc, 0);
+    mbsrtowcs(str_wc.data(), &str_p, str_wc.size(), &state);
+  }
+  if (new_locale) {
+    uselocale(old_locale);
+    freelocale(new_locale);
+  }
+#endif
   return str_wc;
 }
 
 string string_from_wstring(const wstring &str)
 {
+#ifdef _WIN32
   int length_mb = WideCharToMultiByte(
       CP_UTF8, 0, str.c_str(), str.size(), nullptr, 0, nullptr, nullptr);
   string str_mb(length_mb, 0);
   WideCharToMultiByte(
       CP_UTF8, 0, str.c_str(), str.size(), &str_mb[0], length_mb, nullptr, nullptr);
+#else
+  locale_t new_locale = utf8_locale_new();
+  locale_t old_locale = new_locale ? uselocale(new_locale) : (locale_t) nullptr;
+  const wchar_t *str_p = str.c_str();
+  mbstate_t state = {};
+  const size_t length_mb = wcsrtombs(nullptr, &str_p, 0, &state);
+  string str_mb;
+  if (length_mb != (size_t)-1) {
+    str_mb.resize(length_mb, 0);
+    wcsrtombs(str_mb.data(), &str_p, str_mb.size(), &state);
+  }
+  if (new_locale) {
+    uselocale(old_locale);
+    freelocale(new_locale);
+  }
+#endif
   return str_mb;
 }
+
+#ifdef _WIN32
 
 string string_to_ansi(const string &str)
 {

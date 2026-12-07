@@ -4,7 +4,7 @@
 
 #include "BKE_curves.hh"
 
-#include "BLI_math_geom.h"
+#include "BLI_math_geom_c.hh"
 
 #include "NOD_rna_define.hh"
 
@@ -231,7 +231,8 @@ static void node_rna(StructRNA *srna)
 static void node_register()
 {
   static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeCurvePrimitiveCircle", GEO_NODE_CURVE_PRIMITIVE_CIRCLE);
+  geo_node_type_base(
+      &ntype, "GeometryNodeCurvePrimitiveCircle"_ustr, GEO_NODE_CURVE_PRIMITIVE_CIRCLE);
   ntype.ui_name = "Curve Circle";
   ntype.ui_description = "Generate a poly spline circle";
   ntype.enum_name_legacy = "CURVE_PRIMITIVE_CIRCLE";
@@ -239,8 +240,8 @@ static void node_register()
   ntype.initfunc = node_init;
   bke::node_type_storage(ntype,
                          "NodeGeometryCurvePrimitiveCircle",
-                         node_free_standard_storage,
-                         node_copy_standard_storage);
+                         node_free_standard_storage<NodeGeometryCurvePrimitiveCircle>,
+                         node_copy_standard_storage<NodeGeometryCurvePrimitiveCircle>);
   ntype.declare = node_declare;
   ntype.geometry_node_execute = node_geo_exec;
   ntype.draw_buttons = node_layout;
