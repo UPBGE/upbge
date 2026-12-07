@@ -52,6 +52,17 @@ ObjectHandle &SyncModule::sync_object(const ObjectRef &ob_ref)
     return h;
   });
 
+  /* A mesh deformed on the GPU while playing changes shape without a depsgraph geometry update:
+   * a modifier property animated by an action (Wave time offset...) only tags the transform, to
+   * keep the CPU evaluation off. The GPU deform pipeline (do_gpu_skinning) and the shadow caches
+   * run again only when the geometry stamp moves: move it every frame, as EEVEE does. */
+  if (ob_ref.object->type == OB_MESH) {
+    const Mesh *me_eval = id_cast<const Mesh *>(ob_ref.object->data);
+    if (me_eval->is_running_gpu_animation_playback) {
+      ob_ref.object->runtime->last_update_geometry = DEG_get_update_count(inst_.depsgraph) + 1;
+    }
+  }
+
   /* Pull recalc flags directly from the evaluated ID.
    * Mirrors blender::eevee::Instance::get_recalc_flags(): the Depsgraph sets
    * ID_RECALC_TRANSFORM, ID_RECALC_GEOMETRY, etc. on ob_ref.object->id.recalc. */
