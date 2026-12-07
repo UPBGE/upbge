@@ -6,7 +6,7 @@
 
 #include "../eevee/eevee_camera.hh" /* cubeface_mat */
 
-#include "BLI_math_constants.h"
+#include "BLI_math_constants.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_world_types.h"
 
@@ -180,8 +180,7 @@ void WorldModule::render()
     const float4x4 winmat = math::projection::perspective(-0.1f, 0.1f, -0.1f, 0.1f, 0.1f, 1.0f);
     for (int face = 0; face < 6; face++) {
       capture_view_.sync(eevee::cubeface_mat(face), winmat);
-      capture_fb_.ensure(GPU_ATTACHMENT_NONE,
-                         GPU_ATTACHMENT_TEXTURE_CUBEFACE(radiance_tx_, face));
+      capture_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE_CUBEFACE(radiance_tx_, face));
       capture_fb_.bind();
       inst_.manager->submit(capture_ps_, capture_view_);
     }

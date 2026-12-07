@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include "GPU_shader.hh"
 #include "GPU_material.hh"
+#include "GPU_shader.hh"
 #include "eevee_game_defines.hh"
 
 /* eMaterialPipeline, eMaterialGeometry — reuse EEVEE's enums which encode
@@ -148,13 +148,13 @@ enum eShaderType {
 
 /* Groups of shaders that can be compiled together at init time to avoid frame stalls. */
 enum ShaderGroups {
-  SG_NONE     = 0,
+  SG_NONE = 0,
   SG_LIGHTING = (1 << 0),
-  SG_SHADOW   = (1 << 1),
-  SG_POST_FX  = (1 << 2),
-  SG_AA       = (1 << 3),
-  SG_REFLECT  = (1 << 4),
-  SG_ALL      = 0xFF,
+  SG_SHADOW = (1 << 1),
+  SG_POST_FX = (1 << 2),
+  SG_AA = (1 << 3),
+  SG_REFLECT = (1 << 4),
+  SG_ALL = 0xFF,
 };
 
 ENUM_OPERATORS(ShaderGroups)
@@ -196,8 +196,8 @@ class ShaderModule {
   /* Decal shader of a material (`eevee_game_surf_decal`), see PipelineModule::decal_add(). */
   GPUMaterial *decal_shader_get(blender::Material *material, bNodeTree *ntree, bool deferred);
 
-  /* Maps enum to the ShaderCreateInfo name (shaders/infos/eevee_game_infos.hh),
-   * or null when the shader is not implemented yet. */
+  /* Maps enum to the ShaderCreateInfo name (the BSL pipelines of shaders/, or shaders/infos/
+   * for the legacy GLSL), or null when the shader is not implemented yet. */
   static const char *static_shader_name_get(eShaderType type);
 
   /* Frees shared resources; called from Engine::free_static() at Blender shutdown. */
@@ -206,10 +206,10 @@ class ShaderModule {
  private:
   struct StaticShader {
     gpu::Shader *shader = nullptr;
-    const char  *name   = nullptr;
+    const char *name = nullptr;
   };
 
   StaticShader shaders_[MAX_SHADER_TYPE];
 };
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

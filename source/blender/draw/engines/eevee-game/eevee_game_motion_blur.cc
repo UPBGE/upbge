@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 UPBGE Authors
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "DNA_scene_types.h"
 #include "DNA_layer_types.h"
+#include "DNA_scene_types.h"
 
 #include "GPU_debug.hh"
 
@@ -122,7 +122,7 @@ void MotionBlurModule::render(View &view, gpu::Texture *input_tx, gpu::Texture *
 
   GPU_debug_group_begin("Motion Blur");
 
-  tiles_tx_.acquire(tiles_extent, gpu::TextureFormat::SFLOAT_16_16_16_16);
+  tiles_tx_.acquire_2d(tiles_extent, gpu::TextureFormat::SFLOAT_16_16_16_16);
   tile_indirection_buf_.clear_to_zero();
 
   /* The gather samples the motion as RGBA (previous, next): the RG buffer read twice, as

@@ -9,11 +9,8 @@
 #pragma once
 
 #include "GPU_shader_shared_utils.hh"
+#include "eevee_game_shader_defines.hh"
 
-/* Compute groups of the store, reactive and resolve passes. */
-#define TEMPORAL_GROUP_SIZE 8
-/* Render texels of the resolve tile per axis: ceil(7 * render scale) + 3, at most 10. */
-#define TEMPORAL_TILE_MAX 10
 /* Gaussian of the reconstruction, exp(-k d^2), d in output pixels. */
 #define TEMPORAL_RECONSTRUCTION_SHARPNESS 4.0f
 
@@ -35,13 +32,11 @@
 #define TEMPORAL_REACTIVE_THRESHOLD 0.1f
 #define TEMPORAL_REACTIVE_SCALE 4.0f
 
-/* Window: frames at most, float4 rows per frame (age) and their layout. */
-#define TEMPORAL_WINDOW_MAX 16
-#define TEMPORAL_AGE_STRIDE 10
-#define TEMPORAL_AGE_REPROJECT 0   /* 4 columns: texel and inverse depth to window units. */
-#define TEMPORAL_AGE_VIEWPROJ 4    /* 4 columns: unjittered view projection of that frame. */
+/* Layout of the float4 rows of a window frame (age), TEMPORAL_AGE_STRIDE of them. */
+#define TEMPORAL_AGE_REPROJECT 0 /* 4 columns: texel and inverse depth to window units. */
+#define TEMPORAL_AGE_VIEWPROJ 4  /* 4 columns: unjittered view projection of that frame. */
 #define TEMPORAL_AGE_DEPTH_PARAMS 8
-#define TEMPORAL_AGE_JITTER 9      /* jitter (render pixels), ring layer. */
+#define TEMPORAL_AGE_JITTER 9 /* jitter (render pixels), ring layer. */
 
 #ifndef GPU_SHADER
 namespace blender::eevee_game {

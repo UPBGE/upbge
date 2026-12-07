@@ -3,11 +3,12 @@
 
 #pragma once
 
-#include "eevee_game_defines.hh"
-#include "eevee_game_shader_shared.hh"
 #include "GPU_batch_utils.hh"
 #include "GPU_material.hh"
 #include "GPU_texture.hh"
+#include "draw_meshlet.hh"
+#include "eevee_game_defines.hh"
+#include "eevee_game_shader_shared.hh"
 
 #include "../eevee/eevee_volume_shared.hh"
 
@@ -25,8 +26,8 @@ namespace blender::eevee_game {
 struct ObjectHandle; /* eevee_game_sync.hh */
 
 struct VolumeSettings {
-  int   tile_size  = 16;    /* Screen-space pixels per froxel XY cell */
-  int   samples_z  = 64;    /* Depth slices in the frustum-aligned voxel grid */
+  int tile_size = 16; /* Screen-space pixels per froxel XY cell */
+  int samples_z = 64; /* Depth slices in the frustum-aligned voxel grid */
 };
 
 /* Frustum-aligned voxel (froxel) volumetric fog.
@@ -75,13 +76,13 @@ class VolumeModule {
                   const blender::Material *blender_mat,
                   GPUMaterial *occupancy_mat,
                   GPUMaterial *volume_mat,
-                  gpu::Batch *geom,
+                  draw::Batch *geom,
                   ResourceHandleRange res_handle);
 
   /* Unit cube drawn for volume objects: their shaders map it to the grids. */
-  gpu::Batch *unit_cube_batch_get()
+  draw::Batch *unit_cube_batch_get()
   {
-    return cube_batch_;
+    return cube_batch_.get();
   }
 
   /* EEVEE's froxel mapping, as read by the generated volume shaders: same
@@ -108,9 +109,18 @@ class VolumeModule {
   /* Composite the integrated volume onto the 2D scene color buffer. */
   void resolve(gpu::Texture *target_color_tx, gpu::Texture *depth_tx);
 
-  gpu::Texture *get_volume_texture() { return volume_integrated_tx_; }
-  gpu::Texture *get_transmittance_texture() { return volume_transmittance_tx_; }
-  bool enabled() const { return enabled_; }
+  gpu::Texture *get_volume_texture()
+  {
+    return volume_integrated_tx_;
+  }
+  gpu::Texture *get_transmittance_texture()
+  {
+    return volume_transmittance_tx_;
+  }
+  bool enabled() const
+  {
+    return enabled_;
+  }
 
  private:
   GameInstance *inst_;
@@ -166,7 +176,7 @@ class VolumeModule {
   Framebuffer occupancy_fb_ = {"Volume.Occupancy"};
   /* Infinite projection: objects past the far plane still voxelize. */
   View volume_view_ = {"Volume.View"};
-  gpu::Batch *cube_batch_ = GPU_batch_unit_cube();
+  draw::BatchPtr cube_batch_ = draw::make_batch(GPU_batch_unit_cube());
 
   /* What the scatter pass reads: the grids, or a 1^3 zero texture when no
    * shader wrote them (it then skips them anyway). */
@@ -194,4 +204,4 @@ class VolumeModule {
   PassSimple volume_resolve_ps_{"Volume.Resolve"};
 };
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

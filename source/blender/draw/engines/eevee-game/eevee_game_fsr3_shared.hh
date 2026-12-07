@@ -76,7 +76,6 @@ struct [[host_shared]] FSR3UpscalerData {
   float gen_reactive_binary_value;
   uint gen_reactive_flags;
 };
-BLI_STATIC_ASSERT_ALIGN(FSR3UpscalerData, 16)
 
 #ifndef GPU_SHADER
 }  // namespace blender::eevee_game

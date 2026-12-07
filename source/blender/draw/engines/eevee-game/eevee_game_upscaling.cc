@@ -11,7 +11,7 @@
 #include <cmath>
 
 #include "BLI_math_base.hh"
-#include "BLI_math_bits.h"
+#include "BLI_math_bits.hh"
 #include "BLI_math_half.hh"
 #include "BLI_vector.hh"
 
@@ -88,9 +88,9 @@ void UpscaleModule::init(int2 render_res, int2 display_res)
   shading_change_tx_.ensure_2d(TF::UNORM_8, half_res, rw);
   /* The pyramids write mips 0 to 5 (FidelityFX allocates the whole chain, never bound past 5),
    * the shading change samples the first ones. */
-  const int spd_mip_len = math::min(6, int(std::log2(float(math::max(half_res.x, half_res.y)))) + 1);
-  spd_mips_tx_.ensure_2d(
-      TF::SFLOAT_16_16, half_res, rw, nullptr, spd_mip_len);
+  const int spd_mip_len = math::min(6,
+                                    int(std::log2(float(math::max(half_res.x, half_res.y)))) + 1);
+  spd_mips_tx_.ensure_2d(TF::SFLOAT_16_16, half_res, rw, nullptr, spd_mip_len);
   spd_mips_tx_.ensure_mip_views();
   /* FidelityFX clears the pyramid every frame so that texels it never writes read 0. The
    * written set only depends on the render size, fixed until the next init(): clear once. */
@@ -109,8 +109,7 @@ void UpscaleModule::init(int2 render_res, int2 display_res)
   dilated_reactive_tx_.ensure_2d(TF::UNORM_8_8_8_8, render_res, rw);
   dilated_motion_tx_.ensure_2d(TF::SFLOAT_16_16, render_res, rw);
   dilated_depth_tx_.ensure_2d(TF::SFLOAT_32, render_res, rw);
-  reconstructed_depth_tx_.ensure_2d(
-      TF::UINT_32, render_res, rw_clear | GPU_TEXTURE_USAGE_ATOMIC);
+  reconstructed_depth_tx_.ensure_2d(TF::UINT_32, render_res, rw_clear | GPU_TEXTURE_USAGE_ATOMIC);
   const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   empty_mask_tx_.ensure_2d(TF::UNORM_8, int2(1), GPU_TEXTURE_USAGE_SHADER_READ, zero);
 
@@ -265,8 +264,8 @@ void UpscaleModule::passes_sync()
     ps.bind_ubo(0, data_);
     {
       PassSimple::Sub &sub = ps.sub("Accumulate");
-      sub.shader_set(shaders.static_shader_get(sharpen ? SH_FSR3_ACCUMULATE_SHARPEN :
-                                                         SH_FSR3_ACCUMULATE));
+      sub.shader_set(
+          shaders.static_shader_get(sharpen ? SH_FSR3_ACCUMULATE_SHARPEN : SH_FSR3_ACCUMULATE));
       sub.bind_texture("r_dilated_reactive_masks", &dilated_reactive_tx_, linear);
       sub.bind_texture("r_dilated_motion_vectors", &dilated_motion_tx_, linear);
       sub.bind_texture("r_internal_upscaled_color", &upscaled_srv_, linear);
@@ -332,7 +331,8 @@ void UpscaleModule::constants_update(bool reset)
   const float q = near / (far - near);
   d.device_to_view_depth = float4(-q, q * far, 1.0f / winmat[0][0], 1.0f / winmat[1][1]);
 
-  d.view_space_to_meters_factor = (inst_->scene != nullptr && inst_->scene->unit.scale_length > 0.0f) ?
+  d.view_space_to_meters_factor = (inst_->scene != nullptr &&
+                                   inst_->scene->unit.scale_length > 0.0f) ?
                                       inst_->scene->unit.scale_length :
                                       1.0f;
   /* No pre-exposure: the color is scene linear. 0 means 1 (FidelityFX's default texture). */
@@ -354,8 +354,8 @@ void UpscaleModule::constants_update(bool reset)
   d.min_disocclusion_accumulation = -1.0f / 3.0f;
 
   /* ffxSpdSetup(): mips from the largest side, at most 12. */
-  d.spd_mips = uint(math::min(std::floor(std::log2(float(math::max(render_res_.x, render_res_.y)))),
-                              12.0f));
+  d.spd_mips = uint(
+      math::min(std::floor(std::log2(float(math::max(render_res_.x, render_res_.y)))), 12.0f));
   d.spd_num_work_groups = uint(spd_group_count_.x * spd_group_count_.y);
   d.spd_work_group_offset = uint2(0);
   d.spd_render_size = uint2(render_res_);

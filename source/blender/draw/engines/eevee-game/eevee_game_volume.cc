@@ -6,16 +6,16 @@
 
 #include "BKE_mesh.hh"
 #include "BKE_modifier.hh"
-#include "DNA_modifier_types.h"
 #include "BKE_node.hh"
 #include "BKE_node_legacy_types.hh"
 #include "DNA_mesh_types.h"
+#include "DNA_modifier_types.h"
 #include "DNA_node_types.h"
 #include "DNA_world_types.h"
 #include "NOD_shader.h"
 
 #include "BLI_function_ref.hh"
-#include "BLI_math_geom.h"
+#include "BLI_math_geom_c.hh"
 
 #include "GPU_debug.hh"
 #include "draw_common.hh" /* volume_sub_pass() */
@@ -81,7 +81,7 @@ static bNode *volume_source_node(bNodeTree *ntree)
     if (node->type_legacy != NODE_REROUTE) {
       return (node->flag & NODE_MUTED) ? nullptr : node;
     }
-    sock = static_cast<bNodeSocket *>(node->inputs.first);
+    sock = node->inputs.first();
   }
   return nullptr;
 }
@@ -230,8 +230,7 @@ bool VolumeModule::box_add(const Object *ob, const Mesh &mesh, bNodeTree *ntree)
   const float3 center = bounds->center();
   const float3 half_inv = 2.0f / (bounds->max - bounds->min);
   const float4x4 world_to_unit = math::from_scale<float4x4>(half_inv) *
-                                 math::from_location<float4x4>(-center) *
-                                 ob->world_to_object();
+                                 math::from_location<float4x4>(-center) * ob->world_to_object();
   /* Rows of the affine part: the matrix is stored by columns. */
   const float4x4 rows = math::transpose(world_to_unit);
   box.world_to_unit_x = rows[0];
@@ -245,10 +244,7 @@ bool VolumeModule::box_add(const Object *ob, const Mesh &mesh, bNodeTree *ntree)
 
 VolumeModule::VolumeModule(GameInstance &inst) : inst_(&inst) {}
 
-VolumeModule::~VolumeModule()
-{
-  GPU_BATCH_DISCARD_SAFE(cube_batch_);
-}
+VolumeModule::~VolumeModule() = default;
 
 void VolumeModule::init() {}
 
@@ -276,7 +272,7 @@ bool VolumeModule::object_add(Object *ob,
                               const blender::Material *blender_mat,
                               GPUMaterial *occupancy_mat,
                               GPUMaterial *volume_mat,
-                              gpu::Batch *geom,
+                              draw::Batch *geom,
                               ResourceHandleRange res_handle)
 {
   if (layer_count_ == layers_.size()) {
@@ -291,8 +287,7 @@ bool VolumeModule::object_add(Object *ob,
    * surface the ray crosses; the accurate one lists the hits and sorts them
    * front and back facing, which also handles non-manifold meshes. */
   const bool use_fast_method = (ob->type == OB_VOLUME) || (blender_mat == nullptr) ||
-                               (blender_mat->volume_intersection_method ==
-                                MA_VOLUME_ISECT_FAST);
+                               (blender_mat->volume_intersection_method == MA_VOLUME_ISECT_FAST);
   {
     /* Double sided, no depth test: every surface has to be counted. */
     PassMain::Sub &occupancy = ps.sub("Occupancy");
@@ -388,7 +383,8 @@ void VolumeModule::sync()
     world_has_volume = volume_source_node(world->nodetree) != nullptr;
     VolumeBoxData box = {};
     if (world_has_volume && box_count_ < VOLUME_BOX_MAX &&
-        volume_constant_medium(world->nodetree, [](const char *) { return false; }, box))
+        volume_constant_medium(
+            world->nodetree, [](const char *) { return false; }, box))
     {
       box_buf_[box_count_++] = box;
       world_has_volume = false; /* Done analytically. */
@@ -401,9 +397,7 @@ void VolumeModule::sync()
   if (world_has_volume) {
     GPUMaterial *gpumat = eevee::ShaderModule::module_get()->world_shader_get(
         world, world->nodetree, eevee::MAT_PIPE_VOLUME_MATERIAL, true);
-    if (GPU_material_status(gpumat) == GPU_MAT_SUCCESS &&
-        GPU_material_has_volume_output(gpumat))
-    {
+    if (GPU_material_status(gpumat) == GPU_MAT_SUCCESS && GPU_material_has_volume_output(gpumat)) {
       PassSimple &pass = world_ps_;
       pass.init();
       pass.state_set(DRW_STATE_WRITE_COLOR);
@@ -512,8 +506,7 @@ void VolumeModule::sync()
                           usage | GPU_TEXTURE_USAGE_ATOMIC);
   /* Hit lists: EEVEE's ray depth setting caps the surfaces kept per column. */
   const int hit_layers = clamp_i(inst_->scene->eevee.volumetric_ray_depth, 1, 16);
-  hit_depth_tx_.ensure_3d(
-      gpu::TextureFormat::SFLOAT_32, int3(grid_res_.xy(), hit_layers), usage);
+  hit_depth_tx_.ensure_3d(gpu::TextureFormat::SFLOAT_32, int3(grid_res_.xy(), hit_layers), usage);
   if (hit_count_tx_.ensure_2d(
           gpu::TextureFormat::UINT_32, grid_res_.xy(), usage | GPU_TEXTURE_USAGE_ATOMIC))
   {
@@ -545,10 +538,9 @@ void VolumeModule::render(View & /*view*/)
     float left, right, bottom, top, near, far;
     projmat_dimensions(ud.projectionmat.ptr(), &left, &right, &bottom, &top, &near, &far);
     const bool is_persp = ud.projectionmat[3][3] == 0.0f;
-    float4x4 winmat = is_persp ? math::projection::perspective_infinite(
-                                     left, right, bottom, top, near) :
-                                 math::projection::orthographic_infinite(
-                                     left, right, bottom, top, near);
+    float4x4 winmat = is_persp ?
+                          math::projection::perspective_infinite(left, right, bottom, top, near) :
+                          math::projection::orthographic_infinite(left, right, bottom, top, near);
     /* Same jitter as winmat_jittered_. */
     for (int c = 0; c < 4; c++) {
       winmat[c][0] += jitter_.x * winmat[c][3];
@@ -689,4 +681,4 @@ void VolumeModule::object_sync(const ObjectHandle & /*ob_handle*/)
    * for per-object voxelisation of volume materials. */
 }
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

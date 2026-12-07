@@ -16,9 +16,9 @@
 #include "BKE_layer.hh"
 #include "BKE_light.h"
 #include "BKE_object.hh"
-#include "BLI_listbase.h"
-#include "BLI_math_matrix.h"
-#include "BLI_math_vector.h"
+#include "BLI_listbase.hh"
+#include "BLI_math_matrix_c.hh"
+#include "BLI_math_vector_c.hh"
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_action_types.h"
@@ -141,12 +141,13 @@ static float skin_margin(BL_ArmatureObject *arm, KX_GameObject *mesh_go, const O
   float bmin[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
   float bmax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
   for (const bPoseChannel &pchan : ob_arma->pose->chanbase) {
-    if (!pchan.bone) {
+    const Bone *bone = pchan.bone_get(*ob_arma);
+    if (!bone) {
       continue;
     }
     for (int k = 0; k < 3; k++) {
-      bmin[k] = std::min({bmin[k], pchan.bone->arm_head[k], pchan.bone->arm_tail[k]});
-      bmax[k] = std::max({bmax[k], pchan.bone->arm_head[k], pchan.bone->arm_tail[k]});
+      bmin[k] = std::min({bmin[k], bone->arm_head[k], bone->arm_tail[k]});
+      bmax[k] = std::max({bmax[k], bone->arm_head[k], bone->arm_tail[k]});
     }
   }
   if (bmin[0] > bmax[0]) {
@@ -175,8 +176,7 @@ static float skin_margin(BL_ArmatureObject *arm, KX_GameObject *mesh_go, const O
                        (rest->max.z - rest->min.z) * 0.5f};
   for (int k = 0; k < 3; k++) {
     const float c = rel[0][k] * lc[0] + rel[1][k] * lc[1] + rel[2][k] * lc[2] + rel[3][k];
-    const float e = fabsf(rel[0][k]) * le[0] + fabsf(rel[1][k]) * le[1] +
-                    fabsf(rel[2][k]) * le[2];
+    const float e = fabsf(rel[0][k]) * le[0] + fabsf(rel[1][k]) * le[1] + fabsf(rel[2][k]) * le[2];
     margin = std::max({margin, bmin[k] - (c - e), (c + e) - bmax[k]});
   }
   return margin * SQRT3;
@@ -238,7 +238,7 @@ void KX_CullingGate::RegisterObject(KX_GameObject *gameobj, Object *ob_orig, Obj
     }
   }
 
-  bool dynamic = ob_eval->type != OB_MESH || ob_orig->modifiers.first != nullptr ||
+  bool dynamic = ob_eval->type != OB_MESH || ob_orig->modifiers.first() != nullptr ||
                  gameobj->GetLodManager() != nullptr || (ob_orig->gameflag & OB_SOFT_BODY);
   if (ob_orig->type == OB_MESH && id_cast<const Mesh *>(ob_orig->data)->key) {
     dynamic = true;
@@ -363,7 +363,7 @@ static void restore_eval_base_flags(Depsgraph *depsgraph, Object *ob_orig, Objec
   BKE_base_eval_flags(&eval_base);
   const int bits = eval_base.flag & BASE_VIEWPORT_VISIBILITY_FLAGS;
   ob_eval->base_flag = (ob_eval->base_flag & ~BASE_VIEWPORT_VISIBILITY_FLAGS) | bits;
-  base->flag = (base->flag & ~BASE_VIEWPORT_VISIBILITY_FLAGS) | bits;
+  base->flag = eBase_Flag((base->flag & ~BASE_VIEWPORT_VISIBILITY_FLAGS) | bits);
 }
 
 /* Writes the cached evaluated object back to the visibility of its original. */
@@ -789,11 +789,20 @@ static FrustumHull frustum_hull(const float planes[6][4])
 /* The 12 frustum edges: the two faces sharing it, then its two corners. */
 static const int8_t FRUSTUM_EDGES[12][4] = {
     /* near/far x left/right. */
-    {0, 2, 0, 1}, {0, 3, 2, 3}, {1, 2, 4, 5}, {1, 3, 6, 7},
+    {0, 2, 0, 1},
+    {0, 3, 2, 3},
+    {1, 2, 4, 5},
+    {1, 3, 6, 7},
     /* near/far x top/bottom. */
-    {0, 4, 0, 2}, {0, 5, 1, 3}, {1, 4, 4, 6}, {1, 5, 5, 7},
+    {0, 4, 0, 2},
+    {0, 5, 1, 3},
+    {1, 4, 4, 6},
+    {1, 5, 5, 7},
     /* left/right x top/bottom. */
-    {2, 4, 0, 4}, {2, 5, 1, 5}, {3, 4, 2, 6}, {3, 5, 3, 7},
+    {2, 4, 0, 4},
+    {2, 5, 1, 5},
+    {3, 4, 2, 6},
+    {3, 5, 3, 7},
 };
 
 /* Convex hull of the frustum and a light: a point light at L, or a sun at

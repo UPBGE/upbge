@@ -34,15 +34,15 @@ void VelocityModule::begin_sync()
 }
 
 bool VelocityModule::step_object_sync(ObjectKey &object_key,
-                                       const ObjectRef &object_ref,
-                                       int recalc,
-                                       ResourceHandleRange resource_handle)
+                                      const ObjectRef &object_ref,
+                                      int recalc,
+                                      ResourceHandleRange resource_handle)
 {
   Object *ob = object_ref.object;
 
   /* Conservative: assume all objects move. Comparison in end_sync() will discard static ones. */
   bool has_motion = object_has_velocity(ob) || (recalc & ID_RECALC_TRANSFORM);
-  bool has_deform = object_is_deform(ob)    || (recalc & ID_RECALC_GEOMETRY);
+  bool has_deform = object_is_deform(ob) || (recalc & ID_RECALC_GEOMETRY);
 
   if (!has_motion && !has_deform) {
     return false;
@@ -51,19 +51,19 @@ bool VelocityModule::step_object_sync(ObjectKey &object_key,
   /* Register this object's world matrix at the current step. */
   VelocityObjectData &vel = velocity_map.lookup_or_add_default(object_key);
   vel.obj.ofs[eevee::STEP_CURRENT] = object_steps_usage[eevee::STEP_CURRENT]++;
-  vel.obj.resource_id              = resource_handle.index();
+  vel.obj.resource_index = resource_handle.index();
   vel.id = uint64_t(ob->data);
 
   /* Grown on demand: the buffers start at 16 matrices. */
-  object_steps[eevee::STEP_CURRENT]->get_or_resize(vel.obj.ofs[eevee::STEP_CURRENT]) =
-      ob->object_to_world();
+  object_steps[eevee::STEP_CURRENT]->get_or_resize(
+      vel.obj.ofs[eevee::STEP_CURRENT]) = ob->object_to_world();
 
   /* If object has no previous-step slot yet (first frame), copy current as previous
    * so the velocity vector is zero and FSR doesn't ghost on first frame. */
   if (vel.obj.ofs[eevee::STEP_PREVIOUS] == -1) {
     vel.obj.ofs[eevee::STEP_PREVIOUS] = object_steps_usage[eevee::STEP_PREVIOUS]++;
-    object_steps[eevee::STEP_PREVIOUS]->get_or_resize(vel.obj.ofs[eevee::STEP_PREVIOUS]) =
-        ob->object_to_world();
+    object_steps[eevee::STEP_PREVIOUS]->get_or_resize(
+        vel.obj.ofs[eevee::STEP_PREVIOUS]) = ob->object_to_world();
   }
 
   /* Geometry deformation (skinned meshes, shape keys, etc.) */
@@ -71,7 +71,7 @@ bool VelocityModule::step_object_sync(ObjectKey &object_key,
     auto add_cb = [&]() {
       VelocityGeometryData data;
       if (ob->type == OB_MESH) {
-        data.batch = DRW_cache_mesh_surface_get(ob);
+        data.batch = DRW_cache_mesh_surface_get(ob)->gpu_batch();
       }
       return data;
     };
@@ -84,7 +84,8 @@ bool VelocityModule::step_object_sync(ObjectKey &object_key,
   /* Discard objects that were tagged as moving but whose matrix didn't change. */
   if (has_motion && !has_deform) {
     const float4x4 &curr = (*object_steps[eevee::STEP_CURRENT])[vel.obj.ofs[eevee::STEP_CURRENT]];
-    const float4x4 &prev = (*object_steps[eevee::STEP_PREVIOUS])[vel.obj.ofs[eevee::STEP_PREVIOUS]];
+    const float4x4 &prev =
+        (*object_steps[eevee::STEP_PREVIOUS])[vel.obj.ofs[eevee::STEP_PREVIOUS]];
     has_motion = (curr != prev);
   }
 
@@ -153,8 +154,7 @@ void VelocityModule::geometry_steps_fill()
 
   /* Write per-object geometry offsets back into the velocity map. */
   for (VelocityObjectData &vel : velocity_map.values()) {
-    const VelocityGeometryData &geom =
-        geometry_map.lookup_default(vel.id, VelocityGeometryData());
+    const VelocityGeometryData &geom = geometry_map.lookup_default(vel.id, VelocityGeometryData());
     vel.geo.len[eevee::STEP_CURRENT] = geom.len;
     vel.geo.ofs[eevee::STEP_CURRENT] = geom.ofs;
     vel.id = 0;
@@ -171,11 +171,11 @@ void VelocityModule::end_sync()
   uint32_t max_resource_id = 0u;
 
   for (MapItem<ObjectKey, VelocityObjectData> item : velocity_map.items()) {
-    if (item.value.obj.resource_id == uint32_t(-1)) {
+    if (item.value.obj.resource_index == uint32_t(-1)) {
       deleted.append(item.key);
     }
     else {
-      max_resource_id = max_uu(max_resource_id, item.value.obj.resource_id);
+      max_resource_id = max_uu(max_resource_id, item.value.obj.resource_index);
     }
   }
   for (auto &key : deleted) {
@@ -192,9 +192,9 @@ void VelocityModule::end_sync()
                              vel.geo.len[eevee::STEP_PREVIOUS]);
     vel.geo.do_deform = geom_match;
 
-    indirection_buf[vel.obj.resource_id] = vel;
+    indirection_buf[vel.obj.resource_index] = vel;
     /* Reset resource_id so deleted objects can be detected next frame. */
-    vel.obj.resource_id = uint32_t(-1);
+    vel.obj.resource_index = uint32_t(-1);
   }
 
   /* Upload all GPU buffers. */
@@ -205,19 +205,18 @@ void VelocityModule::end_sync()
   indirection_buf.push_update();
 
   /* Swap current -> previous for the next frame (viewport mode only swap). */
-  std::swap(object_steps[eevee::STEP_PREVIOUS],   object_steps[eevee::STEP_CURRENT]);
+  std::swap(object_steps[eevee::STEP_PREVIOUS], object_steps[eevee::STEP_CURRENT]);
   std::swap(geometry_steps[eevee::STEP_PREVIOUS], geometry_steps[eevee::STEP_CURRENT]);
-  std::swap(object_steps_usage[eevee::STEP_PREVIOUS],
-            object_steps_usage[eevee::STEP_CURRENT]);
+  std::swap(object_steps_usage[eevee::STEP_PREVIOUS], object_steps_usage[eevee::STEP_CURRENT]);
 
   for (VelocityObjectData &vel : velocity_map.values()) {
     /* Move current-step offsets into previous-step slots. */
     vel.obj.ofs[eevee::STEP_PREVIOUS] = vel.obj.ofs[eevee::STEP_CURRENT];
-    vel.obj.ofs[eevee::STEP_CURRENT]  = -1;
+    vel.obj.ofs[eevee::STEP_CURRENT] = -1;
     vel.geo.ofs[eevee::STEP_PREVIOUS] = vel.geo.ofs[eevee::STEP_CURRENT];
     vel.geo.len[eevee::STEP_PREVIOUS] = vel.geo.len[eevee::STEP_CURRENT];
-    vel.geo.ofs[eevee::STEP_CURRENT]  = -1;
-    vel.geo.len[eevee::STEP_CURRENT]  = -1;
+    vel.geo.ofs[eevee::STEP_CURRENT] = -1;
+    vel.geo.len[eevee::STEP_CURRENT] = -1;
   }
 }
 
@@ -238,4 +237,4 @@ bool VelocityModule::object_is_deform(const Object *ob)
 
 /** \} */
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

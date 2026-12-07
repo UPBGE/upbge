@@ -7,7 +7,7 @@
 #include "BKE_idprop.hh"
 
 #include "BLI_math_half.hh"
-#include "BLI_math_vector.h"
+#include "BLI_math_vector_c.hh"
 
 #include "DEG_depsgraph_query.hh"
 #include "DNA_scene_types.h"
@@ -19,11 +19,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <iterator>
-#include <cmath>
 #include <cstring>
+#include <iterator>
 
 namespace blender::eevee_game {
 
@@ -141,15 +141,15 @@ void RadiosityModule::resources_create()
       words.size() * sizeof(uint32_t), words.data(), GPU_USAGE_STATIC, "Radiosity.Data");
 
   const size_t patch_bytes = std::max<size_t>(size_t(sys.patch_count()) * 8, 16);
-  patch_buf_ = GPU_storagebuf_create_ex(patch_bytes, nullptr, GPU_USAGE_DYNAMIC, "Radiosity.Patches");
+  patch_buf_ = GPU_storagebuf_create_ex(
+      patch_bytes, nullptr, GPU_USAGE_DYNAMIC, "Radiosity.Patches");
   GPU_storagebuf_clear_to_zero(patch_buf_);
 
   const int3 volume_size = int3(math::max(atlas_size_.x, coarse_size_.x),
                                 math::max(atlas_size_.y, coarse_size_.y),
                                 atlas_size_.z * 3 + coarse_size_.z * 3);
-  volume_tx_.ensure_3d(gpu::TextureFormat::SFLOAT_16_16_16_16,
-                       volume_size,
-                       GPU_TEXTURE_USAGE_GENERAL);
+  volume_tx_.ensure_3d(
+      gpu::TextureFormat::SFLOAT_16_16_16_16, volume_size, GPU_TEXTURE_USAGE_GENERAL);
   volume_tx_.clear(float4(0.0f));
   volume_ref_ = volume_tx_;
 }
@@ -405,11 +405,9 @@ void RadiosityModule::render()
    * its memory bandwidth, which the frame shares) does a fraction of the work. A small tolerance
    * keeps a rate equal to the display rate from skipping frames on timing jitter. */
   const SceneEEVEE &eevee = inst_.scene->eevee;
-  const double now_s = std::chrono::duration<double>(
-                           std::chrono::steady_clock::now().time_since_epoch())
-                           .count();
-  const double interval = eevee.game_gi_update_rate > 0.0f ? 1.0 / eevee.game_gi_update_rate :
-                                                             0.0;
+  const double now_s =
+      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double interval = eevee.game_gi_update_rate > 0.0f ? 1.0 / eevee.game_gi_update_rate : 0.0;
   const double since = last_step_s_ < 0.0 ? 1.0 : now_s - last_step_s_;
   if (since < interval * 0.9) {
     return;

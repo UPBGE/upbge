@@ -14,11 +14,11 @@
 #include "BKE_node_legacy_types.hh"
 #include "BKE_object.hh"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_math_color.h"
+#include "BLI_math_color_c.hh"
 #include "BLI_math_matrix.hh"
-#include "BLI_string.h"
+#include "BLI_string.hh"
 #include "BLI_vector.hh"
 
 #include "DEG_depsgraph.hh"
@@ -108,7 +108,7 @@ static bool image_average(blender::Image *ima, float3 &r_color)
 
 static const bNodeSocket *input_find(const bNode &node, const char *identifier)
 {
-  return bke::node_find_socket(node, SOCK_IN, identifier);
+  return bke::node_find_socket(node, SOCK_IN, UString(identifier));
 }
 
 /* Value of a color input: its default value, or the average of the image it is linked to
@@ -313,12 +313,12 @@ void radiosity_bake_job_run(RadiosityBakeJob *job)
 {
   static_assert(sizeof(float3) == sizeof(float[3]) && sizeof(uint3) == sizeof(uint32_t[3]));
   gi::BakeInput input;
-  input.positions = reinterpret_cast<const float(*)[3]>(job->positions.data());
+  input.positions = reinterpret_cast<const float (*)[3]>(job->positions.data());
   input.vert_count = uint32_t(job->positions.size());
-  input.tris = reinterpret_cast<const uint32_t(*)[3]>(job->tris.data());
+  input.tris = reinterpret_cast<const uint32_t (*)[3]>(job->tris.data());
   input.tri_count = uint32_t(job->tris.size());
-  input.tri_albedo = reinterpret_cast<const float(*)[3]>(job->albedo.data());
-  input.tri_emission = reinterpret_cast<const float(*)[3]>(job->emission.data());
+  input.tri_albedo = reinterpret_cast<const float (*)[3]>(job->albedo.data());
+  input.tri_emission = reinterpret_cast<const float (*)[3]>(job->emission.data());
   job->success = gi::radiosity_bake(input, job->settings, job->blob, &job->stats);
 }
 

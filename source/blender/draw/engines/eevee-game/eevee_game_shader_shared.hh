@@ -13,6 +13,7 @@
 #pragma once
 
 #include "GPU_shader_shared_utils.hh"
+#include "eevee_game_shader_defines.hh"
 
 #ifndef GPU_SHADER
 namespace blender::eevee_game {
@@ -148,11 +149,7 @@ struct [[host_shared]] GameLightingData {
   int _pad2;
 };
 
-/* Sphere light probes, besides the world in layer 0 of the radiance array. */
-#define GAME_SPHERE_PROBE_MAX 15
-
 /* Automatic exposure (Film): histogram of log2 luminance, then the adapted exposure. */
-#define EXPOSURE_BINS 64
 #define EXPOSURE_LOG_MIN -14.0f
 #define EXPOSURE_LOG_MAX 16.0f
 /* Fractions of the counted pixels the average spans (the darkest and brightest are left out). */
@@ -253,13 +250,9 @@ struct [[host_shared]] VolumeBoxData {
 #define DDGI_GRID_SIZE_XY 32
 #define DDGI_GRID_SIZE_Z 16
 #define DDGI_PROBE_COUNT (DDGI_GRID_SIZE_XY * DDGI_GRID_SIZE_XY * DDGI_GRID_SIZE_Z)
-/* Nested grids around the camera, each with twice the spacing of the previous one: the
- * finest gives the detail of rooms near the camera, the coarsest reaches the GI distance. A
- * probe's linear index is cascade * DDGI_PROBE_COUNT + its index in the cascade. */
-#define DDGI_CASCADE_COUNT 3
-/* Texels of the octahedral maps of a probe, without their one texel border. */
+/* Texels of the octahedral irradiance map of a probe, without its one texel border (the
+ * visibility map: DDGI_VISIBILITY_RES). */
 #define DDGI_IRRADIANCE_RES 6
-#define DDGI_VISIBILITY_RES 14
 #define DDGI_RAY_MAX 256
 /* Rays traced per frame: the probes beyond it wait for a later frame. */
 #define DDGI_FRAME_RAY_BUDGET (512 * 1024)

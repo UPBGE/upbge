@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "BKE_camera.h"
-#include "BLI_math_rotation.h"
+#include "BLI_math_rotation_c.hh"
 
 #include "eevee_game_depth_of_field.hh"
 #include "eevee_game_instance.hh"
@@ -133,9 +133,8 @@ void DepthOfField::sync()
     sub.push_constant("focus_params", &focus_params_);
     sub.push_constant("z_planes", &z_planes_);
     sub.push_constant("noise_offset", &noise_offset_);
-    sub.bind_texture("setup_tx",
-                     &setup_tx_,
-                     {GPU_SAMPLER_FILTERING_LINEAR | GPU_SAMPLER_FILTERING_MIPMAP});
+    sub.bind_texture(
+        "setup_tx", &setup_tx_, {GPU_SAMPLER_FILTERING_LINEAR | GPU_SAMPLER_FILTERING_MIPMAP});
     sub.bind_texture("tiles_tx", &tiles_dilated_tx_);
     sub.bind_ssbo("dof_shape_buf", &shape_buf_);
     sub.bind_image("out_background_img", &background_tx_[0]);
@@ -195,11 +194,11 @@ void DepthOfField::render(gpu::Texture *input_color_tx, gpu::Texture *output_col
                       GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE,
                       nullptr,
                       DOF_SETUP_MIPS);
-  tiles_tx_.acquire(tiles_extent, gpu::TextureFormat::SFLOAT_16_16);
-  tiles_dilated_tx_.acquire(tiles_extent, gpu::TextureFormat::SFLOAT_16_16);
+  tiles_tx_.acquire_2d(tiles_extent, gpu::TextureFormat::SFLOAT_16_16);
+  tiles_dilated_tx_.acquire_2d(tiles_extent, gpu::TextureFormat::SFLOAT_16_16);
   for (int i = 0; i < 2; i++) {
-    background_tx_[i].acquire(half_extent, color_format);
-    foreground_tx_[i].acquire(half_extent, color_format);
+    background_tx_[i].acquire_2d(half_extent, color_format);
+    foreground_tx_[i].acquire_2d(half_extent, color_format);
   }
 
   inst_->manager->submit(setup_ps_);

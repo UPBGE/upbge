@@ -3,16 +3,16 @@
 
 #include "eevee_game_shader.hh"
 
-#include "GPU_material.hh"
 #include "DNA_material_types.h"
 #include "DNA_world_types.h"
+#include "GPU_material.hh"
 
 /* Delegate material shaders to EEVEE's ShaderModule singleton.
  * eevee::ShaderModule owns codegen_callback and pass_replacement_cb closures
  * required for correct material shader compilation. GPUMaterials are cached
  * per-nodetree in blender_mat->gpumaterial with key GPU_MAT_EEVEE. */
-#include "../eevee/eevee_shader.hh"
 #include "../eevee/eevee_material.hh"
+#include "../eevee/eevee_shader.hh"
 
 #include "gpu_shader_create_info.hh"
 
@@ -90,54 +90,29 @@ static void material_samplers_relocate(gpu::shader::ShaderCreateInfo &info)
   }
 }
 
-/* Runs EEVEE's codegen, then swaps EEVEE's forward surface interface for the
- * game one: same node tree code, same closure setup, lit by the game lights
- * instead of EEVEE's light culling, virtual shadow maps and probes. Can run
- * on a compilation thread: touches nothing but the create info. */
-static void game_forward_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+/* Sets compilation constant `name` of the info, replacing the value EEVEE gave it. */
+static void constant_set(gpu::shader::ShaderCreateInfo &info,
+                         gpu::shader::Type type,
+                         StringRefNull name,
+                         int value)
 {
-  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
-
-  gpu::shader::ShaderCreateInfo &info = *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(
-      codegen->create_info);
-  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
-    if (additional.name == "eevee_surf_forward") {
-      additional.name = "eevee_game_surf_forward";
+  for (gpu::shader::CompilationConstant &constant : info.compilation_constants_) {
+    if (constant.name == name) {
+      if (type == gpu::shader::Type::int_t) {
+        constant.value.i = value;
+      }
+      else {
+        constant.value.u = uint(value);
+      }
+      return;
     }
   }
-  material_samplers_relocate(info);
-  info.name_ += "_game";
+  info.compilation_constant(type, name, value);
 }
 
-/* Same swap for the capture variant: the voxelization of the dynamic global illumination. */
-static void game_voxelize_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+static void bool_set(gpu::shader::ShaderCreateInfo &info, StringRefNull name, bool value)
 {
-  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
-
-  gpu::shader::ShaderCreateInfo &info = *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(
-      codegen->create_info);
-  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
-    if (additional.name == "eevee_surf_capture") {
-      additional.name = "eevee_game_surf_voxelize";
-    }
-  }
-  material_samplers_relocate(info);
-  info.name_ += "_game";
-}
-
-/* Same swap for the world: only the radiance, without EEVEE's probes. */
-static void game_world_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
-{
-  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
-
-  gpu::shader::ShaderCreateInfo &info = *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(
-      codegen->create_info);
-  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
-    if (additional.name == "eevee_surf_world") {
-      additional.name = "eevee_game_surf_world";
-    }
-  }
-  info.name_ += "_game";
+  constant_set(info, gpu::shader::Type::bool_t, name, value);
 }
 
 /* Removes the defines `name` from the info. */
@@ -147,39 +122,117 @@ static void define_remove(gpu::shader::ShaderCreateInfo &info, StringRef name)
       [&](const std::array<StringRefNull, 2> &define) { return define[0] == name; });
 }
 
+/* Swaps EEVEE's pipeline info `from` for the game's `to`. */
+static void additional_info_swap(gpu::shader::ShaderCreateInfo &info,
+                                 StringRefNull from,
+                                 StringRefNull to)
+{
+  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
+    if (additional.name == from) {
+      additional.name = to;
+    }
+  }
+}
+
+/* The fragment entry point `function` of `source`, and its Shader to RGB. */
+static void fragment_set(gpu::shader::ShaderCreateInfo &info,
+                         StringRefNull source,
+                         StringRefNull function,
+                         StringRefNull closure_to_rgba)
+{
+  info.fragment_source(source);
+  info.fragment_function(function);
+  define_remove(info, "closure_to_rgba");
+  info.define("closure_to_rgba", closure_to_rgba);
+}
+
+static gpu::shader::ShaderCreateInfo &create_info_get(GPUCodegenOutput *codegen)
+{
+  return *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(codegen->create_info);
+}
+
+/* Runs EEVEE's codegen, then swaps EEVEE's forward surface for the game one: same node tree
+ * code, same closure setup, lit by the game lights instead of EEVEE's light culling, virtual
+ * shadow maps and probes. The game lighting reaches the node tree through KernelGlobals::game
+ * (use_game_lighting), for the Shader to RGB. Can run on a compilation thread: touches nothing
+ * but the create info. */
+static void game_forward_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+{
+  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
+
+  gpu::shader::ShaderCreateInfo &info = create_info_get(codegen);
+  bool_set(info, "use_forward_lighting", false);
+  bool_set(info, "use_lighting_nodes", false);
+  bool_set(info, "use_game_lighting", true);
+  /* The screen-space reflections read the HiZ of KernelGlobals. The forward pipeline always
+   * reserves its slot. */
+  bool_set(info, "use_ambient_occlusion", true);
+  additional_info_swap(info, "eevee_surf_forward_infos_", "eevee_game_surf_forward_infos_");
+  fragment_set(info,
+               "eevee_game_surf_forward.bsl.hh",
+               "eevee_game_surf_forward",
+               "closure_to_rgba_game_forward");
+  material_samplers_relocate(info);
+  info.name_ += "_game";
+}
+
+/* Same swap for the capture variant: the voxelization of the dynamic global illumination. */
+static void game_voxelize_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+{
+  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
+
+  gpu::shader::ShaderCreateInfo &info = create_info_get(codegen);
+  additional_info_swap(info, "eevee_surf_capture_infos_", "eevee_game_surf_voxelize_infos_");
+  fragment_set(info,
+               "eevee_game_surf_voxelize.bsl.hh",
+               "eevee_game_surf_voxelize",
+               "closure_to_rgba_game_voxelize");
+  material_samplers_relocate(info);
+  info.name_ += "_game";
+}
+
+/* Same swap for the world: only the radiance, without EEVEE's probes. */
+static void game_world_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
+{
+  static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
+
+  gpu::shader::ShaderCreateInfo &info = create_info_get(codegen);
+  additional_info_swap(info, "eevee_surf_world_infos_", "eevee_game_surf_world_infos_");
+  fragment_set(
+      info, "eevee_game_surf_world.bsl.hh", "eevee_game_surf_world", "closure_to_rgba_game_world");
+  info.name_ += "_game";
+}
+
 /* A decal is generated as a world material: EEVEE's codegen then loads the attributes in the
- * fragment shader, from the functions of eevee_game_decal_attributes_lib.glsl for the decal box,
- * instead of reading interpolated vertex attributes that a box drawn around the surface does
- * not have. The world infos are swapped for the decal ones, which read and rewrite the whole
- * G-Buffer: every closure type, three layers. */
+ * fragment shader, from the WorldPoint loaders of eevee_game_surf_decal.bsl.hh for the decal
+ * box, instead of reading interpolated vertex attributes that a box drawn around the surface
+ * does not have. The world surface and geometry are swapped for the decal ones, which read and
+ * rewrite the whole G-Buffer: every closure type, three layers. */
 static void game_decal_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *codegen)
 {
   static_cast<eevee::ShaderModule *>(thunk)->material_create_info_amend(mat, codegen);
 
-  gpu::shader::ShaderCreateInfo &info = *reinterpret_cast<gpu::shader::ShaderCreateInfo *>(
-      codegen->create_info);
-  for (gpu::shader::ShaderCreateInfo::AdditionalInfo &additional : info.additional_infos_) {
-    if (additional.name == "eevee_surf_world") {
-      additional.name = "eevee_game_surf_decal";
-    }
-    else if (additional.name == "eevee_geom_world") {
-      additional.name = "eevee_game_geom_decal";
-    }
-  }
-  /* Render passes and cryptomatte of the deferred pipeline: none here. */
-  info.additional_infos_.remove_if([](const gpu::shader::ShaderCreateInfo::AdditionalInfo &a) {
-    return ELEM(a.name, "eevee_render_pass_out", "eevee_cryptomatte_out");
-  });
-  for (const char *name : {"GBUFFER_LAYER_MAX",
-                           "GBUFFER_SIMPLE_CLOSURE_LAYOUT",
-                           "MAT_REFLECTION",
-                           "MAT_REFRACTION",
-                           "MAT_SUBSURFACE",
-                           "MAT_REFLECTION_COLORLESS",
-                           "MAT_REFRACTION_COLORLESS"})
+  gpu::shader::ShaderCreateInfo &info = create_info_get(codegen);
+  additional_info_swap(info, "eevee_surf_world_infos_", "eevee_game_surf_decal_infos_");
+  additional_info_swap(info, "eevee_geom_world_infos_", "eevee_game_geom_decal_infos_");
+  info.vertex_source("eevee_game_surf_decal.bsl.hh");
+  info.vertex_function("eevee_game_geom_decal");
+  fragment_set(
+      info, "eevee_game_surf_decal.bsl.hh", "eevee_game_surf_decal", "closure_to_rgba_game_decal");
+  for (const char *name : {"gbuffer_has_reflection",
+                           "gbuffer_has_refraction",
+                           "gbuffer_has_subsurface",
+                           "gbuffer_has_translucent"})
   {
-    define_remove(info, name);
+    bool_set(info, name, true);
   }
+  /* The shading point is a surface position, not a world direction: the view vector of the BSDF
+   * fresnel and the camera, window and reflection coordinates are those of a surface. */
+  bool_set(info, "is_world", false);
+  bool_set(info, "gbuffer_reflection_colorless", false);
+  bool_set(info, "gbuffer_refraction_colorless", false);
+  bool_set(info, "gbuffer_simple_layout", false);
+  constant_set(info, gpu::shader::Type::int_t, "gbuffer_layer_max", 3);
   material_samplers_relocate(info);
   info.name_ += "_game_decal";
 }
@@ -187,7 +240,7 @@ static void game_decal_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput *
 ShaderModule::ShaderModule()
 {
   for (int i = 0; i < MAX_SHADER_TYPE; i++) {
-    shaders_[i].name   = static_shader_name_get(static_cast<eShaderType>(i));
+    shaders_[i].name = static_shader_name_get(static_cast<eShaderType>(i));
     shaders_[i].shader = nullptr;
   }
 }
@@ -484,11 +537,11 @@ void ShaderModule::static_shaders_load(ShaderGroups groups)
 }
 
 GPUMaterial *ShaderModule::material_shader_get(blender::Material *material,
-                                                bNodeTree *ntree,
-                                                eevee::eMaterialPipeline pipeline_type,
-                                                eevee::eMaterialGeometry geometry_type,
-                                                bool deferred,
-                                                blender::Material *default_mat)
+                                               bNodeTree *ntree,
+                                               eevee::eMaterialPipeline pipeline_type,
+                                               eevee::eMaterialGeometry geometry_type,
+                                               bool deferred,
+                                               blender::Material *default_mat)
 {
   eevee::ShaderModule *eevee_shaders = eevee::ShaderModule::module_get();
   if (!ELEM(pipeline_type, eevee::MAT_PIPE_FORWARD, eevee::MAT_PIPE_CAPTURE)) {
@@ -507,18 +560,17 @@ GPUMaterial *ShaderModule::material_shader_get(blender::Material *material,
                                (is_voxelize ? GAME_VOXELIZE_UUID_BIT : GAME_FORWARD_UUID_BIT);
   /* No pass replacement: EEVEE's replacement callback decodes the uuid and
    * would hand back its own default forward pass. */
-  GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(material,
-                                                                    ntree,
-                                                                    &material->gpumaterial,
-                                                                    material->id.name,
-                                                                    GPU_MAT_EEVEE,
-                                                                    shader_uuid,
-                                                                    deferred,
-                                                                    is_voxelize ?
-                                                                        game_voxelize_codegen :
-                                                                        game_forward_codegen,
-                                                                    eevee_shaders,
-                                                                    nullptr);
+  GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(
+      material,
+      ntree,
+      &material->gpumaterial,
+      material->id.name,
+      GPU_MAT_EEVEE,
+      shader_uuid,
+      deferred,
+      is_voxelize ? game_voxelize_codegen : game_forward_codegen,
+      eevee_shaders,
+      nullptr);
   return result.material;
 }
 
@@ -542,8 +594,8 @@ GPUMaterial *ShaderModule::world_shader_get(blender::World *world, bNodeTree *nt
 }
 
 GPUMaterial *ShaderModule::decal_shader_get(blender::Material *material,
-                                             bNodeTree *ntree,
-                                             bool deferred)
+                                            bNodeTree *ntree,
+                                            bool deferred)
 {
   eevee::ShaderModule *eevee_shaders = eevee::ShaderModule::module_get();
   const uint64_t shader_uuid = eevee::shader_uuid_from_material_type(eevee::MAT_PIPE_DEFERRED,

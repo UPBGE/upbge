@@ -12,22 +12,22 @@
  */
 
 #include "BKE_light.h"
-#include "BLI_math_half.hh"
 #include "BKE_object.hh"
+#include "BLI_math_half.hh"
 #include "DEG_depsgraph_query.hh"
+#include "DNA_curves_types.h"
 #include "DNA_light_types.h"
-#include "DNA_object_types.h"
 #include "DNA_material_types.h"
 #include "DNA_mesh_types.h"
-#include "DNA_curves_types.h"
 #include "DNA_modifier_types.h"
+#include "DNA_object_types.h"
 #include "DNA_particle_types.h"
 #include "DNA_pointcloud_types.h"
 #include "DNA_volume_types.h"
 
 #include "DRW_render.hh"
 #include "draw_cache.hh"
-#include "draw_common.hh"   /* volume_sub_pass() */
+#include "draw_common.hh" /* volume_sub_pass() */
 
 #include "GPU_material.hh"
 
@@ -150,10 +150,8 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
    * depth shader. The velocity map then empties itself in end_sync(), so
    * enabling FSR starts from zero motion. */
   if (inst_.temporal.enabled()) {
-    inst_.temporal.object_sync(ob,
-                               handle.object_key,
-                               res_handle,
-                               BKE_object_is_deform_modified(inst_.scene, ob));
+    inst_.temporal.object_sync(
+        ob, handle.object_key, res_handle, BKE_object_is_deform_modified(inst_.scene, ob));
   }
   const bool has_motion = (inst_.upscale.is_initialized() || inst_.temporal.enabled()) &&
                           inst_.velocity.step_object_sync(
@@ -165,24 +163,23 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
 
   /* Retrieve the per-slot GPU batches that match the compiled GPUMaterials.
    * DRW_cache_object_surface_material_get() may return nullptrs for empty slots. */
-  Span<gpu::Batch *> batches =
-      DRW_cache_object_surface_material_get(ob, mat_array.gpu_materials);
+  Span<draw::Batch *> batches = DRW_cache_object_surface_material_get(ob, mat_array.gpu_materials);
 
   if (batches.is_empty()) {
     return;
   }
 
-  bool has_volume          = false;
-  float inflate_bounds     = 0.0f;
+  bool has_volume = false;
+  float inflate_bounds = 0.0f;
 
   for (auto i : mat_array.materials.index_range()) {
-    gpu::Batch *geom = batches[i];
+    draw::Batch *geom = batches[i];
     if (!geom) {
       continue;
     }
 
-    Material &mat           = mat_array.materials[i];
-    GPUMaterial *gpu_mat    = mat_array.gpu_materials[i];
+    Material &mat = mat_array.materials[i];
+    GPUMaterial *gpu_mat = mat_array.gpu_materials[i];
 
     /* Constant medium, filling the bounding box of the mesh as in EEVEE
      * Legacy: evaluated analytically by the volume scatter pass, no
@@ -302,7 +299,7 @@ static void surface_drawcalls(Material &mat, ResourceHandleRange res_handle, Set
       continue;
     }
     PassMain::Sub &sub = matpass->sub_pass->sub("Geometry");
-    gpu::Batch *geom = setup(sub, matpass->gpumat);
+    draw::Batch *geom = setup(sub, matpass->gpumat);
     sub.draw(geom, res_handle);
   }
 }
@@ -326,7 +323,7 @@ void SyncModule::sync_pointcloud(Object *ob, ObjectHandle &handle, const ObjectR
   Material &mat = inst_.materials.material_get(
       ob, false, POINTCLOUD_MATERIAL_NR - 1, eevee::MAT_GEOM_POINTCLOUD);
   surface_drawcalls(mat, res_handle, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
-    gpu::Batch *geom = pointcloud_sub_pass_setup(sub, ob, gpumat);
+    draw::Batch *geom = pointcloud_sub_pass_setup(sub, ob_ref, res_handle, gpumat);
     /* Front-facing spheres only: back faces are for volumes. */
     sub.push_constant("ptcloud_backface", false);
     return geom;
@@ -423,7 +420,7 @@ void SyncModule::sync_light(Object *ob, ObjectHandle &handle)
   }
 
   /* Position from world matrix translation column. */
-  entry.data.position  = float3(entry.object_to_world[3]);
+  entry.data.position = float3(entry.object_to_world[3]);
   /* Lights shine down their local -Z axis. Normalized here so the shaders
    * do not have to, and so object scale cannot leak into the lighting. */
   entry.data.direction = -math::normalize(float3(entry.object_to_world[2]));
@@ -484,7 +481,8 @@ void SyncModule::sync_light(Object *ob, ObjectHandle &handle)
   else {
     const float threshold = max_ff(1e-16f, inst_.scene->eevee.light_threshold);
     const float max_power = math::reduce_max(color) * fabsf(power / 100.0f);
-    const float factor_power = max_fff(la->diff_fac, la->spec_fac, la->volume_fac) * max_power;
+    const float factor_power = max_ff(max_ff(la->diff_fac, la->spec_fac), la->volume_fac) *
+                               max_power;
     entry.data.attenuation = sqrtf(factor_power / threshold);
   }
 
@@ -503,4 +501,4 @@ void SyncModule::sync_light(Object *ob, ObjectHandle &handle)
 
 /** \} */
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

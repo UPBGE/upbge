@@ -6,17 +6,17 @@
 
 #include "BKE_mesh_types.hh"
 #include "BKE_object.hh"
-#include "BLI_math_geom.h"
+#include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix.hh"
-#include "BLI_math_rotation.h" /* DEG2RADF */
+#include "BLI_math_rotation_c.hh" /* DEG2RADF */
 #include "DNA_light_types.h"
 #include "DNA_object_types.h"
 #include "GPU_vertex_buffer.hh"
 #include "draw_cache_extract.hh" /* MeshBatchCache */
 
 #include <cfloat>
+#include <cmath>   /* sqrtf */
 #include <cstring> /* memcpy */
-#include <cmath> /* sqrtf */
 
 namespace blender::eevee_game {
 
@@ -60,12 +60,10 @@ void ShadowModule::allocate_static_atlas()
    * D32F avoids shadow acne at large world scales. */
   const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_ATTACHMENT | GPU_TEXTURE_USAGE_SHADER_READ;
 
-  static_atlas_tx_.ensure_2d(
-      gpu::TextureFormat::SFLOAT_32_DEPTH, int2(STATIC_ATLAS_RES), usage);
+  static_atlas_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_DEPTH, int2(STATIC_ATLAS_RES), usage);
 
-  /* Nearest + compare mode: PCF taps use sampler2DShadow hardware comparison. */
+  /* Nearest, no compare: the shaders compare the depths themselves. */
   GPU_texture_filter_mode(static_atlas_tx_, false);
-  GPU_texture_compare_mode(static_atlas_tx_, true);
 
   static_fb_.ensure(GPU_ATTACHMENT_TEXTURE(static_atlas_tx_));
   /* Bound until the moments of the variance filter are built. */
@@ -94,7 +92,6 @@ void ShadowModule::allocate_dynamic_atlas()
   dynamic_atlas_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_DEPTH, int2(atlas_res), usage);
 
   GPU_texture_filter_mode(dynamic_atlas_tx_, false);
-  GPU_texture_compare_mode(dynamic_atlas_tx_, true);
 
   dynamic_fb_.ensure(GPU_ATTACHMENT_TEXTURE(dynamic_atlas_tx_));
 }
@@ -382,8 +379,7 @@ void ShadowModule::punctual_faces_build(ShadowPunctual &slot,
   const float guard = 2.0f * SHADOW_FACE_GUARD_TEXELS / face_res;
   /* Cube: 90 degree faces widened by the guard band. Spot: its cone. */
   const float base_tan = is_cube ? 1.0f :
-                                   tanf(math::min(light.spot_angle, DEG2RADF(170.0f)) *
-                                        0.5f);
+                                   tanf(math::min(light.spot_angle, DEG2RADF(170.0f)) * 0.5f);
   const float tan_half = base_tan * (1.0f + guard);
   const float half_angle = atanf(tan_half);
   slot.proj = math::projection::perspective_fov(
@@ -596,8 +592,7 @@ void ShadowModule::end_sync()
     const uint64_t signature = caster_signature(slot.position, slot.radius);
     slot.needs_update = !cache.valid || cache.light_uid != slot.uid ||
                         cache.signature != signature || cache.proj != slot.proj ||
-                        cache.face_view0 != slot.face_view[0] ||
-                        cache.face_mask != slot.face_mask;
+                        cache.face_view0 != slot.face_view[0] || cache.face_mask != slot.face_mask;
     cache.light_uid = slot.uid;
     cache.face_mask = slot.face_mask;
     cache.face_view0 = slot.face_view[0];
@@ -607,11 +602,8 @@ void ShadowModule::end_sync()
 
     const int first = tile_count_;
     entries[slot.light_index].data.shadow_index = first;
-    punctual_tiles_write(slot,
-                         static_tile_origin(slot.atlas_index),
-                         STATIC_TILE_SIZE,
-                         STATIC_ATLAS_RES,
-                         0);
+    punctual_tiles_write(
+        slot, static_tile_origin(slot.atlas_index), STATIC_TILE_SIZE, STATIC_ATLAS_RES, 0);
     tiles_filter_write(first, entries[slot.light_index]);
   }
   /* Tiles nobody claimed this frame keep their depth but no longer match a
@@ -629,8 +621,7 @@ void ShadowModule::end_sync()
     const int2 origin = int2(int(slot.atlas_index) % tiles_per_side,
                              int(slot.atlas_index) / tiles_per_side) *
                         DYNAMIC_TILE_SIZE;
-    punctual_tiles_write(
-        slot, origin, DYNAMIC_TILE_SIZE, tiles_per_side * DYNAMIC_TILE_SIZE, 1);
+    punctual_tiles_write(slot, origin, DYNAMIC_TILE_SIZE, tiles_per_side * DYNAMIC_TILE_SIZE, 1);
     tiles_filter_write(first, entries[slot.light_index]);
   }
   tile_buf_.push_update();
@@ -701,8 +692,11 @@ void ShadowModule::set_view(View & /*view*/, int2 extent)
          static_moments_size_ != eevee.game_shadow_variance_size))
     {
       static_moments_size_ = eevee.game_shadow_variance_size;
-      build_local_moments(
-          static_moments_tx_, static_atlas_tx_, STATIC_ATLAS_RES, 0, eevee.game_shadow_variance_size);
+      build_local_moments(static_moments_tx_,
+                          static_atlas_tx_,
+                          STATIC_ATLAS_RES,
+                          0,
+                          eevee.game_shadow_variance_size);
       static_local_moments_dirty_ = false;
     }
     if (dynamic_atlas_tx_.is_valid() && !dynamic_punctual_.empty()) {
@@ -767,10 +761,7 @@ void ShadowModule::render_punctual(Framebuffer &fb,
     }
     View &view = view_ensure(views, int(slot.atlas_index) * 6 + f, "Shadow.Punctual");
     view.sync(slot.face_view[f], slot.proj);
-    render_tile(fb,
-                view,
-                face_origin_get(tile_origin, face_size, slot.face_count, f),
-                face_size);
+    render_tile(fb, view, face_origin_get(tile_origin, face_size, slot.face_count, f), face_size);
   }
 }
 
@@ -888,8 +879,7 @@ void ShadowModule::refit_bvh()
     if (src.mesh == nullptr || src.verts_num == 0 || src.mesh->runtime == nullptr) {
       continue;
     }
-    const auto *cache = static_cast<const draw::MeshBatchCache *>(
-        src.mesh->runtime->batch_cache);
+    const auto *cache = static_cast<const draw::MeshBatchCache *>(src.mesh->runtime->batch_cache);
     if (cache == nullptr) {
       continue;
     }
@@ -951,9 +941,8 @@ void ShadowModule::dispatch_pcf(int2 extent)
   rbufs.gbuffer.bind_resources(pcf_ps_);
 
   /* PCF reads from the static atlas (CSM cascades), the primary shadow source.
-   * Dynamic atlas is not sampled here; dynamic punctual shadows are a future pass. */
-  pcf_ps_.bind_texture("shadow_atlas", static_atlas_tx_);
-  /* Same texture without the compare (the default sampler is nearest, no compare). */
+   * Dynamic atlas is not sampled here; dynamic punctual shadows are a future pass. The default
+   * sampler: nearest, no compare. */
   pcf_ps_.bind_texture("shadow_atlas_depth", static_atlas_tx_, GPUSamplerState::default_sampler());
   const SceneEEVEE &eevee = inst_->scene->eevee;
   /* The sun's own filter. */
@@ -991,8 +980,7 @@ void ShadowModule::dispatch_pcf(int2 extent)
   float4 texel_size = float4(0.0f);
   for (int i = 0; i < MAX_SHADOW_CASCADES; ++i) {
     const bool used = i < int(cascades_.size());
-    pcf_ps_.push_constant(cascade_names[i],
-                          used ? cascades_[i].view_proj : float4x4::identity());
+    pcf_ps_.push_constant(cascade_names[i], used ? cascades_[i].view_proj : float4x4::identity());
     splits[i] = used ? cascades_[i].split_depth : 0.0f;
     /* Orthographic: the cascade width over the tile resolution. */
     texel_size[i] = used ? 2.0f / (cascades_[i].proj[0][0] * float(STATIC_TILE_SIZE)) : 0.0f;
@@ -1008,7 +996,8 @@ void ShadowModule::dispatch_pcf(int2 extent)
   pcf_ps_.push_constant("sun_tan_radius", sun_tan_radius_ * sun_softness_);
   pcf_ps_.push_constant("contact_distance",
                         contact ? math::max(eevee.game_shadow_contact_distance, 0.0f) : 0.0f);
-  pcf_ps_.push_constant("contact_thickness", math::max(eevee.game_shadow_contact_thickness, 1e-4f));
+  pcf_ps_.push_constant("contact_thickness",
+                        math::max(eevee.game_shadow_contact_thickness, 1e-4f));
   /* A temporal resolve (HWTAA, FSR) averages the frames: the sample disks turn every frame.
    * Without one a turning dither would crawl, it stays put. */
   const bool temporal = inst_->temporal.enabled() ||
@@ -1056,12 +1045,13 @@ void ShadowModule::dispatch_pcf(int2 extent)
 void ShadowModule::bind_resources(PassSimple &ps)
 {
   ps.bind_ssbo("shadow_tile_buf", &tile_buf_);
-  ps.bind_texture("shadow_static_atlas", static_atlas_tx_);
+  /* Nearest, no compare: the shaders compare the depths themselves. */
+  ps.bind_texture("shadow_static_atlas", static_atlas_tx_, GPUSamplerState::default_sampler());
   /* No face points into the dynamic atlas when it is off: any depth texture
    * satisfies the binding. */
   gpu::Texture *dynamic_atlas = dynamic_atlas_tx_.is_valid() ? (gpu::Texture *)dynamic_atlas_tx_ :
                                                                (gpu::Texture *)static_atlas_tx_;
-  ps.bind_texture("shadow_dynamic_atlas", dynamic_atlas);
+  ps.bind_texture("shadow_dynamic_atlas", dynamic_atlas, GPUSamplerState::default_sampler());
 }
 
 void ShadowModule::bind_depth_resources(PassSimple &ps)
@@ -1073,8 +1063,7 @@ void ShadowModule::bind_depth_resources(PassSimple &ps)
                                                                (gpu::Texture *)static_atlas_tx_;
   ps.bind_texture("shadow_dynamic_atlas_depth", dynamic_atlas, GPUSamplerState::default_sampler());
   /* By reference: set_view() builds them after this pass is set up. Linear, between mips. */
-  const GPUSamplerState linear_mip = {GPU_SAMPLER_FILTERING_LINEAR |
-                                      GPU_SAMPLER_FILTERING_MIPMAP};
+  const GPUSamplerState linear_mip = {GPU_SAMPLER_FILTERING_LINEAR | GPU_SAMPLER_FILTERING_MIPMAP};
   ps.bind_texture("shadow_static_moments_tx", &static_moments_bind_, linear_mip);
   ps.bind_texture("shadow_dynamic_moments_tx", &dynamic_moments_bind_, linear_mip);
 }
@@ -1112,17 +1101,14 @@ void ShadowModule::build_moments()
   moments_dirty_ = false;
 }
 
-void ShadowModule::build_local_moments(Texture &moments_tx,
-                                       gpu::Texture *atlas,
-                                       int atlas_res,
-                                       int atlas_id,
-                                       char size_option)
+void ShadowModule::build_local_moments(
+    Texture &moments_tx, gpu::Texture *atlas, int atlas_res, int atlas_id, char size_option)
 {
   /* A fraction of the atlas: the filter reads the penumbra footprint, wider than a texel
    * anyway, but thin occluders fade at coarse resolutions. The static atlas is 4096. */
   const int ratio = (size_option == SCE_EEVEE_GAME_SHADOW_VARIANCE_4096) ? 1 :
                     (size_option == SCE_EEVEE_GAME_SHADOW_VARIANCE_1024) ? 4 :
-                                                                            2;
+                                                                           2;
   const int2 res(math::max(atlas_res / ratio, 1));
   /* A new size rebuilds the static moments. */
   if (moments_tx.is_valid() && GPU_texture_width(moments_tx) != res.x) {

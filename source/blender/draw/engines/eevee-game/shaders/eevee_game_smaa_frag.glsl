@@ -43,7 +43,7 @@
 /* SMAA                                                                 */
 /* ------------------------------------------------------------------ */
 
-#include "infos/eevee_game_infos.hh"
+#include "infos/eevee_game_smaa_infos.hh"
 
 /* Adjust according to SMAA_STAGE for C++ compilation. */
 FRAGMENT_SHADER_CREATE_INFO(eevee_game_smaa_weight)
@@ -119,10 +119,13 @@ void main()
 
 #elif SMAA_STAGE == 1
   /* ---- Blend Weight Calculation ---- */
-  out_weights = SMAABlendingWeightCalculationPS(
-      uvs, pixcoord, offset,
-      edges_tx, area_tx, search_tx,
-      /* subsample_indices */ float4(0.0));
+  out_weights = SMAABlendingWeightCalculationPS(uvs,
+                                                pixcoord,
+                                                offset,
+                                                edges_tx,
+                                                area_tx,
+                                                search_tx,
+                                                /* subsample_indices */ float4(0.0));
 
 #elif SMAA_STAGE == 2
   /* ---- Neighbourhood Blending ---- */

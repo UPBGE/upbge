@@ -6,12 +6,12 @@
 #include "eevee_game_upscaling.hh"
 
 #include "BKE_compositor.hh"
-#include "BLI_time.h"
-#include "GPU_state.hh"
-#include "IMB_colormanagement.hh"
+#include "BLI_time.hh"
 #include "DNA_camera_types.h"
 #include "DNA_world_types.h"
 #include "DRW_render.hh"
+#include "GPU_state.hh"
+#include "IMB_colormanagement.hh"
 #include "draw_view_data.hh" /* DefaultFramebufferList */
 
 namespace blender::eevee_game {
@@ -145,8 +145,9 @@ void Film::write_viewport_compositor_passes()
 {
   const DRWContext *draw_ctx = inst_.draw_ctx;
   use_mist_pass_ = draw_ctx != nullptr && draw_ctx->viewport != nullptr &&
-                   draw_ctx->is_viewport_compositor_enabled() &&
-                   bke::compositor::get_used_passes(*inst_.scene, inst_.view_layer)
+                   draw_ctx->is_viewport_compositor_used() &&
+                   bke::compositor::get_used_passes(
+                       *inst_.scene, inst_.view_layer, bke::compositor::ExecutionMode::Preview)
                        .contains(RE_PASSNAME_MIST);
   if (!use_mist_pass_) {
     return;
@@ -158,8 +159,7 @@ void Film::write_viewport_compositor_passes()
   const float clip_near = ud.z_near;
   const float clip_far = ud.z_far;
   const float mist_start = world ? world->miststa : clip_near;
-  const float mist_distance = max_ff(world ? world->mistdist : fabsf(clip_far - clip_near),
-                                     1e-8f);
+  const float mist_distance = max_ff(world ? world->mistdist : fabsf(clip_far - clip_near), 1e-8f);
   float exponent = 1.0f;
   switch (world ? world->mistype : int(WO_MIST_LINEAR)) {
     case WO_MIST_QUADRATIC:
@@ -175,18 +175,16 @@ void Film::write_viewport_compositor_passes()
 
   /* The compositor expects its passes at the viewport size. */
   draw::TextureFromPool &mist_tx = DRW_viewport_pass_texture_get(RE_PASSNAME_MIST);
-  mist_tx.acquire(display_extent_, gpu::TextureFormat::SFLOAT_16);
+  mist_tx.acquire_2d(display_extent_, gpu::TextureFormat::SFLOAT_16);
 
   PassSimple &pass = mist_ps_;
   pass.init();
   pass.shader_set(inst_.shaders.static_shader_get(SH_FILM_MIST));
   pass.bind_texture("depth_tx", &inst_.render_buffers.depth_tx);
   pass.bind_image("out_mist_img", mist_tx);
-  pass.push_constant("mist_params",
-                     float4(1.0f / mist_distance,
-                            -mist_start / mist_distance,
-                            exponent,
-                            is_persp ? 1.0f : 0.0f));
+  pass.push_constant(
+      "mist_params",
+      float4(1.0f / mist_distance, -mist_start / mist_distance, exponent, is_persp ? 1.0f : 0.0f));
   pass.push_constant("ray_scale",
                      float2(1.0f / ud.projectionmat[0][0], 1.0f / ud.projectionmat[1][1]));
   pass.push_constant("z_planes", float2(clip_near, clip_far));
@@ -210,4 +208,4 @@ void Film::present(gpu::Texture *final_color_tx)
   inst_.manager->submit(present_ps_);
 }
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

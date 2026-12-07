@@ -54,8 +54,8 @@
 
 #undef DNA_GENFILE_VERSIONING_MACROS_LEGACY
 
-#include "BKE_mesh_legacy_convert.hh"
 #include "BKE_main.hh"
+#include "BKE_mesh_legacy_convert.hh"
 #include "BKE_modifier.hh"
 #include "BKE_node.hh"
 
@@ -451,100 +451,68 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       scene.eevee.shadow_pcf_grain = 1.0f;
     }
   }
-  /* EEVEE-Game settings. Files from before EEVEE Next already hold the bloom members, read
-   * back under their legacy names; newer files get the defaults. */
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "bloom_threshold")) {
+  if (!MAIN_VERSION_UPBGE_ATLEAST(bmain, 54, 1)) {
+    /* EEVEE-Game settings: files before them read 0, which turns most features off. Each one is
+     * checked on its own: files saved while they were in development hold some of them. */
     const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      copy_v3_v3(scene.eevee.bloom_color, default_eevee.bloom_color);
-      scene.eevee.bloom_threshold = default_eevee.bloom_threshold;
-      scene.eevee.bloom_knee = default_eevee.bloom_knee;
-      scene.eevee.bloom_intensity = default_eevee.bloom_intensity;
-      scene.eevee.bloom_clamp = default_eevee.bloom_clamp;
-      scene.eevee.bloom_radius = default_eevee.bloom_radius;
+    /* Files from before EEVEE Next already hold the bloom members, read back under their legacy
+     * names. */
+    if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "bloom_threshold")) {
+      for (Scene &scene : bmain->scenes) {
+        SceneEEVEE &eevee = scene.eevee;
+        copy_v3_v3(eevee.bloom_color, default_eevee.bloom_color);
+        eevee.bloom_threshold = default_eevee.bloom_threshold;
+        eevee.bloom_knee = default_eevee.bloom_knee;
+        eevee.bloom_intensity = default_eevee.bloom_intensity;
+        eevee.bloom_clamp = default_eevee.bloom_clamp;
+        eevee.bloom_radius = default_eevee.bloom_radius;
+      }
     }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "Light", "float", "bias")) {
-    for (Light &light : bmain->lights) {
-      light.bias = 1.0f;
+    auto version_game_setting = [&](const char *type, const char *name, auto SceneEEVEE::*member) {
+      if (DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", type, name)) {
+        return;
+      }
+      for (Scene &scene : bmain->scenes) {
+        scene.eevee.*member = default_eevee.*member;
+      }
+    };
+    version_game_setting("float", "game_batch_cell_size", &SceneEEVEE::game_batch_cell_size);
+    version_game_setting("char", "game_aa_method", &SceneEEVEE::game_aa_method);
+    version_game_setting("char", "game_upscale_quality", &SceneEEVEE::game_upscale_quality);
+    version_game_setting("float", "game_upscale_sharpness", &SceneEEVEE::game_upscale_sharpness);
+    version_game_setting("float", "game_gi_distance", &SceneEEVEE::game_gi_distance);
+    version_game_setting("int", "game_gi_ray_count", &SceneEEVEE::game_gi_ray_count);
+    version_game_setting("char", "game_gi_resolution", &SceneEEVEE::game_gi_resolution);
+    version_game_setting("float", "game_gi_patch_size", &SceneEEVEE::game_gi_patch_size);
+    version_game_setting("float", "game_gi_probe_spacing", &SceneEEVEE::game_gi_probe_spacing);
+    version_game_setting("float", "game_gi_update_rate", &SceneEEVEE::game_gi_update_rate);
+    version_game_setting("float", "game_gi_probe_refresh", &SceneEEVEE::game_gi_probe_refresh);
+    version_game_setting(
+        "float", "game_shadow_contact_distance", &SceneEEVEE::game_shadow_contact_distance);
+    version_game_setting(
+        "float", "game_shadow_contact_thickness", &SceneEEVEE::game_shadow_contact_thickness);
+    version_game_setting("char", "game_shadow_filter_size", &SceneEEVEE::game_shadow_filter_size);
+    version_game_setting("float", "game_ao_radius", &SceneEEVEE::game_ao_radius);
+    version_game_setting("float", "game_exposure_min", &SceneEEVEE::game_exposure_min);
+    version_game_setting("float", "game_exposure_max", &SceneEEVEE::game_exposure_max);
+    version_game_setting("float", "game_exposure_speed_up", &SceneEEVEE::game_exposure_speed_up);
+    version_game_setting(
+        "float", "game_exposure_speed_down", &SceneEEVEE::game_exposure_speed_down);
+    /* Same for the legacy shadow bias of the lights. */
+    if (!DNA_struct_member_exists(fd->filesdna, "Light", "float", "bias")) {
+      for (Light &light : bmain->lights) {
+        light.bias = 1.0f;
+      }
     }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_batch_cell_size")) {
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_batch_cell_size = 32.0f;
-    }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "char", "game_aa_method")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_aa_method = default_eevee.game_aa_method;
-      scene.eevee.game_upscale_quality = default_eevee.game_upscale_quality;
-      scene.eevee.game_upscale_sharpness = default_eevee.game_upscale_sharpness;
-    }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_gi_distance")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_gi_distance = default_eevee.game_gi_distance;
-      scene.eevee.game_gi_ray_count = default_eevee.game_gi_ray_count;
-      scene.eevee.game_gi_resolution = default_eevee.game_gi_resolution;
-    }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_gi_patch_size")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_gi_patch_size = default_eevee.game_gi_patch_size;
-      scene.eevee.game_gi_probe_spacing = default_eevee.game_gi_probe_spacing;
-    }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_gi_update_rate")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_gi_update_rate = default_eevee.game_gi_update_rate;
-      scene.eevee.game_gi_probe_refresh = default_eevee.game_gi_probe_refresh;
-    }
-  }
-  if (!DNA_struct_member_exists(
-          fd->filesdna, "SceneEEVEE", "float", "game_shadow_contact_distance"))
-  {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_shadow_contact_distance = default_eevee.game_shadow_contact_distance;
-      scene.eevee.game_shadow_contact_thickness = default_eevee.game_shadow_contact_thickness;
-    }
-  }
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "char", "game_shadow_filter_size")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_shadow_filter_size = default_eevee.game_shadow_filter_size;
-    }
-  }
-  /* The radius of the screen space ambient occlusion (GTAO) was fixed: files before it read 0,
-   * which turns it off. */
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_ao_radius")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_ao_radius = default_eevee.game_ao_radius;
-    }
-  }
-  /* Automatic exposure: files before it read 0 limits and rates, which would hold it at 0. */
-  if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "float", "game_exposure_min")) {
-    const SceneEEVEE default_eevee;
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.game_exposure_min = default_eevee.game_exposure_min;
-      scene.eevee.game_exposure_max = default_eevee.game_exposure_max;
-      scene.eevee.game_exposure_speed_up = default_eevee.game_exposure_speed_up;
-      scene.eevee.game_exposure_speed_down = default_eevee.game_exposure_speed_down;
-    }
-  }
-  /* Decals: files before them read 0 opacity, fade and angle, and no surface property. */
-  if (!DNA_struct_member_exists(fd->filesdna, "Object", "int", "game_decal_flag")) {
-    const Object default_object;
-    for (Object &ob : bmain->objects) {
-      ob.game_decal_flag = default_object.game_decal_flag;
-      ob.game_decal_opacity = default_object.game_decal_opacity;
-      ob.game_decal_angle = default_object.game_decal_angle;
-      ob.game_decal_fade = default_object.game_decal_fade;
+    /* Decals: no opacity, fade, angle or surface property otherwise. */
+    if (!DNA_struct_member_exists(fd->filesdna, "Object", "int", "game_decal_flag")) {
+      const Object default_object;
+      for (Object &ob : bmain->objects) {
+        ob.game_decal_flag = default_object.game_decal_flag;
+        ob.game_decal_opacity = default_object.game_decal_opacity;
+        ob.game_decal_angle = default_object.game_decal_angle;
+        ob.game_decal_fade = default_object.game_decal_fade;
+      }
     }
   }
 }

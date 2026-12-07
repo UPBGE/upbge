@@ -2,20 +2,21 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "BLI_time.h"
+#include "BLI_time.hh"
 
-#include "BLI_math_vector.h" /* copy_v3_fl() */
+#include "BKE_image.hh"
+#include "BKE_image_gpu.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_material.hh"
 #include "BKE_node.hh"
 #include "BKE_node_legacy_types.hh"
-#include "BKE_image.hh"
-#include "NOD_shader.h"
+#include "BLI_math_vector_c.hh" /* copy_v3_fl() */
 #include "DNA_material_types.h"
+#include "NOD_shader.h"
 
 #include "GPU_material.hh"
 
-#include "BLI_listbase.h"
+#include "BLI_listbase.hh"
 #include "BLI_task.hh"
 
 #include "eevee_game_instance.hh"
@@ -41,15 +42,17 @@ MaterialModule::MaterialModule(GameInstance &inst) : inst_(inst)
     bNodeTree *ntree = diffuse_mat->nodetree;
     diffuse_mat->surface_render_method = MA_SURFACE_METHOD_FORWARD;
 
-    bNode *bsdf   = bke::node_add_static_node(nullptr, *ntree, SH_NODE_BSDF_DIFFUSE);
-    bNodeSocket *color = bke::node_find_socket(*bsdf, SOCK_IN, "Color");
+    bNode *bsdf = bke::node_add_static_node(nullptr, *ntree, SH_NODE_BSDF_DIFFUSE);
+    bNodeSocket *color = bke::node_find_socket(*bsdf, SOCK_IN, "Color"_ustr);
     /* 0.18 = middle grey, standard VFX reference reflectance */
     copy_v3_fl((static_cast<bNodeSocketValueRGBA *>(color->default_value))->value, 0.18f);
 
     bNode *output = bke::node_add_static_node(nullptr, *ntree, SH_NODE_OUTPUT_MATERIAL);
     bke::node_add_link(*ntree,
-                       *bsdf,   *bke::node_find_socket(*bsdf,   SOCK_OUT, "BSDF"),
-                       *output, *bke::node_find_socket(*output, SOCK_IN,  "Surface"));
+                       *bsdf,
+                       *bke::node_find_socket(*bsdf, SOCK_OUT, "BSDF"_ustr),
+                       *output,
+                       *bke::node_find_socket(*output, SOCK_IN, "Surface"_ustr));
     bke::node_set_active(*ntree, *output);
   }
   {
@@ -57,16 +60,18 @@ MaterialModule::MaterialModule(GameInstance &inst) : inst_(inst)
     bNodeTree *ntree = metallic_mat->nodetree;
     metallic_mat->surface_render_method = MA_SURFACE_METHOD_FORWARD;
 
-    bNode *bsdf      = bke::node_add_static_node(nullptr, *ntree, SH_NODE_BSDF_GLOSSY);
-    bNodeSocket *color     = bke::node_find_socket(*bsdf, SOCK_IN, "Color");
-    bNodeSocket *roughness = bke::node_find_socket(*bsdf, SOCK_IN, "Roughness");
+    bNode *bsdf = bke::node_add_static_node(nullptr, *ntree, SH_NODE_BSDF_GLOSSY);
+    bNodeSocket *color = bke::node_find_socket(*bsdf, SOCK_IN, "Color"_ustr);
+    bNodeSocket *roughness = bke::node_find_socket(*bsdf, SOCK_IN, "Roughness"_ustr);
     copy_v3_fl((static_cast<bNodeSocketValueRGBA *>(color->default_value))->value, 1.0f);
     (static_cast<bNodeSocketValueFloat *>(roughness->default_value))->value = 0.0f;
 
     bNode *output = bke::node_add_static_node(nullptr, *ntree, SH_NODE_OUTPUT_MATERIAL);
     bke::node_add_link(*ntree,
-                       *bsdf,   *bke::node_find_socket(*bsdf,   SOCK_OUT, "BSDF"),
-                       *output, *bke::node_find_socket(*output, SOCK_IN,  "Surface"));
+                       *bsdf,
+                       *bke::node_find_socket(*bsdf, SOCK_OUT, "BSDF"_ustr),
+                       *output,
+                       *bke::node_find_socket(*output, SOCK_IN, "Surface"_ustr));
     bke::node_set_active(*ntree, *output);
   }
   {
@@ -81,15 +86,17 @@ MaterialModule::MaterialModule(GameInstance &inst) : inst_(inst)
     error_mat_ = BKE_id_new_nomain<blender::Material>("EEVEE_GAME error");
     bNodeTree *ntree = error_mat_->nodetree;
 
-    bNode *bsdf  = bke::node_add_static_node(nullptr, *ntree, SH_NODE_EMISSION);
-    bNodeSocket *color = bke::node_find_socket(*bsdf, SOCK_IN, "Color");
-    copy_v3_fl3((static_cast<bNodeSocketValueRGBA *>(color->default_value))->value,
-                1.0f, 0.0f, 1.0f);
+    bNode *bsdf = bke::node_add_static_node(nullptr, *ntree, SH_NODE_EMISSION);
+    bNodeSocket *color = bke::node_find_socket(*bsdf, SOCK_IN, "Color"_ustr);
+    copy_v3_fl3(
+        (static_cast<bNodeSocketValueRGBA *>(color->default_value))->value, 1.0f, 0.0f, 1.0f);
 
     bNode *output = bke::node_add_static_node(nullptr, *ntree, SH_NODE_OUTPUT_MATERIAL);
     bke::node_add_link(*ntree,
-                       *bsdf,   *bke::node_find_socket(*bsdf,   SOCK_OUT, "Emission"),
-                       *output, *bke::node_find_socket(*output, SOCK_IN,  "Surface"));
+                       *bsdf,
+                       *bke::node_find_socket(*bsdf, SOCK_OUT, "Emission"_ustr),
+                       *output,
+                       *bke::node_find_socket(*output, SOCK_IN, "Surface"_ustr));
     bke::node_set_active(*ntree, *output);
   }
 }
@@ -109,20 +116,20 @@ MaterialModule::~MaterialModule()
 
 void MaterialModule::begin_sync()
 {
-  queued_shaders_count          = 0;
-  queued_textures_count         = 0;
+  queued_shaders_count = 0;
+  queued_textures_count = 0;
   queued_optimize_shaders_count = 0;
 
   /* Respect ViewLayer material override if set */
   material_override = inst_.view_layer ?
-      DEG_get_evaluated(inst_.depsgraph, inst_.view_layer->mat_override) :
-      nullptr;
+                          DEG_get_evaluated(inst_.depsgraph, inst_.view_layer->mat_override) :
+                          nullptr;
 
   /* Snapshot the global GPU pass compilation counter so we can detect
    * newly compiled shaders this frame and reset FSR temporal accumulation. */
-  uint64_t next_update    = GPU_pass_global_compilation_count();
-  gpu_pass_last_update_   = gpu_pass_next_update_;
-  gpu_pass_next_update_   = next_update;
+  uint64_t next_update = GPU_pass_global_compilation_count();
+  gpu_pass_last_update_ = gpu_pass_next_update_;
+  gpu_pass_next_update_ = next_update;
 
   texture_loading_queue_.clear();
   material_map_.clear();
@@ -151,11 +158,6 @@ void MaterialModule::end_sync()
     }
   });
 
-  /* Tag is not thread-safe; must be done on the main thread */
-  for (GPUMaterialTexture *tex : texture_loading_queue_) {
-    BKE_image_tag_time(tex->ima);
-  }
-
   /* GPU upload: requires a valid GL/Vulkan context — not parallelisable */
   for (GPUMaterialTexture *tex : texture_loading_queue_) {
     BLI_assert(tex->ima);
@@ -163,13 +165,8 @@ void MaterialModule::end_sync()
 
     const bool use_tile_mapping = tex->tiled_mapping_name[0];
     ImageUser *iuser = tex->iuser_available ? &tex->iuser : nullptr;
-    ImageGPUTextures gputex = BKE_image_get_gpu_material_texture(
-        tex->ima, iuser, use_tile_mapping);
-
-    inst_.manager->acquire_texture(*gputex.texture);
-    if (gputex.tile_mapping) {
-      inst_.manager->acquire_texture(*gputex.tile_mapping);
-    }
+    /* The draw manager holds the textures of the materials it binds. */
+    BKE_image_ensure_gpu_material_texture(tex->ima, iuser, use_tile_mapping);
     GPU_debug_group_end();
   }
 
@@ -188,9 +185,7 @@ void MaterialModule::queue_texture_loading(GPUMaterial *gpumat)
     if (tex->ima) {
       const bool use_tile_mapping = tex->tiled_mapping_name[0];
       ImageUser *iuser = tex->iuser_available ? &tex->iuser : nullptr;
-      ImageGPUTextures gputex = BKE_image_get_gpu_material_texture_try(
-          tex->ima, iuser, use_tile_mapping);
-      if (*gputex.texture == nullptr) {
+      if (!BKE_image_has_gpu_material_texture(tex->ima, iuser, use_tile_mapping)) {
         texture_loading_queue_.append(tex);
       }
     }
@@ -215,16 +210,13 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
                                                eMaterialGeometry geometry_type,
                                                bool shadow_caster)
 {
-  bNodeTree *ntree = blender_mat->nodetree ? blender_mat->nodetree :
-                                             default_surface->nodetree;
+  bNodeTree *ntree = blender_mat->nodetree ? blender_mat->nodetree : default_surface->nodetree;
 
   /* In game (viewport) mode we always use deferred compilation so the
    * frame loop is never stalled by shader compilation. */
   const bool use_deferred = true;
 
-  const bool is_volume = ELEM(pipeline_type,
-                              MAT_PIPE_VOLUME_OCCUPANCY,
-                              MAT_PIPE_VOLUME_MATERIAL);
+  const bool is_volume = ELEM(pipeline_type, MAT_PIPE_VOLUME_OCCUPANCY, MAT_PIPE_VOLUME_MATERIAL);
   blender::Material *default_mat = is_volume ? default_volume : default_surface;
 
   MaterialPass matpass;
@@ -264,22 +256,23 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
 
   /* If a newly compiled shader appeared this frame, notify FSR to discard
    * temporal history to avoid ghosting on the newly-lit geometry. */
-  const bool pass_updated =
-      GPU_material_compilation_timestamp(matpass.gpumat) > gpu_pass_last_update_;
+  const bool pass_updated = GPU_material_compilation_timestamp(matpass.gpumat) >
+                            gpu_pass_last_update_;
   if (pass_updated) {
     inst_.upscale.notify_camera_cut();
   }
 
   /* Volume passes and transparent forward passes don't have a fixed sub-pass;
    * they create one per-object in material_sync() below. */
-  if (is_volume || (is_forward && GPU_material_flag_get(matpass.gpumat, GPU_MATFLAG_TRANSPARENT))) {
+  if (is_volume || (is_forward && GPU_material_flag_get(matpass.gpumat, GPU_MATFLAG_TRANSPARENT)))
+  {
     matpass.sub_pass = nullptr;
     return matpass;
   }
 
   /* Bin by shader key to avoid unnecessary shader switches in the draw list.
    * ShaderKey packs the gpu::Shader pointer + closure bits + blend flags into a uint64. */
-  ShaderKey shader_key(matpass.gpumat, blender_mat, MAT_PROBE_NONE);
+  ShaderKey shader_key(matpass.gpumat, blender_mat, MAT_PROBE_NONE, false);
   const uint64_t key_hash = shader_key.hash();
 
   /* Shadow casters get their own buckets: the same depth shader may also be
@@ -296,8 +289,8 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
     /* Each material gets its own sub of the shader sub so per-material uniforms
      * (color, roughness, etc.) are isolated from other materials using the same shader. */
     matpass.sub_pass = &shader_sub->sub(GPU_material_get_name(matpass.gpumat));
-    matpass.sub_pass->material_set(*inst_.manager, matpass.gpumat, true,
-                                   inst_.anisotropic_filtering);
+    matpass.sub_pass->material_set(
+        *inst_.manager, matpass.gpumat, true, inst_.anisotropic_filtering);
   }
   else {
     matpass.sub_pass = nullptr;
@@ -319,31 +312,30 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
  * ================================================================ */
 
 Material &MaterialModule::material_sync(Object *ob,
-                                         blender::Material *blender_mat,
-                                         eMaterialGeometry geometry_type,
-                                         bool has_motion)
+                                        blender::Material *blender_mat,
+                                        eMaterialGeometry geometry_type,
+                                        bool has_motion)
 {
   const bool hide_on_camera = ob->visibility_flag & OB_HIDE_CAMERA;
 
   /* Volume objects */
   if (geometry_type == MAT_GEOM_VOLUME) {
     /* Key: pack geometry + volume pipeline + visibility into a single uint64 */
-    MaterialKey mat_key(blender_mat, geometry_type, MAT_PIPE_VOLUME_MATERIAL,
-                        ob->visibility_flag);
+    MaterialKey mat_key(blender_mat, geometry_type, MAT_PIPE_VOLUME_MATERIAL, ob->visibility_flag);
     Material &mat = material_map_.lookup_or_add_cb(mat_key.hash(), [&]() {
       Material m = {};
-      m.volume_occupancy = material_pass_get(ob, blender_mat,
-                                             MAT_PIPE_VOLUME_OCCUPANCY, MAT_GEOM_VOLUME);
-      m.volume_material  = material_pass_get(ob, blender_mat,
-                                             MAT_PIPE_VOLUME_MATERIAL,  MAT_GEOM_VOLUME);
-      m.has_volume   = true;
-      m.has_surface  = false;
+      m.volume_occupancy = material_pass_get(
+          ob, blender_mat, MAT_PIPE_VOLUME_OCCUPANCY, MAT_GEOM_VOLUME);
+      m.volume_material = material_pass_get(
+          ob, blender_mat, MAT_PIPE_VOLUME_MATERIAL, MAT_GEOM_VOLUME);
+      m.has_volume = true;
+      m.has_surface = false;
       return m;
     });
 
     if (hide_on_camera) {
       mat.volume_occupancy.sub_pass = nullptr;
-      mat.volume_material.sub_pass  = nullptr;
+      mat.volume_material.sub_pass = nullptr;
     }
     return mat;
   }
@@ -376,10 +368,11 @@ Material &MaterialModule::material_sync(Object *ob,
     }
 
     /* Depth/velocity prepass */
-    const eMaterialPipeline prepass_pipe =
-        use_forward ? (has_motion ? MAT_PIPE_PREPASS_FORWARD_VELOCITY : MAT_PIPE_PREPASS_FORWARD) :
-                      (has_motion ? MAT_PIPE_PREPASS_DEFERRED_VELOCITY :
-                                    MAT_PIPE_PREPASS_DEFERRED);
+    const eMaterialPipeline prepass_pipe = use_forward ?
+                                               (has_motion ? MAT_PIPE_PREPASS_FORWARD_VELOCITY :
+                                                             MAT_PIPE_PREPASS_FORWARD) :
+                                               (has_motion ? MAT_PIPE_PREPASS_DEFERRED_VELOCITY :
+                                                             MAT_PIPE_PREPASS_DEFERRED);
     m.prepass = hide_on_camera ? MaterialPass() :
                                  material_pass_get(ob, blender_mat, prepass_pipe, geometry_type);
     if (hide_on_camera) {
@@ -398,20 +391,20 @@ Material &MaterialModule::material_sync(Object *ob,
     m.shadow = MaterialPass();
 
     m.has_surface = GPU_material_has_surface_output(m.shading.gpumat);
-    m.has_volume  = GPU_material_has_volume_output(m.shading.gpumat);
+    m.has_volume = GPU_material_has_volume_output(m.shading.gpumat);
 
     /* Volume embedded in a mesh material (e.g. glass with interior scatter) */
     if (m.has_volume && !hide_on_camera) {
-      m.volume_occupancy = material_pass_get(ob, blender_mat,
-                                             MAT_PIPE_VOLUME_OCCUPANCY, geometry_type);
-      m.volume_material  = material_pass_get(ob, blender_mat,
-                                             MAT_PIPE_VOLUME_MATERIAL,  geometry_type);
+      m.volume_occupancy = material_pass_get(
+          ob, blender_mat, MAT_PIPE_VOLUME_OCCUPANCY, geometry_type);
+      m.volume_material = material_pass_get(
+          ob, blender_mat, MAT_PIPE_VOLUME_MATERIAL, geometry_type);
     }
 
     const bool is_transparent = GPU_material_flag_get(m.shading.gpumat, GPU_MATFLAG_TRANSPARENT);
     m.is_alpha_blend_transparent = use_forward && is_transparent;
-    m.has_transparent_shadows    = (blender_mat->blend_flag & MA_BL_TRANSPARENT_SHADOW) &&
-                                   is_transparent;
+    m.has_transparent_shadows = (blender_mat->blend_flag & MA_BL_TRANSPARENT_SHADOW) &&
+                                is_transparent;
     /* Blended surfaces have no opaque prepass, so no caster either: they get
      * one drawn from the lights only. With transparent shadows, the material's
      * own depth shader, whose alpha hash discards in proportion to the
@@ -511,9 +504,8 @@ MaterialArray &MaterialModule::material_array_get(Object *ob, bool has_motion)
 
   const int mat_count = BKE_object_material_used_with_fallback_eval(*ob);
   for (auto i : IndexRange(mat_count)) {
-    blender::Material *blender_mat = material_override ?
-                                         material_override :
-                                         material_from_slot(ob, i);
+    blender::Material *blender_mat = material_override ? material_override :
+                                                         material_from_slot(ob, i);
     Material &mat = material_sync(ob, blender_mat, to_material_geometry(ob), has_motion);
     /* Copy the whole struct: material_sync() may reallocate its container
      * on the next call, invalidating references. */
@@ -528,13 +520,13 @@ MaterialArray &MaterialModule::material_array_get(Object *ob, bool has_motion)
  * ================================================================ */
 
 Material &MaterialModule::material_get(Object *ob,
-                                        bool has_motion,
-                                        int mat_nr,
-                                        eMaterialGeometry geometry_type)
+                                       bool has_motion,
+                                       int mat_nr,
+                                       eMaterialGeometry geometry_type)
 {
   blender::Material *blender_mat = material_override ? material_override :
                                                        material_from_slot(ob, mat_nr);
   return material_sync(ob, blender_mat, geometry_type, has_motion);
 }
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

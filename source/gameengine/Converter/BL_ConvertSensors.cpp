@@ -42,10 +42,10 @@
 /* #include "DNA_material_types.h"
 #include "DNA_object_types.h"
 #include "DNA_sensor_types.h"
-#include "wm_event_types.h"
+#include "wm_event_types.hh"
                                  * probably misplaced */
 #ifdef _MSC_VER
-//#  include "BLI_winstuff.h"
+// #  include "BLI_winstuff.h"
 #endif
 
 #include "BL_DataConversion.h"
@@ -177,10 +177,11 @@ void BL_ConvertSensors(blender::Object *blenderobject,
           /* filter on the incoming subjects, might be empty */
           const std::string subject = msgSens->subject;
 
-          gamesensor = new SCA_NetworkMessageSensor(eventmgr,      // our eventmanager
-                                                    NetworkMessageScene,  // our NetworkMessageScene
-                                                    gameobj,       // the sensor controlling object
-                                                    subject);      // subject to filter on
+          gamesensor = new SCA_NetworkMessageSensor(
+              eventmgr,             // our eventmanager
+              NetworkMessageScene,  // our NetworkMessageScene
+              gameobj,              // the sensor controlling object
+              subject);             // subject to filter on
           break;
         }
         case SENS_NEAR: {

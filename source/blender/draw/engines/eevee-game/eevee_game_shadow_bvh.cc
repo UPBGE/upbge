@@ -15,7 +15,7 @@
 #include "BLI_math_matrix.hh"
 #include "BLI_set.hh"
 #include "BLI_task.hh"
-#include "BLI_time.h"
+#include "BLI_time.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
@@ -81,8 +81,7 @@ void ShadowBVH::ensure_placeholders()
 {
   if (!node_buf_) {
     const float4 node[4] = {};
-    node_buf_ = GPU_storagebuf_create_ex(
-        sizeof(node), node, GPU_USAGE_STATIC, "ShadowBVH.Nodes");
+    node_buf_ = GPU_storagebuf_create_ex(sizeof(node), node, GPU_USAGE_STATIC, "ShadowBVH.Nodes");
   }
   if (!tri_buf_) {
     const float4 tri[3] = {};
@@ -293,8 +292,10 @@ void ShadowBVH::upload_deform_layout(const Map<uint32_t, const Mesh *> &meshes)
     levels.extend(by_depth[depth]);
   }
 
-  deform_node_buf_ = GPU_storagebuf_create_ex(
-      size_t(node_total) * sizeof(float4), nodes.data(), GPU_USAGE_STATIC, "ShadowBVH.DeformNodes");
+  deform_node_buf_ = GPU_storagebuf_create_ex(size_t(node_total) * sizeof(float4),
+                                              nodes.data(),
+                                              GPU_USAGE_STATIC,
+                                              "ShadowBVH.DeformNodes");
   deform_tri_buf_ = GPU_storagebuf_create_ex(
       size_t(tri_total) * sizeof(float4), tris.data(), GPU_USAGE_STATIC, "ShadowBVH.DeformTris");
   deform_index_buf_ = GPU_storagebuf_create_ex(size_t(indices.size()) * sizeof(uint4),
@@ -440,8 +441,8 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
       skinned = (amd->modifier.mode & eModifierMode_Realtime) != 0;
     }
     /* Deformed on the GPU while playing (GPU skinning, the other GPU deform modifiers, a Python
-     * script): the evaluated mesh here stays in the rest pose, the positions come from the position
-     * VBO it is drawn with. */
+     * script): the evaluated mesh here stays in the rest pose, the positions come from the
+     * position VBO it is drawn with. */
     const Mesh *mesh_orig = id_cast<const Mesh *>(DEG_get_original(ob)->data);
     const bool gpu_deformed = mesh_orig && mesh_orig->is_running_gpu_animation_playback != 0 &&
                               mesh_orig->verts_num == mesh->verts_num;
@@ -614,8 +615,7 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
   for (const Deforming &df : deforming) {
     if (df.gpu_deformed) {
       const DeformBlas &d = deform_blas_.lookup(df.uid);
-      gpu_sources_.append(
-          {id_cast<const Mesh *>(df.ob->data), int(d.vert_offset), d.verts_num});
+      gpu_sources_.append({id_cast<const Mesh *>(df.ob->data), int(d.vert_offset), d.verts_num});
     }
   }
   if (!gpu_sources_.is_empty()) {
@@ -673,11 +673,8 @@ void ShadowBVH::end_sync(bool needed, Depsgraph *depsgraph)
     add_instance(blas_.lookup(mv.key), mv.ob->object_to_world(), false, false);
   }
   for (const Deforming &df : deforming) {
-    add_instance(deform_blas_.lookup(df.uid).blas,
-                 df.ob->object_to_world(),
-                 false,
-                 true,
-                 df.gpu_deformed);
+    add_instance(
+        deform_blas_.lookup(df.uid).blas, df.ob->object_to_world(), false, true, df.gpu_deformed);
   }
   instance_count_ = int(instances.size() / INSTANCE_FLOAT4);
   if (instance_count_ > 0) {

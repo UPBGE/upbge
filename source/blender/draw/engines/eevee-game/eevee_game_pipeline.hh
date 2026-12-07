@@ -3,24 +3,24 @@
 
 #pragma once
 
-#include "eevee_game_defines.hh"
-#include "GPU_texture.hh"
-#include "GPU_framebuffer.hh"
-#include "GPU_material.hh"
-#include "draw_pass.hh"
-#include "DRW_gpu_wrapper.hh" /* TextureFromPool */
-#include "DNA_object_types.h"
-#include "DNA_material_types.h"
 #include "../eevee/eevee_material.hh"        /* eMaterialPipeline, eClosureBits */
 #include "../eevee/eevee_pipeline.hh"        /* UtilityTexture */
 #include "../eevee/eevee_sampling_shared.hh" /* SamplingData */
 #include "../eevee/eevee_uniform_shared.hh"  /* UniformData, CameraData */
+#include "DNA_material_types.h"
+#include "DNA_object_types.h"
+#include "DRW_gpu_wrapper.hh" /* TextureFromPool */
+#include "GPU_framebuffer.hh"
+#include "GPU_material.hh"
+#include "GPU_texture.hh"
+#include "draw_pass.hh"
+#include "eevee_game_defines.hh"
 
 namespace blender::eevee_game {
 
 struct AASettings {
-  bool   enabled = true;
-  AAMode mode    = AAMode::FXAA;
+  bool enabled = true;
+  AAMode mode = AAMode::FXAA;
 };
 
 /* AAModule: spatial Anti-Aliasing (FXAA and SMAA).
@@ -126,10 +126,10 @@ class PipelineModule {
    * Uploads the uniform buffer when it changes. */
   void ray_type_set(eevee::RayPipelineType ray_type)
   {
-    eevee::UniformData &data = eevee_uniform_buf_;
-    if (data.pipeline.ray_type != ray_type) {
-      data.pipeline.ray_type = ray_type;
-      eevee_uniform_buf_.push_update();
+    eevee::PipelineInfoData &data = eevee_pipeline_buf_;
+    if (data.ray_type != ray_type) {
+      data.ray_type = ray_type;
+      eevee_pipeline_buf_.push_update();
     }
   }
   /* Irradiance grids the surfaces sample, known once they are loaded, after the sync. */
@@ -182,20 +182,20 @@ class PipelineModule {
     return camera_curr_buf_;
   }
 
-  AAModule   aa;
+  AAModule aa;
   AASettings aa_settings;
 
  private:
-  GameInstance  *inst_;
-  ShaderModule  *shaders_;
+  GameInstance *inst_;
+  ShaderModule *shaders_;
 
   /* Opaque deferred: prepass fills depth + velocity, gbuffer_ps fills EEVEE's
    * G-Buffer and writes emission, lighting_ps decodes the G-Buffer and adds
    * the lit radiance. */
   struct DeferredLayer {
-    PassMain  prepass_ps{"Deferred.Prepass"};
-    PassMain  prepass_velocity_ps{"Deferred.PrepassVelocity"};
-    PassMain  gbuffer_ps{"Deferred.GBuffer"};
+    PassMain prepass_ps{"Deferred.Prepass"};
+    PassMain prepass_velocity_ps{"Deferred.PrepassVelocity"};
+    PassMain gbuffer_ps{"Deferred.GBuffer"};
     PassSimple lighting_ps_{"Deferred.Lighting"};
   } opaque_layer_;
 
@@ -268,6 +268,11 @@ class PipelineModule {
 
   /* `uniform_buf`: camera, film extent, render pass indices, pipeline flags. */
   UniformBuffer<eevee::UniformData> eevee_uniform_buf_ = {"eevee_uniform_buf"};
+  /* Pipeline infos (ray type of the Light Path node, alpha hash...) and ray tracing settings of
+
+   * * EEVEE's Uniform table, next to eevee_uniform_buf_. */
+  UniformBuffer<eevee::PipelineInfoData> eevee_pipeline_buf_ = {"eevee_pipeline_buf"};
+  UniformBuffer<eevee::RayTraceData> eevee_raytrace_buf_ = {"eevee_raytrace_buf"};
   /* `sampling_buf`: per-sample random numbers. With no accumulation there is
    * a single sample, so it stays zero: alpha hash and jittered effects get a
    * fixed, temporally stable pattern. */
@@ -290,4 +295,4 @@ class PipelineModule {
   eevee::eClosureBits closure_bits_ = eevee::CLOSURE_NONE;
 };
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

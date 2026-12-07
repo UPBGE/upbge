@@ -16,7 +16,7 @@
  * and SMAANeighborhoodBlending respectively.
  */
 
-#include "infos/eevee_game_infos.hh"
+#include "infos/eevee_game_smaa_infos.hh"
 
 /* Adjust according to SMAA_STAGE for C++ compilation. */
 VERTEX_SHADER_CREATE_INFO(eevee_game_smaa_weight)

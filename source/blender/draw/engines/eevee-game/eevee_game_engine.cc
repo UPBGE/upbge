@@ -8,8 +8,8 @@
 
 #include "DNA_node_types.h"
 
-#include "RE_pipeline.h"
 #include "DRW_render.hh"
+#include "RE_pipeline.h"
 
 #include "../eevee/eevee_shader.hh"
 
@@ -55,13 +55,11 @@ static void eevee_game_render(RenderEngine *engine, Depsgraph *depsgraph)
 }
 
 static void eevee_game_render_update_passes(RenderEngine *engine,
-                                            Scene        *scene,
-                                            ViewLayer    *view_layer)
+                                            Scene *scene,
+                                            ViewLayer *view_layer)
 {
-  RE_engine_register_pass(
-      engine, scene, view_layer, RE_PASSNAME_COMBINED, 4, "RGBA", SOCK_RGBA);
-  RE_engine_register_pass(
-      engine, scene, view_layer, RE_PASSNAME_VECTOR, 4, "XYZW", SOCK_VECTOR);
+  RE_engine_register_pass(engine, scene, view_layer, RE_PASSNAME_COMBINED, 4, "RGBA", SOCK_RGBA);
+  RE_engine_register_pass(engine, scene, view_layer, RE_PASSNAME_VECTOR, 4, "XYZW", SOCK_VECTOR);
 }
 
 /* ---- Engine Type ----
@@ -73,24 +71,24 @@ static void eevee_game_render_update_passes(RenderEngine *engine,
  * materials are EEVEE's (see ED_view3d_engine_type() and the preview job).
  * Python panels list it as 'BLENDER_EEVEE_GAME' in their COMPAT_ENGINES. */
 RenderEngineType DRW_engine_viewport_eevee_game_type = {
-    /* next */                nullptr,
-    /* prev */                nullptr,
-    /* idname */              "BLENDER_EEVEE_GAME",
-    /* name */                N_("EEVEE Game"),
-    /* flag */                RE_INTERNAL | RE_USE_PREVIEW | RE_USE_GPU_CONTEXT |
-                              RE_USE_STEREO_VIEWPORT,
-    /* update */              nullptr,
-    /* render */              &eevee_game_render,
+    /* next */ nullptr,
+    /* prev */ nullptr,
+    /* idname */ "BLENDER_EEVEE_GAME",
+    /* name */ N_("EEVEE Game"),
+    /* flag */ RE_INTERNAL | RE_USE_PREVIEW | RE_USE_GPU_CONTEXT | RE_USE_STEREO_VIEWPORT,
+    /* update */ nullptr,
+    /* render */ &eevee_game_render,
     /* render_frame_finish */ nullptr,
-    /* draw */                nullptr,
-    /* bake */                nullptr,
-    /* view_update */         nullptr,
-    /* view_draw */           nullptr,
-    /* update_script_node */  nullptr,
+    /* draw */ nullptr,
+    /* bake */ nullptr,
+    /* view_update */ nullptr,
+    /* view_draw */ nullptr,
+    /* view_pause */ nullptr,
+    /* view_resume */ nullptr,
+    /* update_script_node */ nullptr,
     /* update_render_passes */ &eevee_game_render_update_passes,
     /* update_custom_camera */ nullptr,
-    /* draw_engine */         nullptr,
-    /* rna_ext */             {nullptr, nullptr, nullptr},
+    /* rna_ext */ {nullptr, nullptr, nullptr},
 };
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

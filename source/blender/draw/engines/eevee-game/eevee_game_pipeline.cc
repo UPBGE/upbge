@@ -4,8 +4,8 @@
 #include "eevee_game_pipeline.hh"
 #include "eevee_game_instance.hh"
 
-#include "BLI_smaa_textures.h"
-#include "BLI_string.h"
+#include "BLI_smaa_textures.hh"
+#include "BLI_string.hh"
 
 #include "DNA_world_types.h"
 
@@ -167,6 +167,8 @@ void PipelineModule::begin_sync()
     pass->init();
     pass->bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
     pass->bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+    pass->bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
+    pass->bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
     pass->bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
     inst_->velocity.bind_resources(*pass);
     pass->bind_ubo(VELOCITY_CAMERA_PREV_BUF, &camera_prev_buf_);
@@ -180,6 +182,8 @@ void PipelineModule::begin_sync()
     pass.init();
     pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
     pass.bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+    pass.bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
+    pass.bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
     pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
   }
   {
@@ -195,6 +199,8 @@ void PipelineModule::begin_sync()
     pass.bind_ssbo(CRYPTOMATTE_BUF_SLOT, &cryptomatte_dummy_buf_);
     pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
     pass.bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+    pass.bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
+    pass.bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
     pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
     /* Materials with an Ambient Occlusion node trace the Hi-Z pyramid. */
     pass.bind_texture(HIZ_TEX_SLOT, &inst_->hiz_buffer.front.ref_tx_);
@@ -216,6 +222,8 @@ void PipelineModule::begin_sync()
     pass.bind_texture(HIZ_TEX_SLOT, &inst_->hiz_buffer.front.ref_tx_);
     pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
     pass.bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+    pass.bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
+    pass.bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
     pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
   }
 
@@ -275,6 +283,8 @@ template<typename PassT> void PipelineModule::forward_resources_bind(PassT &pass
    * by slot: the generated shaders are only known per sub-pass. */
   pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
   pass.bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+  pass.bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
+  pass.bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
   pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
   pass.bind_texture(HIZ_TEX_SLOT, &inst_->hiz_buffer.front.ref_tx_);
   light_data_bind(pass);
@@ -358,10 +368,11 @@ void PipelineModule::eevee_resources_update(int normal_layer_count)
                     (1.0f + sce_eevee.fast_gi_quality * 4.0f);
     ao.angle_bias = 1.0f / max_ff(1e-8f, 1.0f - sce_eevee.fast_gi_bias);
     ao.thickness_near = sce_eevee.fast_gi_thickness_near;
-    ao.thickness_far = sce_eevee.fast_gi_thickness_far;
     /* NDC [-1..1] range: twice the pixel size. */
     ao.pixel_size = float2(2.0f) / float2(render_extent);
-    data.raytrace.thickness = sce_eevee.ray_tracing_options.screen_trace_thickness;
+    eevee::RayTraceData &raytrace = eevee_raytrace_buf_;
+    raytrace.thickness = sce_eevee.ray_tracing_options.screen_trace_thickness;
+    eevee_raytrace_buf_.push_update();
   }
 
   /* No render passes and no AOVs: -1 makes the shader skip the image write. */
@@ -385,11 +396,13 @@ void PipelineModule::eevee_resources_update(int normal_layer_count)
 
   /* Alpha hash at pixel scale: with a single sample per pixel, sub-pixel
    * noise would never converge, it would only flicker. */
-  data.pipeline.alpha_hash_scale = 1.0f;
-  data.pipeline.ray_type = eevee::RAY_TYPE_CAMERA;
-  data.pipeline.is_main_view_inverted = math::is_negative(float3x3(ud.viewmat));
+  eevee::PipelineInfoData &pipeline = eevee_pipeline_buf_;
+  pipeline.alpha_hash_scale = 1.0f;
+  pipeline.ray_type = eevee::RAY_TYPE_CAMERA;
+  pipeline.is_main_view_inverted = math::is_negative(float3x3(ud.viewmat));
   /* Thickness / object data live in the last normal layer. */
-  data.pipeline.gbuffer_additional_data_layer_id = normal_layer_count - 1;
+  pipeline.gbuffer_additional_data_layer_id = normal_layer_count - 1;
+  eevee_pipeline_buf_.push_update();
 
   /* Froxel mapping of the voxelized volume shaders. */
   inst_->volume.eevee_data_fill(data.volumes);
@@ -418,10 +431,9 @@ void PipelineModule::sync()
   const int bin_count = eevee::to_gbuffer_bin_count(closure_bits_);
   const int header_layers = 2;
   const int closure_layers = 2 * bin_count;
-  const int normal_layers = bin_count +
-                            count_bits_i(closure_bits_ & (eevee::CLOSURE_SSS |
-                                                          eevee::CLOSURE_TRANSLUCENT |
-                                                          eevee::CLOSURE_REFRACTION));
+  const int normal_layers = bin_count + count_bits_i(closure_bits_ & (eevee::CLOSURE_SSS |
+                                                                      eevee::CLOSURE_TRANSLUCENT |
+                                                                      eevee::CLOSURE_REFRACTION));
   rbufs.gbuffer.acquire(extent, header_layers, closure_layers, normal_layers);
   decal_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(rbufs.combined_tx));
 
@@ -482,17 +494,14 @@ void PipelineModule::sync()
      * and taps of each light are in its shadow tiles (ShadowModule::tiles_filter_write()). */
     const SceneEEVEE &eevee = inst_->scene->eevee;
     const bool contact = (eevee.game_flag & SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED) == 0;
-    lighting_buf_.shadow_contact_distance = contact ?
-                                                math::max(eevee.game_shadow_contact_distance,
-                                                          0.0f) :
-                                                0.0f;
-    lighting_buf_.shadow_contact_thickness = math::max(eevee.game_shadow_contact_thickness,
-                                                       1e-4f);
+    lighting_buf_.shadow_contact_distance = contact ? math::max(eevee.game_shadow_contact_distance,
+                                                                0.0f) :
+                                                      0.0f;
+    lighting_buf_.shadow_contact_thickness = math::max(eevee.game_shadow_contact_thickness, 1e-4f);
     /* The sample disks turn every frame only when a temporal resolve averages the frames. */
     const bool temporal = inst_->temporal.enabled() ||
                           inst_->upscale_settings.mode != UpscaleMode::OFF;
-    lighting_buf_.shadow_noise_frame = temporal ? int(inst_->frame_state.frame_index & 1023u) :
-                                                  0;
+    lighting_buf_.shadow_noise_frame = temporal ? int(inst_->frame_state.frame_index & 1023u) : 0;
     lighting_buf_.use_indirect_diffuse = (eevee.game_flag & SCE_EEVEE_GAME_GI_DISABLED) == 0;
     lighting_buf_.use_indirect_specular = (eevee.game_flag &
                                            SCE_EEVEE_GAME_REFLECTIONS_DISABLED) == 0;
@@ -540,12 +549,9 @@ void PipelineModule::sync()
   /* ---- Local soft shadows, before the deferred lighting ---- */
   {
     const int layers = lighting_buf_.local_shadow_layers;
-    const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ |
-                                   GPU_TEXTURE_USAGE_SHADER_WRITE;
-    local_shadow_tx_.ensure_2d_array(gpu::TextureFormat::UNORM_8,
-                                     (layers > 0) ? extent : int2(1),
-                                     math::max(layers, 1),
-                                     usage);
+    const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE;
+    local_shadow_tx_.ensure_2d_array(
+        gpu::TextureFormat::UNORM_8, (layers > 0) ? extent : int2(1), math::max(layers, 1), usage);
     if (layers > 0) {
       local_shadow_raw_tx_.ensure_2d_array(gpu::TextureFormat::UNORM_8, extent, layers, usage);
     }
@@ -756,7 +762,7 @@ void PipelineModule::render(View &view, Framebuffer &combined_fb)
 
   const bool use_fsr = inst_->upscale.is_initialized();
   if (use_fsr) {
-    opaque_copy_tx_.acquire(extent, gpu::TextureFormat::SFLOAT_16_16_16_16);
+    opaque_copy_tx_.acquire_2d(extent, gpu::TextureFormat::SFLOAT_16_16_16_16);
     /* GPU_texture_copy(dst, src) */
     GPU_texture_copy(opaque_copy_tx_, rbufs.combined_tx);
     combined_fb.bind();
@@ -822,9 +828,8 @@ PassMain::Sub *PipelineModule::material_add(Object * /*ob*/,
       /* Reversed depth (1 = near): the nearest fragment has the greatest value.
        * Unit range clip control is what EEVEE's vertex stage is written for.
        * Color: the object id (HWTAA) and the motion vector of the velocity variant. */
-      sub.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_WRITE_COLOR |
-                    DRW_STATE_DEPTH_GREATER_EQUAL | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                    cull_state);
+      sub.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_GREATER_EQUAL |
+                    DRW_STATE_CLIP_CONTROL_UNIT_RANGE | cull_state);
       sub.shader_set(GPU_material_get_shader(gpumat));
       return &sub;
     }
@@ -846,9 +851,8 @@ PassMain::Sub *PipelineModule::material_add(Object * /*ob*/,
     case MAT_PIPE_PREPASS_FORWARD:
     case MAT_PIPE_PREPASS_FORWARD_VELOCITY: {
       PassMain::Sub &sub = prepass.sub(GPU_material_get_name(gpumat));
-      sub.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_WRITE_COLOR |
-                    DRW_STATE_DEPTH_GREATER_EQUAL | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
-                    cull_state);
+      sub.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_GREATER_EQUAL |
+                    DRW_STATE_CLIP_CONTROL_UNIT_RANGE | cull_state);
       sub.shader_set(GPU_material_get_shader(gpumat));
       return &sub;
     }
@@ -896,6 +900,8 @@ template<typename PassT> void PipelineModule::eevee_globals_bind(PassT &pass)
 {
   pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
   pass.bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+  pass.bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
+  pass.bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
   pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
 }
 template void PipelineModule::eevee_globals_bind(PassSimple &pass);

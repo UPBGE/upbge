@@ -1764,8 +1764,8 @@ static wmOperatorStatus gi_bake_invoke(bContext *C, wmOperator *op, const wmEven
 {
   wmWindowManager *wm = CTX_wm_manager(C);
   Scene *scene = CTX_data_scene(C);
-  if (WM_jobs_test(wm, scene, WM_JOB_TYPE_RENDER) ||
-      WM_jobs_test(wm, scene, WM_JOB_TYPE_LIGHT_BAKE))
+  if (WM_jobs_has_running(wm, scene, WM_JOB_TYPE_RENDER) ||
+      WM_jobs_has_running(wm, scene, WM_JOB_TYPE_LIGHT_BAKE))
   {
     BKE_report(op->reports, RPT_WARNING, "Cannot bake while rendering or baking");
     return OPERATOR_CANCELLED;
@@ -1804,7 +1804,7 @@ static wmOperatorStatus gi_bake_invoke(bContext *C, wmOperator *op, const wmEven
 static wmOperatorStatus gi_bake_modal(bContext *C, wmOperator *op, const wmEvent * /*event*/)
 {
   GIBakeOperatorData *op_data = static_cast<GIBakeOperatorData *>(op->customdata);
-  if (WM_jobs_test(CTX_wm_manager(C), op_data->scene, WM_JOB_TYPE_LIGHT_BAKE)) {
+  if (WM_jobs_has_running(CTX_wm_manager(C), op_data->scene, WM_JOB_TYPE_LIGHT_BAKE)) {
     return OPERATOR_PASS_THROUGH;
   }
   /* The job data (and its report) is freed with the job: nothing to read here any more. */

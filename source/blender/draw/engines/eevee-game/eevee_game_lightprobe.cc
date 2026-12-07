@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 
-#include "BLI_math_constants.h"
+#include "BLI_math_constants.hh"
 #include "BLI_math_matrix.hh"
 
 #include "DNA_ID.h"
@@ -600,16 +600,14 @@ void SphereProbeModule::end_sync()
   }
   /* Not Texture::ensure_cube_array() alone: it compares the cube map count with the depth of
    * the texture, which counts faces, and would make a new array every frame. */
-  const bool realloc = !radiance_tx_.is_valid() ||
-                       GPU_texture_width(radiance_tx_) != resolution ||
+  const bool realloc = !radiance_tx_.is_valid() || GPU_texture_width(radiance_tx_) != resolution ||
                        GPU_texture_layer_count(radiance_tx_) != 6 * (count + 1);
   if (realloc) {
     radiance_tx_.free();
     radiance_tx_.ensure_cube_array(gpu::TextureFormat::SFLOAT_16_16_16_16,
                                    resolution,
                                    count + 1,
-                                   GPU_TEXTURE_USAGE_SHADER_READ |
-                                       GPU_TEXTURE_USAGE_SHADER_WRITE,
+                                   GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE,
                                    nullptr,
                                    WORLD_CUBE_MIP_COUNT);
     /* Written as 2D arrays, 6 layers per cube map, one view per mip. */

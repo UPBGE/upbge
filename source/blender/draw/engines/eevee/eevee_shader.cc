@@ -760,6 +760,8 @@ static SlotAllocator add_pipeline_create_info(gpu::shader::ShaderCreateInfo &inf
                             "use_forward_lighting",
                             (pipeline_type == MAT_PIPE_FORWARD) ||
                                 ((pipeline_type == MAT_PIPE_DEFERRED) && use_shader_to_rgba));
+  /* UPBGE: set by the game engine's forward surfaces (eevee_game_shader.cc). */
+  info.compilation_constant(Type::bool_t, "use_game_lighting", false);
   info.compilation_constant(Type::bool_t, "use_raycast", use_raycast);
   info.compilation_constant(Type::bool_t, "use_additional_data", use_additional_data);
 
