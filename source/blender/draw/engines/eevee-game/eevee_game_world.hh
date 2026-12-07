@@ -52,6 +52,11 @@ class WorldModule {
    * the direction toward it and its irradiance. False while there is none, or before the first
    * capture of the world was read back (the frame after it). */
   bool sun_get(float3 &r_direction, float3 &r_irradiance);
+  /* A capture extracted a sun that the lights do not have yet: the next sync adds it. */
+  bool sun_pending() const
+  {
+    return sun_readback_;
+  }
 
   /* Makes the lighting maps again at the next sync: the radiance array was reallocated. */
   void lighting_tag()

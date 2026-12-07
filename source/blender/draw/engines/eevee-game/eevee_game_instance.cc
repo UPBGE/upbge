@@ -15,9 +15,9 @@
 #include "DNA_camera_types.h"
 
 #include "../eevee/eevee_shader.hh"
+#include "BLI_math_half.hh"
 #include "DNA_scene_types.h"
 #include "DNA_world_types.h"
-#include "BLI_math_half.hh"
 
 namespace blender::eevee_game {
 
@@ -192,7 +192,7 @@ void GameInstance::begin_sync()
   frame_state.history_valid = (frame_state.frame_index > 1) && !frame_state.camera_cut;
   if (frame_state.camera_cut) {
     upscale.notify_camera_cut();
-    frame_state.camera_cut = false;  /* cleared after all modules have read it */
+    frame_state.camera_cut = false; /* cleared after all modules have read it */
   }
 
   film.sync();
@@ -255,7 +255,7 @@ void GameInstance::begin_sync()
   /* FSR3: advance the jitter sequence NOW so the offset is known before
    * the prepass and G-Buffer are rendered. apply_fsr3() reads the value back
    * later. Non-FSR path: no jitter. */
-  uniform_data.jitter = temporal.enabled()        ? temporal.advance_jitter() :
+  uniform_data.jitter = temporal.enabled()       ? temporal.advance_jitter() :
                         upscale.is_initialized() ? upscale.advance_jitter() :
                                                    float2(0.0f);
   uniform_data.delta_time = delta_time_ms * 0.001f;
@@ -400,6 +400,11 @@ void GameInstance::render_frame(RenderEngine *engine, RenderLayer *layer)
     render_sync();
   }
   render_sample();
+  /* The world sun is a light from the capture of the first sample: sync it and draw again. */
+  if (world.sun_pending()) {
+    render_sync();
+    render_sample();
+  }
   /* One sphere probe is captured per frame, from the second one (it needs the shadows of the
    * previous one): render until all of them are, then once more with them. */
   for (int i = 0; i < GAME_SPHERE_PROBE_MAX + 1 && sphere_probes.capture_pending(); i++) {
@@ -548,4 +553,4 @@ void LightModule::bind_resources(PassSimple &ps)
   ps.bind_ssbo("light_buf", &light_buf_);
 }
 
-} // namespace blender::eevee_game
+}  // namespace blender::eevee_game

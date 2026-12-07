@@ -56,6 +56,12 @@ void surf_world([[resource_table]] KernelGlobals &kg,
    * sky out. 1 everywhere gave the sky no coverage in Film present, and the editor background
    * showed through it with the spatial anti-aliasing (the temporal ones write 0). */
   frag_out.background.a = saturate(average(sd.transmittance)) * sd.holdout;
+
+  if (sd.ray_type == RAY_TYPE_CAMERA) {
+    /* The film holds 16 bit floats: a sun disc is far above their 65504. The capture of the
+     * world lighting is not clamped, the sun extraction needs the real value. */
+    frag_out.background.rgb = colorspace::brightness_clamp_max(frag_out.background.rgb, 65504.0f);
+  }
 }
 
 }  // namespace eevee_game

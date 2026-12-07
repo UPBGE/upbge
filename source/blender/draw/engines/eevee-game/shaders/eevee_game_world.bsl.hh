@@ -117,7 +117,7 @@ void sh_main([[resource_table]] SphericalHarmonics &srt,
 
 /* Clamps mip 0 of the capture in place, sums what it removed. One group. */
 struct Sun {
-  [[image(0, read_write, SFLOAT_16_16_16_16)]] image2DArray radiance_img;
+  [[image(0, read_write, SFLOAT_32_32_32_32)]] image2DArray radiance_img;
   [[storage(0, write)]] float4 (&out_sun_buf)[];
   [[push_constant]] const float sun_threshold;
 
@@ -177,6 +177,13 @@ void sun_main([[resource_table]] Sun &srt, [[local_invocation_index]] const uint
  * \{ */
 
 /* GGX pre-filtering of one mip of the lighting cube map, faces in Z. */
+/* The output is 16 bit floats: a sun disc left in the capture (no sun extraction) would be
+ * infinite there. */
+float3 clamp_to_half(float3 radiance)
+{
+  return colorspace::brightness_clamp_max(radiance, 65504.0f);
+}
+
 struct Prefilter {
   [[sampler(0)]] samplerCube radiance_tx;
   [[image(0, write, SFLOAT_16_16_16_16)]] image2DArray out_img;
@@ -206,7 +213,7 @@ void prefilter_main([[resource_table]] Prefilter &srt,
     /* Mirror: the source itself. */
     imageStore(srt.out_img,
                texel + int3(0, 0, srt.layer_offset),
-               float4(textureLod(srt.radiance_tx, N, 0.0f).rgb, 1.0f));
+               float4(clamp_to_half(textureLod(srt.radiance_tx, N, 0.0f).rgb), 1.0f));
     return;
   }
 
@@ -244,8 +251,9 @@ void prefilter_main([[resource_table]] Prefilter &srt,
     sum += textureLod(srt.radiance_tx, L, lod).rgb * NL;
     weight += NL;
   }
-  imageStore(
-      srt.out_img, texel + int3(0, 0, srt.layer_offset), float4(sum / max(weight, 1e-6f), 1.0f));
+  imageStore(srt.out_img,
+             texel + int3(0, 0, srt.layer_offset),
+             float4(clamp_to_half(sum / max(weight, 1e-6f)), 1.0f));
 }
 
 /** \} */

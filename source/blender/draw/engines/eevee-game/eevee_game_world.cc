@@ -65,7 +65,9 @@ void WorldModule::sync()
   /* Full chain on the source: the filtering reads it at the footprint of
    * each sample. */
   const int source_mips = int(log2f(float(capture_res_))) + 1;
-  radiance_tx_.ensure_cube(gpu::TextureFormat::SFLOAT_16_16_16_16,
+  /* 32 bit floats: a sky sun disc is far above the 65504 of 16 bit floats, and the sun
+   * extraction needs its real radiance. */
+  radiance_tx_.ensure_cube(gpu::TextureFormat::SFLOAT_32_32_32_32,
                            capture_res_,
                            GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT |
                                GPU_TEXTURE_USAGE_SHADER_WRITE,
