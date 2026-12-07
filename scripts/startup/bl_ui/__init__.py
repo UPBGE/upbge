@@ -55,7 +55,7 @@ _modules = [
     "properties_physics_fluid",
     "properties_physics_softbody",
     "properties_render",
-    "properties_render_eevee_game",
+    "properties_render_game",
     "properties_output",
     "properties_view_layer",
     "properties_scene",
