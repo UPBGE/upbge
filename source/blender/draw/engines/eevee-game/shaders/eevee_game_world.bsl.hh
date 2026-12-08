@@ -115,11 +115,15 @@ void sh_main([[resource_table]] SphericalHarmonics &srt,
 /** \name Sun extraction
  * \{ */
 
-/* Clamps mip 0 of the capture in place, sums what it removed. One group. */
+/* Clamps the capture faces in place, sums what it removed. One group. */
 struct Sun {
   [[image(0, read_write, SFLOAT_32_32_32_32)]] image2DArray radiance_img;
   [[storage(0, write)]] float4 (&out_sun_buf)[];
   [[push_constant]] const float sun_threshold;
+  /* Cube face of layer 0 of the image: one face, or the six from 0. */
+  [[push_constant]] const int face_offset;
+  /* First of the two float4 written. */
+  [[push_constant]] const int out_offset;
 
   [[shared]] float4 local_radiance[256];
   [[shared]] float4 local_direction[256];
@@ -128,16 +132,18 @@ struct Sun {
 [[compute, local_size(256)]]
 void sun_main([[resource_table]] Sun &srt, [[local_invocation_index]] const uint local_index)
 {
-  const int size = imageSize(srt.radiance_img).x;
+  const int3 image_size = imageSize(srt.radiance_img);
+  const int size = image_size.x;
   const int face_texels = size * size;
   const float texel_size = 2.0f / float(size);
 
   float4 radiance_sum = float4(0.0f);
   float4 direction_sum = float4(0.0f);
-  for (int i = int(local_index); i < 6 * face_texels; i += 256) {
-    int face = i / face_texels;
+  for (int i = int(local_index); i < image_size.z * face_texels; i += 256) {
+    int layer = i / face_texels;
+    int face = srt.face_offset + layer;
     int2 xy = int2((i % face_texels) % size, (i % face_texels) / size);
-    int3 texel = int3(xy, face);
+    int3 texel = int3(xy, layer);
     float2 st = (float2(xy) + 0.5f) * texel_size - 1.0f;
     float3 D = cube_face_direction(face, st);
     /* Solid angle of the texel: its area over the cube of its distance to the center. */
@@ -165,8 +171,8 @@ void sun_main([[resource_table]] Sun &srt, [[local_invocation_index]] const uint
   }
   barrier();
   if (local_index == 0u) {
-    srt.out_sun_buf[0] = srt.local_radiance[0];
-    srt.out_sun_buf[1] = srt.local_direction[0];
+    srt.out_sun_buf[srt.out_offset + 0] = srt.local_radiance[0];
+    srt.out_sun_buf[srt.out_offset + 1] = srt.local_direction[0];
   }
 }
 

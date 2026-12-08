@@ -96,9 +96,20 @@ class WorldModule {
   PassSimple background_ps_ = {"World.Background"};
   PassSimple sh_ps_ = {"World.SH"};
   PassSimple prefilter_ps_ = {"World.Prefilter"};
+  /* Sun extraction, per cube face, on a capture at the world probe resolution: the 128 texels
+   * of the lighting capture miss a sun disc of half a degree. Freed after the update. */
+  Texture sun_capture_tx_ = {"World.SunCapture"};
+  int sun_capture_res_ = 0;
   PassSimple sun_ps_ = {"World.Sun"};
-  /* [0].rgb: irradiance of the extracted sun. [1]: direction sum (xyz), weight sum (w). */
-  StorageArrayBuffer<float4, 2> sun_buf_ = {"World.Sun"};
+  /* Clamps the lighting capture as the extraction did the fine one, so the disc is not lit
+   * twice. Its sums are not used. */
+  PassSimple sun_clamp_ps_ = {"World.SunClamp"};
+  /* Cube face of the extraction pass, and the first sun_buf_ element it writes. */
+  int sun_face_ = 0;
+  int sun_out_offset_ = 0;
+  /* Per face f: [2f].rgb the irradiance of the extracted sun, [2f + 1] the direction sum
+   * (xyz) and weight sum (w). [12], [13]: the clamp of the lighting capture. */
+  StorageArrayBuffer<float4, 14> sun_buf_ = {"World.Sun"};
   /* The capture of this update extracts a sun, read back once by sun_get(). */
   bool use_sun_ = false;
   bool sun_readback_ = false;

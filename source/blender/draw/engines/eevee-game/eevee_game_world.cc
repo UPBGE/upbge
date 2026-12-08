@@ -91,16 +91,42 @@ void WorldModule::sync()
   }
 
   if (use_sun_) {
-    PassSimple &pass = sun_ps_;
-    pass.init();
-    pass.shader_set(inst_.shaders.static_shader_get(SH_WORLD_SUN));
-    pass.bind_image("radiance_img", radiance_tx_.mip_view(0));
-    pass.bind_ssbo("out_sun_buf", &sun_buf_);
-    pass.push_constant("sun_threshold", world->sun_threshold);
-    pass.dispatch(int3(1));
-    /* Before the mip chain is built from mip 0, and before the read back. */
-    pass.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH |
-                 GPU_BARRIER_TEXTURE_UPDATE | GPU_BARRIER_BUFFER_UPDATE);
+    /* As EEVEE, which extracts the sun from its world probe at this resolution. */
+    sun_capture_res_ = 1 << clamp_i(int(world->probe_resolution), 7, 11);
+    sun_capture_tx_.ensure_2d_array(gpu::TextureFormat::SFLOAT_32_32_32_32,
+                                    int2(sun_capture_res_),
+                                    1,
+                                    GPU_TEXTURE_USAGE_SHADER_READ |
+                                        GPU_TEXTURE_USAGE_ATTACHMENT |
+                                        GPU_TEXTURE_USAGE_SHADER_WRITE);
+    {
+      PassSimple &pass = sun_ps_;
+      pass.init();
+      pass.shader_set(inst_.shaders.static_shader_get(SH_WORLD_SUN));
+      pass.bind_image("radiance_img", sun_capture_tx_);
+      pass.bind_ssbo("out_sun_buf", &sun_buf_);
+      pass.push_constant("sun_threshold", world->sun_threshold);
+      pass.push_constant("face_offset", &sun_face_);
+      pass.push_constant("out_offset", &sun_out_offset_);
+      pass.dispatch(int3(1));
+      /* Before the next face is rendered over it, and before the read back. */
+      pass.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_FRAMEBUFFER |
+                   GPU_BARRIER_BUFFER_UPDATE);
+    }
+    {
+      PassSimple &pass = sun_clamp_ps_;
+      pass.init();
+      pass.shader_set(inst_.shaders.static_shader_get(SH_WORLD_SUN));
+      pass.bind_image("radiance_img", radiance_tx_.mip_view(0));
+      pass.bind_ssbo("out_sun_buf", &sun_buf_);
+      pass.push_constant("sun_threshold", world->sun_threshold);
+      pass.push_constant("face_offset", 0);
+      pass.push_constant("out_offset", 12);
+      pass.dispatch(int3(1));
+      /* Before the mip chain is built from mip 0. */
+      pass.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH |
+                   GPU_BARRIER_TEXTURE_UPDATE);
+    }
   }
 
   {
@@ -140,8 +166,13 @@ bool WorldModule::sun_get(float3 &r_direction, float3 &r_irradiance)
     /* Once per world update: waits for the extraction of the previous frame. */
     sun_readback_ = false;
     sun_buf_.read();
-    const float3 irradiance = sun_buf_[0].xyz();
-    const float4 direction_sum = sun_buf_[1];
+    /* The sums of the six faces. */
+    float3 irradiance = float3(0.0f);
+    float4 direction_sum = float4(0.0f);
+    for (int face = 0; face < 6; face++) {
+      irradiance += sun_buf_[2 * face].xyz();
+      direction_sum += sun_buf_[2 * face + 1];
+    }
     float len = 0.0f;
     const float3 direction = math::normalize_and_get_length(direction_sum.xyz(), len);
     has_sun_ = (direction_sum.w > 0.0f) && (len > 0.0f) && (math::reduce_max(irradiance) > 0.0f);
@@ -186,11 +217,22 @@ void WorldModule::render()
       capture_fb_.bind();
       inst_.manager->submit(capture_ps_, capture_view_);
     }
-    inst_.pipelines.ray_type_set(eevee::RAY_TYPE_CAMERA);
     if (use_sun_) {
-      inst_.manager->submit(sun_ps_);
+      for (int face = 0; face < 6; face++) {
+        capture_view_.sync(eevee::cubeface_mat(face), winmat);
+        capture_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE_LAYER(sun_capture_tx_, 0));
+        capture_fb_.bind();
+        inst_.manager->submit(capture_ps_, capture_view_);
+        sun_face_ = face;
+        sun_out_offset_ = 2 * face;
+        inst_.manager->submit(sun_ps_);
+      }
+      inst_.manager->submit(sun_clamp_ps_);
       sun_readback_ = true;
+      /* Only needed again at the next world update. */
+      sun_capture_tx_.free();
     }
+    inst_.pipelines.ray_type_set(eevee::RAY_TYPE_CAMERA);
   }
   else {
     const float4 color = float4(constant_color_, 1.0f);
