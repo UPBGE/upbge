@@ -177,7 +177,7 @@ class GameInstance : public DrawEngine {
   void draw(Manager &manager) final;
   /* Opaque prepass and G-Buffer of `view` in the [0, extent) corner of the frame's buffers,
    * for a sphere probe capture. Before the frame's own prepass. */
-  void capture_geometry(View &view, int extent);
+  void capture_geometry(View &view, int2 extent);
 
   /* Shared by the viewport and the F12 path. */
   void init(const int2 &output_res, const rcti *output_rect);
@@ -207,6 +207,8 @@ class GameInstance : public DrawEngine {
   VolumeProbeModule volume_probes;
   /* Reflection cube maps of the light probe objects, and the world one (layer 0). */
   SphereProbeModule sphere_probes;
+  /* Mirrors: the reflection of the planar light probe objects, rendered every frame. */
+  PlanarProbeModule planar_probes;
   /* Dynamic diffuse global illumination: probes around the camera traced in voxels. */
   DDGIModule ddgi;
   RadiosityModule radiosity;

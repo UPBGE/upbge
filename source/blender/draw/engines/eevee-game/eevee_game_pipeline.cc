@@ -619,6 +619,7 @@ void PipelineModule::sync()
   inst_->volume_probes.bind_resources(light_ps);
   inst_->sphere_probes.bind_radiance(light_ps);
   inst_->sphere_probes.bind_resources(light_ps);
+  inst_->planar_probes.bind_resources(light_ps);
   inst_->ddgi.bind_resources(light_ps);
   inst_->radiosity.bind_resources(light_ps);
   light_ps.bind_ubo("game_lighting_buf", &lighting_buf_);
@@ -636,11 +637,11 @@ void PipelineModule::sync()
   aa.sync_framebuffers(extent);
 }
 
-void PipelineModule::render_capture_gbuffer(View &view, int extent)
+void PipelineModule::render_capture_gbuffer(View &view, int2 extent)
 {
   GPU_debug_group_begin("Capture.GBuffer");
   inst_->render_buffers.gbuffer.bind(gbuffer_fb_);
-  GPU_framebuffer_viewport_set(gbuffer_fb_, 0, 0, extent, extent);
+  GPU_framebuffer_viewport_set(gbuffer_fb_, 0, 0, extent.x, extent.y);
   inst_->manager->submit(opaque_layer_.gbuffer_ps, view);
   GPU_framebuffer_viewport_reset(gbuffer_fb_);
   GPU_debug_group_end();

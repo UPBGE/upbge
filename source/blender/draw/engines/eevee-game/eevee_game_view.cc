@@ -188,7 +188,7 @@ void ShadingView::sync()
                       GPU_ATTACHMENT_TEXTURE(rbufs.combined_tx));
 }
 
-void ShadingView::render_capture_geometry(View &view, int extent)
+void ShadingView::render_capture_geometry(View &view, int2 extent)
 {
   GPU_debug_group_begin("Capture.Prepass");
   /* Reversed depth, cleared to far. Velocity and object ids are written too, and cleared by
@@ -196,10 +196,10 @@ void ShadingView::render_capture_geometry(View &view, int extent)
   prepass_fb_.bind();
   GPU_framebuffer_clear_depth(prepass_fb_, 0.0f);
   prepass_static_fb_.bind();
-  GPU_framebuffer_viewport_set(prepass_static_fb_, 0, 0, extent, extent);
+  GPU_framebuffer_viewport_set(prepass_static_fb_, 0, 0, extent.x, extent.y);
   inst_.manager->submit(inst_.pipelines.prepass_opaque_get(), view);
   prepass_fb_.bind();
-  GPU_framebuffer_viewport_set(prepass_fb_, 0, 0, extent, extent);
+  GPU_framebuffer_viewport_set(prepass_fb_, 0, 0, extent.x, extent.y);
   inst_.manager->submit(inst_.pipelines.prepass_opaque_velocity_get(), view);
   /* The viewport stays with the framebuffer: back to the whole frame. */
   GPU_framebuffer_viewport_reset(prepass_static_fb_);
@@ -236,6 +236,8 @@ void ShadingView::render()
   /* Sphere probe captures: they draw in this frame's buffers, before its prepass. */
   inst_.sphere_probes.update();
   inst_.pipelines.sphere_probe_count_set(inst_.sphere_probes.probe_count());
+  /* Mirror captures: they draw in this frame's buffers too, with this frame's camera. */
+  inst_.planar_probes.update(render_view_);
 
   /* ================================================================
    * Steps 1 + 2: Culling, Depth/Velocity Prepass, Hi-Z
@@ -257,6 +259,7 @@ void ShadingView::render()
   GPU_framebuffer_clear_color(combined_fb_, double4(inst_.world.background_clear_color()));
 
   inst_.pipelines.render(render_view_, combined_fb_);
+  inst_.planar_probes.display_draw(render_view_, combined_fb_);
 
   /* ================================================================
    * Step 4: Post-Processing chain

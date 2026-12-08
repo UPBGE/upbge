@@ -796,6 +796,7 @@ set(SHADER_SRC_EEVEE_GAME
   engines/eevee-game/shaders/eevee_game_gi_radiosity_lib.bsl.hh
   engines/eevee-game/shaders/eevee_game_gtao.bsl.hh
   engines/eevee-game/shaders/eevee_game_light_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_lightprobe_display.bsl.hh
   engines/eevee-game/shaders/eevee_game_lightprobe_lib.bsl.hh
   engines/eevee-game/shaders/eevee_game_local_shadow.bsl.hh
   engines/eevee-game/shaders/eevee_game_shadow_bvh_lib.bsl.hh

@@ -149,7 +149,7 @@ class PipelineModule {
   }
   /* G-Buffer of `view` in the [0, extent) corner of the frame's buffers, over the depth of a
    * capture prepass (sphere probes). */
-  void render_capture_gbuffer(View &view, int extent);
+  void render_capture_gbuffer(View &view, int2 extent);
   /* `eevee_game_light_data`: lights, their tile masks, shadows and world
    * lighting, by slot. */
   template<typename PassT> void light_data_bind(PassT &pass);

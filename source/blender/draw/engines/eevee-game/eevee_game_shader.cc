@@ -381,6 +381,9 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
       return "eevee_lightprobe_volume_load";
     case SH_SPHERE_PROBE_CAPTURE_LIGHT:
       return "eevee_game_sphere_capture_light";
+    /* Only compiled when a planar probe shows its preview plane, on first use. */
+    case SH_PLANAR_PROBE_DISPLAY:
+      return "eevee_game_planar_probe_display";
     /* Only compiled when the dynamic global illumination is used, on first use. */
     case SH_DDGI_CLEAR:
       return "eevee_game_ddgi_clear";

@@ -19,6 +19,11 @@
  * the probe object position, GGX pre-filtered like the world lighting, and blended into the
  * reflections of the points inside their influence volume. They are captured when they appear,
  * when one changes and when the world lighting changes, one per frame.
+ *
+ * Planar probes: mirrors. Every frame each one renders the scene seen by the camera mirrored by
+ * its plane (opaque prepass, G-Buffer and the lighting of the sphere probe captures), clipped by
+ * the plane, into a layer of a radiance array the size of the frame. The deferred lighting traces
+ * the smooth reflections in it, as EEVEE's planar ray tracing.
  */
 
 #include "BLI_map.hh"
@@ -50,6 +55,8 @@ struct ObjectHandle;
  * IRRADIANCE_BRICK_BUF_SLOT holds the world spherical harmonics here, and EEVEE only uses this
  * one during the surfel capture of a bake. */
 #define GAME_VOLUME_PROBE_BRICK_BUF_SLOT 5
+/* Uniform slot of the planar probe data in the deferred lighting, which uses no other there. */
+#define GAME_PLANAR_PROBE_BUF_SLOT 3
 
 class VolumeProbeModule {
  public:
@@ -236,6 +243,69 @@ class SphereProbeModule {
   /* Frames rendered: the shadow atlases are only there from the second one. */
   int frame_count_ = 0;
   uint64_t world_version_ = uint64_t(-1);
+};
+
+class PlanarProbeModule {
+ public:
+  PlanarProbeModule(GameInstance &inst) : inst_(inst) {}
+
+  void begin_sync();
+  /* A light probe object of type Plane. */
+  void sync_object(const Object *ob, ObjectHandle &handle);
+  void end_sync();
+
+  /**
+   * Renders the reflection of every probe for the camera of `main_view`. After the world
+   * lighting and the grids of the frame (the captures are lit with them), before the frame's
+   * own prepass (they draw in the frame's buffers).
+   */
+  void update(const View &main_view);
+
+  /* `eevee_game::PlanarProbes`. */
+  template<typename PassT> void bind_resources(PassT &pass)
+  {
+    pass.bind_ubo(GAME_PLANAR_PROBE_BUF_SLOT, &probes_buf_);
+    pass.bind_texture(PLANAR_PROBE_RADIANCE_TEX_SLOT, &radiance_tx_);
+  }
+
+  /**
+   * Draws the preview plane of the probes showing it (Show Preview Plane, while the overlays are
+   * shown), as EEVEE: the probe rectangle with its capture. After the frame's surfaces, depth
+   * tested against them.
+   */
+  void display_draw(View &view, Framebuffer &fb);
+
+ private:
+  struct Probe {
+    bool used = false;
+    /* Object transform, its Z axis normalized. */
+    float4x4 plane_to_world = float4x4::identity();
+    /* Distance behind the plane where the capture is clipped. */
+    float clip_offset = 0.0f;
+    /* Shows its preview plane. */
+    bool display = false;
+  };
+
+  void capture(int layer, View &view);
+
+  GameInstance &inst_;
+
+  Map<ObjectKey, Probe> probes_;
+
+  /* One layer per probe, the size of the frame. */
+  Texture radiance_tx_ = {"PlanarProbe.Radiance"};
+  Framebuffer capture_fb_ = {"PlanarProbe.Capture"};
+  View capture_view_ = {"PlanarProbe.Capture"};
+
+  UniformArrayBuffer<GamePlanarProbeData, GAME_PLANAR_PROBE_MAX> probes_buf_ = {
+      "PlanarProbe.Data"};
+
+  PassSimple light_ps_ = {"PlanarProbe.Light"};
+  PassSimple display_ps_ = {"PlanarProbe.Display"};
+  /* Third row of the camera view matrix, for the light pass. */
+  float4 main_view_z_ = float4(0.0f);
+  /* Preview planes in display_ps_. */
+  int display_count_ = 0;
 };
 
 }  // namespace blender::eevee_game

@@ -14,6 +14,7 @@
 #include "DNA_lightprobe_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_view3d_types.h"
 
 #include "DRW_render.hh"
 #include "GPU_debug.hh"
@@ -746,7 +747,7 @@ void SphereProbeModule::capture(Probe &probe)
     const float4x4 viewmat_face = math::translate(eevee::cubeface_mat(face), -location);
     capture_view_.sync(viewmat_face, winmat);
     /* Depth, closures and emission, in the corner of the frame's buffers. */
-    inst_.capture_geometry(capture_view_, res);
+    inst_.capture_geometry(capture_view_, int2(res));
     capture_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE_CUBEFACE(capture_tx_, face));
     capture_fb_.bind();
     inst_.manager->submit(light_ps_, capture_view_);
@@ -784,6 +785,196 @@ void SphereProbeModule::capture(Probe &probe)
   }
 
   GPU_debug_group_end();
+}
+
+}  // namespace blender::eevee_game
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Planar probes
+ * \{ */
+
+namespace blender::eevee_game {
+
+void PlanarProbeModule::begin_sync()
+{
+  for (Probe &probe : probes_.values()) {
+    probe.used = false;
+  }
+}
+
+void PlanarProbeModule::sync_object(const Object *ob, ObjectHandle &handle)
+{
+  const LightProbe &lp = DRW_object_get_data_for_drawing<const LightProbe>(*ob);
+  if (lp.type != LIGHTPROBE_TYPE_PLANE) {
+    return;
+  }
+  /* As EEVEE: the object scale gives the size of the mirror. */
+  Probe &probe = probes_.lookup_or_add_default(handle.object_key);
+  probe.used = true;
+  probe.plane_to_world = ob->object_to_world();
+  probe.plane_to_world.z_axis() = math::normalize(probe.plane_to_world.z_axis());
+  probe.clip_offset = lp.clipsta;
+  /* As EEVEE, which shows the preview plane with the overlays. */
+  const View3D *v3d = inst_.draw_ctx ? inst_.draw_ctx->v3d : nullptr;
+  probe.display = (lp.flag & LIGHTPROBE_FLAG_SHOW_DATA) && v3d &&
+                  (v3d->flag2 & V3D_HIDE_OVERLAYS) == 0;
+}
+
+void PlanarProbeModule::end_sync()
+{
+  probes_.remove_if([](auto item) { return !item.value.used; });
+}
+
+/**
+ * Replaces the near plane of the projection `winmat` by `clip_plane` (view space, the kept side
+ * positive, the camera on the negative side), keeping the far plane as close as it can (Eric
+ * Lengyel's oblique near-plane clipping). The surfaces draw with the projection only: nothing
+ * behind the mirror is drawn, without a clipped variant of every material shader.
+ */
+static float4x4 oblique_projection(float4x4 winmat, const float4 &clip_plane)
+{
+  /* The corner of the frustum opposite to the plane, in view space. */
+  const float4 corner = math::invert(winmat) * float4(math::sign(clip_plane.x),
+                                                     math::sign(clip_plane.y),
+                                                     1.0f,
+                                                     1.0f);
+  const float4 c = clip_plane * (2.0f / math::dot(clip_plane, corner));
+  /* Third row: c minus the fourth row. */
+  for (int col = 0; col < 4; col++) {
+    winmat[col][2] = c[col] - winmat[col][3];
+  }
+  return winmat;
+}
+
+void PlanarProbeModule::update(const View &main_view)
+{
+  const int count = min_ii(int(probes_.size()), GAME_PLANAR_PROBE_MAX);
+  const int2 extent = inst_.film.render_extent_get();
+  display_count_ = 0;
+  const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT;
+  if (count == 0) {
+    /* Bound by the deferred lighting all the same. */
+    radiance_tx_.ensure_2d_array(gpu::TextureFormat::SFLOAT_16_16_16_16, int2(1), 1, usage);
+    probes_buf_[0].layer = -1;
+    probes_buf_.push_update();
+    return;
+  }
+  radiance_tx_.ensure_2d_array(gpu::TextureFormat::SFLOAT_16_16_16_16, extent, count, usage);
+
+  RenderBuffers &rbufs = inst_.render_buffers;
+  /* Depth along the camera axis selects the sun cascades. */
+  const float4x4 &cam_viewmat = inst_.uniform_data.viewmat;
+  main_view_z_ = float4(cam_viewmat[0][2], cam_viewmat[1][2], cam_viewmat[2][2], cam_viewmat[3][2]);
+  {
+    PassSimple &pass = light_ps_;
+    pass.init();
+    pass.state_set(DRW_STATE_WRITE_COLOR);
+    pass.shader_set(inst_.shaders.static_shader_get(SH_SPHERE_PROBE_CAPTURE_LIGHT));
+    rbufs.gbuffer.bind_resources(pass);
+    pass.bind_texture("depth_tx", &rbufs.depth_tx);
+    pass.bind_texture("emission_tx", &rbufs.combined_tx);
+    inst_.pipelines.light_data_bind(pass);
+    inst_.volume_probes.bind_resources(pass);
+    inst_.ddgi.bind_resources(pass);
+    inst_.radiosity.bind_resources(pass);
+    pass.push_constant("main_view_z", &main_view_z_);
+    pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
+  }
+
+  GPU_debug_group_begin("PlanarProbe.Capture");
+  int layer = 0;
+  for (const Probe &probe : probes_.values()) {
+    if (layer == count) {
+      break;
+    }
+    const float4x4 world_to_plane = math::invert(probe.plane_to_world);
+    const float3 location = probe.plane_to_world.location();
+    /* Normal toward the camera. */
+    float3 normal = math::normalize(probe.plane_to_world.z_axis());
+    const float3 view_vec = main_view.is_persp() ? main_view.location() - location :
+                                                   -main_view.forward();
+    if (math::dot(view_vec, normal) < 0.0f) {
+      normal = -normal;
+    }
+
+    /* The camera mirrored by the plane, as EEVEE: the up axis inverted to keep the handedness,
+     * the vertical offset of the projection with it. The capture is upside down. */
+    const float4x4 reflection = probe.plane_to_world *
+                                math::from_scale<float4x4>(float3(1.0f, 1.0f, -1.0f)) *
+                                world_to_plane;
+    const float4x4 viewmat = math::from_scale<float4x4>(float3(1.0f, -1.0f, 1.0f)) *
+                             main_view.viewmat() * reflection;
+    float4x4 winmat = main_view.winmat();
+    winmat[2][1] = -winmat[2][1];
+    /* Nothing behind the mirror, past the clipping offset: kept where
+     * dot(normal, P - location) + clip_offset >= 0, in view space. */
+    const float4 world_plane = float4(normal, probe.clip_offset - math::dot(normal, location));
+    const float4x4 viewinv = math::invert(viewmat);
+    const float4 view_plane = float4(math::dot(world_plane, viewinv[0]),
+                                     math::dot(world_plane, viewinv[1]),
+                                     math::dot(world_plane, viewinv[2]),
+                                     math::dot(world_plane, viewinv[3]));
+    /* The mirrored camera is behind the plane, unless the camera is closer to the mirror than
+     * the offset: then the projection keeps its near plane. */
+    if (view_plane.w < 0.0f) {
+      winmat = oblique_projection(winmat, view_plane);
+    }
+    capture_view_.sync(viewmat, winmat);
+    capture(layer, capture_view_);
+
+    GamePlanarProbeData &data = probes_buf_[layer];
+    /* Rows of the transform (the matrices are stored by column). */
+    data.world_to_plane_x = float4(
+        world_to_plane[0][0], world_to_plane[1][0], world_to_plane[2][0], world_to_plane[3][0]);
+    data.world_to_plane_y = float4(
+        world_to_plane[0][1], world_to_plane[1][1], world_to_plane[2][1], world_to_plane[3][1]);
+    data.viewmat = viewmat;
+    data.winmat = winmat;
+    data.normal = normal;
+    data.layer = layer;
+
+    if (probe.display) {
+      if (display_count_ == 0) {
+        display_ps_.init();
+        display_ps_.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_WRITE_DEPTH |
+                              DRW_STATE_DEPTH_GREATER_EQUAL | DRW_STATE_CLIP_CONTROL_UNIT_RANGE |
+                              DRW_STATE_CULL_BACK);
+        display_ps_.shader_set(inst_.shaders.static_shader_get(SH_PLANAR_PROBE_DISPLAY));
+        display_ps_.bind_texture("planar_radiance_tx", &radiance_tx_);
+      }
+      display_ps_.push_constant("plane_to_world", probe.plane_to_world);
+      display_ps_.push_constant("layer", layer);
+      display_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 6);
+      display_count_++;
+    }
+    layer++;
+  }
+  GPU_debug_group_end();
+
+  if (layer < GAME_PLANAR_PROBE_MAX) {
+    probes_buf_[layer].layer = -1;
+  }
+  probes_buf_.push_update();
+}
+
+void PlanarProbeModule::display_draw(View &view, Framebuffer &fb)
+{
+  if (display_count_ == 0) {
+    return;
+  }
+  fb.bind();
+  inst_.manager->submit(display_ps_, view);
+}
+
+void PlanarProbeModule::capture(int layer, View &view)
+{
+  /* Depth, closures and emission, in the frame's buffers. */
+  inst_.capture_geometry(view, inst_.film.render_extent_get());
+  capture_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE_LAYER(radiance_tx_, layer));
+  capture_fb_.bind();
+  inst_.manager->submit(light_ps_, view);
 }
 
 }  // namespace blender::eevee_game

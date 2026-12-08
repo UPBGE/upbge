@@ -13,13 +13,14 @@
  *
  * The lights walked are those the tiled light culling found in the pixel's screen tile.
  *
- * Sphere capture: the lighting of one face of a sphere probe capture (SphereProbeModule). The
- * face was drawn into the corner of the frame's buffers by the opaque prepass and G-Buffer
- * passes: depth, closures, emission. Lit like the deferred pass, with what does not depend on
+ * Sphere and planar capture: the lighting of one face of a sphere probe capture
+ * (SphereProbeModule), or of the reflection of a planar probe (PlanarProbeModule). It was
+ * drawn into the frame's buffers (a cube face in their corner) by the opaque prepass and
+ * G-Buffer passes: depth, closures, emission. Lit like the deferred pass, with what does not depend on
  * the screen: every light (no tile culling, the tiles are the camera's), each with its shadow
  * from the atlases (the sun cascades are the camera's: points outside of them are unshadowed),
- * the irradiance grids and the world. No screen-space effect, and no sphere probe: the capture
- * would read itself.
+ * the irradiance grids and the world. No screen-space effect, and no sphere nor planar probe:
+ * the capture would read itself.
  */
 
 #include "draw_view.bsl.hh"
@@ -189,6 +190,7 @@ void light_frag([[resource_table]] const Deferred &srt,
                 [[resource_table]] const SoftShadowData &soft,
                 [[resource_table]] const VolumeProbes &grids,
                 [[resource_table]] const SphereProbes &sphere_probes,
+                [[resource_table]] const PlanarProbes &planar_probes,
                 [[resource_table]] const DDGIUniform &ddgi,
                 [[resource_table]] const DDGIAtlas &ddgi_atlas,
                 [[resource_table]] const Radiosity &radiosity,
@@ -327,6 +329,19 @@ void light_frag([[resource_table]] const Deferred &srt,
           specular = specular * (1.0f - reflection.a) + reflection.rgb;
           reflection_used = true;
         }
+        /* A mirror: its rendered reflection replaces the traced and the probe ones. */
+        const float planar_weight = PlanarProbes::weight(cl.data.x);
+        if (planar_weight > 0.0f && lights.game_lighting_buf.use_indirect_specular) {
+          const float3 R = reflect(-V, N);
+          const int planar = planar_probes.select_probe(P, R);
+          /* Step offset of the march: turns every frame under a temporal resolve. */
+          const float f = float(lights.game_lighting_buf.shadow_noise_frame);
+          const float noise = shadow_ign(frag_coord.xy + 0.5f + float2(f * 5.588238f, f * 7.0f));
+          float3 planar_radiance;
+          if (planar != -1 && planar_probes.trace(planar, P, R, noise, planar_radiance)) {
+            specular = mix(specular, planar_radiance, planar_weight);
+          }
+        }
         light_sum[i] += specular * ao;
         break;
       }
@@ -426,17 +441,28 @@ void capture_frag([[resource_table]] const Capture &srt,
   float3 P = view.point_screen_to_world(float3(v_in.screen_uv, depth));
   float3 V = view.world_incident_vector(P);
 
+  /* Alpha: the distance of the surface along the capture axis, 0 for the background. The planar
+   * probes trace the reflections against it, the sphere probes ignore it. */
   if (depth_raw == 0.0f) {
-    /* Nothing drawn: the world, seen from the capture point. */
-    frag_out.radiance = float4(lights.world_specular(-V, 0.0f), 1.0f);
+    /* Nothing drawn: the world along the ray of the pixel. Not toward a point of the far plane:
+     * the oblique near plane of a planar capture tilts it. */
+    const float2 ndc = v_in.screen_uv * 2.0f - 1.0f;
+    const float3 ray = (view.winmat[3][3] == 0.0f) ?
+                           float3((ndc.x + view.winmat[2][0]) / view.winmat[0][0],
+                                  (ndc.y + view.winmat[2][1]) / view.winmat[1][1],
+                                  -1.0f) :
+                           float3(0.0f, 0.0f, -1.0f);
+    const float3 D = normalize((view.viewinv * float4(ray, 0.0f)).xyz);
+    frag_out.radiance = float4(lights.world_specular(D, 0.0f), 0.0f);
     return;
   }
+  const float scene_depth = -view.point_world_to_view(P).z;
 
   float3 radiance = texelFetch(srt.emission_tx, texel, 0).rgb;
 
   const gbuffer::Layers gbuf = reader.read_layers(texel);
   if (gbuf.has_no_closure()) {
-    frag_out.radiance = float4(radiance, 1.0f);
+    frag_out.radiance = float4(radiance, scene_depth);
     return;
   }
 
@@ -499,7 +525,7 @@ void capture_frag([[resource_table]] const Capture &srt,
     radiance += light_sum[i] * float3(cl.color);
   }
 
-  frag_out.radiance = float4(radiance, 1.0f);
+  frag_out.radiance = float4(radiance, scene_depth);
 }
 
 /** \} */

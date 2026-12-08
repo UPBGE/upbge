@@ -12,6 +12,8 @@
 
 /* Sphere light probes, besides the world in layer 0 of the radiance array. */
 [[maybe_unused]] static constexpr int GAME_SPHERE_PROBE_MAX = 15;
+/* Planar light probes (mirrors), each a render of the scene per frame. */
+[[maybe_unused]] static constexpr int GAME_PLANAR_PROBE_MAX = 16;
 
 /* Automatic exposure (Film): bins of the histogram of log2 luminance. */
 [[maybe_unused]] static constexpr int EXPOSURE_BINS = 64;

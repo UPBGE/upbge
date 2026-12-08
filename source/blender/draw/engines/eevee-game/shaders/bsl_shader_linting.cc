@@ -23,6 +23,7 @@
 #include "eevee_game_gi_radiosity_lib.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_gtao.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_light_lib.bsl.hh" /* IWYU pragma: export */
+#include "eevee_game_lightprobe_display.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_lightprobe_lib.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_local_shadow.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_shadow_bvh_lib.bsl.hh" /* IWYU pragma: export */

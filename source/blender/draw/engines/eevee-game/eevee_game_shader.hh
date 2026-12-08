@@ -109,6 +109,8 @@ enum eShaderType {
   SH_VOLUME_PROBE_LOAD,
   /* Lighting of a sphere probe capture face. */
   SH_SPHERE_PROBE_CAPTURE_LIGHT,
+  /* Preview plane of a planar probe. */
+  SH_PLANAR_PROBE_DISPLAY,
 
   /* --- Dynamic global illumination (DDGIModule), compiled on first use --- */
   SH_DDGI_CLEAR,

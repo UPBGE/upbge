@@ -188,6 +188,20 @@ struct [[host_shared]] GameLightingData {
  * spaced along it, with unit circumradius. */
 #define DOF_SHAPE_LEN 256
 
+/* One planar probe (PlanarProbeModule): a mirror whose reflection is rendered every frame. */
+struct [[host_shared]] GamePlanarProbeData {
+  /** Matrices of the reflection capture: the camera mirrored by the plane. */
+  float4x4 viewmat;
+  float4x4 winmat;
+  /** Rows of the affine world to plane space transform: the mirror is the unit square there. */
+  float4 world_to_plane_x;
+  float4 world_to_plane_y;
+  /** Plane normal, toward the camera. */
+  packed_float3 normal;
+  /** Layer of the radiance array, -1 after the last probe. */
+  int layer;
+};
+
 /* One captured sphere probe (SphereProbeModule), sorted smallest influence first. */
 struct [[host_shared]] GameSphereProbeData {
   /** Rows of the affine world to influence space transform: the influence shape is the unit

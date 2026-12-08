@@ -48,7 +48,7 @@ class ShadingView {
   gpu::Texture *get_final_texture();
   /* Opaque prepass and G-Buffer of `view` in the [0, extent) corner of the frame's buffers
    * (sphere probe capture). */
-  void render_capture_geometry(View &view, int extent);
+  void render_capture_geometry(View &view, int2 extent);
 
  private:
   void update_view();

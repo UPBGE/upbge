@@ -42,6 +42,7 @@ GameInstance::GameInstance()
       world(*this),
       volume_probes(*this),
       sphere_probes(*this),
+      planar_probes(*this),
       ddgi(*this),
       radiosity(*this),
       pipelines(&shaders, this),
@@ -209,6 +210,7 @@ void GameInstance::begin_sync()
   volume.begin_sync();
   volume_probes.begin_sync();
   sphere_probes.begin_sync();
+  planar_probes.begin_sync();
   sync.begin_sync();
   temporal.begin_sync();
 
@@ -341,6 +343,7 @@ void GameInstance::end_sync()
   volume_probes.end_sync();
   /* Before the world: its specular map is layer 0 of the radiance array allocated here. */
   sphere_probes.end_sync();
+  planar_probes.end_sync();
   /* Before the pipelines: they bind the world lighting maps it allocates. */
   world.sync();
   /* After the lights and the sphere probes (its passes bind them), before the pipelines. */
@@ -368,7 +371,7 @@ void GameInstance::draw(Manager & /*manager*/)
   }
 }
 
-void GameInstance::capture_geometry(View &view, int extent)
+void GameInstance::capture_geometry(View &view, int2 extent)
 {
   main_view_.render_capture_geometry(view, extent);
 }

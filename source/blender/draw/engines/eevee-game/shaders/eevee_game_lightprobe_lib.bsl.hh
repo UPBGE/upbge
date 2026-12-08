@@ -18,6 +18,7 @@
  */
 
 #include "draw_math_geom.bsl.hh"
+#include "draw_view.bsl.hh"
 #include "eevee_defines.hh"
 #include "eevee_game_ddgi_lib.bsl.hh"
 #include "eevee_game_gi_radiosity_lib.bsl.hh"
@@ -390,6 +391,118 @@ struct SphereProbes {
     }
     return Indirect::specular(
         lights, ddgi, ddgi_atlas, radiosity, samp, R, roughness, radiance, remaining);
+  }
+};
+
+/* Planar probes (PlanarProbeModule): mirrors whose reflection is rendered every frame, from the
+ * camera mirrored by their plane. Read by the deferred lighting for the smooth reflection closures,
+ * as EEVEE's planar ray tracing: the reflection ray is traced in the capture of the probe it
+ * leaves toward, against the distances stored in its alpha (0 for the background). As EEVEE, any
+ * surface within the size of the mirror reflects it, at any distance from the plane: walls behind
+ * the probe plane reflect the scene mirrored by it. Slot 3: a uniform slot the deferred lighting
+ * does not use (#GAME_PLANAR_PROBE_BUF_SLOT); the radiance is in EEVEE's planar radiance slot. */
+#define PLANAR_TRACE_STEPS 64
+
+struct PlanarProbes {
+  [[uniform(3)]] GamePlanarProbeData (&planar_probe_buf)[GAME_PLANAR_PROBE_MAX];
+  [[sampler(PLANAR_PROBE_RADIANCE_TEX_SLOT)]] sampler2DArray planar_radiance_tx;
+
+  /* The probe a ray leaving P in direction R reflects: within the size of its mirror, the ray
+   * toward its reflecting side, the most facing it. -1 for none. */
+  int select_probe(float3 P, float3 R) const
+  {
+    float best_score = 0.0f;
+    int best = -1;
+    for (int i = 0; i < GAME_PLANAR_PROBE_MAX; i++) {
+      const GamePlanarProbeData probe = planar_probe_buf[i];
+      if (probe.layer == -1) {
+        break;
+      }
+      float2 lP = float2(dot(probe.world_to_plane_x, float4(P, 1.0f)),
+                         dot(probe.world_to_plane_y, float4(P, 1.0f)));
+      float score = all(lessThan(abs(lP), float2(1.0f))) ?
+                        saturate(dot(R, float3(probe.normal))) :
+                        0.0f;
+      if (score > best_score) {
+        best_score = score;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /* Radiance the ray leaving P in direction R finds in the capture of probe `index`, false when
+   * it finds nothing (it leaves the capture, or only sees the background). Marched in the screen
+   * of the capture, the depth interpolated perspective correct, a hit refined between the last
+   * two steps. */
+  bool trace(int index, float3 P, float3 R, float noise, float3 &radiance) const
+  {
+    const GamePlanarProbeData probe = planar_probe_buf[index];
+    const float3 o = (probe.viewmat * float4(P, 1.0f)).xyz;
+    const float3 d = (probe.viewmat * float4(R, 0.0f)).xyz;
+    /* In front of the mirrored camera only. */
+    constexpr float z_front = -1e-3f;
+    if (o.z > z_front) {
+      return false;
+    }
+    float t_max = 1e4f;
+    if (d.z > 0.0f) {
+      t_max = min(t_max, (z_front - o.z) / d.z);
+    }
+    const float3 e = o + d * t_max;
+    const float4 c0 = probe.winmat * float4(o, 1.0f);
+    const float4 c1 = probe.winmat * float4(e, 1.0f);
+    const float k0 = 1.0f / c0.w;
+    const float k1 = 1.0f / c1.w;
+    const float2 s0 = c0.xy * k0;
+    const float2 s1 = c1.xy * k1;
+    if (any(greaterThan(abs(s0), float2(1.0f)))) {
+      return false;
+    }
+    /* Up to where the ray leaves the screen. */
+    float s_end = 1.0f;
+    for (int a = 0; a < 2; a++) {
+      const float delta = s1[a] - s0[a];
+      if (abs(delta) > 1e-8f) {
+        s_end = min(s_end, ((delta > 0.0f ? 1.0f : -1.0f) - s0[a]) / delta);
+      }
+    }
+    const float layer = float(probe.layer);
+    float prev_s = 0.0f;
+    float prev_delta = 0.0f;
+    float prev_ray_depth = -o.z;
+    for (int i = 0; i < PLANAR_TRACE_STEPS; i++) {
+      const float s = s_end * (float(i) + noise) / float(PLANAR_TRACE_STEPS);
+      const float2 uv = mix(s0, s1, s) * 0.5f + 0.5f;
+      /* View depth: z / w interpolates linearly in screen space, as 1 / w does. */
+      const float ray_depth = -mix(o.z * k0, e.z * k1, s) / mix(k0, k1, s);
+      const float scene_depth = textureLod(planar_radiance_tx, float3(uv, layer), 0.0f).a;
+      /* Positive while the ray is in front of the surface. */
+      const float delta = scene_depth - ray_depth;
+      /* A crossing from in front of a surface hits it. Otherwise (the ray comes from the
+       * background, from the clipped part of the capture or from behind another surface) it hits
+       * only within the depth it covered in this step: past that it went behind the surface. */
+      const float thickness = abs(ray_depth - prev_ray_depth) + 0.01f * ray_depth;
+      const bool crossed = prev_delta > 0.0f && prev_delta < 1e4f;
+      prev_ray_depth = ray_depth;
+      if (scene_depth > 0.0f && delta < 0.0f && i > 0 && (crossed || -delta <= thickness)) {
+        const float hit_s = crossed ? mix(prev_s, s, saturate(prev_delta / (prev_delta - delta))) :
+                                      s;
+        const float2 hit_uv = mix(s0, s1, hit_s) * 0.5f + 0.5f;
+        radiance = textureLod(planar_radiance_tx, float3(hit_uv, layer), 0.0f).rgb;
+        return true;
+      }
+      prev_s = s;
+      prev_delta = (scene_depth > 0.0f) ? delta : 1e4f;
+    }
+    return false;
+  }
+
+  /* How much of the reflection of a closure of this roughness the mirror gives: the capture is
+   * sharp, rough reflections keep the probes and the world. */
+  static float weight(float roughness)
+  {
+    return saturate(1.0f - roughness * 10.0f);
   }
 };
 
