@@ -56,6 +56,7 @@ class RENDER_PT_game_resolution(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     def draw(self, context):
@@ -100,6 +101,7 @@ class RENDER_PT_game_debug(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH'}
 
     def draw(self, context):
@@ -140,6 +142,7 @@ class RENDER_PT_color_management(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -173,7 +176,21 @@ class RENDER_PT_color_management(RenderButtonsPanel, Panel):
                 row.label(text="HDR display not supported", icon='STATUS_INFO')
 
         col = flow.column()
-        col.prop(view, "exposure")
+        if context.engine == 'BLENDER_EEVEE_GAME':
+            eevee = scene.eevee
+            col.prop(eevee, "game_exposure_mode")
+            if eevee.game_exposure_mode == 'AUTO':
+                col.prop(view, "exposure", text="Compensation")
+                sub = col.column(align=True)
+                sub.prop(eevee, "game_exposure_min")
+                sub.prop(eevee, "game_exposure_max")
+                sub = col.column(align=True)
+                sub.prop(eevee, "game_exposure_speed_up")
+                sub.prop(eevee, "game_exposure_speed_down")
+            else:
+                col.prop(view, "exposure")
+        else:
+            col.prop(view, "exposure")
         col.prop(view, "gamma")
 
 
@@ -184,6 +201,7 @@ class RENDER_PT_color_management_working_space(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -224,6 +242,7 @@ class RENDER_PT_color_management_advanced(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -259,6 +278,7 @@ class RENDER_PT_color_management_curves(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -297,6 +317,7 @@ class RENDER_PT_color_management_white_balance(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -333,7 +354,10 @@ class RENDER_PT_color_management_white_balance(RenderButtonsPanel, Panel):
 class RENDER_PT_eevee_motion_blur(RenderButtonsPanel, Panel):
     bl_label = "Motion Blur"
     bl_options = {'DEFAULT_CLOSED'}
-    COMPAT_ENGINES = {'BLENDER_EEVEE'}
+    COMPAT_ENGINES = {
+        'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
+    }
 
     @classmethod
     def poll(cls, context):
@@ -357,8 +381,10 @@ class RENDER_PT_eevee_motion_blur(RenderButtonsPanel, Panel):
         col.prop(props, "motion_blur_shutter")
         col.separator()
         col.prop(eevee_props, "motion_blur_depth_scale")
-        col.prop(eevee_props, "motion_blur_max")
-        col.prop(eevee_props, "motion_blur_steps", text="Steps")
+        # EEVEE-Game blurs the motion of the last rendered frame: no accumulation steps.
+        if context.engine != 'BLENDER_EEVEE_GAME':
+            col.prop(eevee_props, "motion_blur_max")
+            col.prop(eevee_props, "motion_blur_steps", text="Steps")
 
 
 class RENDER_PT_eevee_motion_blur_curve(RenderButtonsPanel, Panel):
@@ -393,7 +419,7 @@ class RENDER_PT_eevee_motion_blur_curve(RenderButtonsPanel, Panel):
 class RENDER_PT_eevee_depth_of_field(RenderButtonsPanel, Panel):
     bl_label = "Depth of Field"
     bl_options = {'DEFAULT_CLOSED'}
-    COMPAT_ENGINES = {'BLENDER_EEVEE'}
+    COMPAT_ENGINES = {'BLENDER_EEVEE', 'BLENDER_EEVEE_GAME'}
 
     @classmethod
     def poll(cls, context):
@@ -408,6 +434,8 @@ class RENDER_PT_eevee_depth_of_field(RenderButtonsPanel, Panel):
 
         col = layout.column()
         col.prop(props, "bokeh_max_size")
+        if context.engine == 'BLENDER_EEVEE_GAME':
+            return
         col.prop(props, "bokeh_threshold")
         col.prop(props, "bokeh_neighbor_max")
 
@@ -1048,6 +1076,7 @@ class RENDER_PT_gpencil(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1066,6 +1095,7 @@ class RENDER_PT_grease_pencil_viewport(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1088,6 +1118,7 @@ class RENDER_PT_grease_pencil_render(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1189,6 +1220,7 @@ class RENDER_PT_simplify(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1206,6 +1238,7 @@ class RENDER_PT_simplify_viewport(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1238,6 +1271,7 @@ class RENDER_PT_simplify_render(RenderButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -1264,6 +1298,7 @@ class RENDER_PT_simplify_greasepencil(RenderButtonsPanel, Panel, GreasePencilSim
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
     bl_options = {'DEFAULT_CLOSED'}

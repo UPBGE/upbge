@@ -271,6 +271,8 @@ bool BKE_scene_use_shading_nodes_custom(Scene *scene);
 bool BKE_scene_use_spherical_stereo(Scene *scene);
 
 bool BKE_scene_uses_blender_eevee(const Scene *scene);
+/** UPBGE: the scene renders with EEVEE-Game, in the editor and in the game engine. */
+bool BKE_scene_uses_blender_eevee_game(const Scene *scene);
 bool BKE_scene_uses_blender_workbench(const Scene *scene);
 bool BKE_scene_uses_cycles(const Scene *scene);
 

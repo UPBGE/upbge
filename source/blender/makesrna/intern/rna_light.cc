@@ -355,6 +355,74 @@ static void rna_def_light_shadow(StructRNA *srna, bool sun)
                            "Shadow map clip start, below which objects will not generate shadows");
   RNA_def_property_update(prop, 0, "rna_Light_draw_update");
 
+  prop = RNA_def_property(srna, "shadow_buffer_bias", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "bias");
+  RNA_def_property_range(prop, 0.0f, FLT_MAX);
+  RNA_def_property_ui_range(prop, 0.001f, 5.0f, 1.0, 3);
+  RNA_def_property_ui_text(
+      prop, "Shadow Bias", "Bias to avoid self shadowing (EEVEE-Game), 0.05 m per unit");
+  RNA_def_property_update(prop, 0, "rna_Light_draw_update");
+
+  /* EEVEE-Game shadow filter, as the world sun's (rna_world.cc). */
+  static const EnumPropertyItem game_shadow_filter_items[] = {
+      {LA_GAME_SHADOW_HARD,
+       "HARD",
+       0,
+       "Hard (PCF)",
+       "Fixed percentage-closer filter of the scene's filter size: hard edges, the cheapest"},
+      {LA_GAME_SHADOW_SAMPLED,
+       "SAMPLED",
+       0,
+       "Sampled (PCSS)",
+       "Percentage-closer soft shadows: compares on a rotated disk the size of the penumbra, then "
+       "denoised. Exact occlusion, grain in wide penumbrae"},
+      {LA_GAME_SHADOW_VARIANCE,
+       "VARIANCE",
+       0,
+       "Variance (PCSS + EVSM)",
+       "PCSS blocker search, the penumbra read from exponential variance shadow maps at its mip "
+       "level: smooth at any width for a constant cost, some light bleeding where occluders "
+       "overlap, thin occluders fade in wide penumbrae"},
+      {LA_GAME_SHADOW_RAYTRACED,
+       "RAYTRACED",
+       0,
+       "Raytraced (PCSS + Raytrace)",
+       "PCSS, then rays toward the emitter where it finds a penumbra, against the meshes "
+       "(software, no ray tracing hardware), then denoised: exact contacts and thin occluders"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem game_shadow_quality_items[] = {
+      {LA_GAME_SHADOW_LOW, "LOW", 0, "Low", "Fewest taps and rays: grainier penumbrae, cheapest"},
+      {LA_GAME_SHADOW_MEDIUM, "MEDIUM", 0, "Medium", "Balanced"},
+      {LA_GAME_SHADOW_HIGH,
+       "HIGH",
+       0,
+       "High",
+       "Twice the filter taps and rays: smoother wide penumbrae"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "game_shadow_filter", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, game_shadow_filter_items);
+  RNA_def_property_ui_text(prop, "Filter", "How EEVEE-Game filters the shadow of this light");
+  RNA_def_property_update(prop, 0, "rna_Light_draw_update");
+
+  prop = RNA_def_property(srna, "game_shadow_quality", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, game_shadow_quality_items);
+  RNA_def_property_ui_text(
+      prop, "Quality", "Blocker search and filter taps, and rays, of the soft shadow (EEVEE-Game)");
+  RNA_def_property_update(prop, 0, "rna_Light_draw_update");
+
+  prop = RNA_def_property(srna, "game_shadow_softness", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Softness",
+                           "Scale of the soft shadow's penumbra relative to the light's radius, "
+                           "size or angle (EEVEE-Game)");
+  RNA_def_property_update(prop, 0, "rna_Light_draw_update");
+
   prop = RNA_def_property(srna, "shadow_soft_size", PROP_FLOAT, PROP_DISTANCE);
   RNA_def_property_float_sdna(prop, nullptr, "radius");
   RNA_def_property_range(prop, 0.0f, FLT_MAX);

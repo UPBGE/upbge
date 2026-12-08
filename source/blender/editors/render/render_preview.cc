@@ -538,6 +538,10 @@ static Scene *preview_prepare_scene(
     /* This flag tells render to not execute depsgraph or F-Curves etc. */
     sce->r.scemode |= R_BUTS_PREVIEW;
     STRNCPY_UTF8(sce->r.engine, scene->r.engine);
+    /* UPBGE: EEVEE Game renders the materials of EEVEE, which renders their previews. */
+    if (STREQ(sce->r.engine, RE_engine_id_BLENDER_EEVEE_GAME)) {
+      STRNCPY_UTF8(sce->r.engine, RE_engine_id_BLENDER_EEVEE);
+    }
 
     sce->r.color_mgt_flag = scene->r.color_mgt_flag;
     BKE_color_managed_display_settings_copy(&sce->display_settings, &scene->display_settings);

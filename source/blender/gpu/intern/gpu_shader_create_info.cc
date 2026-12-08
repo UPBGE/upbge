@@ -723,6 +723,9 @@ static void init_eevee_infos()
 {
 /* Declare, register and construct the infos. */
 #include "glsl_eevee_infos_list.hh"
+/* UPBGE: the game engine's infos use EEVEE's ones and EEVEE's use some of theirs. Each info file
+ * is included once, so both must be declared in the same function. */
+#include "glsl_eevee_game_infos_list.hh"
 
   if (GPU_stencil_classify_buffer_workaround()) {
     /* WORKAROUND: Adding a dummy buffer that isn't used fixes a bug inside the Qualcomm driver. */

@@ -1370,6 +1370,264 @@ static void foreach_obref_in_scene(
   /* End of UPBGE runtime Duplis*/
 }
 
+/* UPBGE */
+/**
+ * Game engine version of #foreach_obref_in_scene: syncs the given evaluated objects (the ones the
+ * culling gate keeps) instead of iterating all the objects of the depsgraph, which costs about
+ * 0.3 us per object, culled or not. Same visibility and instance handling. The objects come from
+ * the scene, not from the depsgraph iterator, so none of them is a preview dupli.
+ * Kept apart from #foreach_obref_in_scene so the Blender code path stays as it is: changes of the
+ * instance handling there have to be ported here.
+ */
+static void foreach_obref_in_game_objects(
+    DRWContext &draw_ctx,
+    Span<Object *> objects,
+    FunctionRef<DrawFilter(Object &, const DupliObject *dupli)> should_draw_object_cb,
+    FunctionRef<void(ObjectRef &)> draw_object_cb)
+{
+  DupliList duplilist;
+  Map<InstancesKey, VectorList<DupliObject *>> dupli_map;
+  Set<InstancesKey> dupli_set_2d;
+
+  Object tmp_object;
+  bke::ObjectRuntime tmp_runtime;
+
+  Depsgraph *depsgraph = draw_ctx.depsgraph;
+  eEvaluationMode eval_mode = DEG_get_mode(depsgraph);
+  View3D *v3d = draw_ctx.v3d;
+
+  const bool is_2d_view = draw_ctx.space_data && draw_ctx.space_data->spacetype == SPACE_IMAGE;
+
+  for (Object *ob : objects) {
+    if (!DEG_iterator_object_is_visible(eval_mode, ob)) {
+      continue;
+    }
+
+    const int visibility = BKE_object_visibility(ob, eval_mode);
+    const bool is_upbge_dupli_base = (ob->gameflag & OB_DUPLI_UPBGE) != 0;
+    const bool ob_visible = (visibility & (OB_VISIBLE_SELF | OB_VISIBLE_PARTICLES));
+    const bool instances_visible = (visibility & OB_VISIBLE_INSTANCES) && is_object_instancer(*ob);
+    const bool process_upbge_duplis = is_upbge_dupli_base;
+    const bool process_duplis = instances_visible && !process_upbge_duplis;
+
+    /* Fully hidden non-instancers don't need a predicate call: the iterator has nothing
+     * to do with them. Skip them before invoking the predicate. */
+    if (!ob_visible && !process_duplis && !process_upbge_duplis) {
+      continue;
+    }
+
+    /* Decide drawability for the top-level object, then fall through to the dupli path. */
+    const DrawFilter parent_filter = should_draw_object_cb(*ob, nullptr);
+
+    if (ELEM(parent_filter, DrawFilter::Draw, DrawFilter::DrawNonRecursive) && ob_visible) {
+      ObjectRef ob_ref(ob, nullptr, nullptr);
+      draw_object_cb(ob_ref);
+    }
+
+    if (!process_duplis) {
+      continue;
+    }
+
+    if (ELEM(parent_filter, DrawFilter::SkipRecursive, DrawFilter::DrawNonRecursive)) {
+      /* Filter rejected this instancer's duplis; skip them entirely. */
+      continue;
+    }
+
+    /* Generate and walk this instancer's duplis. */
+    duplilist.clear();
+    object_duplilist(draw_ctx.depsgraph, ob, nullptr, duplilist);
+
+    if (duplilist.is_empty()) {
+      continue;
+    }
+
+    dupli_map.clear();
+    dupli_set_2d.clear();
+    for (DupliObject &dupli : duplilist) {
+
+      if (!DEG_iterator_dupli_is_visible(&dupli, eval_mode)) {
+        continue;
+      }
+
+      /* TODO: Optimize.
+       * We can't check the dupli.ob since visibility may be different than the dupli itself.
+       * But we should be able to check the dupli visibility without creating a temp object. */
+#if 0
+      if (should_draw_object_cb(*dupli.ob, &dupli) != DrawFilter::Draw) {
+        continue;
+      }
+#endif
+
+      const bool is_negative_scale = is_negative_m4(dupli.mat);
+      std::optional<InstancesKey> key;
+      auto get_key = [&]() -> const InstancesKey & {
+        if (!key) {
+          key.emplace(dupli.ob,
+                      dupli.ob_data,
+                      is_negative_scale ? InstancesFlags::IsNegativeScale : InstancesFlags(0),
+                      dupli.preview_base_geometry,
+                      dupli.preview_instance_index);
+        }
+        return *key;
+      };
+
+      if (is_2d_view && !dupli_set_2d.add(get_key())) {
+        /* For 2d views (UVs), draw each instanced object only once. */
+        continue;
+      }
+
+      if (supports_handle_ranges(&dupli, ob, draw_ctx)) {
+        dupli_map.lookup_or_add_default(get_key()).append(&dupli);
+        continue;
+      }
+
+      /* Otherwise, sync the dupli as a single object. */
+      if (!evil::DEG_iterator_temp_object_from_dupli(
+              ob, &dupli, eval_mode, false, &tmp_object, &tmp_runtime) ||
+          !ELEM(should_draw_object_cb(tmp_object, &dupli),
+                DrawFilter::Draw,
+                DrawFilter::DrawNonRecursive))
+      {
+        evil::DEG_iterator_temp_object_free_properties(&dupli, &tmp_object);
+        continue;
+      }
+
+      tmp_object.light_linking = dupli.ob->light_linking;
+      SET_FLAG_FROM_TEST(tmp_object.transflag, is_negative_scale, OB_NEG_SCALE);
+      tmp_object.runtime->object_to_world = float4x4(dupli.mat);
+      tmp_object.runtime->world_to_object = invert(tmp_object.runtime->object_to_world);
+
+      draw::ObjectRef ob_ref(&tmp_object, ob, &dupli);
+      draw_object_cb(ob_ref);
+
+      evil::DEG_iterator_temp_object_free_properties(&dupli, &tmp_object);
+    }
+
+    for (const auto &[key, instances] : dupli_map.items()) {
+      DupliObject *first_dupli = instances.first();
+      if (!evil::DEG_iterator_temp_object_from_dupli(
+              ob, first_dupli, eval_mode, false, &tmp_object, &tmp_runtime) ||
+          !ELEM(should_draw_object_cb(tmp_object, first_dupli),
+                DrawFilter::Draw,
+                DrawFilter::DrawNonRecursive))
+      {
+        evil::DEG_iterator_temp_object_free_properties(first_dupli, &tmp_object);
+        continue;
+      }
+
+      tmp_object.light_linking = first_dupli->ob->light_linking;
+      SET_FLAG_FROM_TEST(tmp_object.transflag,
+                         flag_is_set(key.flags, InstancesFlags::IsNegativeScale),
+                         OB_NEG_SCALE);
+      /* Should use DrawInstances data instead. */
+      tmp_object.runtime->object_to_world = float4x4();
+      tmp_object.runtime->world_to_object = float4x4();
+#ifndef NDEBUG
+      tmp_object.runtime->is_draw_dupli_reference_tmp_object = true;
+#endif
+
+      draw::ObjectRef ob_ref(tmp_object, ob, instances);
+      draw_object_cb(ob_ref);
+
+      evil::DEG_iterator_temp_object_free_properties(first_dupli, &tmp_object);
+    }
+  }
+
+  /* UPBGE runtime Duplis*/
+  const std::map<Object *, std::vector<DupliObject *>> upbge_duplis = bge_get_upbge_duplis(
+      depsgraph);
+
+  auto process_upbge_duplis_for_base = [&](Object *base,
+                                           const std::vector<DupliObject *> &base_duplis) {
+    dupli_map.clear();
+    dupli_set_2d.clear();
+    for (DupliObject *dupli : base_duplis) {
+      if (!dupli || dupli->ob == nullptr) {
+        continue;
+      }
+
+      const bool is_negative_scale = is_negative_m4(dupli->mat);
+      std::optional<InstancesKey> key;
+      auto get_key = [&]() -> const InstancesKey & {
+        if (!key) {
+          key.emplace(dupli->ob,
+                      dupli->ob_data,
+                      is_negative_scale ? InstancesFlags::IsNegativeScale : InstancesFlags(0),
+                      dupli->preview_base_geometry,
+                      dupli->preview_instance_index);
+        }
+        return *key;
+      };
+
+      if (is_2d_view && !dupli_set_2d.add(get_key())) {
+        continue;
+      }
+
+      if (supports_handle_ranges(dupli, base, draw_ctx)) {
+        dupli_map.lookup_or_add_default(get_key()).append(dupli);
+        continue;
+      }
+
+      bool tempobj_ok = evil::DEG_iterator_temp_object_from_dupli(
+          base, dupli, eval_mode, false, &tmp_object, &tmp_runtime);
+      if (!tempobj_ok) {
+        continue;
+      }
+
+      DrawFilter dupli_filter = should_draw_object_cb(tmp_object, dupli);
+      if (!ELEM(dupli_filter, DrawFilter::Draw, DrawFilter::DrawNonRecursive)) {
+        evil::DEG_iterator_temp_object_free_properties(dupli, &tmp_object);
+        continue;
+      }
+
+      copy_v4_v4(tmp_object.color, dupli->upbge_color);
+      tmp_object.light_linking = dupli->ob->light_linking;
+      SET_FLAG_FROM_TEST(tmp_object.transflag, is_negative_scale, OB_NEG_SCALE);
+      tmp_object.runtime->object_to_world = float4x4(dupli->mat);
+      tmp_object.runtime->world_to_object = invert(tmp_object.runtime->object_to_world);
+
+      draw::ObjectRef ob_ref(&tmp_object, base, dupli);
+      draw_object_cb(ob_ref);
+      evil::DEG_iterator_temp_object_free_properties(dupli, &tmp_object);
+    }
+
+    for (const auto &[key, instances] : dupli_map.items()) {
+      DupliObject *first_dupli = instances.first();
+      bool range_tempobj_ok = evil::DEG_iterator_temp_object_from_dupli(
+          base, first_dupli, eval_mode, false, &tmp_object, &tmp_runtime);
+      if (!range_tempobj_ok) {
+        continue;
+      }
+
+      DrawFilter range_filter = should_draw_object_cb(tmp_object, first_dupli);
+      if (!ELEM(range_filter, DrawFilter::Draw, DrawFilter::DrawNonRecursive)) {
+        evil::DEG_iterator_temp_object_free_properties(first_dupli, &tmp_object);
+        continue;
+      }
+
+      copy_v4_v4(tmp_object.color, first_dupli->upbge_color);
+      tmp_object.light_linking = first_dupli->ob->light_linking;
+      SET_FLAG_FROM_TEST(tmp_object.transflag,
+                         flag_is_set(key.flags, InstancesFlags::IsNegativeScale),
+                         OB_NEG_SCALE);
+      tmp_object.runtime->object_to_world = float4x4();
+      tmp_object.runtime->world_to_object = float4x4();
+#ifndef NDEBUG
+      tmp_object.runtime->is_draw_dupli_reference_tmp_object = true;
+#endif
+      draw::ObjectRef ob_ref(tmp_object, base, instances);
+      draw_object_cb(ob_ref);
+      evil::DEG_iterator_temp_object_free_properties(first_dupli, &tmp_object);
+    }
+  };
+
+  for (const auto &[base, base_duplis] : upbge_duplis) {
+    process_upbge_duplis_for_base(base, base_duplis);
+  }
+  /* End of UPBGE runtime Duplis*/
+}
+/* End of UPBGE */
+
 }  // namespace draw
 
 /** \} */
@@ -1910,6 +2168,9 @@ void DRWContext::enable_engines(bool gpencil_engine_needed, RenderEngineType *re
       default:
         if (render_engine_type == &DRW_engine_viewport_eevee_type) {
           view_data.eevee.set_used(true);
+        }
+        else if (render_engine_type == &eevee_game::DRW_engine_viewport_eevee_game_type) {
+          view_data.eevee_game.set_used(true); /* UPBGE */
         }
         else if (render_engine_type == &DRW_engine_viewport_workbench_type) {
           view_data.workbench.set_used(true);
@@ -3006,6 +3267,7 @@ bool DRWContext::is_viewport_compositor_used() const
 void DRW_engines_register()
 {
   RE_engines_register(&DRW_engine_viewport_eevee_type);
+  RE_engines_register(&eevee_game::DRW_engine_viewport_eevee_game_type); /* UPBGE */
   RE_engines_register(&DRW_engine_viewport_workbench_type);
 }
 
@@ -3331,7 +3593,8 @@ void DRW_game_render_loop(bContext *C,
                           GPUViewport *viewport,
                           Depsgraph *depsgraph,
                           const rcti *window,
-                          bool is_overlay_pass)
+                          bool is_overlay_pass,
+                          blender::Span<Object *> objects)
 {
   using namespace blender::draw;
   Scene *scene = DEG_get_evaluated_scene(depsgraph);
@@ -3355,7 +3618,14 @@ void DRW_game_render_loop(bContext *C,
 
   DRWViewData &view_data = *draw_ctx.view_data_active;
 
-  view_data.eevee.set_used(true);
+  /* The scene render engine chooses the game renderer: EEVEE draws the game with EEVEE (to
+   * compare them), any other engine with EEVEE-Game, which the game engine needs. */
+  if (BKE_scene_uses_blender_eevee(scene)) {
+    view_data.eevee.set_used(true);
+  }
+  else {
+    view_data.eevee_game.set_used(true);
+  }
 
   if (gpencil_engine_needed) {
     view_data.grease_pencil.set_used(true);
@@ -3376,13 +3646,21 @@ void DRW_game_render_loop(bContext *C,
       });
     }
     else {
-      foreach_obref_in_scene(draw_ctx, should_draw_object, [&](ObjectRef &ob_ref) {
+      auto draw_main_pass_object = [&](ObjectRef &ob_ref) {
         Object *orig_ob = DEG_get_original(ob_ref.object);
         /* Don't render objects in overlay collections in main pass */
         if ((orig_ob->gameflag & OB_OVERLAY_COLLECTION) == 0) {
           drw_engines_cache_populate(ob_ref, duplis, extraction);
         }
-      });
+      };
+      if (!objects.is_empty()) {
+        /* The objects the culling gate keeps. */
+        foreach_obref_in_game_objects(
+            draw_ctx, objects, should_draw_object, draw_main_pass_object);
+      }
+      else {
+        foreach_obref_in_scene(draw_ctx, should_draw_object, draw_main_pass_object);
+      }
     }
   });
 

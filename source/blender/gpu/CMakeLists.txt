@@ -18,6 +18,8 @@ set(INC
   # For `*_info.hh` includes.
   ../compositor/shaders/infos
   ../draw/engines/eevee
+  ../draw/engines/eevee-game
+  ../draw/engines/eevee-game/shaders/infos
   ../draw/engines/gpencil
   ../draw/engines/gpencil/shaders/infos
   ../draw/engines/image/shaders/infos

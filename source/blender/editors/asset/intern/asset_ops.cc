@@ -1338,6 +1338,7 @@ static wmOperatorStatus screenshot_preview_exec(bContext *C, wmOperator *op)
       const char *engine_name = scene->r.engine;
       render_offscreen = STR_ELEM(engine_name,
                                   RE_engine_id_BLENDER_EEVEE,
+                                  RE_engine_id_BLENDER_EEVEE_GAME,
                                   RE_engine_id_BLENDER_EEVEE_NEXT,
                                   RE_engine_id_BLENDER_WORKBENCH);
     }

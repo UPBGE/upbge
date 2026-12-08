@@ -2857,7 +2857,8 @@ enum eSceneEEVEE_Flag : int {
   // SCE_EEVEE_GTAO_BENT_NORMALS = (1 << 5), /* Unused. */
   // SCE_EEVEE_GTAO_BOUNCE = (1 << 6), /* Unused. */
   // SCE_EEVEE_DOF_ENABLED = (1 << 7), /* Moved to camera->dof.flag */
-  // SCE_EEVEE_BLOOM_ENABLED = (1 << 8), /* Unused */
+  /* Legacy EEVEE bloom, used again by EEVEE-Game. */
+  SCE_EEVEE_BLOOM_ENABLED = (1 << 8),
   SCE_EEVEE_MOTION_BLUR_ENABLED_DEPRECATED = (1 << 9), /* Moved to scene->r.mode */
   // SCE_EEVEE_SHADOW_HIGH_BITDEPTH = (1 << 10), /* Unused. */
   SCE_EEVEE_TAA_REPROJECTION = (1 << 11),
@@ -2884,6 +2885,78 @@ ENUM_OPERATORS(eSceneEEVEE_Flag)
 enum FastGI_Method : char {
   FAST_GI_FULL = 0,
   FAST_GI_AO_ONLY = 1,
+};
+
+/** #SceneEEVEE.game_flag. The bits turn features off, so 0 (older files) keeps them on. */
+enum eEEVEEGameFlag {
+  /** No screen space global illumination on top of #SceneEEVEE.game_gi_method. */
+  SCE_EEVEE_GAME_SSGI_DISABLED = (1 << 0),
+  SCE_EEVEE_GAME_AO_DISABLED = (1 << 1),
+  /** No diffuse indirect light at all: no method, no SSGI, not even the world's. */
+  SCE_EEVEE_GAME_GI_DISABLED = (1 << 2),
+  SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED = (1 << 3),
+  /** No specular indirect light at all: no sphere probe, world or screen space reflection, no
+   * refraction of them. */
+  SCE_EEVEE_GAME_REFLECTIONS_DISABLED = (1 << 4),
+};
+
+/** #SceneEEVEE.game_aa_method */
+enum eEEVEEGameAAMethod {
+  SCE_EEVEE_GAME_AA_NONE = 0,
+  SCE_EEVEE_GAME_AA_FXAA = 1,
+  SCE_EEVEE_GAME_AA_SMAA = 2,
+  SCE_EEVEE_GAME_AA_FSR3 = 3,
+  SCE_EEVEE_GAME_AA_HWTAA = 4,
+};
+
+/** #SceneEEVEE.game_upscale_quality: render resolution of the temporal methods. */
+enum eEEVEEGameUpscaleQuality {
+  SCE_EEVEE_GAME_UPSCALE_NATIVE = 0,
+  SCE_EEVEE_GAME_UPSCALE_ULTRA_QUALITY = 1,
+  SCE_EEVEE_GAME_UPSCALE_QUALITY = 2,
+  SCE_EEVEE_GAME_UPSCALE_BALANCED = 3,
+  SCE_EEVEE_GAME_UPSCALE_PERFORMANCE = 4,
+};
+
+/** #SceneEEVEE.game_gi_method: diffuse light of the surfaces beyond the screen. */
+enum eEEVEEGameGIMethod {
+  /** Baked irradiance volumes of the light probes, the world lighting elsewhere. */
+  SCE_EEVEE_GAME_GI_PROBES = 0,
+  /** Dynamic diffuse probes around the camera, traced in a voxelization of the scene. */
+  SCE_EEVEE_GAME_GI_DDGI = 1,
+  /** Patch radiosity baked in the editor (form factors), solved on the CPU every frame. */
+  SCE_EEVEE_GAME_GI_RADIOSITY = 2,
+};
+
+/** #SceneEEVEE.game_shadow_filter_size: side of the fixed PCF kernel, in taps. */
+enum eEEVEEGameShadowFilterSize {
+  SCE_EEVEE_GAME_SHADOW_FILTER_3 = 3,
+  SCE_EEVEE_GAME_SHADOW_FILTER_5 = 5,
+  SCE_EEVEE_GAME_SHADOW_FILTER_7 = 7,
+  SCE_EEVEE_GAME_SHADOW_FILTER_9 = 9,
+};
+
+/** #SceneEEVEE.game_shadow_variance_size: resolution of the local lights' variance moments
+ * (the static shadow atlas is 4096). Zero is the default so older files keep half. */
+enum eEEVEEGameShadowVarianceSize {
+  SCE_EEVEE_GAME_SHADOW_VARIANCE_2048 = 0,
+  SCE_EEVEE_GAME_SHADOW_VARIANCE_1024 = 1,
+  SCE_EEVEE_GAME_SHADOW_VARIANCE_4096 = 2,
+};
+
+/** #SceneEEVEE.game_exposure_mode. */
+enum eEEVEEGameExposureMode {
+  /** The exposure of the view settings (Color Management), as is. */
+  SCE_EEVEE_GAME_EXPOSURE_MANUAL = 0,
+  /** Metered from the image each frame; the view settings exposure is the compensation. */
+  SCE_EEVEE_GAME_EXPOSURE_AUTO = 1,
+};
+
+/** #SceneEEVEE.game_gi_resolution: voxels along the width of the traced volume. */
+enum eEEVEEGameGIResolution {
+  SCE_EEVEE_GAME_GI_RES_LOW = 0,
+  SCE_EEVEE_GAME_GI_RES_MEDIUM = 1,
+  SCE_EEVEE_GAME_GI_RES_HIGH = 2,
 };
 
 struct SceneEEVEE {
@@ -2965,6 +3038,61 @@ struct SceneEEVEE {
 
   float time_limit = 0.0f;
   char _pad50[12] = {};
+
+  /* EEVEE-Game (upbge only). The bloom members keep the names of legacy EEVEE, so files saved
+   * before EEVEE Next read their values back. */
+  float bloom_color[3] = {1.0f, 1.0f, 1.0f};
+  float bloom_threshold = 0.8f;
+  float bloom_knee = 0.5f;
+  float bloom_intensity = 0.05f;
+  float bloom_clamp = 0.0f;
+  float bloom_radius = 6.5f;
+  /** #eEEVEEGameAAMethod. */
+  char game_aa_method = SCE_EEVEE_GAME_AA_FXAA;
+  /** #eEEVEEGameUpscaleQuality. */
+  char game_upscale_quality = SCE_EEVEE_GAME_UPSCALE_QUALITY;
+  /** #eEEVEEGameFlag. */
+  char game_flag = 0;
+  /** #eEEVEEGameGIMethod. */
+  char game_gi_method = SCE_EEVEE_GAME_GI_PROBES;
+  float game_upscale_sharpness = 0.0f;
+  /** Static batching: world grid cell size, 0 for one batch per material set. */
+  float game_batch_cell_size = 32.0f;
+  /** Dynamic GI: half width of the volume around the camera it covers. */
+  float game_gi_distance = 32.0f;
+  /** Dynamic GI: rays traced per probe update. */
+  int game_gi_ray_count = 128;
+  /** #eEEVEEGameGIResolution. */
+  char game_gi_resolution = SCE_EEVEE_GAME_GI_RES_MEDIUM;
+  char _pad4[3] = {};
+  /** Radiosity bake: edge length of the surface patches. */
+  float game_gi_patch_size = 1.0f;
+  /** Radiosity bake: distance between the probes of the volume (dynamic objects). */
+  float game_gi_probe_spacing = 1.5f;
+  /** Radiosity runtime: solver steps per second, 0 = one per frame. */
+  float game_gi_update_rate = 30.0f;
+  /** Radiosity runtime: seconds to refresh every probe of the volume once. */
+  float game_gi_probe_refresh = 0.25f;
+  /** Contact shadows: length of the screen space ray toward the light, world units. */
+  float game_shadow_contact_distance = 0.2f;
+  /** Contact shadows: thickness assumed behind the depth buffer, world units. */
+  float game_shadow_contact_thickness = 0.2f;
+  /** #eEEVEEGameShadowFilterSize. */
+  char game_shadow_filter_size = SCE_EEVEE_GAME_SHADOW_FILTER_3;
+  /** #eEEVEEGameShadowVarianceSize. */
+  char game_shadow_variance_size = SCE_EEVEE_GAME_SHADOW_VARIANCE_2048;
+  /** #eEEVEEGameExposureMode. */
+  char game_exposure_mode = SCE_EEVEE_GAME_EXPOSURE_MANUAL;
+  char _pad6[1] = {};
+  /** Screen space ambient occlusion (GTAO): world distance up to which occluders count. */
+  float game_ao_radius = 1.5f;
+  /** Automatic exposure: limits of the metered exposure, in stops. */
+  float game_exposure_min = -6.0f;
+  float game_exposure_max = 6.0f;
+  /** Automatic exposure: adaptation speeds (stops per second) toward a brighter and a darker
+   * image. */
+  float game_exposure_speed_up = 3.0f;
+  float game_exposure_speed_down = 1.0f;
 };
 
 struct SceneGpencil {
@@ -3238,6 +3366,8 @@ struct Scene {
 
 /** #RenderData::engine (scene.cc) */
 extern const char *RE_engine_id_BLENDER_EEVEE;
+/** UPBGE: EEVEE-Game, the renderer of the game engine, in the editor too. */
+extern const char *RE_engine_id_BLENDER_EEVEE_GAME;
 extern const char *RE_engine_id_BLENDER_WORKBENCH;
 extern const char *RE_engine_id_CYCLES;
 /** Only used for versioning. Was used during the transition period between 4.2 and 5.0. */

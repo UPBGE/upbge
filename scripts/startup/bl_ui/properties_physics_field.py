@@ -35,6 +35,7 @@ class PHYSICS_PT_field(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -61,6 +62,7 @@ class PHYSICS_PT_field_settings(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -152,6 +154,7 @@ class PHYSICS_PT_field_settings_kink(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -190,6 +193,7 @@ class PHYSICS_PT_field_settings_texture_select(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -216,6 +220,7 @@ class PHYSICS_PT_field_falloff(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -245,6 +250,7 @@ class PHYSICS_PT_field_falloff_angular(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -288,6 +294,7 @@ class PHYSICS_PT_field_falloff_radial(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -336,6 +343,7 @@ class PHYSICS_PT_collision(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -371,6 +379,7 @@ class PHYSICS_PT_collision_particle(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 
@@ -421,6 +430,7 @@ class PHYSICS_PT_collision_softbody(PhysicButtonsPanel, Panel):
     COMPAT_ENGINES = {
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
+        'BLENDER_EEVEE_GAME',
         'BLENDER_WORKBENCH',
     }
 

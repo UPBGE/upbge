@@ -48,7 +48,7 @@ def cycles_shader_nodes_poll(context):
 
 
 def eevee_shader_nodes_poll(context):
-    return context.engine == 'BLENDER_EEVEE'
+    return context.engine in {'BLENDER_EEVEE', 'BLENDER_EEVEE_GAME'}
 
 
 def object_not_eevee_shader_nodes_poll(context):

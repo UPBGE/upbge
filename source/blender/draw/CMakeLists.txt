@@ -140,6 +140,36 @@ set(SRC
   engines/eevee/eevee_view.cc
   engines/eevee/eevee_volume.cc
   engines/eevee/eevee_world.cc
+  engines/eevee-game/eevee_game_bloom.cc
+  engines/eevee-game/eevee_game_culling.cc
+  engines/eevee-game/eevee_game_ddgi.cc
+  engines/eevee-game/eevee_game_depth_of_field.cc
+  engines/eevee-game/eevee_game_motion_blur.cc
+  engines/eevee-game/eevee_game_engine.cc
+  engines/eevee-game/eevee_game_film.cc
+  engines/eevee-game/eevee_game_gi_radiosity.cc
+  engines/eevee-game/eevee_game_gi_radiosity_bake.cc
+  engines/eevee-game/eevee_game_radiosity.cc
+  engines/eevee-game/eevee_game_radiosity_bake.cc
+  engines/eevee-game/eevee_game_gtao.cc
+  engines/eevee-game/eevee_game_instance.cc
+  engines/eevee-game/eevee_game_lightprobe.cc
+  engines/eevee-game/eevee_game_material.cc
+  engines/eevee-game/eevee_game_pipeline.cc
+  engines/eevee-game/eevee_game_raytrace.cc
+  engines/eevee-game/eevee_game_renderbuffers.cc
+  engines/eevee-game/eevee_game_shader.cc
+  engines/eevee-game/eevee_game_shadow.cc
+  engines/eevee-game/eevee_game_shadow_bvh.cc
+  engines/eevee-game/eevee_game_ssgi.cc
+  engines/eevee-game/eevee_game_sync.cc
+  engines/eevee-game/eevee_game_upscaling.cc
+  engines/eevee-game/eevee_game_temporal.cc
+  engines/eevee-game/eevee_game_tinybvh.cc
+  engines/eevee-game/eevee_game_velocity.cc
+  engines/eevee-game/eevee_game_view.cc
+  engines/eevee-game/eevee_game_volume.cc
+  engines/eevee-game/eevee_game_world.cc
   engines/workbench/workbench_effect_antialiasing.cc
   engines/workbench/workbench_effect_cavity.cc
   engines/workbench/workbench_effect_dof.cc
@@ -251,6 +281,41 @@ set(SRC
   engines/eevee/eevee_view.hh
   engines/eevee/eevee_volume.hh
   engines/eevee/eevee_world.hh
+  engines/eevee-game/eevee_game_bloom.hh
+  engines/eevee-game/eevee_game_culling.hh
+  engines/eevee-game/eevee_game_ddgi.hh
+  engines/eevee-game/eevee_game_defines.hh
+  engines/eevee-game/eevee_game_depth_of_field.hh
+  engines/eevee-game/eevee_game_motion_blur.hh
+  engines/eevee-game/eevee_game_engine.h
+  engines/eevee-game/eevee_game_film.hh
+  engines/eevee-game/eevee_game_fsr3_defines.hh
+  engines/eevee-game/eevee_game_fsr3_shared.hh
+  engines/eevee-game/eevee_game_gtao.hh
+  engines/eevee-game/eevee_game_gi_radiosity.hh
+  engines/eevee-game/eevee_game_gi_radiosity_private.hh
+  engines/eevee-game/eevee_game_instance.hh
+  engines/eevee-game/eevee_game_lightprobe.hh
+  engines/eevee-game/eevee_game_material.hh
+  engines/eevee-game/eevee_game_pipeline.hh
+  engines/eevee-game/eevee_game_radiosity.hh
+  engines/eevee-game/eevee_game_radiosity_bake.hh
+  engines/eevee-game/eevee_game_raytrace.hh
+  engines/eevee-game/eevee_game_renderbuffers.hh
+  engines/eevee-game/eevee_game_shader.hh
+  engines/eevee-game/eevee_game_shadow.hh
+  engines/eevee-game/eevee_game_shadow_bvh.hh
+  engines/eevee-game/eevee_game_ssgi.hh
+  engines/eevee-game/eevee_game_sync.hh
+  engines/eevee-game/eevee_game_upscaling.hh
+  engines/eevee-game/eevee_game_temporal.hh
+  engines/eevee-game/eevee_game_shader_defines.hh
+  engines/eevee-game/eevee_game_temporal_shared.hh
+  engines/eevee-game/eevee_game_tinybvh.hh
+  engines/eevee-game/eevee_game_velocity.hh
+  engines/eevee-game/eevee_game_view.hh
+  engines/eevee-game/eevee_game_volume.hh
+  engines/eevee-game/eevee_game_world.hh
   engines/external/external_engine.h
   engines/gpencil/gpencil_engine.hh
   engines/gpencil/gpencil_engine_private.hh
@@ -333,6 +398,7 @@ set(LIB
   PRIVATE bf::bmesh
   PRIVATE bf::depsgraph
   PRIVATE bf::dna
+  PRIVATE bf::extern::tinybvh
   PRIVATE bf::functions
   PRIVATE bf::gpu
   PRIVATE bf::imbuf
@@ -712,6 +778,81 @@ set(GLSL_TEST_SRC
   engines/eevee/shaders/eevee_test_shadow.bsl.hh
 )
 
+set(SHADER_SRC_EEVEE_GAME
+  engines/eevee-game/shaders/infos/eevee_game_fsr3_infos.hh
+  engines/eevee-game/shaders/infos/eevee_game_smaa_infos.hh
+
+  engines/eevee-game/shaders/eevee_game_bloom.bsl.hh
+  engines/eevee-game/shaders/eevee_game_culling.bsl.hh
+  engines/eevee-game/shaders/eevee_game_ddgi.bsl.hh
+  engines/eevee-game/shaders/eevee_game_ddgi_common_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_ddgi_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_decal_attributes_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_deferred_light.bsl.hh
+  engines/eevee-game/shaders/eevee_game_dof.bsl.hh
+  engines/eevee-game/shaders/eevee_game_exposure.bsl.hh
+  engines/eevee-game/shaders/eevee_game_film.bsl.hh
+  engines/eevee-game/shaders/eevee_game_fxaa.bsl.hh
+  engines/eevee-game/shaders/eevee_game_gi_radiosity_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_gtao.bsl.hh
+  engines/eevee-game/shaders/eevee_game_light_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_lightprobe_display.bsl.hh
+  engines/eevee-game/shaders/eevee_game_lightprobe_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_local_shadow.bsl.hh
+  engines/eevee-game/shaders/eevee_game_shadow_bvh_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_shadow_maps.bsl.hh
+  engines/eevee-game/shaders/eevee_game_shadow_pcf.bsl.hh
+  engines/eevee-game/shaders/eevee_game_ssgi.bsl.hh
+  engines/eevee-game/shaders/eevee_game_ssr.bsl.hh
+  engines/eevee-game/shaders/eevee_game_ssr_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_surf_decal.bsl.hh
+  engines/eevee-game/shaders/eevee_game_surf_forward.bsl.hh
+  engines/eevee-game/shaders/eevee_game_surf_voxelize.bsl.hh
+  engines/eevee-game/shaders/eevee_game_surf_world.bsl.hh
+  engines/eevee-game/shaders/eevee_game_surface_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_temporal.bsl.hh
+  engines/eevee-game/shaders/eevee_game_temporal_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_temporal_resolve.bsl.hh
+  engines/eevee-game/shaders/eevee_game_velocity.bsl.hh
+  engines/eevee-game/shaders/eevee_game_volume.bsl.hh
+  engines/eevee-game/shaders/eevee_game_volume_scatter.bsl.hh
+  engines/eevee-game/shaders/eevee_game_voxel_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_voxel_trace_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_world.bsl.hh
+  engines/eevee-game/shaders/eevee_game_fsr3_accumulate_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_autogen_reactive_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_callbacks_lib.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_luma_instability_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_luma_pyramid_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_prepare_inputs_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_prepare_reactivity_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_rcas_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_shading_change_comp.glsl
+  engines/eevee-game/shaders/eevee_game_fsr3_shading_change_pyramid_comp.glsl
+  engines/eevee-game/shaders/eevee_game_smaa_frag.glsl
+  engines/eevee-game/shaders/eevee_game_smaa_vert.glsl
+  # FSR 3.1, vendored from FidelityFX by shaders/fsr3/vendor/vendor_fsr3.py.
+  engines/eevee-game/shaders/fsr3/ffx_core_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_accumulate_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_common_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_luma_instability_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_luma_pyramid_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_prepare_inputs_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_prepare_reactivity_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_rcas_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_reproject_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_sample_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_shading_change_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_shading_change_pyramid_lib.glsl
+  engines/eevee-game/shaders/fsr3/ffx_fsr3upscaler_upsample_lib.glsl
+
+  engines/eevee-game/eevee_game_fsr3_defines.hh
+  engines/eevee-game/eevee_game_fsr3_shared.hh
+  engines/eevee-game/eevee_game_shader_defines.hh
+  engines/eevee-game/eevee_game_shader_shared.hh
+  engines/eevee-game/eevee_game_temporal_shared.hh
+)
+
 if(WITH_GTESTS)
   if(WITH_GPU_BACKEND_TESTS)
     list(APPEND SHADER_SRC_EEVEE ${GLSL_TEST_SRC})
@@ -735,6 +876,10 @@ set(GLSL_INC
   engines/workbench/shaders/infos
   engines/eevee
   engines/eevee/shaders
+  engines/eevee-game
+  engines/eevee-game/shaders
+  engines/eevee-game/shaders/infos
+  engines/eevee-game/shaders/fsr3
   engines/overlay
   engines/overlay/shaders
   engines/overlay/shaders/infos
@@ -769,6 +914,9 @@ foreach(GLSL_FILE ${SHADER_SRC_SELECT_ID})
   glsl_to_c(${GLSL_FILE} GLSL_C GLSL_INC)
 endforeach()
 foreach(GLSL_FILE ${SHADER_SRC_WORKBENCH})
+  glsl_to_c(${GLSL_FILE} GLSL_C GLSL_INC)
+endforeach()
+foreach(GLSL_FILE ${SHADER_SRC_EEVEE_GAME})
   glsl_to_c(${GLSL_FILE} GLSL_C GLSL_INC)
 endforeach()
 
@@ -821,6 +969,7 @@ generate_glsl_headers("${SHADER_SRC_IMAGE}" "image")
 generate_glsl_headers("${SHADER_SRC_GPENCIL}" "gpencil")
 generate_glsl_headers("${SHADER_SRC_SELECT_ID}" "select_id")
 generate_glsl_headers("${SHADER_SRC_WORKBENCH}" "workbench")
+generate_glsl_headers("${SHADER_SRC_EEVEE_GAME}" "eevee_game")
 
 list(APPEND INC ${CMAKE_CURRENT_BINARY_DIR})
 

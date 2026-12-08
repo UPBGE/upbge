@@ -805,7 +805,16 @@ void SourceProcessor::parse_includes(Parser &parser)
       /* Dependencies between create infos are not needed for reflections.
        * Only the dependencies on the defines are needed. */
       if (dependency_name.ends_with(".bsl.hh")) {
-        metadata_.create_infos_dependencies.emplace_back(string(dependency_name) + ".info");
+        /* UPBGE: the game engine's shaders are in another folder than EEVEE's, both under the
+         * draw build folder that the create infos are compiled with. */
+        const bool dependency_is_game = dependency_name.starts_with("eevee_game_");
+        const bool file_is_game = filename.starts_with("eevee_game_");
+        string folder;
+        if (dependency_is_game != file_is_game) {
+          folder = dependency_is_game ? "engines/eevee-game/shaders/" : "engines/eevee/shaders/";
+        }
+        metadata_.create_infos_dependencies.emplace_back(folder + string(dependency_name) +
+                                                         ".info");
       }
       else {
         metadata_.create_infos_dependencies.emplace_back(dependency_name);

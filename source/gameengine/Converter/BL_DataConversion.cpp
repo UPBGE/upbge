@@ -50,6 +50,7 @@
 #define THREADED_DAG_WORKAROUND
 
 #include "BL_DataConversion.h"
+#include "BL_StaticBatch.h"
 
 #include <fmt/format.h>
 
@@ -80,11 +81,11 @@
 /* end of blender include block */
 
 #include "BL_ArmatureObject.h"
-#include "BL_SceneConverter.h"
 #include "BL_ConvertActuators.h"
 #include "BL_ConvertControllers.h"
 #include "BL_ConvertProperties.h"
 #include "BL_ConvertSensors.h"
+#include "BL_SceneConverter.h"
 #include "KX_BlenderMaterial.h"
 #include "KX_BoneParentNodeRelationship.h"
 #include "KX_Camera.h"
@@ -260,7 +261,8 @@ static void BL_GetUvRgba(const RAS_MeshObject::LayerList &layers,
     if (!layer.color.is_empty()) {
       const blender::ColorGeometry4b &col = layer.color[loop];
       rgba[index] = static_cast<unsigned int>(col.r) | (static_cast<unsigned int>(col.g) << 8) |
-                    (static_cast<unsigned int>(col.b) << 16) | (static_cast<unsigned int>(col.a) << 24);
+                    (static_cast<unsigned int>(col.b) << 16) |
+                    (static_cast<unsigned int>(col.a) << 24);
     }
     else if (!layer.luvs.is_empty()) {
       const blender::float2 uv = layer.luvs[loop];
@@ -293,10 +295,7 @@ static KX_BlenderMaterial *BL_ConvertMaterial(blender::Material *mat,
     name = "MA";
   }
 
-  KX_BlenderMaterial *kx_blmat = new KX_BlenderMaterial(rasty,
-                                                        scene,
-                                                        mat,
-                                                        name);
+  KX_BlenderMaterial *kx_blmat = new KX_BlenderMaterial(rasty, scene, mat, name);
 
   return kx_blmat;
 }
@@ -324,7 +323,9 @@ static RAS_MaterialBucket *BL_material_from_mesh(blender::Material *ma,
   return bucket;
 }
 
-static int GetPolygonMaterialIndex(const VArray<int> mat_indices, const blender::Mesh *me, int polyid)
+static int GetPolygonMaterialIndex(const VArray<int> mat_indices,
+                                   const blender::Mesh *me,
+                                   int polyid)
 {
   int r = mat_indices[polyid];
 
@@ -384,7 +385,8 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
   }
 
   // Color attribute: only take the active one (no color_names() API)
-  std::optional<StringRef> active_color_opt = BKE_id_attributes_active_color_name((blender::ID *)final_me);
+  std::optional<StringRef> active_color_opt = BKE_id_attributes_active_color_name(
+      (blender::ID *)final_me);
   unsigned short colorLayers = active_color_opt.has_value() ? 1 : 0;
 
   RAS_MeshObject::LayersInfo layersInfo;
@@ -467,8 +469,7 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
         ma, lightlayer, scene, rasty, converter, converting_during_runtime);
     RAS_MeshMaterial *meshmat = meshobj->AddMaterial(bucket, i, vertformat);
 
-    convertedMats[i] = {ma,
-                        meshmat};
+    convertedMats[i] = {ma, meshmat};
   }
 
   const VArray<int> material_indices = *attributes.lookup_or_default<int>(
@@ -574,12 +575,14 @@ static void BL_CreatePhysicsObjectNew(KX_GameObject *gameobj,
   // with solid shape.
   if ((blenderobject->gameflag & (OB_CHILD)) &&
       (blenderobject->gameflag & (OB_DYNAMIC | OB_COLLISION | OB_RIGID_BODY)) &&
-      !(blenderobject->gameflag & OB_SOFT_BODY)) {
+      !(blenderobject->gameflag & OB_SOFT_BODY))
+  {
     hasCompoundChildren = true;
     while (parent) {
       if ((parent->gameflag & OB_CHILD) &&
           (parent->gameflag & (OB_COLLISION | OB_DYNAMIC | OB_RIGID_BODY)) &&
-          !(parent->gameflag & OB_SOFT_BODY)) {
+          !(parent->gameflag & OB_SOFT_BODY))
+      {
         // Found a parent in the tree with compound shape.
         isCompoundChild = true;
         /* The object is not a parent compound shape if it has a parent
@@ -697,11 +700,13 @@ static KX_GameObject *BL_gameobject_from_customobject(blender::Object *ob,
     cls = PyObject_GetAttrString(mod, pp->name);
 
     if (cls == NULL) {
-      std::string msg = fmt::format("Python module found, but failed to find the object {}", pp->name);
+      std::string msg = fmt::format("Python module found, but failed to find the object {}",
+                                    pp->name);
       kxscene->LogError(msg);
     }
     else if (!PyType_Check(cls) || !PyObject_IsSubclass(cls, (PyObject *)type)) {
-      std::string msg = fmt::format("{}.{} is not a subclass of {}", pp->name, pp->name, type->tp_name);
+      std::string msg = fmt::format(
+          "{}.{} is not a subclass of {}", pp->name, pp->name, type->tp_name);
       kxscene->LogError(msg);
     }
     else {
@@ -751,7 +756,8 @@ static KX_GameObject *BL_gameobject_from_blenderobject(blender::Object *ob,
     case OB_LAMP: {
       KX_LightObject *gamelight = nullptr;
 #ifdef WITH_PYTHON
-      KX_GameObject *customobj = BL_gameobject_from_customobject(ob, &KX_LightObject::Type, kxscene);
+      KX_GameObject *customobj = BL_gameobject_from_customobject(
+          ob, &KX_LightObject::Type, kxscene);
 
       if (customobj) {
         gamelight = dynamic_cast<KX_LightObject *>(customobj);
@@ -854,7 +860,8 @@ static KX_GameObject *BL_gameobject_from_blenderobject(blender::Object *ob,
       /* font objects have no bounding box */
       KX_FontObject *fontobj = nullptr;
 #ifdef WITH_PYTHON
-      KX_GameObject *customobj = BL_gameobject_from_customobject(ob, &KX_FontObject::Type, kxscene);
+      KX_GameObject *customobj = BL_gameobject_from_customobject(
+          ob, &KX_FontObject::Type, kxscene);
 
       if (customobj) {
         fontobj = dynamic_cast<KX_FontObject *>(customobj);
@@ -943,7 +950,8 @@ static void BL_ConvertComponentsObject(KX_GameObject *gameobj, blender::Object *
 {
 #ifdef WITH_PYTHON
   blender::PythonProxy *pp = blenderobj->components.first();
-  PyObject *arg_dict = nullptr, *args = nullptr, *mod = nullptr, *cls = nullptr, *pycomp = nullptr, *ret = nullptr;
+  PyObject *arg_dict = nullptr, *args = nullptr, *mod = nullptr, *cls = nullptr, *pycomp = nullptr,
+           *ret = nullptr;
 
   if (!pp) {
     return;
@@ -975,8 +983,8 @@ static void BL_ConvertComponentsObject(KX_GameObject *gameobj, blender::Object *
     // Grab the class object
     cls = PyObject_GetAttrString(mod, pp->name);
     if (cls == NULL) {
-      std::string msg =
-          fmt::format("Python module found, but failed to find the component {}", pp->name);
+      std::string msg = fmt::format("Python module found, but failed to find the component {}",
+                                    pp->name);
       gameobj->LogError(msg);
 
       pp = pp->next;
@@ -985,7 +993,8 @@ static void BL_ConvertComponentsObject(KX_GameObject *gameobj, blender::Object *
 
     // Lastly make sure we have a class and it's an appropriate sub type
     if (!PyType_Check(cls) || !PyObject_IsSubclass(cls, (PyObject *)&KX_PythonComponent::Type)) {
-      std::string msg = fmt::format("{}.{} is not a KX_PythonComponent subclass", pp->module, pp->name);
+      std::string msg = fmt::format(
+          "{}.{} is not a KX_PythonComponent subclass", pp->module, pp->name);
 
       gameobj->LogError(msg);
 
@@ -1162,17 +1171,19 @@ static void bl_ConvertBlenderObject_Single(BL_SceneConverter *converter,
 }
 
 // convert blender objects into ketsji gameobjects
-void BL_ConvertBlenderObjects(blender::Main *maggie,
-                              blender::Depsgraph *depsgraph,
-                              KX_Scene *kxscene,
-                              KX_KetsjiEngine *ketsjiEngine,
-                              e_PhysicsEngine physics_engine,
-                              RAS_Rasterizer *rendertools,
-                              RAS_ICanvas *canvas,
-                              BL_SceneConverter *converter,
-                              blender::Object *runtime_converted_object, // With KX_Scene::ConvertBlenderObject() or similar 2.8+ APIs
-                              bool alwaysUseExpandFraming,
-                              bool libloading)
+void BL_ConvertBlenderObjects(
+    blender::Main *maggie,
+    blender::Depsgraph *depsgraph,
+    KX_Scene *kxscene,
+    KX_KetsjiEngine *ketsjiEngine,
+    e_PhysicsEngine physics_engine,
+    RAS_Rasterizer *rendertools,
+    RAS_ICanvas *canvas,
+    BL_SceneConverter *converter,
+    blender::Object
+        *runtime_converted_object,  // With KX_Scene::ConvertBlenderObject() or similar 2.8+ APIs
+    bool alwaysUseExpandFraming,
+    bool libloading)
 {
 
 #define BL_CONVERTBLENDEROBJECT_SINGLE \
@@ -1275,7 +1286,9 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
     }
   }
   else {
-    for (blender::bActuator *actu = runtime_converted_object->actuators.first(); actu; actu = actu->next) {
+    for (blender::bActuator *actu = runtime_converted_object->actuators.first(); actu;
+         actu = actu->next)
+    {
       if (actu->type == ACT_ACTION) {
         bActionActuator *actionActu = (bActionActuator *)actu->data;
         if (actionActu->act != nullptr) {
@@ -1290,11 +1303,24 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   /* Ensure objects base flags are up to date each time we call BL_ConvertObjects */
   BKE_scene_base_flag_to_objects(*maggie, blenderscene, BKE_view_layer_default_view(blenderscene));
 
+  /* Static batching: the merged objects are built before the conversion, which converts them
+   * like any other object; the flagged ones are hidden once converted. */
+  BL_StaticBatchResult static_batches;
+  if (runtime_converted_object == nullptr && !libloading) {
+    static_batches = BL_BuildStaticBatches(maggie, blenderscene, depsgraph);
+    kxscene->AddStaticBatches(static_batches.batches);
+    BKE_scene_base_flag_to_objects(
+        *maggie, blenderscene, BKE_view_layer_default_view(blenderscene));
+  }
+
   std::vector<blender::Object *> lod_objects = lod_level_object_list(
       BKE_view_layer_default_view(blenderscene));
 
   bool converting_during_runtime = runtime_converted_object != nullptr;
-  bool converting_instance_col_at_runtime = runtime_converted_object && runtime_converted_object->instance_collection && converter->FindGameObject(runtime_converted_object) == nullptr;
+  bool converting_instance_col_at_runtime = runtime_converted_object &&
+                                            runtime_converted_object->instance_collection &&
+                                            converter->FindGameObject(runtime_converted_object) ==
+                                                nullptr;
 
   // Let's support scene set.
   // Beware of name conflict in linked data, it will not crash but will create confusion
@@ -1305,7 +1331,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
     if (converter->FindGameObject(blenderobject) != nullptr) {
       if (runtime_converted_object && runtime_converted_object == blenderobject) {
-        CM_Warning("Attempt to convert the same blender::Object several times: " << blenderobject->id.name + 2);
+        CM_Warning("Attempt to convert the same blender::Object several times: "
+                   << blenderobject->id.name + 2);
       }
       continue;
     }
@@ -1430,7 +1457,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
   // non-camera objects not supported as camera currently
   if (blenderscene->camera && blenderscene->camera->type == OB_CAMERA &&
-      CTX_wm_region_view3d(KX_GetActiveEngine()->GetContext())->persp == RV3D_CAMOB) {
+      CTX_wm_region_view3d(KX_GetActiveEngine()->GetContext())->persp == RV3D_CAMOB)
+  {
     KX_Camera *gamecamera = (KX_Camera *)converter->FindGameObject(blenderscene->camera);
 
     if (gamecamera && !runtime_converted_object)
@@ -1444,7 +1472,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
 
     if (runtime_converted_object && !converting_instance_col_at_runtime) {
       /* Don't bother with object children during single object conversion */
-      std::cout << "Warning: blender::Object's children are not converted during runtime" << std::endl;
+      std::cout << "Warning: blender::Object's children are not converted during runtime"
+                << std::endl;
       break;
     }
 
@@ -1621,7 +1650,8 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
       KX_GameObject *gotar = sumolist->FindValue(dat->tar->id.name + 2);
 
       if (gotar && (gotar->GetLayer() & activeLayerBitInfo) && gotar->GetPhysicsController() &&
-          (gameobj->GetLayer() & activeLayerBitInfo) && gameobj->GetPhysicsController()) {
+          (gameobj->GetLayer() & activeLayerBitInfo) && gameobj->GetPhysicsController())
+      {
         physEnv->SetupObjectConstraints(gameobj, gotar, dat, false);
       }
     }
@@ -1776,6 +1806,12 @@ void BL_ConvertBlenderObjects(blender::Main *maggie,
   // instantiate dupli group, we will loop trough the object
   // that are in active layers. Note that duplicating group
   // has the effect of adding objects at the end of objectlist.
+  for (blender::Object *ob : static_batches.merged) {
+    if (KX_GameObject *gameobj = converter->FindGameObject(ob)) {
+      gameobj->SetVisible(false, false);
+    }
+  }
+
   // Only loop through the first part of the list.
   if (!converting_instance_col_at_runtime) {
     int objcount = objectlist->GetCount();

@@ -152,7 +152,9 @@ void template_preview(Layout *layout,
 
       /* EEVEE preview file has baked lighting so use_preview_world has no effect,
        * just hide the option until this feature is supported. */
-      if (!BKE_scene_uses_blender_eevee(CTX_data_scene(C))) {
+      if (!BKE_scene_uses_blender_eevee(CTX_data_scene(C)) &&
+          !BKE_scene_uses_blender_eevee_game(CTX_data_scene(C)))
+      {
         col->separator();
         col->prop(&material_ptr, "use_preview_world", UI_ITEM_NONE, "", ICON_WORLD);
       }

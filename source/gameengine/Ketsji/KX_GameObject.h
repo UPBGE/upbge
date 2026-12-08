@@ -111,6 +111,12 @@ class KX_GameObject : public SCA_IObject {
   bool m_isUpbgeDupliBase;
   bool m_isUpbgeDupliInstance;
   blender::DupliObject *m_upbgeDupliObject;
+  /* Index in the KX_CullingGate table m_cullingTable of the scene, or one of
+   * KX_CullingGate::SLOT_UNREGISTERED (-1) / SLOT_NEVER (-2). */
+  int m_cullingSlot;
+  uint8_t m_cullingTable;
+  /* The SG transform has to be written on the evaluated object. */
+  bool m_evalTransformStale;
   /* END OF EEVEE INTEGRATION */
 
   KX_ClientObjectInfo *m_pClient_info;
@@ -157,7 +163,13 @@ class KX_GameObject : public SCA_IObject {
   /* EEVEE INTEGRATION */
 
   void TagForTransformUpdate(bool is_overlay_pass);
-  void TagForTransformUpdateEvaluated(bool is_last_render_pass);
+  /* Writes the SG transform on the evaluated object when the SG moved or the
+   * depsgraph re-evaluated its transform this pass, always when force. */
+  /* depsgraph: the active one, looked up when null. A per object frame loop passes it: the
+   * lookup goes through the context and the scene depsgraph map. */
+  void TagForTransformUpdateEvaluated(bool is_last_render_pass,
+                                      bool force = false,
+                                      blender::Depsgraph *depsgraph = nullptr);
   void ReplicateBlenderObject();
   void DiscardRenderedObject();
   void SuspendPhysics(bool freeConstraints, bool childrenRecursive);
@@ -186,6 +198,20 @@ class KX_GameObject : public SCA_IObject {
   blender::DupliObject *GetUpbgeDupliObject() const
   {
     return m_upbgeDupliObject;
+  }
+
+  int GetCullingSlot() const
+  {
+    return m_cullingSlot;
+  }
+  uint8_t GetCullingTable() const
+  {
+    return m_cullingTable;
+  }
+  void SetCullingSlot(int slot, uint8_t table)
+  {
+    m_cullingSlot = slot;
+    m_cullingTable = table;
   }
   /* END OF EEVEE INTEGRATION */
 

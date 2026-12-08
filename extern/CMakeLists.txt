@@ -49,6 +49,7 @@ add_subdirectory(rangetree)
 add_subdirectory(wcwidth)
 add_subdirectory(xxhash)
 add_subdirectory(md4c)
+add_subdirectory(tinybvh)
 
 if(WITH_BULLET)
   if(NOT WITH_SYSTEM_BULLET)
@@ -61,8 +62,9 @@ if(WITH_BINRELOC)
 endif()
 
 if(WITH_GAMEENGINE)
-	add_subdirectory(recastnavigation)
+  add_subdirectory(recastnavigation)
 endif()
+
 if(WITH_CYCLES OR WITH_OPENSUBDIV)
   if((WITH_CYCLES_DEVICE_CUDA OR WITH_CYCLES_DEVICE_OPTIX) AND WITH_CUDA_DYNLOAD)
     add_subdirectory(cuew)

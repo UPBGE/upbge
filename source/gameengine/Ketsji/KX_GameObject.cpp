@@ -91,6 +91,9 @@ KX_GameObject::KX_GameObject()
       m_isUpbgeDupliBase(false),      // eevee
       m_isUpbgeDupliInstance(false),    // eevee
       m_upbgeDupliObject(nullptr),
+      m_cullingSlot(-1),             // eevee
+      m_cullingTable(0),             // eevee
+      m_evalTransformStale(true),    // eevee
       m_layer(0),
       m_lodManager(nullptr),
       m_currentLodLevel(0),
@@ -237,18 +240,26 @@ void KX_GameObject::TagForTransformUpdate(bool is_overlay_pass)
   if (m_isUpbgeDupliBase || m_isUpbgeDupliInstance) {
     return;
   }
-  /* When gameobj are not upbge dupli bases or instances, transform updates are synced with depsgraph */
-  float object_to_world[4][4];
-  NodeGetWorldTransform().getValue(&object_to_world[0][0]);
   bool staticObject = true;
   /* SG_Node::DIRTY_RENDER is used to know if an object is static or not. */
   if (GetSGNode()->IsDirty(SG_Node::DIRTY_RENDER)) {
     staticObject = false;
+    m_evalTransformStale = true;
     /* Wait the end of all render passes (main + custom viewports + overlay)
      * to call GetSGNode()->ClearDirty because we want the objects to
      * be tagged for transform update at each render pass. It will
      * be called in TagForTransformUpdateEvaluated at last render pass. */
   }
+
+  /* Static object: the original already holds the transform written when it
+   * last moved, and nothing has to be tagged. Skips the context lookups and
+   * the matrix decomposition of BKE_object_apply_mat4 for most objects. */
+  if (staticObject && !m_forceIgnoreParentTx) {
+    return;
+  }
+
+  float object_to_world[4][4];
+  NodeGetWorldTransform().getValue(&object_to_world[0][0]);
 
   blender::bContext *C = KX_GetActiveEngine()->GetContext();
   blender::Main *bmain = CTX_data_main(C);
@@ -312,13 +323,15 @@ void KX_GameObject::TagForTransformUpdate(bool is_overlay_pass)
 }
 
 /* After BKE_scene_graph_update_tagged and just before drawing loop */
-void KX_GameObject::TagForTransformUpdateEvaluated(bool is_last_render_pass)
+void KX_GameObject::TagForTransformUpdateEvaluated(bool is_last_render_pass,
+                                                   bool force,
+                                                   blender::Depsgraph *depsgraph)
 {
   /* UPBGE dupli instance transforms are synchronized through their DupliObject. */
   if (m_isUpbgeDupliInstance) {
     return;
   }
-  
+
   /* 1. Apply BGE SceneGraph gameobj WorldTransform to the evaluated object. (Priority to
    * SceneGraph transform by default). Exception: The transform is overridden by Depsgraph (override_game_priority).*/
   /* 2. Bump update count for upbge dupli bases because they have not been tagged in
@@ -327,11 +340,9 @@ void KX_GameObject::TagForTransformUpdateEvaluated(bool is_last_render_pass)
   /* 4. Drawing code will still need ob_eval->last_update_transform or ob_eval->last_update_geometry
    * fields to be updated for objects not tagged with depsgraph (upbge dupli bases and gpu deformed
    * objects). It will be done later in the pipeline (eevee_sync.cc, workbench_engine.cc) */
-  float object_to_world[4][4];
-  NodeGetWorldTransform().getValue(&object_to_world[0][0]);
-
-  blender::bContext *C = KX_GetActiveEngine()->GetContext();
-  blender::Depsgraph *depsgraph = CTX_data_depsgraph_on_load(C);
+  if (!depsgraph) {
+    depsgraph = CTX_data_depsgraph_on_load(KX_GetActiveEngine()->GetContext());
+  }
   blender::Object *ob_orig = GetBlenderObject();
 
   bool skip_transform = ob_orig->transflag & OB_TRANSFLAG_OVERRIDE_GAME_PRIORITY;
@@ -339,18 +350,28 @@ void KX_GameObject::TagForTransformUpdateEvaluated(bool is_last_render_pass)
     SyncTransformWithDepsgraph();
   }
   if (ob_orig) {
-    if (GetSGNode()->IsDirty(SG_Node::DIRTY_RENDER)) {
-      blender::Object *ob_eval = DEG_get_evaluated(depsgraph, ob_orig);
-      if (m_isUpbgeDupliBase) {
-        DEG_bump_update_count(depsgraph);
-      }
-      if (!skip_transform) {
+    const bool dirty = GetSGNode()->IsDirty(SG_Node::DIRTY_RENDER);
+    blender::Object *ob_eval = DEG_get_evaluated(depsgraph, ob_orig);
+    if (dirty && m_isUpbgeDupliBase) {
+      DEG_bump_update_count(depsgraph);
+    }
+    if (!skip_transform) {
+      /* The evaluated matrix still holds what was written last time unless the
+       * SG moved or the depsgraph evaluated the transform in this update (a
+       * parent, constraint target or other tag): its result may differ from
+       * the SG one (parenting conventions), the SG has the last word. */
+      const bool evaluated_now = ob_eval->runtime->last_update_transform ==
+                                 DEG_get_update_count(depsgraph);
+      if (force || dirty || m_evalTransformStale || evaluated_now) {
+        m_evalTransformStale = false;
+        float object_to_world[4][4];
+        NodeGetWorldTransform().getValue(&object_to_world[0][0]);
         copy_m4_m4(ob_eval->runtime->object_to_world.ptr(), object_to_world);
         BKE_object_eval_transform_final(depsgraph, ob_eval);
       }
-      if (is_last_render_pass) {
-        GetSGNode()->ClearDirty(SG_Node::DIRTY_RENDER);
-      }
+    }
+    if (dirty && is_last_render_pass) {
+      GetSGNode()->ClearDirty(SG_Node::DIRTY_RENDER);
     }
   }
 }
@@ -968,6 +989,10 @@ void KX_GameObject::ProcessReplica()
   ReplicateBlenderObject();
 
   m_isUpbgeDupliInstance = false;
+  /* The replica registers in the culling gate on its first render pass. */
+  m_cullingSlot = -1;
+  m_cullingTable = 0;
+  m_evalTransformStale = true;
 
   GetScene()->GetBlenderSceneConverter()->RegisterGameObject(this, m_pBlenderObject);
   CreateUpbgeDupliInstanceFromExisting();
@@ -1285,6 +1310,9 @@ void KX_GameObject::UpdateActivity(float distance)
 
 void KX_GameObject::UpdateTransform()
 {
+  if (m_cullingSlot >= 0) {
+    GetScene()->GetCullingGate().MarkMoved(m_cullingSlot, m_cullingTable);
+  }
   // HACK: saves function call for dynamic object, they are handled differently
   if (m_pPhysicsController && !m_pPhysicsController->IsDynamic())
     m_pPhysicsController->SetTransform();
@@ -1358,7 +1386,13 @@ void KX_GameObject::SetVisible(bool v, bool recursive)
   }
 
   blender::Object *ob = GetBlenderObject();
-  if (ob) {
+  if (m_cullingSlot >= 0) {
+    /* Registered in the culling gate: visibility is a gate flag. The object
+     * is hidden on its evaluated copy and not evaluated while hidden, without
+     * touching the original, rebuilding relations or remapping collections. */
+    GetScene()->GetCullingGate().SetUserVisible(m_cullingSlot, m_cullingTable, v);
+  }
+  else if (ob) {
     blender::Main *bmain = CTX_data_main(KX_GetActiveEngine()->GetContext());
     GetScene()->TagForCollectionRemap();
     DEG_relations_tag_update(bmain);

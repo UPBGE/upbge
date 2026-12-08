@@ -130,6 +130,14 @@ struct World {
   short pr_texture = 0;
   DNA_DEPRECATED short use_nodes = 0;
 
+  /** EEVEE-Game shadow of the world sun, as the light settings of the same names. */
+  float game_sun_shadow_softness = 1.0f;
+  /** #eLightGameShadowFilter. */
+  char game_sun_shadow_filter = 1;
+  /** #eLightGameShadowQuality. */
+  char game_sun_shadow_quality = 1;
+  char _pad_game[2] = {};
+
   /* previews */
   struct PreviewImage *preview = nullptr;
 

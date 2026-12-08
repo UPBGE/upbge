@@ -12,6 +12,7 @@
 #include "eevee_bxdf_lut_lib.bsl.hh"
 #include "eevee_camera_lib.bsl.hh"
 #include "eevee_fast_gi.bsl.hh"
+#include "eevee_game_surface_lib.bsl.hh"
 #include "eevee_hiz.bsl.hh"
 #include "eevee_light_data.bsl.hh"
 #include "eevee_light_eval.bsl.hh"
@@ -171,6 +172,9 @@ struct KernelGlobals {
   eevee::PreviousLayerHiZ previous_layer_hiz;
   [[resource_table]] [[condition(use_forward_lighting && use_transparency)]]
   eevee::PreviousLayerRadiance previous_layer_radiance;
+
+  /* UPBGE: the game engine's forward surfaces. */
+  [[resource_table]] [[condition(use_game_lighting)]] eevee_game::SurfaceLighting game;
 
   [[resource_table]] [[condition(use_lighting_nodes)]] eevee::LightRenderData lrd;
   [[resource_table]] [[condition(use_lighting_nodes)]] eevee::ShadowRenderData srd;

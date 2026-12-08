@@ -43,6 +43,7 @@ extern "C" {
 #include "glsl_compositor_source_list.h"
 #include "glsl_draw_source_list.h"
 #include "glsl_eevee_source_list.h"
+#include "glsl_eevee_game_source_list.h" /* UPBGE */
 #include "glsl_gpencil_source_list.h"
 #include "glsl_gpu_source_list.h"
 #include "glsl_image_source_list.h"
@@ -572,6 +573,7 @@ namespace shader {
 #include "glsl_compositor_metadata_list.hh"
 #include "glsl_draw_metadata_list.hh"
 #include "glsl_eevee_metadata_list.hh"
+#include "glsl_eevee_game_metadata_list.hh" /* UPBGE */
 #include "glsl_gpencil_metadata_list.hh"
 #include "glsl_gpu_metadata_list.hh"
 #include "glsl_image_metadata_list.hh"
@@ -619,6 +621,7 @@ void gpu_shader_dependency_init()
 #include "glsl_compositor_source_list.h"
 #include "glsl_draw_source_list.h"
 #include "glsl_eevee_source_list.h"
+#include "glsl_eevee_game_source_list.h" /* UPBGE */
 #include "glsl_gpencil_source_list.h"
 #include "glsl_image_source_list.h"
 #include "glsl_ocio_source_list.h"

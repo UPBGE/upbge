@@ -2101,6 +2101,21 @@ static std::optional<std::string> rna_ViewLayerEEVEE_path(const PointerRNA *ptr)
   return rna_path;
 }
 
+/* EEVEE-Game GI mode: the method, twice, then plus the screen space GI. */
+static int rna_SceneEEVEE_game_gi_mode_get(PointerRNA *ptr)
+{
+  const SceneEEVEE *eevee = static_cast<const SceneEEVEE *>(ptr->data);
+  const bool ssgi = (eevee->game_flag & SCE_EEVEE_GAME_SSGI_DISABLED) == 0;
+  return int(eevee->game_gi_method) * 2 + (ssgi ? 1 : 0);
+}
+
+static void rna_SceneEEVEE_game_gi_mode_set(PointerRNA *ptr, int value)
+{
+  SceneEEVEE *eevee = static_cast<SceneEEVEE *>(ptr->data);
+  eevee->game_gi_method = char(value / 2);
+  SET_FLAG_FROM_TEST(eevee->game_flag, (value & 1) == 0, SCE_EEVEE_GAME_SSGI_DISABLED);
+}
+
 static void rna_SceneEEVEE_gi_cubemap_resolution_update(Main * /*main*/,
                                                         Scene *scene,
                                                         PointerRNA * /*ptr*/)
@@ -9820,6 +9835,464 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
                            "Pcf Grain Size",
                            "Scale factor for the Pcf kernel tap spacing (larger values spread "
                            "the filter wider, softening shadows)");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  /* EEVEE-Game (upbge only). */
+  static const EnumPropertyItem eevee_game_aa_method_items[] = {
+      {SCE_EEVEE_GAME_AA_NONE, "NONE", 0, "None", "No anti-aliasing"},
+      {SCE_EEVEE_GAME_AA_FXAA, "FXAA", 0, "FXAA", "Fast approximate anti-aliasing, one pass"},
+      {SCE_EEVEE_GAME_AA_SMAA,
+       "SMAA",
+       0,
+       "SMAA",
+       "Subpixel morphological anti-aliasing, three passes"},
+      {SCE_EEVEE_GAME_AA_FSR3,
+       "FSR3",
+       0,
+       "FSR 3.1",
+       "AMD FidelityFX Super Resolution 3.1 temporal upscaling and anti-aliasing"},
+      {SCE_EEVEE_GAME_AA_HWTAA,
+       "HWTAA",
+       0,
+       "HWTAA",
+       "Temporal anti-aliasing and upscaling over a window of exact past samples "
+       "(experimental)"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem eevee_game_upscale_quality_items[] = {
+      {SCE_EEVEE_GAME_UPSCALE_NATIVE,
+       "NATIVE",
+       0,
+       "Native",
+       "Render at the output resolution, temporal anti-aliasing only"},
+      {SCE_EEVEE_GAME_UPSCALE_ULTRA_QUALITY,
+       "ULTRA_QUALITY",
+       0,
+       "Ultra Quality",
+       "Render at 1/1.3 of the output resolution"},
+      {SCE_EEVEE_GAME_UPSCALE_QUALITY,
+       "QUALITY",
+       0,
+       "Quality",
+       "Render at 1/1.5 of the output resolution"},
+      {SCE_EEVEE_GAME_UPSCALE_BALANCED,
+       "BALANCED",
+       0,
+       "Balanced",
+       "Render at 1/1.7 of the output resolution"},
+      {SCE_EEVEE_GAME_UPSCALE_PERFORMANCE,
+       "PERFORMANCE",
+       0,
+       "Performance",
+       "Render at half the output resolution"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "game_batch_cell_size", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, FLT_MAX);
+  RNA_def_property_ui_range(prop, 0.0f, 1000.0f, 100, 1);
+  RNA_def_property_ui_text(prop,
+                           "Batch Cell Size",
+                           "Static batches are split by a world grid of this size so they can "
+                           "still be culled, 0 for one batch per material set");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+
+  prop = RNA_def_property(srna, "use_game_gi", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_GI_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "Global Illumination",
+                           "Diffuse indirect light of the EEVEE-Game renderer; off, none at all "
+                           "(not even the world's): only the lights and the emission");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_game_reflections", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(
+      prop, nullptr, "game_flag", SCE_EEVEE_GAME_REFLECTIONS_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "Reflections",
+                           "Specular indirect light of the EEVEE-Game renderer (sphere probes, "
+                           "world, screen space reflections, and their refraction); off, none: "
+                           "only the highlights of the lights");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_game_ssgi", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(
+      prop, nullptr, "game_flag", SCE_EEVEE_GAME_SSGI_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "SSGI",
+                           "Screen space global illumination on top of the method: a diffuse "
+                           "bounce of the light of the previous frame");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_gi_mode_items[] = {
+      {SCE_EEVEE_GAME_GI_PROBES * 2,
+       "PROBES",
+       0,
+       "Light Probes",
+       "Baked irradiance volumes of the light probes, the world lighting elsewhere"},
+      {SCE_EEVEE_GAME_GI_PROBES * 2 + 1,
+       "PROBES_SSGI",
+       0,
+       "Light Probes + SSGI",
+       "Light probes, and the screen space bounce on top"},
+      {SCE_EEVEE_GAME_GI_DDGI * 2,
+       "DDGI",
+       0,
+       "DDGI",
+       "Dynamic diffuse global illumination: probes around the camera, updated every frame "
+       "with rays traced in a voxelization of the scene"},
+      {SCE_EEVEE_GAME_GI_DDGI * 2 + 1,
+       "DDGI_SSGI",
+       0,
+       "DDGI + SSGI",
+       "DDGI, and the screen space bounce on top"},
+      {SCE_EEVEE_GAME_GI_RADIOSITY * 2,
+       "RADIOSITY",
+       0,
+       "Radiosity",
+       "Patch radiosity: the static geometry is baked into patches and probes, the bounces "
+       "are solved every frame"},
+      {SCE_EEVEE_GAME_GI_RADIOSITY * 2 + 1,
+       "RADIOSITY_SSGI",
+       0,
+       "Radiosity + SSGI",
+       "Radiosity, and the screen space bounce on top"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_gi_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_gi_mode_items);
+  RNA_def_property_enum_funcs(
+      prop, "rna_SceneEEVEE_game_gi_mode_get", "rna_SceneEEVEE_game_gi_mode_set", nullptr);
+  RNA_def_property_ui_text(prop,
+                           "Method",
+                           "Diffuse indirect light of the EEVEE-Game renderer, and whether the "
+                           "screen space bounce goes on top");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_gi_method_items[] = {
+      {SCE_EEVEE_GAME_GI_PROBES,
+       "PROBES",
+       0,
+       "Light Probes",
+       "Baked irradiance volumes of the light probes, the world lighting elsewhere"},
+      {SCE_EEVEE_GAME_GI_DDGI,
+       "DDGI",
+       0,
+       "DDGI",
+       "Dynamic diffuse global illumination: a grid of probes around the camera, updated every "
+       "frame with rays traced in a voxelization of the scene"},
+      {SCE_EEVEE_GAME_GI_RADIOSITY,
+       "RADIOSITY",
+       0,
+       "Radiosity",
+       "Patch radiosity: the static geometry is baked into patches and probes, the bounces "
+       "are solved every frame, so moving lights and the sky light it without noise"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem eevee_game_gi_resolution_items[] = {
+      {SCE_EEVEE_GAME_GI_RES_LOW, "LOW", 0, "Low", "64 voxels across the volume"},
+      {SCE_EEVEE_GAME_GI_RES_MEDIUM, "MEDIUM", 0, "Medium", "128 voxels across the volume"},
+      {SCE_EEVEE_GAME_GI_RES_HIGH, "HIGH", 0, "High", "256 voxels across the volume"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "game_gi_method", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_gi_method_items);
+  RNA_def_property_ui_text(prop,
+                           "Method",
+                           "Diffuse indirect light of the EEVEE-Game renderer beyond what the "
+                           "screen space global illumination sees");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_distance", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 1.0f, 10000.0f);
+  RNA_def_property_ui_range(prop, 4.0f, 256.0f, 100, 1);
+  RNA_def_property_ui_text(prop,
+                           "Distance",
+                           "Half width of the volume around the camera the dynamic global "
+                           "illumination covers, half of it vertically");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_ray_count", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 32, 256);
+  RNA_def_property_ui_text(
+      prop, "Rays", "Rays traced from a probe each time it is updated: less noise, more cost");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_patch_size", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.05f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.25f, 8.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Patch Size",
+                           "Edge length of the surface patches of the radiosity bake: smaller "
+                           "patches follow the light more closely, cost more to bake and solve");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_probe_spacing", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.1f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.5f, 8.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Probe Spacing",
+                           "Distance between the probes of the radiosity bake, which light the "
+                           "dynamic objects and what the patches do not cover");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_update_rate", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 240.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 120.0f, 100, 0);
+  RNA_def_property_ui_text(prop,
+                           "Update Rate",
+                           "Radiosity solver steps per second while the lighting changes; the "
+                           "bounced light follows the lights a little later, at a fraction of "
+                           "the CPU cost. 0 updates it every frame");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_probe_refresh", PROP_FLOAT, PROP_TIME_ABSOLUTE);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Probe Refresh",
+                           "Time to update every probe of the radiosity volume once while the "
+                           "lighting changes (dynamic objects and transparent surfaces): longer "
+                           "costs less. 0 updates all of them at every step");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_gi_resolution", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_gi_resolution_items);
+  RNA_def_property_ui_text(prop,
+                           "Resolution",
+                           "Voxels of the scene the rays are traced in; the probes are four "
+                           "voxels apart");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_game_ao", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_AO_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "Ambient Occlusion",
+                           "Screen space ambient occlusion of the EEVEE-Game renderer (GTAO, "
+                           "ground truth ambient occlusion)");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_ao_radius", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.01f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.05f, 10.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Radius",
+                           "Distance up to which the surroundings occlude (GTAO): larger darkens "
+                           "wider areas, at the same cost but with more noise");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_shadow_filter_size_items[] = {
+      {SCE_EEVEE_GAME_SHADOW_FILTER_3, "3", 0, "3x3", "9 taps, the sharpest and cheapest"},
+      {SCE_EEVEE_GAME_SHADOW_FILTER_5, "5", 0, "5x5", "25 taps"},
+      {SCE_EEVEE_GAME_SHADOW_FILTER_7, "7", 0, "7x7", "49 taps"},
+      {SCE_EEVEE_GAME_SHADOW_FILTER_9, "9", 0, "9x9", "81 taps, the softest and most expensive"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_shadow_filter_size", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_shadow_filter_size_items);
+  RNA_def_property_ui_text(prop,
+                           "Filter Size",
+                           "Kernel of the fixed shadow filter, one texel between taps: the lights "
+                           "with the Hard (PCF) filter, and every light on transparent surfaces. "
+                           "Every shadowed light pays its taps at every pixel it lights");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_shadow_variance_size_items[] = {
+      {SCE_EEVEE_GAME_SHADOW_VARIANCE_1024,
+       "1024",
+       0,
+       "1024",
+       "A quarter of the shadow maps: least memory and bandwidth, thin occluders fade first"},
+      {SCE_EEVEE_GAME_SHADOW_VARIANCE_2048, "2048", 0, "2048", "Half the shadow maps"},
+      {SCE_EEVEE_GAME_SHADOW_VARIANCE_4096,
+       "4096",
+       0,
+       "4096",
+       "As fine as the shadow maps: keeps thin occluders, four times the memory of 2048"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_shadow_variance_size", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_shadow_variance_size_items);
+  RNA_def_property_ui_text(prop,
+                           "Variance Size",
+                           "Resolution of the variance maps of the point, spot and area lights "
+                           "with the Variance (EVSM) filter");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  static const EnumPropertyItem eevee_game_exposure_mode_items[] = {
+      {SCE_EEVEE_GAME_EXPOSURE_MANUAL,
+       "MANUAL",
+       0,
+       "Manual",
+       "The exposure set below, fixed"},
+      {SCE_EEVEE_GAME_EXPOSURE_AUTO,
+       "AUTO",
+       0,
+       "Automatic",
+       "Measured from the image each frame and adapted over time, like an eye or a camera; the "
+       "exposure set below is added as compensation"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  prop = RNA_def_property(srna, "game_exposure_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_exposure_mode_items);
+  RNA_def_property_ui_text(prop, "Exposure Mode", "How the EEVEE-Game renderer exposes the image");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_min", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, -32.0f, 32.0f);
+  RNA_def_property_ui_range(prop, -16.0f, 16.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Minimum",
+                           "Lowest automatic exposure, in stops: keeps very bright scenes from "
+                           "being darkened further");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_max", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, -32.0f, 32.0f);
+  RNA_def_property_ui_range(prop, -16.0f, 16.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Maximum",
+                           "Highest automatic exposure, in stops: keeps dark scenes (night) from "
+                           "being brightened as if they were lit");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_speed_up", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Speed Up",
+                           "How fast the exposure adapts when the image gets brighter (stepping "
+                           "out of a tunnel), in stops per second; the last stop settles "
+                           "smoothly. 0 adapts at once");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_exposure_speed_down", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Speed Down",
+                           "How fast the exposure adapts when the image gets darker, in stops per "
+                           "second; the last stop settles smoothly. 0 adapts at once");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_game_contact_shadows", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(
+      prop, nullptr, "game_flag", SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED);
+  RNA_def_property_ui_text(prop,
+                           "Contact Shadows",
+                           "Short screen space rays toward every shadowed light, for the small "
+                           "and close shadows the shadow map misses");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_shadow_contact_distance", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 1, 3);
+  RNA_def_property_ui_text(
+      prop, "Distance", "Length of the contact shadow rays toward the light");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_shadow_contact_thickness", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 1, 3);
+  RNA_def_property_ui_text(prop,
+                           "Thickness",
+                           "Depth assumed behind each surface of the depth buffer: thicker "
+                           "catches more occluders, but also shadows behind thin objects");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_aa_method", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_aa_method_items);
+  RNA_def_property_ui_text(
+      prop, "Anti-Aliasing", "Anti-aliasing and upscaling method of the EEVEE-Game renderer");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_upscale_quality", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_upscale_quality_items);
+  RNA_def_property_ui_text(
+      prop, "Upscale Quality", "Render resolution of the temporal anti-aliasing methods");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "game_upscale_sharpness", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(
+      prop, "Sharpness", "Strength of the sharpening pass after temporal upscaling, 0 disables it");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "use_bloom", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SCE_EEVEE_BLOOM_ENABLED);
+  RNA_def_property_ui_text(prop, "Bloom", "High brightness pixels generate a glowing effect");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "bloom_threshold", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 100000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 1, 3);
+  RNA_def_property_ui_text(prop, "Threshold", "Filters out pixels under this level of brightness");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "bloom_color", PROP_FLOAT, PROP_COLOR);
+  RNA_def_property_array(prop, 3);
+  RNA_def_property_ui_text(prop, "Color", "Color applied to the bloom effect");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "bloom_knee", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(prop, "Knee", "Makes transition between under/over-threshold gradual");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "bloom_radius", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 100.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 1, 3);
+  RNA_def_property_ui_text(prop, "Radius", "Bloom spread distance");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "bloom_clamp", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 100000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 1, 3);
+  RNA_def_property_ui_text(
+      prop, "Clamp", "Maximum intensity a bloom pixel can have (0 to disable)");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "bloom_intensity", PROP_FLOAT, PROP_UNSIGNED);
+  RNA_def_property_range(prop, 0.0f, 10000.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 0.1f, 1, 3);
+  RNA_def_property_ui_text(prop, "Intensity", "Blend factor");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 }

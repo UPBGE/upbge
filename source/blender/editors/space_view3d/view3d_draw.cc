@@ -1717,6 +1717,10 @@ RenderEngineType *ED_view3d_engine_type(const Scene *scene, int drawtype)
   if (drawtype == OB_MATERIAL && (type->flag & RE_USE_EEVEE_VIEWPORT)) {
     return RE_engines_find(RE_engine_id_BLENDER_EEVEE);
   }
+  /* UPBGE: Material Preview is EEVEE's look-dev, EEVEE Game draws the Rendered shading. */
+  if (drawtype == OB_MATERIAL && BKE_scene_uses_blender_eevee_game(scene)) {
+    return RE_engines_find(RE_engine_id_BLENDER_EEVEE);
+  }
   return type;
 }
 
@@ -2251,7 +2255,9 @@ ImBuf *ED_view3d_draw_offscreen_imbuf_simple(Depsgraph *depsgraph,
     /* Don't use external engines for preview. Fall back to solid instead of Eevee as rendering
      * with Eevee is potentially slow due to compiling shaders and loading textures, and the
      * depsgraph may not have been updated to have all the right geometry attributes. */
-    if (!(BKE_scene_uses_blender_eevee(scene) || BKE_scene_uses_blender_workbench(scene))) {
+    if (!(BKE_scene_uses_blender_eevee(scene) || BKE_scene_uses_blender_eevee_game(scene) ||
+          BKE_scene_uses_blender_workbench(scene)))
+    {
       drawtype = OB_SOLID;
     }
   }

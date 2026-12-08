@@ -15,6 +15,7 @@
 
 #include "rna_internal.hh"
 
+#include "DNA_light_types.h"
 #include "DNA_world_types.h"
 
 #include "WM_types.hh"
@@ -308,6 +309,72 @@ void RNA_def_world(BlenderRNA *brna)
   prop = RNA_def_property(srna, "use_sun_shadow", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", WO_USE_SUN_SHADOW);
   RNA_def_property_ui_text(prop, "Use Shadow", "Enable sun shadow casting");
+  RNA_def_property_update(prop, 0, "rna_World_draw_update");
+
+  /* EEVEE-Game shadow filter of the world sun, as a light's (rna_light.cc). */
+  static const EnumPropertyItem game_shadow_filter_items[] = {
+      {LA_GAME_SHADOW_HARD,
+       "HARD",
+       0,
+       "Hard (PCF)",
+       "Fixed percentage-closer filter of the scene's filter size: hard edges, the cheapest"},
+      {LA_GAME_SHADOW_SAMPLED,
+       "SAMPLED",
+       0,
+       "Sampled (PCSS)",
+       "Percentage-closer soft shadows: compares on a rotated disk the size of the penumbra, then "
+       "denoised. Exact occlusion, grain in wide penumbrae"},
+      {LA_GAME_SHADOW_VARIANCE,
+       "VARIANCE",
+       0,
+       "Variance (PCSS + EVSM)",
+       "PCSS blocker search, the penumbra read from exponential variance shadow maps at its mip "
+       "level: smooth at any width for a constant cost, some light bleeding where occluders "
+       "overlap, thin occluders fade in wide penumbrae"},
+      {LA_GAME_SHADOW_RAYTRACED,
+       "RAYTRACED",
+       0,
+       "Raytraced (PCSS + Raytrace)",
+       "PCSS, then rays toward the emitter where it finds a penumbra, against the meshes "
+       "(software, no ray tracing hardware), then denoised: exact contacts and thin occluders"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem game_shadow_quality_items[] = {
+      {LA_GAME_SHADOW_LOW, "LOW", 0, "Low", "Fewest taps and rays: grainier penumbrae, cheapest"},
+      {LA_GAME_SHADOW_MEDIUM, "MEDIUM", 0, "Medium", "Balanced"},
+      {LA_GAME_SHADOW_HIGH,
+       "HIGH",
+       0,
+       "High",
+       "Twice the filter taps and rays: smoother wide penumbrae"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "game_sun_shadow_filter", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, game_shadow_filter_items);
+  RNA_def_property_ui_text(
+      prop, "Shadow Filter", "How EEVEE-Game filters the shadow of the world sun");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, 0, "rna_World_draw_update");
+
+  prop = RNA_def_property(srna, "game_sun_shadow_quality", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, game_shadow_quality_items);
+  RNA_def_property_ui_text(prop,
+                           "Shadow Quality",
+                           "Blocker search and filter taps, and rays, of the world sun's soft "
+                           "shadow (EEVEE-Game)");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_update(prop, 0, "rna_World_draw_update");
+
+  prop = RNA_def_property(srna, "game_sun_shadow_softness", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 10.0f);
+  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 10, 2);
+  RNA_def_property_ui_text(prop,
+                           "Shadow Softness",
+                           "Scale of the world sun's penumbra relative to its angle "
+                           "(EEVEE-Game)");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, 0, "rna_World_draw_update");
 
   prop = RNA_def_property(srna, "sun_shadow_maximum_resolution", PROP_FLOAT, PROP_DISTANCE);
