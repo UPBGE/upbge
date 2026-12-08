@@ -25,6 +25,7 @@ struct SurfaceLighting {
   [[resource_table]] eevee_game::LightData lights;
   [[resource_table]] eevee_game::VolumeProbes grids;
   [[resource_table]] eevee_game::SphereProbes sphere_probes;
+  [[resource_table]] eevee_game::PlanarProbes planar_probes;
   [[resource_table]] eevee_game::DDGIUniform ddgi;
   [[resource_table]] eevee_game::DDGIAtlas ddgi_atlas;
   [[resource_table]] eevee_game::Radiosity radiosity;
@@ -33,9 +34,9 @@ struct SurfaceLighting {
    * EEVEE's own forward volume inputs. */
   [[sampler(VOLUME_SCATTERING_TEX_SLOT)]] sampler3D volume_tx;
   [[sampler(VOLUME_TRANSMITTANCE_TEX_SLOT)]] sampler3D volume_transmittance_tx;
-  /* Opaque radiance of this frame, for the screen-space reflections. A slot EEVEE only uses for
-   * ray tracing, never by the generated forward shaders. */
-  [[sampler(PLANAR_PROBE_RADIANCE_TEX_SLOT)]] sampler2D scene_color_tx;
+  /* Opaque radiance of this frame, for the screen-space reflections. A G-Buffer slot, which the
+   * forward surfaces do not read (the planar probes have their radiance slot). */
+  [[sampler(GBUF_CLOSURE_TEX_SLOT)]] sampler2D scene_color_tx;
 };
 
 }  // namespace eevee_game

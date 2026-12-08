@@ -166,6 +166,11 @@ float3 forward_lighting(KernelGlobals &kg,
             specular = specular * (1.0f - reflection.a) + reflection.rgb;
           }
         }
+        /* A mirror: its rendered reflection replaces the traced and the probe ones. */
+        if (lights.game_lighting_buf.use_indirect_specular) {
+          specular = game.planar_probes.reflect_specular(
+              specular, P, reflect(-V, N), roughness, lights.planar_noise(frag_co));
+        }
         light_sum[i] += specular;
         break;
       }

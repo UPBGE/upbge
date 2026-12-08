@@ -55,8 +55,9 @@ struct ObjectHandle;
  * IRRADIANCE_BRICK_BUF_SLOT holds the world spherical harmonics here, and EEVEE only uses this
  * one during the surfel capture of a bake. */
 #define GAME_VOLUME_PROBE_BRICK_BUF_SLOT 5
-/* Uniform slot of the planar probe data in the deferred lighting, which uses no other there. */
-#define GAME_PLANAR_PROBE_BUF_SLOT 3
+/* Uniform slot of the planar probe data in the deferred lighting and the forward surfaces, above
+ * every other uniform slot of theirs. */
+#define GAME_PLANAR_PROBE_BUF_SLOT 12
 
 class VolumeProbeModule {
  public:

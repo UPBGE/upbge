@@ -55,8 +55,9 @@ void ShadingView::update_view()
  * Two passes, by the outputs of their shaders:
  *   - opaque_layer_.prepass_ps          : depth and object id (prepass_static_fb_)
  *   - opaque_layer_.prepass_velocity_ps : depth, object id and velocity (prepass_fb_)
- *   Forward opaque surfaces write their depth here too; transparent ones
- *   never do (their overlap masks are drawn in the sorted forward pass).
+ *   Forward opaque surfaces write their depth in the two forward prepasses of the same
+ *   outputs, right after (the probe captures leave them out); transparent ones never do
+ *   (their overlap masks are drawn in the sorted forward pass).
  *
  * The prepass framebuffer attaches depth_tx (write) and vector_tx
  * (write, for FSR3 motion vectors). combined_tx is not attached here —
@@ -87,8 +88,10 @@ void ShadingView::render_prepass()
   GPU_debug_group_begin("Prepass.Opaque");
   prepass_static_fb_.bind();
   inst_.manager->submit(inst_.pipelines.prepass_opaque_get(), render_view_);
+  inst_.manager->submit(inst_.pipelines.prepass_forward_get(), render_view_);
   prepass_fb_.bind();
   inst_.manager->submit(inst_.pipelines.prepass_opaque_velocity_get(), render_view_);
+  inst_.manager->submit(inst_.pipelines.prepass_forward_velocity_get(), render_view_);
   GPU_debug_group_end();
 
   /* Hi-Z from opaque depth only, so it has to run before the transparent
@@ -197,6 +200,7 @@ void ShadingView::render_capture_geometry(View &view, int2 extent)
   GPU_framebuffer_clear_depth(prepass_fb_, 0.0f);
   prepass_static_fb_.bind();
   GPU_framebuffer_viewport_set(prepass_static_fb_, 0, 0, extent.x, extent.y);
+  /* Not the forward surfaces: they have no G-Buffer to light in the capture. */
   inst_.manager->submit(inst_.pipelines.prepass_opaque_get(), view);
   prepass_fb_.bind();
   GPU_framebuffer_viewport_set(prepass_fb_, 0, 0, extent.x, extent.y);

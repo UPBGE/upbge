@@ -330,17 +330,9 @@ void light_frag([[resource_table]] const Deferred &srt,
           reflection_used = true;
         }
         /* A mirror: its rendered reflection replaces the traced and the probe ones. */
-        const float planar_weight = PlanarProbes::weight(cl.data.x);
-        if (planar_weight > 0.0f && lights.game_lighting_buf.use_indirect_specular) {
-          const float3 R = reflect(-V, N);
-          const int planar = planar_probes.select_probe(P, R);
-          /* Step offset of the march: turns every frame under a temporal resolve. */
-          const float f = float(lights.game_lighting_buf.shadow_noise_frame);
-          const float noise = shadow_ign(frag_coord.xy + 0.5f + float2(f * 5.588238f, f * 7.0f));
-          float3 planar_radiance;
-          if (planar != -1 && planar_probes.trace(planar, P, R, noise, planar_radiance)) {
-            specular = mix(specular, planar_radiance, planar_weight);
-          }
+        if (lights.game_lighting_buf.use_indirect_specular) {
+          specular = planar_probes.reflect_specular(
+              specular, P, reflect(-V, N), cl.data.x, lights.planar_noise(frag_coord.xy));
         }
         light_sum[i] += specular * ao;
         break;

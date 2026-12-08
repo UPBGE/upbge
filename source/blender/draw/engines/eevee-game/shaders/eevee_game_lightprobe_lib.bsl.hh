@@ -395,16 +395,17 @@ struct SphereProbes {
 };
 
 /* Planar probes (PlanarProbeModule): mirrors whose reflection is rendered every frame, from the
- * camera mirrored by their plane. Read by the deferred lighting for the smooth reflection closures,
- * as EEVEE's planar ray tracing: the reflection ray is traced in the capture of the probe it
+ * camera mirrored by their plane. Read by the deferred lighting and the forward surfaces for the
+ * smooth reflection closures, as EEVEE's planar ray tracing: the reflection ray is traced in the capture of the probe it
  * leaves toward, against the distances stored in its alpha (0 for the background). As EEVEE, any
  * surface within the size of the mirror reflects it, at any distance from the plane: walls behind
- * the probe plane reflect the scene mirrored by it. Slot 3: a uniform slot the deferred lighting
- * does not use (#GAME_PLANAR_PROBE_BUF_SLOT); the radiance is in EEVEE's planar radiance slot. */
+ * the probe plane reflect the scene mirrored by it. Uniform slot 12, above every slot of the deferred
+ * lighting and the forward surfaces (#GAME_PLANAR_PROBE_BUF_SLOT); the radiance is in EEVEE's planar
+ * radiance slot, which the forward surfaces leave free for it. */
 #define PLANAR_TRACE_STEPS 64
 
 struct PlanarProbes {
-  [[uniform(3)]] GamePlanarProbeData (&planar_probe_buf)[GAME_PLANAR_PROBE_MAX];
+  [[uniform(12)]] GamePlanarProbeData (&planar_probe_buf)[GAME_PLANAR_PROBE_MAX];
   [[sampler(PLANAR_PROBE_RADIANCE_TEX_SLOT)]] sampler2DArray planar_radiance_tx;
 
   /* The probe a ray leaving P in direction R reflects: within the size of its mirror, the ray
@@ -503,6 +504,23 @@ struct PlanarProbes {
   static float weight(float roughness)
   {
     return saturate(1.0f - roughness * 10.0f);
+  }
+
+  /* `specular` (from the sphere probes and the screen-space reflection) with the reflection of
+   * the mirror found along R mixed in, for a closure of this roughness. `noise` offsets the steps
+   * of the march. */
+  float3 reflect_specular(float3 specular, float3 P, float3 R, float roughness, float noise) const
+  {
+    const float planar_weight = weight(roughness);
+    if (planar_weight <= 0.0f) {
+      return specular;
+    }
+    const int index = select_probe(P, R);
+    float3 radiance;
+    if (index != -1 && trace(index, P, R, noise, radiance)) {
+      return mix(specular, radiance, planar_weight);
+    }
+    return specular;
   }
 };
 

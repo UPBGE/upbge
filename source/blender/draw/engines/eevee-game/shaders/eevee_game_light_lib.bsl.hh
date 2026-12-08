@@ -234,6 +234,14 @@ struct LightData {
     return 1.0f - occluded / (side * side);
   }
 
+  /* Step offset of the planar reflection march of a pixel, in [0, 1): turns every frame under a
+   * temporal resolve, else a still dither. */
+  float planar_noise(float2 frag_coord) const
+  {
+    float f = float(game_lighting_buf.shadow_noise_frame);
+    return shadow_ign(frag_coord + 0.5f + float2(f * 5.588238f, f * 7.0f));
+  }
+
   /* Rotation of the soft shadow sample disks of a pixel: turns every frame under a temporal
    * resolve, else a still dither. */
   float shadow_noise_phi(float2 frag_coord) const

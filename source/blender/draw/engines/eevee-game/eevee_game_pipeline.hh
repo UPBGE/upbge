@@ -113,6 +113,16 @@ class PipelineModule {
   {
     return opaque_layer_.prepass_velocity_ps;
   }
+  /* The depth prepass of the forward opaque surfaces, after the deferred one. Apart from it:
+   * the probe captures leave them out, they have no G-Buffer to light there. */
+  PassMain &prepass_forward_get()
+  {
+    return opaque_layer_.prepass_forward_ps;
+  }
+  PassMain &prepass_forward_velocity_get()
+  {
+    return opaque_layer_.prepass_forward_velocity_ps;
+  }
   /* Casters drawn from the lights only, after the opaque prepass. */
   PassMain &shadow_casters_get()
   {
@@ -195,6 +205,8 @@ class PipelineModule {
   struct DeferredLayer {
     PassMain prepass_ps{"Deferred.Prepass"};
     PassMain prepass_velocity_ps{"Deferred.PrepassVelocity"};
+    PassMain prepass_forward_ps{"Forward.Prepass"};
+    PassMain prepass_forward_velocity_ps{"Forward.PrepassVelocity"};
     PassMain gbuffer_ps{"Deferred.GBuffer"};
     PassSimple lighting_ps_{"Deferred.Lighting"};
   } opaque_layer_;

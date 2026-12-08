@@ -163,7 +163,11 @@ void PipelineModule::begin_sync()
    * generated surface shaders. Everything is bound by reference, the
    * contents are filled in sync(). */
   /* `eevee_surf_depth`, and with `eevee_velocity_geom` for the moving objects. */
-  for (PassMain *pass : {&opaque_layer_.prepass_ps, &opaque_layer_.prepass_velocity_ps}) {
+  for (PassMain *pass : {&opaque_layer_.prepass_ps,
+                         &opaque_layer_.prepass_velocity_ps,
+                         &opaque_layer_.prepass_forward_ps,
+                         &opaque_layer_.prepass_forward_velocity_ps})
+  {
     pass->init();
     pass->bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
     pass->bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
@@ -291,6 +295,7 @@ template<typename PassT> void PipelineModule::forward_resources_bind(PassT &pass
   /* Not in light_data_bind(): the volume scatter pass has a texture in the atlas slot. */
   inst_->volume_probes.bind_resources(pass);
   inst_->sphere_probes.bind_resources(pass);
+  inst_->planar_probes.bind_resources(pass);
   inst_->ddgi.bind_resources(pass);
   inst_->radiosity.bind_resources(pass);
   /* Shader To RGB materials declare the previous layer inputs of EEVEE's
@@ -302,7 +307,7 @@ template<typename PassT> void PipelineModule::forward_resources_bind(PassT &pass
   pass.bind_texture(PREPASS_NORMAL_TEX_SLOT, dummy_normal_tx_);
   pass.bind_texture(VOLUME_SCATTERING_TEX_SLOT, &volume_tx_);
   pass.bind_texture(VOLUME_TRANSMITTANCE_TEX_SLOT, &volume_transmittance_tx_);
-  pass.bind_texture(PLANAR_PROBE_RADIANCE_TEX_SLOT, &inst_->render_buffers.combined_prev_tx);
+  pass.bind_texture(GBUF_CLOSURE_TEX_SLOT, &inst_->render_buffers.combined_prev_tx);
 }
 
 void PipelineModule::eevee_resources_update(int normal_layer_count)
@@ -847,11 +852,14 @@ PassMain::Sub *PipelineModule::material_add(Object * /*ob*/,
       sub.shader_set(GPU_material_get_shader(gpumat));
       return &sub;
     }
-    /* Depth prepass of forward opaque surfaces: with the deferred ones, so
+    /* Depth prepass of forward opaque surfaces: right after the deferred ones, so
      * they enter the Hi-Z, the AO and the shadow maps. */
     case MAT_PIPE_PREPASS_FORWARD:
     case MAT_PIPE_PREPASS_FORWARD_VELOCITY: {
-      PassMain::Sub &sub = prepass.sub(GPU_material_get_name(gpumat));
+      PassMain &forward_prepass = (pipeline_type == MAT_PIPE_PREPASS_FORWARD_VELOCITY) ?
+                                      opaque_layer_.prepass_forward_velocity_ps :
+                                      opaque_layer_.prepass_forward_ps;
+      PassMain::Sub &sub = forward_prepass.sub(GPU_material_get_name(gpumat));
       sub.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_GREATER_EQUAL |
                     DRW_STATE_CLIP_CONTROL_UNIT_RANGE | cull_state);
       sub.shader_set(GPU_material_get_shader(gpumat));
