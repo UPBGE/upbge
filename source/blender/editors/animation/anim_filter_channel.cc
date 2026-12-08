@@ -276,10 +276,9 @@ class ActionGroupChannelAPI : public AbstractChannelAPI {
     for (bActionGroup *group : channelbag_.channel_groups()) {
       const bool is_active = (group == &group_);
       flag_update(group->flag, AGRP_ACTIVE, is_active);
-
-      if (do_sync_to_secondary && pose_bone_ptr_.has_data()) {
-        set_pose_bone_active(pose_bone_ptr_, is_active);
-      }
+    }
+    if (do_sync_to_secondary && pose_bone_ptr_.has_data()) {
+      set_pose_bone_active(pose_bone_ptr_, true);
     }
   }
 };
@@ -1624,7 +1623,7 @@ const ChannelTag *ChannelTagStack::find_type(const ChannelTagType t) const
 
 Span<ChannelTag> ChannelTagStack::snapshot() const
 {
-  return {tags_};
+  return tags_.as_span();
 }
 
 /* ===== ChannelTagSet ======= */

@@ -44,6 +44,12 @@ Each crashed the reader before its fix; the expected rejection is checked in `te
 An embedded struct's `TLEN` is increased, so its size no longer matches the sum of its members.
 Reconstruction ran past the block end (heap-buffer-overflow).
 
+`invalid_sdna_members_total.blend`
+----------------------------------
+
+An extra struct with 32767 `char` members is added, so the total member count exceeds `SHRT_MAX`.
+The short member index of the expanded alias names overflowed (out of bounds access).
+
 `invalid_block_count.blend`
 ---------------------------
 
@@ -280,3 +286,13 @@ A mesh vertex group layer with an out of range active layer offset (buffer overf
 --------------------------------------
 
 A view layer retyped to `ListBase` and truncated (buffer overflow) - tests also handling of GLOB data.
+
+`invalid_shared_material_bits.blend`
+------------------------------------
+
+An object's material bits pointing to its animation data, freed twice (crash).
+
+`invalid_shared_socket_default_value.blend`
+-------------------------------------------
+
+A node socket's default value pointing to its node, freed twice (crash).
