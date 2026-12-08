@@ -823,7 +823,8 @@ static PyObject *py_blf_ascender(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  return PyFloat_FromDouble((double)BLF_ascender(fontid));
+  const BLFMetrics metrics = BLF_metrics(py_font_style(fontid, false));
+  return PyFloat_FromDouble((double)metrics.ascender);
 }
 
 PyDoc_STRVAR(
@@ -846,7 +847,8 @@ static PyObject *py_blf_descender(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  return PyFloat_FromDouble((double)BLF_descender(fontid));
+  const BLFMetrics metrics = BLF_metrics(py_font_style(fontid, false));
+  return PyFloat_FromDouble((double)metrics.descender);
 }
 
 PyDoc_STRVAR(
@@ -869,7 +871,8 @@ static PyObject *py_blf_height_max(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  return PyFloat_FromDouble((double)BLF_height_max(fontid));
+  const BLFMetrics metrics = BLF_metrics(py_font_style(fontid, false));
+  return PyFloat_FromDouble((double)(metrics.ascender - metrics.descender));
 }
 
 PyDoc_STRVAR(
@@ -897,7 +900,7 @@ static PyObject *py_blf_boundbox(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BLF_boundbox(fontid, text, uint(text_length), &box, nullptr);
+  BLF_boundbox(py_font_style(fontid, false), StringRef(text, text_length), &box);
 
   return Py_BuildValue("iiii", box.xmin, box.ymin, box.xmax, box.ymax);
 }
@@ -925,7 +928,8 @@ static PyObject *py_blf_glyph_advance(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  return PyFloat_FromDouble((double)BLF_glyph_advance(fontid, text));
+  const BLFMetrics metrics = BLF_metrics(py_font_style(fontid, false));
+  return PyFloat_FromDouble((double)metrics.max_advance);
 }
 
 PyDoc_STRVAR(
@@ -948,7 +952,8 @@ static PyObject *py_blf_fixed_width(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  return PyFloat_FromDouble((double)BLF_fixed_width(fontid));
+  const BLFMetrics metrics = BLF_metrics(py_font_style(fontid, false));
+  return PyFloat_FromDouble((double)metrics.fixed_width);
 }
 
 PyDoc_STRVAR(
@@ -972,7 +977,8 @@ static PyObject *py_blf_bounds_max(PyObject * /*self*/, PyObject *args)
     return nullptr;
   }
 
-  BLF_bounds_max(fontid, &box);
+  const BLFMetrics metrics = BLF_metrics(py_font_style(fontid, false));
+  box = metrics.bounds;
   return Py_BuildValue("ffff", box.xmin, box.ymin, box.xmax, box.ymax);
 }
 

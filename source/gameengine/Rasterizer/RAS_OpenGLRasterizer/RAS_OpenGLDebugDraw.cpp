@@ -189,13 +189,13 @@ void RAS_OpenGLDebugDraw::Flush(RAS_Rasterizer *rasty,
           break;
       }
 
-      BLF_size(blf_mono_font, fontSize);
+      BLFStyle style = BLF_default_mono_style();
+      style.size = fontSize;
 
-      BLF_enable(blf_mono_font, BLF_SHADOW);
-
-      static float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-      BLF_shadow(blf_mono_font, FontShadowType::Blur3x3, black);
-      BLF_shadow_offset(blf_mono_font, 1, 1);
+      BLFDrawParams params;
+      params.shadow = FontShadowType::Blur3x3;
+      params.shadow_offset = int2(1, 1);
+      params.shadow_color = float4(0.0f, 0.0f, 0.0f, 1.0f);
 
       for (const RAS_DebugDraw::Text2D &text2d : debugDraw->m_texts2D) {
         std::string text = text2d.m_text;
@@ -204,11 +204,10 @@ void RAS_OpenGLDebugDraw::Flush(RAS_Rasterizer *rasty,
         float col[4];
         text2d.m_color.getValue(col);
 
-        BLF_color4fv(blf_mono_font, col);
-        BLF_position(blf_mono_font, xco, yco, 0.0f);
-        BLF_draw(blf_mono_font, text.c_str(), text.size());
+        params.color = float4(col);
+        params.position = float3(xco, yco, 0.0f);
+        BLF_draw(style, params, StringRef(text));
       }
-      BLF_disable(blf_mono_font, BLF_SHADOW);
     }
   }
 }

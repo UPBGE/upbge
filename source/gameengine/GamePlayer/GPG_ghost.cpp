@@ -1094,12 +1094,9 @@ int main(int argc,
   /* background render uses this font too */
   BKE_vfont_builtin_register(datatoc_bfont_pfb, datatoc_bfont_pfb_size);
 
-  const bool unique = false;
-  BLF_load_default(unique);
-  if (blf_mono_font == -1)
-    blf_mono_font = BLF_load_mono_default(true);
+  /* The built-in fonts are loaded on first use and kept until #BLF_exit, so no explicit load is needed. */
 
-    // Parse command line options
+  // Parse command line options
 #if defined(DEBUG)
   CM_Debug("argv[0] = '" << argv[0] << "'");
 #endif

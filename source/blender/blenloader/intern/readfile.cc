@@ -7197,7 +7197,8 @@ BlendFileData *blo_read_blendafterruntime(int file,
 /* direct datablocks with global linking */
 void *BLO_read_get_new_globaldata_address(BlendLibReader *reader, const void *adr)
 {
-  return oldnewmap_lookup_and_inc(reader->fd->globmap, adr, true);
+  return oldnewmap_lookup_and_inc(
+      reader->fd, reader->fd->globmap, adr, true, /*allow_multi_users=*/false);
 }
 
 /** \} */

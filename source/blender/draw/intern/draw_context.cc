@@ -3286,24 +3286,23 @@ static void drw_debug_draw_text_bge(Scene *scene)
     }
   }
 
-  BLF_size(blf_mono_font, font_size);
+  BLFStyle style = BLF_default_mono_style();
+  style.size = font_size;
 
-  BLF_enable(blf_mono_font, BLF_SHADOW);
-
-  static float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-  BLF_shadow(blf_mono_font, FontShadowType::Blur3x3, black);
-  BLF_shadow_offset(blf_mono_font, 1, 1);
+  BLFDrawParams params;
+  params.color = float4(white);
+  params.shadow = FontShadowType::Blur3x3;
+  params.shadow_offset = int2(1, 1);
+  params.shadow_color = float4(0.0f, 0.0f, 0.0f, 1.0f);
 
   while (debug_bge->texts) {
     void *next = debug_bge->texts->next;
     DRWDebugText2D *t = debug_bge->texts;
-    BLF_color4fv(blf_mono_font, white);
-    BLF_position(blf_mono_font, t->xco, t->yco, 0.0f);
-    BLF_draw(blf_mono_font, t->text, BLF_DRAW_STR_DUMMY_MAX);
+    params.position = float3(t->xco, t->yco, 0.0f);
+    BLF_draw(style, params, StringRef(t->text));
     MEM_delete(debug_bge->texts);
     debug_bge->texts = (DRWDebugText2D *)next;
   }
-  BLF_disable(blf_mono_font, BLF_SHADOW);
 }
 
 void drw_debug_draw_bge(Scene *scene)
