@@ -942,9 +942,9 @@ typedef struct SpaceLogic {
   SpaceLink *next, *prev;
   ListBase regionbase; /* storage of regions for inactive spaces */
   int spacetype;
-  float blockscale DNA_DEPRECATED;
+  DNA_DEPRECATED float blockscale;
 
-  short blockhandler[8] DNA_DEPRECATED;
+  DNA_DEPRECATED short blockhandler[8];
 
   short flag, scaflag;
   char _pad[4];
