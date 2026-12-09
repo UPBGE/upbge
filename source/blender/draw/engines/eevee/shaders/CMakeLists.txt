@@ -12,6 +12,9 @@ set(INC_GLSL
   ../../../intern
   ../../../intern/shaders
 
+  ../../eevee-game
+  ../../eevee-game/shaders
+
   ../../../../gpu
   ../../../../gpu/intern
   ../../../../gpu/shaders
