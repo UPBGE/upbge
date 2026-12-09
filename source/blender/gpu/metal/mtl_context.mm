@@ -29,6 +29,7 @@
 #include "GPU_texture.hh"
 #include "GPU_uniform_buffer.hh"
 #include "GPU_vertex_buffer.hh"
+#include "gpu_validation.hh"
 #include "intern/gpu_matrix_private.hh"
 
 #include "BLI_time.hh"
@@ -957,7 +958,7 @@ static void ensure_buffer_bindings(MTLContext &ctx,
   }
 
   /* Bind acceleration structures for any shader stage that declares one. */
-  uint32_t bind_accel = shader_interface.enabled_accel_mask() &
+  uint32_t bind_accel = shader_interface.enabled_tlas_mask_ &
                         (stage_buf_mask >> MTL_ACCELERATION_STRUCTURE_SLOT);
   for (const uint slot : bits::iter_1_indices(bind_accel)) {
     MTLAccelerationStructureBinding &bind =
@@ -1519,6 +1520,15 @@ const MTLComputePipelineStateInstance *MTLContext::ensure_compute_pipeline_state
 
 void MTLContext::compute_dispatch(int groups_x_len, int groups_y_len, int groups_z_len)
 {
+  if (G.debug & G_DEBUG_GPU) {
+    gpu_validate_resources(shader,
+                           bound_ssbo_mask_get(),
+                           bound_texture_mask_get(),
+                           bound_image_mask_get(),
+                           bound_ubo_mask_get(),
+                           bound_tlas_mask_get(),
+                           "Compute");
+  }
   /* Ensure all resources required by upcoming compute submission are correctly bound to avoid
    * out of bounds reads/writes. */
   const MTLComputePipelineStateInstance *pipe_state_inst = this->ensure_compute_pipeline_state();
@@ -1591,6 +1601,15 @@ void MTLContext::compute_dispatch(int groups_x_len, int groups_y_len, int groups
 
 void MTLContext::compute_dispatch_indirect(StorageBuf *indirect_buf)
 {
+  if (G.debug & G_DEBUG_GPU) {
+    gpu_validate_resources(shader,
+                           bound_ssbo_mask_get(),
+                           bound_texture_mask_get(),
+                           bound_image_mask_get(),
+                           bound_ubo_mask_get(),
+                           bound_tlas_mask_get(),
+                           "Compute");
+  }
 #if MTL_DEBUG_SINGLE_DISPATCH_PER_ENCODER == 1
   GPU_flush();
 #endif

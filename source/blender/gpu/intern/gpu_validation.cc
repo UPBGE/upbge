@@ -8,15 +8,149 @@
 
 #include "gpu_validation.hh"
 
+#include "BLI_utildefines.hh"
 #include "BLI_vector.hh"
 
 #include "CLG_log.h"
+
+#include "gpu_shader_private.hh"
 
 #include <algorithm>
 
 namespace blender::gpu {
 
-static CLG_LogRef LOG = {"gpu.buffer"};
+static CLG_LogRef LOG = {"gpu.validation"};
+
+void gpu_shader_validate_ubo_bindings(const Shader *shader, uint16_t bound_mask, const char *info)
+{
+  const ShaderInterface *interface = shader->interface;
+  uint16_t missing = interface->enabled_ubo_mask_ & ~bound_mask;
+  if (missing == 0) {
+    return;
+  }
+  for (int slot = 0; missing != 0; slot++, missing >>= 1) {
+    if ((missing & 1) == 0) {
+      continue;
+    }
+    const ShaderInput *ubo_input = interface->ubo_get(slot);
+    CLOG_ERROR(&LOG,
+               "Missing UBO bind at slot %d : %s > %s : %s",
+               slot,
+               shader->name_get().c_str(),
+               interface->input_name_get(ubo_input),
+               info);
+  }
+  BLI_assert_msg(false, "Missing UBO bind, the slot is logged above");
+}
+
+void gpu_shader_validate_ssbo_bindings(const Shader *shader, uint16_t bound_mask, const char *info)
+{
+  const ShaderInterface *interface = shader->interface;
+  uint16_t missing = interface->enabled_ssbo_mask_ & ~bound_mask;
+  if (missing == 0) {
+    return;
+  }
+  for (int slot = 0; missing != 0; slot++, missing >>= 1) {
+    if ((missing & 1) == 0) {
+      continue;
+    }
+    const ShaderInput *ssbo_input = interface->ssbo_get(slot);
+    CLOG_ERROR(&LOG,
+               "Missing SSBO bind at slot %d : %s > %s : %s",
+               slot,
+               shader->name_get().c_str(),
+               interface->input_name_get(ssbo_input),
+               info);
+  }
+  BLI_assert_msg(false, "Missing SSBO bind, the slot is logged above");
+}
+
+void gpu_shader_validate_tlas_bindings(const Shader *shader, uint16_t bound_mask, const char *info)
+{
+  const ShaderInterface *interface = shader->interface;
+  uint16_t missing = interface->enabled_tlas_mask_ & ~bound_mask;
+  if (missing == 0) {
+    return;
+  }
+  for (int slot = 0; missing != 0; slot++, missing >>= 1) {
+    if ((missing & 1) == 0) {
+      continue;
+    }
+    const ShaderInput *tlas_input = interface->tlas_get(slot);
+    CLOG_ERROR(&LOG,
+               "Missing TLAS bind at slot %d : %s > %s : %s",
+               slot,
+               shader->name_get().c_str(),
+               interface->input_name_get(tlas_input),
+               info);
+  }
+  BLI_assert_msg(false, "Missing TLAS bind, the slot is logged above");
+}
+
+void gpu_shader_validate_texture_bindings(const Shader *shader,
+                                          uint64_t bound_mask,
+                                          const char *info)
+{
+  const ShaderInterface *interface = shader->interface;
+  uint64_t missing = interface->enabled_tex_mask_ & ~bound_mask;
+  if (missing == 0) {
+    return;
+  }
+  for (int slot = 0; missing != 0; slot++, missing >>= 1) {
+    if ((missing & 1) == 0) {
+      continue;
+    }
+    /* FIXME: texture_get might return an image input instead. */
+    const ShaderInput *tex_input = interface->texture_get(slot);
+    CLOG_ERROR(&LOG,
+               "Missing Texture bind at slot %d : %s > %s : %s",
+               slot,
+               shader->name_get().c_str(),
+               interface->input_name_get(tex_input),
+               info);
+  }
+  BLI_assert_msg(false, "Missing Texture bind, the slot is logged above");
+}
+
+void gpu_shader_validate_image_bindings(const Shader *shader, uint8_t bound_mask, const char *info)
+{
+  const ShaderInterface *interface = shader->interface;
+  uint8_t missing = interface->enabled_ima_mask_ & ~bound_mask;
+  if (missing == 0) {
+    return;
+  }
+  for (int slot = 0; missing != 0; slot++, missing >>= 1) {
+    if ((missing & 1) == 0) {
+      continue;
+    }
+    /* NOTE: Images share the uniform input list with samplers, and Vulkan stores them with an
+     * offset binding, so texture_get may return a sampler or nothing at all. */
+    const ShaderInput *ima_input = interface->texture_get(slot);
+    const char *ima_name = (ima_input != nullptr) ? interface->input_name_get(ima_input) : "";
+    CLOG_ERROR(&LOG,
+               "Missing Image bind at slot %d : %s > %s : %s",
+               slot,
+               shader->name_get().c_str(),
+               ima_name,
+               info);
+  }
+  BLI_assert_msg(false, "Missing Image bind, the slot is logged above");
+}
+
+void gpu_validate_resources(const Shader *shader,
+                            uint16_t bound_ssbo_mask,
+                            uint64_t bound_texture_mask,
+                            uint8_t bound_image_mask,
+                            uint16_t bound_ubo_mask,
+                            uint16_t bound_tlas_mask,
+                            const char *info)
+{
+  gpu_shader_validate_ssbo_bindings(shader, bound_ssbo_mask, info);
+  gpu_shader_validate_texture_bindings(shader, bound_texture_mask, info);
+  gpu_shader_validate_image_bindings(shader, bound_image_mask, info);
+  gpu_shader_validate_ubo_bindings(shader, bound_ubo_mask, info);
+  gpu_shader_validate_tlas_bindings(shader, bound_tlas_mask, info);
+}
 
 namespace {
 

@@ -8,8 +8,11 @@
  * Mimics old style OpenGL immediate mode drawing.
  */
 
+#include "BKE_global.hh"
+
 #include "GPU_capabilities.hh"
 #include "GPU_matrix.hh"
+#include "gpu_validation.hh"
 
 #include "vk_backend.hh"
 #include "vk_context.hh"
@@ -72,6 +75,18 @@ void VKImmediate::end()
     /* Not used. Satisfy the binding. */
     state_manager.storage_buffer_bind(
         BindSpaceStorageBuffers::Type::Buffer, &buffer, GPU_SSBO_INDEX_BUF_SLOT, buffer_offset_);
+  }
+  if (G.debug & G_DEBUG_GPU) {
+    VKStateManager &state_manager = context.state_manager_get();
+    gpu_validate_resources(context.shader,
+                           state_manager.bound_ssbo_mask_get(),
+                           state_manager.bound_texture_mask_get(),
+                           state_manager.bound_image_mask_get(),
+                           state_manager.bound_ubo_mask_get(),
+                           state_manager.bound_tlas_mask_get(),
+                           "Immediate");
+  }
+  if (shader.is_polyline) {
     this->polyline_draw_workaround(0);
   }
   else {

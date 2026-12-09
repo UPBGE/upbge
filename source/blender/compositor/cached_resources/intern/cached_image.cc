@@ -7,6 +7,7 @@
 #include <string>
 
 #include "BLI_hash.hh"
+#include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_types.hh"
@@ -31,8 +32,10 @@
 
 #include "COM_cached_image.hh"
 #include "COM_context.hh"
+#include "COM_meta_data.hh"
 #include "COM_result.hh"
 #include "COM_utilities.hh"
+#include "COM_utilities_gpu.hh"
 
 namespace blender::compositor {
 
@@ -334,7 +337,9 @@ CachedImage::CachedImage(Context &context,
     const GPUTextureCreateFlags flags = GPUTextureCreateFlags::HighBitDepth |
                                         GPUTextureCreateFlags::Premultiplied;
     texture_ = IMB_create_gpu_texture("Image Texture", linear_image_buffer, flags);
-    this->result.share_data(texture_);
+
+    const auto *texture_reference = new ImplicitSharedValue<GPUTextureReference>(texture_);
+    this->result.share_data(texture_, ImplicitSharingPtr<>(texture_reference));
   }
   else {
     const int2 size = int2(image_buffer->x, image_buffer->y);
@@ -365,7 +370,7 @@ CachedImage::CachedImage(Context &context,
         math::from_location<float3x3>(float2(int2(image_buffer->display_offset))));
   }
 
-  if (this->result.meta_data.is_cryptomatte_layer()) {
+  if (this->result.meta_data().is_cryptomatte_layer()) {
     this->result.domain().realization_options.interpolation = Interpolation::Nearest;
   }
 
@@ -400,11 +405,11 @@ void CachedImage::populate_cryptomatte_meta_data(const RenderResult *render_resu
 
   struct StampCallbackData {
     std::string cryptomatte_layer_name;
-    compositor::MetaData *meta_data;
+    Result *result;
   };
 
   /* Go over the stamp data and add any Cryptomatte related meta data. */
-  StampCallbackData callback_data = {cryptomatte_layer_name, &this->result.meta_data};
+  StampCallbackData callback_data = {cryptomatte_layer_name, &this->result};
   BKE_stamp_info_callback(
       &callback_data,
       render_result->stamp_data,
@@ -414,19 +419,19 @@ void CachedImage::populate_cryptomatte_meta_data(const RenderResult *render_resu
         const std::string manifest_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
             data->cryptomatte_layer_name, "manifest");
         if (key == manifest_key) {
-          data->meta_data->cryptomatte.manifest = value.data();
+          data->result->meta_data_for_write().cryptomatte.manifest = value.data();
         }
 
         const std::string hash_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
             data->cryptomatte_layer_name, "hash");
         if (key == hash_key) {
-          data->meta_data->cryptomatte.hash = value.data();
+          data->result->meta_data_for_write().cryptomatte.hash = value.data();
         }
 
         const std::string conversion_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
             data->cryptomatte_layer_name, "conversion");
         if (key == conversion_key) {
-          data->meta_data->cryptomatte.conversion = value.data();
+          data->result->meta_data_for_write().cryptomatte.conversion = value.data();
         }
       },
       false);
@@ -437,10 +442,10 @@ void CachedImage::populate_meta_data(const ImBuf *image_buffer)
   IMB_metadata_foreach(
       image_buffer,
       [](const char *key, const char *value, void *user_data) {
-        compositor::MetaData *meta_data = static_cast<compositor::MetaData *>(user_data);
-        meta_data->fields.add(key, value);
+        Result *result = static_cast<Result *>(user_data);
+        result->meta_data_for_write().fields.add(key, value);
       },
-      &this->result.meta_data);
+      &this->result);
 }
 
 CachedImage::~CachedImage()

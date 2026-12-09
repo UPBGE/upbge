@@ -9,6 +9,7 @@
 #include <cstring>
 #include <string>
 
+#include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector_types.hh"
@@ -42,11 +43,13 @@
 #include "COM_context.hh"
 #include "COM_conversion_operation.hh"
 #include "COM_domain.hh"
+#include "COM_meta_data.hh"
 #include "COM_node_group_operation.hh"
 #include "COM_realize_on_domain_operation.hh"
 #include "COM_render_context.hh"
 #include "COM_result.hh"
 #include "COM_scene_compositor_effects_operation.hh"
+#include "COM_utilities_gpu.hh"
 
 #include "NOD_dependencies.hh"
 #include "NOD_eval_log.hh"
@@ -216,20 +219,11 @@ class Context : public compositor::Context {
         image_buffer->assign_float_data(output_buffer);
       }
       else {
-        if (result.sharing_info()) {
-          image_buffer->float_buffer = ImBufFloatBuffer{
-              .data = static_cast<const float *>(result.cpu_data().data()),
-              .sharing_info = result.sharing_info(),
-              .colorspace = nullptr};
-        }
-        else {
-          float *data = MEM_new_array_uninitialized<float>(
-              4 * size_t(render_result->rectx) * size_t(render_result->recty), __func__);
-          image_buffer->assign_float_data(data);
-          std::memcpy(image_buffer->float_data_for_write(),
-                      result.cpu_data().data(),
-                      render_result->rectx * render_result->recty * 4 * sizeof(float));
-        }
+        image_buffer->float_buffer = ImBufFloatBuffer{
+            .data = static_cast<const float *>(result.cpu_data().data()),
+            .sharing_info = result.sharing_info(),
+            .colorspace = nullptr,
+        };
       }
 
       /* Compositor output is scene linear, previous pixels were replaced. */
@@ -361,18 +355,13 @@ class Context : public compositor::Context {
         IMB_alloc_float_pixels(image_buffer, 4, false);
         IMB_rectfill(image_buffer, viewer_result.get_single_value<compositor::Color>());
       }
-      else if (viewer_result.sharing_info()) {
+      else {
         image_buffer->channels = 4;
         image_buffer->float_buffer = ImBufFloatBuffer{
             .data = static_cast<const float *>(viewer_result.cpu_data().data()),
             .sharing_info = viewer_result.sharing_info(),
-            .colorspace = nullptr};
-      }
-      else if (viewer_result.cpu_data().data() != image_buffer->float_data()) {
-        IMB_alloc_float_pixels(image_buffer, 4, false);
-        std::memcpy(image_buffer->float_data_for_write(),
-                    viewer_result.cpu_data().data(),
-                    size.x * size.y * 4 * sizeof(float));
+            .colorspace = nullptr,
+        };
       }
     }
 
@@ -387,7 +376,7 @@ class Context : public compositor::Context {
       image_buffer->flags &= ~ImBufFlags::HasDisplayWindow;
     }
 
-    if (viewer_result.meta_data.is_non_color_data) {
+    if (viewer_result.meta_data().is_non_color_data) {
       image->flag &= ~IMA_VIEW_AS_RENDER;
       image_buffer->float_buffer.colorspace = IMB_colormanagement_space_get_named(
           IMB_colormanagement_role_colorspace_name_get(COLOR_ROLE_DATA));
@@ -563,7 +552,9 @@ class Context : public compositor::Context {
           GPUTextureCreateFlags::HighBitDepth | GPUTextureCreateFlags::Premultiplied);
       render->result_has_gpu_texture_caches = true;
       pass_data.set_precision(compositor::Result::precision(GPU_texture_format(pass_texture)));
-      pass_data.share_data(pass_texture);
+      const auto *texture_reference = new ImplicitSharedValue<compositor::GPUTextureReference>(
+          pass_texture);
+      pass_data.share_data(pass_texture, ImplicitSharingPtr<>(texture_reference));
       cached_gpu_passes_.append(pass_texture);
     }
     else {
@@ -600,11 +591,11 @@ class Context : public compositor::Context {
 
     struct StampCallbackData {
       std::string cryptomatte_layer_name;
-      compositor::MetaData *meta_data;
+      compositor::Result *pass;
     };
 
     /* Go over the stamp data and add any Cryptomatte related meta data. */
-    StampCallbackData callback_data = {cryptomatte_layer_name, &pass.meta_data};
+    StampCallbackData callback_data = {cryptomatte_layer_name, &pass};
     BKE_stamp_info_callback(
         &callback_data,
         render_result->stamp_data,
@@ -614,24 +605,24 @@ class Context : public compositor::Context {
           const std::string manifest_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
               data->cryptomatte_layer_name, "manifest");
           if (key == manifest_key) {
-            data->meta_data->cryptomatte.manifest = value.data();
+            data->pass->meta_data_for_write().cryptomatte.manifest = value.data();
           }
 
           const std::string hash_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
               data->cryptomatte_layer_name, "hash");
           if (key == hash_key) {
-            data->meta_data->cryptomatte.hash = value.data();
+            data->pass->meta_data_for_write().cryptomatte.hash = value.data();
           }
 
           const std::string conversion_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
               data->cryptomatte_layer_name, "conversion");
           if (key == conversion_key) {
-            data->meta_data->cryptomatte.conversion = value.data();
+            data->pass->meta_data_for_write().cryptomatte.conversion = value.data();
           }
         },
         false);
 
-    if (pass.meta_data.is_cryptomatte_layer()) {
+    if (pass.meta_data().is_cryptomatte_layer()) {
       pass.domain().realization_options.interpolation = compositor::Interpolation::Nearest;
     }
 

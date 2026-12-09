@@ -2001,24 +2001,39 @@ static float paint_rake_rotation_spacing(const Paint & /*paint*/,
   }
 }
 
-static bool paint_rake_rotation_active(const Brush &brush)
+static bool paint_rake_rotation_active(const PaintMode mode, const Brush &brush)
 {
-  return bke::brush::supports_rake(brush) && (brush.tip_settings.flags & BRUSH_TIP_RAKE);
+  if (!ELEM(
+          mode, PaintMode::Sculpt, PaintMode::Vertex, PaintMode::Texture2D, PaintMode::Texture3D))
+  {
+    return false;
+  }
+  const bool feature_needs_rake_rotation = BKE_brush_has_cube_tip(&brush, mode) ||
+                                           brush.mtex.tex || brush.mask_mtex.tex;
+  return feature_needs_rake_rotation && bke::brush::supports_rake(brush) &&
+         (brush.tip_settings.flags & BRUSH_TIP_RAKE);
 }
 
-void BKE_paint_update_brush_rake_rotation(Paint &paint, const Brush &brush, float rotation)
+void BKE_paint_update_brush_rake_rotation(Paint &paint,
+                                          const PaintMode mode,
+                                          const Brush &brush,
+                                          float rotation)
 {
   bke::PaintRuntime &paint_runtime = *paint.runtime;
-  paint_runtime.brush_rotation = paint_rake_rotation_active(brush) ? rotation : 0.0f;
+  paint_runtime.brush_rotation = paint_rake_rotation_active(mode, brush) ? rotation : 0.0f;
 }
 
-bool BKE_paint_calculate_rake_rotation(
-    Paint &paint, const Brush &brush, const float mouse_pos[2], bool in_stroke, bool is_first_dab)
+bool BKE_paint_calculate_rake_rotation(Paint &paint,
+                                       const PaintMode mode,
+                                       const Brush &brush,
+                                       const float mouse_pos[2],
+                                       bool in_stroke,
+                                       bool is_first_dab)
 {
   bke::PaintRuntime &paint_runtime = *paint.runtime;
 
   bool ok = false;
-  if (paint_rake_rotation_active(brush)) {
+  if (paint_rake_rotation_active(mode, brush)) {
     const float r = paint_rake_rotation_spacing(paint, brush, in_stroke, is_first_dab);
     float rotation;
 
@@ -2033,13 +2048,13 @@ bool BKE_paint_calculate_rake_rotation(
 
       paint_runtime.last_rake_angle = rotation;
 
-      BKE_paint_update_brush_rake_rotation(paint, brush, rotation);
+      BKE_paint_update_brush_rake_rotation(paint, mode, brush, rotation);
       ok = true;
     }
     /* Make sure we reset here to the last rotation to avoid accumulating
      * values in case a random rotation is also added. */
     else {
-      BKE_paint_update_brush_rake_rotation(paint, brush, paint_runtime.last_rake_angle);
+      BKE_paint_update_brush_rake_rotation(paint, mode, brush, paint_runtime.last_rake_angle);
       ok = false;
     }
   }
@@ -2052,10 +2067,49 @@ bool BKE_paint_calculate_rake_rotation(
 
 void BKE_sculptsession_free_deformMats(SculptSession *ss)
 {
-  ss->deform_cos = {};
+  ss->deform_positions_sharing_info.reset();
+  ss->deform_positions = {};
   ss->deform_imats = {};
   ss->vert_normals_deform = {};
   ss->face_normals_deform = {};
+}
+
+void BKE_sculptsession_deform_positions_set(SculptSession &ss,
+                                            ImplicitSharingPtr<> sharing_info,
+                                            const Span<float3> positions)
+{
+  if (!sharing_info) {
+    BKE_sculptsession_deform_positions_set(ss, Array<float3, 0>(positions));
+    return;
+  }
+  ss.deform_positions_sharing_info = std::move(sharing_info);
+  ss.deform_positions = positions;
+}
+
+void BKE_sculptsession_deform_positions_set(SculptSession &ss, Array<float3, 0> positions)
+{
+  if (positions.is_empty()) {
+    ss.deform_positions_sharing_info.reset();
+    ss.deform_positions = {};
+    return;
+  }
+  auto *sharing_info = new ImplicitSharedValue<Array<float3, 0>>(std::move(positions));
+  ss.deform_positions = sharing_info->data;
+  ss.deform_positions_sharing_info = ImplicitSharingPtr<>(sharing_info);
+}
+
+MutableSpan<float3> BKE_sculptsession_deform_positions_for_write(SculptSession &ss)
+{
+  if (ss.deform_positions.is_empty()) {
+    return {};
+  }
+  if (ss.deform_positions_sharing_info->is_mutable()) {
+    ss.deform_positions_sharing_info->tag_ensured_mutable();
+  }
+  else {
+    BKE_sculptsession_deform_positions_set(ss, Array<float3, 0>(ss.deform_positions));
+  }
+  return MutableSpan(const_cast<float3 *>(ss.deform_positions.data()), ss.deform_positions.size());
 }
 
 /**
@@ -2400,8 +2454,13 @@ static void sculptsession_update(Depsgraph *depsgraph,
 
         BLI_assert(me_eval_deform->verts_num == mesh_orig->verts_num);
 
-        ss.deform_cos = mesh_eval->vert_positions();
-        BKE_pbvh_vert_coords_apply(pbvh, ss.deform_cos);
+        const bke::AttributeReader positions = mesh_eval->attributes().lookup<float3>("position");
+        if (positions.sharing_info) {
+          positions.sharing_info->add_user();
+        }
+        BKE_sculptsession_deform_positions_set(
+            ss, ImplicitSharingPtr<>(positions.sharing_info), mesh_eval->vert_positions());
+        BKE_pbvh_vert_coords_apply(pbvh, ss.deform_positions);
 
         used_me_eval = true;
       }
@@ -2410,11 +2469,13 @@ static void sculptsession_update(Depsgraph *depsgraph,
     /* We depend on the deform coordinates not being updated in the middle of a stroke. This array
      * eventually gets cleared inside BKE_sculpt_update_object_before_eval.
      * See #126713 for more information. */
-    if (ss.deform_cos.is_empty() && !used_me_eval) {
+    if (ss.deform_positions.is_empty() && !used_me_eval) {
       BKE_sculptsession_free_deformMats(&ss);
 
-      BKE_crazyspace_build_sculpt(depsgraph, scene, ob, ss.deform_imats, ss.deform_cos);
-      BKE_pbvh_vert_coords_apply(pbvh, ss.deform_cos);
+      Array<float3, 0> deform_positions;
+      BKE_crazyspace_build_sculpt(depsgraph, scene, ob, ss.deform_imats, deform_positions);
+      BKE_sculptsession_deform_positions_set(ss, std::move(deform_positions));
+      BKE_pbvh_vert_coords_apply(pbvh, ss.deform_positions);
 
       for (float3x3 &matrix : ss.deform_imats) {
         matrix = math::invert(matrix);
@@ -2425,11 +2486,13 @@ static void sculptsession_update(Depsgraph *depsgraph,
     BKE_sculptsession_free_deformMats(&ss);
   }
 
-  if (ss.shapekey_active != nullptr && ss.deform_cos.is_empty()) {
-    ss.deform_cos = Span(static_cast<const float3 *>(ss.shapekey_active->data),
-                         mesh_orig->verts_num);
-    if (!ss.deform_cos.is_empty()) {
-      BKE_pbvh_vert_coords_apply(pbvh, ss.deform_cos);
+  if (ss.shapekey_active != nullptr && ss.deform_positions.is_empty()) {
+    BKE_sculptsession_deform_positions_set(
+        ss,
+        Array<float3, 0>(
+            Span(static_cast<const float3 *>(ss.shapekey_active->data), mesh_orig->verts_num)));
+    if (!ss.deform_positions.is_empty()) {
+      BKE_pbvh_vert_coords_apply(pbvh, ss.deform_positions);
     }
   }
 

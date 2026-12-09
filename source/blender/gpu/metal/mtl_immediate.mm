@@ -15,6 +15,7 @@
 #include "GPU_vertex_format.hh"
 #include "gpu_context_private.hh"
 #include "gpu_shader_private.hh"
+#include "gpu_validation.hh"
 #include "gpu_vertex_format_private.hh"
 
 #include "mtl_context.hh"
@@ -185,6 +186,16 @@ void MTLImmediate::end()
       context_->get_scratch_buffer_manager().bind_as_ssbo(GPU_SSBO_POLYLINE_POS_BUF_SLOT);
       context_->get_scratch_buffer_manager().bind_as_ssbo(GPU_SSBO_POLYLINE_COL_BUF_SLOT);
       context_->get_scratch_buffer_manager().bind_as_ssbo(GPU_SSBO_INDEX_BUF_SLOT);
+    }
+
+    if (G.debug & G_DEBUG_GPU) {
+      gpu_validate_resources(shader,
+                             context_->bound_ssbo_mask_get(),
+                             context_->bound_texture_mask_get(),
+                             context_->bound_image_mask_get(),
+                             context_->bound_ubo_mask_get(),
+                             context_->bound_tlas_mask_get(),
+                             "Immediate");
     }
 
     /* Bind Vertex Buffer. */

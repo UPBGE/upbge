@@ -115,10 +115,11 @@ void GLStorageBuf::bind(int slot)
   slot_ = slot;
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, slot_, ssbo_id_);
 
-#ifndef NDEBUG
-  BLI_assert(slot < 16);
-  GLContext::get()->bound_ssbo_slots |= 1 << slot;
-#endif
+  /* Track the bound slots in all builds, the shared SSBO validation reads this mask. */
+  BLI_assert(slot < GPU_SSBO_TRACKING_MAX);
+  if (slot < GPU_SSBO_TRACKING_MAX) {
+    GLContext::get()->bound_ssbo_slots |= 1 << slot;
+  }
 }
 
 void GLStorageBuf::bind_as(GLenum target)
@@ -133,9 +134,11 @@ void GLStorageBuf::unbind()
 #ifndef NDEBUG
   /* NOTE: This only unbinds the last bound slot. */
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, slot_, 0);
-  /* Hope that the context did not change. */
-  GLContext::get()->bound_ssbo_slots &= ~(1 << slot_);
 #endif
+  /* Hope that the context did not change. */
+  if (slot_ < GPU_SSBO_TRACKING_MAX) {
+    GLContext::get()->bound_ssbo_slots &= ~(1 << slot_);
+  }
   slot_ = 0;
 }
 

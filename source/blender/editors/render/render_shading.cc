@@ -1526,7 +1526,7 @@ static wmOperatorStatus lightprobe_cache_bake_invoke(bContext *C,
   data->report = "";
 
   wmJob *wm_job = EEVEE_lightbake_job_create(
-      wm, win, bmain, view_layer, scene, probes, data->report, scene->r.cfra, 0);
+      wm, win, bmain, view_layer, scene, probes, data->report, 0, scene->r.cfra);
   if (wm_job == nullptr) {
     MEM_delete(data);
     BKE_report(op->reports, RPT_WARNING, "Cannot bake light probe while rendering");
@@ -3356,7 +3356,8 @@ void TEXTURE_OT_slot_copy(wmOperatorType *ot)
 /** \name Texture Slot Paste Operator
  * \{ */
 
-static wmOperatorStatus paste_mtex_exec(bContext *C, wmOperator *op)
+/** ID that owns the texture slot to paste into, also when the slot is empty. */
+static ID *paste_mtex_target_id(bContext *C)
 {
   ID *id = CTX_data_pointer_get_type(C, "texture_slot", RNA_TextureSlot).owner_id;
 
@@ -3385,10 +3386,27 @@ static wmOperatorStatus paste_mtex_exec(bContext *C, wmOperator *op)
     else if (linestyle) {
       id = &linestyle->id;
     }
+  }
 
-    if (id == nullptr) {
-      return OPERATOR_CANCELLED;
-    }
+  return id;
+}
+
+static bool paste_mtex_poll(bContext *C)
+{
+  const ID *id = paste_mtex_target_id(C);
+  if (id && !texture_slot_owner_editable(id)) {
+    CTX_wm_operator_poll_msg_set(
+        C, "Cannot modify texture slots of library linked or overridden data");
+    return false;
+  }
+  return true;
+}
+
+static wmOperatorStatus paste_mtex_exec(bContext *C, wmOperator *op)
+{
+  ID *id = paste_mtex_target_id(C);
+  if (id == nullptr) {
+    return OPERATOR_CANCELLED;
   }
 
   if (!texture_slot_owner_editable(id)) {
@@ -3414,7 +3432,7 @@ void TEXTURE_OT_slot_paste(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = paste_mtex_exec;
-  ot->poll = texture_slot_editable_poll;
+  ot->poll = paste_mtex_poll;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_INTERNAL;

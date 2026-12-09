@@ -33,7 +33,6 @@
 
 #include "COM_closure.hh"
 #include "COM_domain.hh"
-#include "COM_meta_data.hh"
 
 namespace blender {
 struct Object;
@@ -48,6 +47,7 @@ namespace blender::compositor {
 
 class Context;
 class DerivedResources;
+struct MetaData;
 
 /* Make sure to update the format related static methods in the Result class. */
 enum class ResultType : uint8_t {
@@ -149,9 +149,7 @@ class Result {
    * data allocation, it gains new users through calls to share_data, and its users get removed
    * and its data potentially deleted in the free method. Notice that implicit sharing in Blender
    * allows copying shared data to make it mutable, this is not allowed in the compositor, and it
-   * does not implement a copy-on-write mechanism, so copying needs to be done explicitly. The
-   * result may contain data with a nullptr sharing info, this is a special case where the data is
-   * considered external and needn't be managed/freed by the result. */
+   * does not implement a copy-on-write mechanism, so copying needs to be done explicitly. */
   ImplicitSharingPtr<> sharing_info_ = nullptr;
   /* The number of users that currently needs this result. Operations initializes this by calling
    * the set_reference_count method before evaluation. Once each operation that needs the result no
@@ -190,12 +188,11 @@ class Result {
   /* Stores resources that are derived from this result. Lazily allocated if needed. See the class
    * description for more information. */
   DerivedResources *derived_resources_ = nullptr;
+  /* Stores extra information about the result such as image meta data that can eventually be
+   * written to file. Lazily allocated if needed. */
+  MetaData *meta_data_ = nullptr;
 
  public:
-  /* Stores extra information about the result such as image meta data that can eventually be
-   * written to file. */
-  MetaData meta_data;
-
   /* Construct a result within the given context. */
   Result(Context &context);
 
@@ -322,19 +319,15 @@ class Result {
    * and precision as this result. */
   void share_data(const Result &source);
 
-  /* Share the data of a GPU texture that is managed by the given implicit sharing info. If no
-   * implicit sharing info is provided, the texture is assumed to be external, has a lifetime that
-   * covers the entire evaluation of the compositor, and will thus not be freed. The domain will be
-   * set to have the data and display size as the texture size. The given texture should have a
-   * format that is compatible with the result. */
-  void share_data(gpu::Texture *texture, ImplicitSharingPtr<> sharing_info = nullptr);
+  /* Share the data of a GPU texture that is managed by the given implicit sharing info. The domain
+   * will be set to have the data and display size as the texture size. The given texture should
+   * have a format that is compatible with the result. */
+  void share_data(gpu::Texture *texture, ImplicitSharingPtr<> sharing_info);
 
-  /* Share the data of a GPU buffer that is managed by the given implicit sharing info. If no
-   * implicit sharing info is provided, the buffer is assumed to be external, has a lifetime that
-   * covers the entire evaluation of the compositor, and will thus not be freed. The domain will be
-   * set to have the data and display size as the given size. The given buffer should have a format
-   * that is compatible with the result. */
-  void share_data(const void *data, int2 size, ImplicitSharingPtr<> sharing_info = nullptr);
+  /* Share the data of a GPU buffer that is managed by the given implicit sharing info. The domain
+   * will be set to have the data and display size as the given size. The given buffer should have
+   * a format that is compatible with the result. */
+  void share_data(const void *data, int2 size, ImplicitSharingPtr<> sharing_info);
 
   /* Sets the transformation of the domain of the result to the given transformation. */
   void set_transformation(const float3x3 &transformation);
@@ -370,6 +363,13 @@ class Result {
   /* Returns a reference to the derived resources of the result, which is allocated if it was not
    * allocated already. */
   DerivedResources &derived_resources();
+
+  /* Returns a reference to the meta data of the result to write to. Allocated if it was not
+   * allocated already. */
+  MetaData &meta_data_for_write();
+
+  /* Returns a reference to the meta data of the result. */
+  const MetaData &meta_data() const;
 
   /* Returns the type of the result. */
   ResultType type() const;

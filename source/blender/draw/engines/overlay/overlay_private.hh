@@ -11,10 +11,13 @@
 #include "BKE_context.hh"
 #include "BKE_movieclip.hh"
 #include "BKE_object.hh"
+#include "BKE_scene.hh"
+#include "BKE_view3d_runtime.hh"
 
 #include "BLI_function_ref.hh"
 
 #include "DNA_space_types.h"
+#include "DNA_view3d_types.h"
 #include "DNA_workspace_types.h"
 #include "DNA_world_types.h"
 
@@ -451,18 +454,15 @@ class ShaderModule {
   StaticShader attribute_viewer_pointcloud = shader_clippable(
       "overlay_viewer_attribute_pointcloud");
   StaticShader attribute_viewer_gsplat = shader_clippable("overlay_viewer_attribute_gsplat");
-  StaticShader attribute_viewer_curve = shader_clippable("overlay_viewer_attribute_curve");
   StaticShader attribute_viewer_curves = shader_clippable("overlay_viewer_attribute_curves");
   StaticShader background_fill = {"overlay_background"};
   StaticShader background_clip_bound = {"overlay_clipbound"};
-  StaticShader curve_edit_points = shader_clippable("overlay_edit_curves_point");
-  StaticShader curve_edit_line = shader_clippable("overlay_edit_particle_strand");
-  StaticShader curve_edit_handles = shader_clippable("overlay_edit_curves_handle");
+  StaticShader curves_edit_points = shader_clippable("overlay_edit_curves_point");
+  StaticShader curves_edit_line = shader_clippable("overlay_edit_curves_line");
+  StaticShader curves_edit_handles = shader_clippable("overlay_edit_curves_handle");
   StaticShader facing = shader_clippable("overlay_facing");
   StaticShader grid = {"overlay_grid_next"};
-  StaticShader grid_background = {"overlay_grid_background"};
   StaticShader grid_grease_pencil = shader_clippable("overlay_gpencil_canvas");
-  StaticShader grid_image = {"overlay_grid_image"};
   StaticShader lattice_points = shader_clippable("overlay_edit_lattice_point");
   StaticShader lattice_wire = shader_clippable("overlay_edit_lattice_wire");
   StaticShader legacy_curve_edit_handles = shader_clippable("overlay_edit_curve_handle");
@@ -494,8 +494,8 @@ class ShaderModule {
   StaticShader paint_region_vert = shader_clippable("overlay_paint_point");
   StaticShader paint_texture = shader_clippable("overlay_paint_texture");
   StaticShader paint_weight = shader_clippable("overlay_paint_weight");
-  StaticShader particle_edit_vert = shader_clippable("overlay_edit_particle_point");
-  StaticShader particle_edit_edge = shader_clippable("overlay_edit_particle_strand");
+  StaticShader particle_edit_vert = shader_clippable("overlay_edit_particle_legacy_point");
+  StaticShader particle_edit_edge = shader_clippable("overlay_edit_particle_legacy_strand");
   StaticShader gsplat_points = shader_clippable("overlay_edit_gsplat");
   StaticShader pointcloud_points = shader_clippable("overlay_edit_pointcloud");
   StaticShader sculpt_curves = shader_clippable("overlay_sculpt_curves_selection");
@@ -509,7 +509,7 @@ class ShaderModule {
   StaticShader uv_edit_face = {"overlay_edit_uv_faces"};
   StaticShader uv_edit_facedot = {"overlay_edit_uv_face_dots"};
   StaticShader uv_edit_vert = {"overlay_edit_uv_verts"};
-  StaticShader uv_image_borders = {"overlay_edit_uv_tiled_image_borders"};
+  StaticShader uv_image_borders = {"overlay_image_border"};
   StaticShader uv_paint_mask = {"overlay_edit_uv_mask_image"};
   StaticShader uv_wireframe = {"overlay_wireframe_uv"};
   StaticShader xray_fade = {"overlay_xray_fade_pipeline"};
@@ -537,8 +537,7 @@ class ShaderModule {
   StaticShader extra_points = shader_selectable("overlay_extra_point");
   StaticShader extra_grid = shader_selectable("overlay_extra_grid");
   StaticShader extra_ground_line = shader_selectable("overlay_extra_groundline");
-  StaticShader image_plane = shader_selectable("overlay_image");
-  StaticShader image_plane_depth_bias = shader_selectable("overlay_image_depth_bias");
+  StaticShader image_plane = shader_selectable("overlay_image_plane");
   StaticShader lattice = shader_selectable("overlay_lattice");
   StaticShader particle_dot = shader_selectable("overlay_particle_point_dot");
   StaticShader particle_shape = shader_selectable("overlay_particle_shape");
@@ -694,14 +693,13 @@ struct Resources : public select::SelectMap {
     shaders->armature_sphere_outline.ensure_compile_async();
     shaders->armature_stick.ensure_compile_async();
     shaders->armature_wire.ensure_compile_async();
-    shaders->attribute_viewer_curve.ensure_compile_async();
     shaders->attribute_viewer_curves.ensure_compile_async();
     shaders->attribute_viewer_mesh.ensure_compile_async();
     shaders->attribute_viewer_pointcloud.ensure_compile_async();
     shaders->background_fill.ensure_compile_async();
-    shaders->curve_edit_handles.ensure_compile_async();
-    shaders->curve_edit_line.ensure_compile_async();
-    shaders->curve_edit_points.ensure_compile_async();
+    shaders->curves_edit_handles.ensure_compile_async();
+    shaders->curves_edit_line.ensure_compile_async();
+    shaders->curves_edit_points.ensure_compile_async();
     shaders->depth_curves.ensure_compile_async();
     shaders->depth_grease_pencil.ensure_compile_async();
     shaders->depth_mesh.ensure_compile_async();
@@ -721,7 +719,6 @@ struct Resources : public select::SelectMap {
     shaders->fluid_velocity_streamline.ensure_compile_async();
     shaders->grid.ensure_compile_async();
     shaders->gsplat_points.ensure_compile_async();
-    shaders->image_plane_depth_bias.ensure_compile_async();
     shaders->lattice.ensure_compile_async();
     shaders->lattice_points.ensure_compile_async();
     shaders->lattice_wire.ensure_compile_async();
@@ -1211,6 +1208,31 @@ static inline bool is_from_dupli_or_set(const Object *ob)
 static inline bool is_from_dupli_or_set(const ObjectRef &ob_ref)
 {
   return is_from_dupli_or_set(ob_ref.object);
+}
+
+static inline eRenderEngineUseBackfaceCulling get_use_backface_culling(const View3D *v3d,
+                                                                       const RegionView3D *rv3d,
+                                                                       Scene *scene)
+{
+  eRenderEngineUseBackfaceCulling use_backface_culling = RE_USE_BACKFACE_CULLING_NONE;
+  if (v3d->shading.flag & V3D_SHADING_BACKFACE_CULLING && v3d->shading.type == OB_SOLID) {
+    use_backface_culling = RE_USE_BACKFACE_CULLING_ALL;
+  }
+  if (ELEM(v3d->shading.type, OB_MATERIAL, OB_RENDER)) {
+    if (BKE_scene_uses_blender_workbench(scene)) {
+      use_backface_culling = scene->display.shading.flag & V3D_SHADING_BACKFACE_CULLING ?
+                                 RE_USE_BACKFACE_CULLING_ALL :
+                                 RE_USE_BACKFACE_CULLING_NONE;
+    }
+    else if (rv3d->runtime->view_render) {
+      RenderEngine *render_engine = RE_view_engine_get(rv3d->runtime->view_render);
+      if (render_engine && render_engine->type->view_use_backface_culling) {
+        use_backface_culling = render_engine->type->view_use_backface_culling(render_engine,
+                                                                              scene);
+      }
+    }
+  }
+  return use_backface_culling;
 }
 
 }  // namespace draw::overlay

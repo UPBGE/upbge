@@ -673,6 +673,9 @@ static std::optional<std::string> rna_UnifiedPaintSettings_path(const PointerRNA
   {
     return "tool_settings.curves_sculpt.unified_paint_settings";
   }
+  if (rna_UnifiedPaintSettings_address_get(&tool_settings->imapaint.paint) == ptr->data) {
+    return "tool_settings.image_paint.unified_paint_settings";
+  }
   return std::nullopt;
 }
 
@@ -1797,6 +1800,7 @@ static void rna_def_particle_edit(BlenderRNA *brna)
   RNA_def_property_ui_text(prop, "Keys", "How many keys to make new particles with");
 
   prop = RNA_def_property(srna, "brush", PROP_POINTER, PROP_NONE);
+  RNA_def_property_flag(prop, PROP_NEVER_NULL);
   RNA_def_property_struct_type(prop, "ParticleBrush");
   RNA_def_property_pointer_funcs(prop, "rna_ParticleEdit_brush_get", nullptr, nullptr, nullptr);
   RNA_def_property_ui_text(prop, "Brush", "");
@@ -2017,6 +2021,7 @@ static void rna_def_gpencil_sculpt(BlenderRNA *brna)
   RNA_def_struct_clear_flag(srna, STRUCT_UNDO);
 
   prop = RNA_def_property(srna, "guide", PROP_POINTER, PROP_NONE);
+  RNA_def_property_flag(prop, PROP_NEVER_NULL);
   RNA_def_property_struct_type(prop, "GPencilSculptGuide");
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_ui_text(prop, "Guide", "");

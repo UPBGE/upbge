@@ -15,6 +15,7 @@
 #include "BLI_array.hh"
 #include "BLI_bit_vector.hh"
 #include "BLI_enum_flags.hh"
+#include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_offset_indices.hh"
@@ -290,9 +291,16 @@ bool supports_symmetry_tiling(PaintMode paint_mode, const Brush &brush);
  * gets a different starting point in the perlin noise. */
 float3 BKE_paint_seed_hsv_jitter();
 
-bool BKE_paint_calculate_rake_rotation(
-    Paint &paint, const Brush &brush, const float mouse_pos[2], bool in_stroke, bool is_first_dab);
-void BKE_paint_update_brush_rake_rotation(Paint &paint, const Brush &brush, float rotation);
+bool BKE_paint_calculate_rake_rotation(Paint &paint,
+                                       PaintMode mode,
+                                       const Brush &brush,
+                                       const float mouse_pos[2],
+                                       bool in_stroke,
+                                       bool is_first_dab);
+void BKE_paint_update_brush_rake_rotation(Paint &paint,
+                                          PaintMode mode,
+                                          const Brush &brush,
+                                          float rotation);
 
 namespace bke::paint {
 float3 stroke_get_average(const Paint *paint, const Object *ob);
@@ -387,14 +395,19 @@ struct SculptSession : NonCopyable, NonMovable {
 
   /* Object is deformed with some modifiers. */
   bool deform_modifiers_active = false;
-  /* Coords of deformed mesh but without stroke displacement. */
-  Array<float3, 0> deform_cos;
+  /**
+   * Coords of deformed mesh but without stroke displacement. Often shared with the evaluated
+   * mesh. Use #BKE_sculptsession_deform_positions_set and
+   * #BKE_sculptsession_deform_positions_for_write to change them.
+   */
+  ImplicitSharingPtr<> deform_positions_sharing_info;
+  Span<float3> deform_positions;
   /* Crazy-space deformation matrices. */
   Array<float3x3, 0> deform_imats;
 
   /**
-   * Normals corresponding to the #deform_cos evaluated/deform positions. Stored as a #SharedCache
-   * for consistency with mesh caches in #MeshRuntime::vert_normals_cache.
+   * Normals corresponding to the #deform_positions evaluated/deform positions. Stored as a
+   * #SharedCache for consistency with mesh caches in #MeshRuntime::vert_normals_cache.
    */
   SharedCache<Vector<float3>> vert_normals_deform;
   SharedCache<Vector<float3>> face_normals_deform;
@@ -550,6 +563,16 @@ struct SculptSession : NonCopyable, NonMovable {
 
 void BKE_sculptsession_free(Object *ob);
 void BKE_sculptsession_free_deformMats(SculptSession *ss);
+/**
+ * Replace the deformed positions with an array owned by \a sharing_info. When the sharing info is
+ * null, the positions are copied.
+ */
+void BKE_sculptsession_deform_positions_set(SculptSession &ss,
+                                            ImplicitSharingPtr<> sharing_info,
+                                            Span<float3> positions);
+void BKE_sculptsession_deform_positions_set(SculptSession &ss, Array<float3, 0> positions);
+/** Access the deformed positions for modification, copying them first if they are shared. */
+MutableSpan<float3> BKE_sculptsession_deform_positions_for_write(SculptSession &ss);
 void BKE_sculptsession_free_pbvh(Object &object);
 void BKE_sculptsession_bm_to_me(Object *ob);
 

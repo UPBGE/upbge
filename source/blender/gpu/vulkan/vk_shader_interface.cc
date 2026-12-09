@@ -108,6 +108,10 @@ void VKShaderInterface::populate_shader_inputs(InitContext &ctx)
     if (res.bind_type == ShaderCreateInfo::Resource::BindType::UNIFORM_BUFFER) {
       copy_input_name(ctx.input_ptr, res.uniformbuf.name, name_buffer_, ctx.name_buffer_offset);
       ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      /* Skip slots that do not fit the UBO binding mask. */
+      if (res.slot >= 0 && res.slot < GPU_UBO_TRACKING_MAX) {
+        enabled_ubo_mask_ |= (1u << res.slot);
+      }
       ctx.input_ptr++;
     }
   }
@@ -131,11 +135,19 @@ void VKShaderInterface::populate_shader_inputs(InitContext &ctx)
     if (res.bind_type == ShaderCreateInfo::Resource::BindType::SAMPLER) {
       copy_input_name(ctx.input_ptr, res.sampler.name, name_buffer_, ctx.name_buffer_offset);
       ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      /* Skip slots that do not fit the texture binding mask. */
+      if (res.slot >= 0 && res.slot < GPU_TEXTURE_TRACKING_MAX) {
+        enabled_tex_mask_ |= (1ull << res.slot);
+      }
       ctx.input_ptr++;
     }
     else if (res.bind_type == ShaderCreateInfo::Resource::BindType::IMAGE) {
       copy_input_name(ctx.input_ptr, res.image.name, name_buffer_, ctx.name_buffer_offset);
       ctx.input_ptr->location = ctx.input_ptr->binding = res.slot + BIND_SPACE_IMAGE_OFFSET;
+      /* Skip slots that do not fit the image binding mask. */
+      if (res.slot >= 0 && res.slot < GPU_IMAGE_SLOT_MAX) {
+        enabled_ima_mask_ |= (1u << res.slot);
+      }
       ctx.input_ptr++;
     }
   }
@@ -157,6 +169,10 @@ void VKShaderInterface::populate_shader_inputs(InitContext &ctx)
     if (res.bind_type == ShaderCreateInfo::Resource::BindType::STORAGE_BUFFER) {
       copy_input_name(ctx.input_ptr, res.storagebuf.name, name_buffer_, ctx.name_buffer_offset);
       ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      /* Skip slots that do not fit the SSBO binding mask. */
+      if (res.slot >= 0 && res.slot < GPU_SSBO_TRACKING_MAX) {
+        enabled_ssbo_mask_ |= (1u << res.slot);
+      }
       ctx.input_ptr++;
     }
   }
@@ -176,6 +192,10 @@ void VKShaderInterface::populate_shader_inputs(InitContext &ctx)
       copy_input_name(
           ctx.input_ptr, res.acceleration_structure.name, name_buffer_, ctx.name_buffer_offset);
       ctx.input_ptr->location = ctx.input_ptr->binding = res.slot;
+      /* Skip slots that do not fit the TLAS binding mask. */
+      if (res.slot >= 0 && res.slot < GPU_TLAS_TRACKING_MAX) {
+        enabled_tlas_mask_ |= (1u << res.slot);
+      }
       ctx.input_ptr++;
     }
   }
