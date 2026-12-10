@@ -178,7 +178,14 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
 
   /* Get mesh topology data */
   const auto face_offsets = mesh_eval->face_offsets();
-  const auto corner_to_face = mesh_eval->corner_to_face_map();
+  const RankedBitSpan corner_to_face_rbs = mesh_eval->corner_to_face_map();
+
+  Vector<int> corner_to_face_vec;
+  corner_to_face_vec.reserve(corner_to_face_rbs.size());
+  for (int i = 0; i < corner_to_face_rbs.size(); i++) {
+    corner_to_face_vec.append(corner_to_face_rbs.rank(i));
+  }
+
   const auto corner_verts_span = mesh_eval->corner_verts();
   const auto corner_tris = mesh_eval->corner_tris();
   const auto corner_tri_faces = mesh_eval->corner_tri_faces();
@@ -219,7 +226,7 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   /* Compute offsets for packed buffer */
   topology.face_offsets_offset = 0;
   topology.corner_to_face_offset = topology.face_offsets_offset + int(face_offsets.size());
-  topology.corner_verts_offset = topology.corner_to_face_offset + int(corner_to_face.size());
+  topology.corner_verts_offset = topology.corner_to_face_offset + int(corner_to_face_vec.size());
   topology.corner_tris_offset = topology.corner_verts_offset + int(corner_verts_vec.size());
   topology.corner_tri_faces_offset = topology.corner_tris_offset + int(corner_tris_flat.size());
   topology.edges_offset = topology.corner_tri_faces_offset + int(corner_tri_faces_vec.size());
@@ -233,7 +240,7 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   topology.data.clear();
   topology.data.reserve(topology.total_size);
   topology.data.extend(face_offsets);
-  topology.data.extend(corner_to_face);
+  topology.data.extend(corner_to_face_vec);
   topology.data.extend(corner_verts_vec);
   topology.data.extend(corner_tris_flat);
   topology.data.extend(corner_tri_faces_vec);
