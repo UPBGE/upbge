@@ -186,7 +186,7 @@ class ShadowModule {
   }
 
  private:
-  void update_cascades(class Camera &camera, struct LightEntry &light);
+  void update_cascades(class GameCamera &camera, struct LightEntry &light);
   /* The light's filter settings into its tiles [first, tile_count_). */
   void tiles_filter_write(int first, const struct LightEntry &light);
   void allocate_static_atlas();

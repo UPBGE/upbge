@@ -149,7 +149,7 @@ void ShadowModule::tiles_filter_write(int first, const LightEntry &light)
   }
 }
 
-void ShadowModule::update_cascades(Camera & /*camera*/, LightEntry &light)
+void ShadowModule::update_cascades(GameCamera & /*camera*/, LightEntry &light)
 {
   /* Penumbra of the soft shadows: radius holds the sine of the sun's angular radius. */
   const float sin_r = math::clamp(light.data.radius, 0.0f, 0.999f);

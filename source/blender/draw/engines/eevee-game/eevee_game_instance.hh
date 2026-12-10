@@ -87,7 +87,7 @@ struct CameraData {
   float sensor_width = 36.0f;
 };
 
-class Camera {
+class GameCamera {
  public:
   void sync(const Object *cam_ob);
   const CameraData &data_get() const { return data_; }
@@ -191,7 +191,7 @@ class GameInstance : public DrawEngine {
   MaterialModule materials;   /* Must follow shaders — uses shaders.material_shader_get() */
   Film           film;
   RenderBuffers  render_buffers;
-  Camera         camera;
+  GameCamera     camera;
   ShadowModule   shadows;
   VelocityModule velocity;
   SyncModule     sync;        /* Scene traversal — populates lights, velocity, shadows */

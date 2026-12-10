@@ -481,7 +481,7 @@ void GameInstance::update_eval_members()
  * Camera
  * ================================================================ */
 
-void Camera::sync(const Object *cam_ob)
+void GameCamera::sync(const Object *cam_ob)
 {
   object_to_world = cam_ob->object_to_world();
 
