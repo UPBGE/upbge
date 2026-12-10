@@ -77,7 +77,7 @@ class Paints : Overlay {
                           DRW_STATE_BLEND_ALPHA,
                       state.clipping_plane_count);
         sub.shader_set(res.shaders->paint_region_face.get());
-        sub.push_constant("ucolor", float4(1.0, 1.0, 1.0, 0.2));
+        sub.push_constant("color", float4(1.0, 1.0, 1.0, 0.2));
         paint_region_face_ps_ = &sub;
       }
       {
@@ -147,7 +147,7 @@ class Paints : Overlay {
         pass.bind_ubo(OVERLAY_GLOBALS_SLOT, &res.globals_buf);
         pass.bind_ubo(DRW_CLIPPING_UBO_SLOT, &res.clip_planes_buf);
         pass.bind_texture("mask_image", mask_texture);
-        pass.push_constant("maskPremult", mask_premult);
+        pass.push_constant("mask_image_premultiplied", mask_premult);
         pass.push_constant("mask_invert_stencil", mask_inverted);
         pass.push_constant("mask_color", float3(paint_settings.stencil_col));
         pass.push_constant("opacity", state.overlay.texture_paint_mode_opacity);

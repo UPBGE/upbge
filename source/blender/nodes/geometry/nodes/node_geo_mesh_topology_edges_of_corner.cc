@@ -30,9 +30,9 @@ class CornerNextEdgeFieldInput final : public bke::MeshFieldInput {
  public:
   CornerNextEdgeFieldInput() : bke::MeshFieldInput(CPPType::get<int>(), "Corner Next Edge") {}
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask & /*mask*/) const final
   {
     if (domain != AttrDomain::Corner) {
       return {};
@@ -58,20 +58,28 @@ class CornerPreviousEdgeFieldInput final : public bke::MeshFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask &mask) const final
   {
     if (domain != AttrDomain::Corner) {
       return {};
     }
     const OffsetIndices faces = mesh.faces();
     const Span<int> corner_edges = mesh.corner_edges();
-    const Span<int> corner_to_face = mesh.corner_to_face_map();
-    return VArray<int>::from_func(
-        corner_edges.size(), [faces, corner_edges, corner_to_face](const int corner) {
-          return corner_edges[bke::mesh::face_corner_prev(faces[corner_to_face[corner]], corner)];
-        });
+    Array<int> previous_edges(mask.min_array_size());
+    index_mask::foreach_segment_with_group(
+        mask,
+        faces,
+        [&](const IndexMaskSegment corners, const int face) {
+          const IndexRange face_corners = faces[face];
+          for (const int corner : corners) {
+            const int corner_prev = bke::mesh::face_corner_prev(face_corners, corner);
+            previous_edges[corner] = corner_edges[corner_prev];
+          }
+        },
+        exec_mode::parallel);
+    return VArray<int>::from_container(std::move(previous_edges));
   }
 
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep & /*deep_hash_cache*/) const override

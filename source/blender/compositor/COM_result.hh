@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -33,6 +34,7 @@
 
 #include "COM_closure.hh"
 #include "COM_domain.hh"
+#include "COM_meta_data.hh"
 
 namespace blender {
 struct Object;
@@ -47,7 +49,6 @@ namespace blender::compositor {
 
 class Context;
 class DerivedResources;
-struct MetaData;
 
 /* Make sure to update the format related static methods in the Result class. */
 enum class ResultType : uint8_t {
@@ -187,10 +188,10 @@ class Result {
   Domain domain_ = Domain::identity();
   /* Stores resources that are derived from this result. Lazily allocated if needed. See the class
    * description for more information. */
-  DerivedResources *derived_resources_ = nullptr;
+  std::shared_ptr<DerivedResources> derived_resources_ = nullptr;
   /* Stores extra information about the result such as image meta data that can eventually be
-   * written to file. Lazily allocated if needed. */
-  MetaData *meta_data_ = nullptr;
+   * written to file. Lazily allocated if needed. Uses implicit sharing mechanism. */
+  MetaDataPtr meta_data_ = nullptr;
 
  public:
   /* Construct a result within the given context. */

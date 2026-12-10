@@ -157,7 +157,7 @@ void background_frag([[resource_table]] const Background &srt,
 }
 
 struct ClipBound {
-  [[push_constant]] float4 ucolor;
+  [[push_constant]] float4 color;
 
   [[uniform(0)]] const float4 (&boundbox)[8];
 };
@@ -168,8 +168,8 @@ void clip_bound_vert([[resource_table]] const ClipBound &srt,
                      [[vertex_id]] const int vert_id,
                      [[position]] float4 &out_pos)
 {
-  float3 world_pos = srt.boundbox[vert_id].xyz;
-  out_pos = views.get(0).point_world_to_homogenous(world_pos);
+  float3 P = srt.boundbox[vert_id].xyz;
+  out_pos = views.get(0).point_world_to_homogenous(P);
 
   /* Result in a position at 1.0 (far plane). Small epsilon to avoid precision issue.
    * This mimics the effect of infinite projection matrix
@@ -180,7 +180,7 @@ void clip_bound_vert([[resource_table]] const ClipBound &srt,
 [[fragment]]
 void clip_bound_frag([[resource_table]] const ClipBound &srt, [[out]] FragOut &frag_out)
 {
-  frag_out.color = srt.ucolor;
+  frag_out.color = srt.color;
 }
 
 }  // namespace overlay::background

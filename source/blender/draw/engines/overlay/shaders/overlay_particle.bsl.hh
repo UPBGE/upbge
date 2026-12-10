@@ -27,7 +27,7 @@ struct VertOut {
 struct Resources {
   [[sampler(0)]] sampler1D weight_tx;
   /* Draw-size packed in alpha. */
-  [[push_constant]] float4 ucolor;
+  [[push_constant]] float4 color;
 };
 
 [[vertex]]
@@ -52,24 +52,24 @@ void vert_main([[resource_table]] const Resources &srt,
   const ViewMatrices view = views.get(0);
 
   /* Draw-size packed in alpha. */
-  float draw_size = srt.ucolor.a;
+  float draw_size = srt.color.a;
 
-  float3 world_pos = v_in.part_pos;
+  float3 P = v_in.part_pos;
 
-  out_pos = view.point_world_to_homogenous(world_pos);
+  out_pos = view.point_world_to_homogenous(P);
   /* World sized points. */
   out_point_size = draw_size * view.winmat[1][1] * uni.uniform_buf.size_viewport.y / out_pos.w;
 
   /* Coloring */
   if (v_in.part_val < 0.0f) {
-    v_out.final_color = float4(srt.ucolor.rgb, 1.0f);
+    v_out.final_color = float4(srt.color.rgb, 1.0f);
   }
   else {
     v_out.final_color = float4(texture(srt.weight_tx, v_in.part_val).rgb, 1.0f);
   }
 
   if (clip.constants.use_clipping) [[static_branch]] {
-    clip.set_clipping_distances(world_pos,
+    clip.set_clipping_distances(P,
                                 clip_distances[0],
                                 clip_distances[1],
                                 clip_distances[2],
@@ -173,12 +173,12 @@ void vert_main([[resource_table]] const Resources &srt,
   const ObjectInfos info = infos.get(resource_id);
   const ViewMatrices view = views.get(0);
 
-  float3 ws_P = obj.point_object_to_world(v_in.pos);
-  float3 ws_N = normalize(obj.normal_object_to_world(-v_in.nor));
+  float3 P = obj.point_object_to_world(v_in.pos);
+  float3 N = normalize(obj.normal_object_to_world(-v_in.nor));
 
-  out_pos = view.point_world_to_homogenous(ws_P);
+  out_pos = view.point_world_to_homogenous(P);
 
-  float facing = saturate(abs(dot(ws_N, view.world_incident_vector(ws_P))));
+  float facing = saturate(abs(dot(N, view.world_incident_vector(P))));
   WireColor color = srt.color_get(info);
   float3 final_front_col = non_linear_blend_color(color.rim, color.wire, 0.35f);
   v_out.final_color.rgb = non_linear_blend_color(color.rim, final_front_col, facing);
@@ -188,7 +188,7 @@ void vert_main([[resource_table]] const Resources &srt,
                                       uni.uniform_buf.size_viewport;
 
   if (clip.constants.use_clipping) [[static_branch]] {
-    clip.set_clipping_distances(ws_P,
+    clip.set_clipping_distances(P,
                                 clip_distances[0],
                                 clip_distances[1],
                                 clip_distances[2],
@@ -213,7 +213,7 @@ struct Resources {
   [[resource_table]] Uniform uni;
 
   /* Draw-size packed in alpha. */
-  [[push_constant]] float4 ucolor;
+  [[push_constant]] float4 color;
   [[push_constant]] int shape_type;
 
   [[sampler(0)]] sampler1D weight_tx;
@@ -300,28 +300,28 @@ void vert_main([[resource_table]] const Resources &srt,
     v_out.final_color.rgb = shape_pos;
   }
   else {
-    v_out.final_color.rgb = part.value < 0.0f ? srt.ucolor.rgb :
+    v_out.final_color.rgb = part.value < 0.0f ? srt.color.rgb :
                                                 texture(srt.weight_tx, part.value).rgb;
   }
 
   /* Draw-size packed in alpha. */
-  shape_pos *= srt.ucolor.a;
+  shape_pos *= srt.color.a;
 
-  float3 world_pos = part.position;
+  float3 P = part.position;
   if (srt.shape_type == PART_SHAPE_CIRCLE) {
     /* World sized, camera facing geometry. */
-    world_pos += transform_direction(view.viewinv, shape_pos);
+    P += transform_direction(view.viewinv, shape_pos);
   }
   else {
-    world_pos += rotate(shape_pos, part.rotation);
+    P += rotate(shape_pos, part.rotation);
   }
-  out_pos = view.point_world_to_homogenous(world_pos);
+  out_pos = view.point_world_to_homogenous(P);
 
   v_out.edge_start = v_out.edge_pos = ((out_pos.xy / out_pos.w) * 0.5f + 0.5f) *
                                       uni.uniform_buf.size_viewport;
 
   if (clip.constants.use_clipping) [[static_branch]] {
-    clip.set_clipping_distances(world_pos,
+    clip.set_clipping_distances(P,
                                 clip_distances[0],
                                 clip_distances[1],
                                 clip_distances[2],

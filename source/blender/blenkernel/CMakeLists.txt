@@ -113,6 +113,7 @@ set(SRC
   intern/deform.cc
   intern/displist.cc
   intern/dynamicpaint.cc
+  intern/dynamic_override.cc
   intern/editlattice.cc
   intern/editmesh.cc
   intern/editmesh_bvh.cc
@@ -409,6 +410,7 @@ set(SRC
   BKE_displist.h
   BKE_duplilist.hh
   BKE_dynamicpaint.h
+  BKE_dynamic_override.hh
   BKE_editlattice.h
   BKE_editmesh.hh
   BKE_editmesh_bvh.hh

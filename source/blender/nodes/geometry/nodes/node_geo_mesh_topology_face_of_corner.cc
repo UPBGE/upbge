@@ -28,14 +28,25 @@ class CornerFaceIndexInput final : public bke::MeshFieldInput {
  public:
   CornerFaceIndexInput() : bke::MeshFieldInput(CPPType::get<int>(), "Corner Face Index") {}
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask &mask) const final
   {
     if (domain != AttrDomain::Corner) {
       return {};
     }
-    return VArray<int>::from_span(mesh.corner_to_face_map());
+    const OffsetIndices faces = mesh.faces();
+    Array<int> corner_faces(mask.min_array_size());
+    index_mask::foreach_segment_with_group(
+        mask,
+        faces,
+        [&](const IndexMaskSegment corners, const int face) {
+          for (const int64_t corner : corners) {
+            corner_faces[corner] = face;
+          }
+        },
+        exec_mode::parallel);
+    return VArray<int>::from_container(std::move(corner_faces));
   }
 
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep & /*deep_hash_cache*/) const override
@@ -49,19 +60,26 @@ class CornerIndexInFaceInput final : public bke::MeshFieldInput {
  public:
   CornerIndexInFaceInput() : bke::MeshFieldInput(CPPType::get<int>(), "Corner Index In Face") {}
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask &mask) const final
   {
     if (domain != AttrDomain::Corner) {
       return {};
     }
     const OffsetIndices faces = mesh.faces();
-    const Span<int> corner_to_face = mesh.corner_to_face_map();
-    return VArray<int>::from_func(mesh.corners_num, [faces, corner_to_face](const int corner) {
-      const int face_i = corner_to_face[corner];
-      return corner - faces[face_i].start();
-    });
+    Array<int> indices_in_face(mask.min_array_size());
+    index_mask::foreach_segment_with_group(
+        mask,
+        faces,
+        [&](const IndexMaskSegment corners, const int face) {
+          const int face_start = int(faces[face].start());
+          for (const int64_t corner : corners) {
+            indices_in_face[corner] = int(corner) - face_start;
+          }
+        },
+        exec_mode::parallel);
+    return VArray<int>::from_container(std::move(indices_in_face));
   }
 
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep & /*deep_hash_cache*/) const override

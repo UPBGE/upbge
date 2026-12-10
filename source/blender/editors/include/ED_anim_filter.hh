@@ -63,7 +63,7 @@ enum class ChannelTagType {
    * this also applies; by the nature of GP it is the GP datablock itself.
    */
   ANIMATED_ID,
-  /* While this is technically an ID, it can't be shared between meshes. */
+  /* An individual shape key (`KeyBlock`). */
   SHAPE_KEY,
   GREASEPENCIL_GROUP,
   /* Tags that are not used for building the channel hierarchy, but rather to pass more metadata to
@@ -140,6 +140,10 @@ class ChannelTag {
   int sort_priority() const
   {
     return this->priority_;
+  }
+  int set_sort_priority(int priority)
+  {
+    return this->priority_ = priority;
   }
 
   uint64_t hash() const
@@ -615,6 +619,15 @@ class AnimationChannel {
   };
 
   /**
+   * Returns true if the given setting is ON. If the setting is OFF, MIXED or UNDEFINED, returns
+   * false.
+   *
+   * \note that this cannot be const because it may have to do a lookup of child channel settings
+   * which caches the result.
+   */
+  bool is_setting_on(ChannelSettingKey setting);
+
+  /**
    * Selects the channel itself (in contrast to selecting its datapoints).
    *
    * If selection syncing is used (do_sync_to_secondary is on) this can also select the secondary
@@ -715,6 +728,14 @@ class SummaryChannel final : public AnimationChannel {
   void finalize_after_grouping(bool collapse_leaf_summaries);
 
   /**
+   * Remove all sentinel channels from the children of this summary channel.
+   *
+   * WARNING: in order to be O(N), this rearranges the children while removing!
+   * This should be run *prior* to channel sorting!
+   */
+  void remove_sentinel_children();
+
+  /**
    * Sort the children of this summary channel.
    */
   void sort_children();
@@ -760,6 +781,11 @@ enum class DataChannelType {
   /* Drivers are kept separate from FCurves because the relationship should really be that a
    * driver *has an* FCurve instead of *is an* FCurve. */
   DRIVER,
+  /* A "sentinel" data channel that doesn't actually represent anything itself, and is
+   * ultimatedly omitted from the user-facing channel list. Used for keeping tags
+   * around for summary channels when there is no leaf animation data for a real data
+   * channel. */
+  SENTINEL,
 };
 
 class DataChannel : public AnimationChannel {
@@ -879,6 +905,42 @@ class GreasePencilChannel : public DataChannel {
   void gather_channel_settings() override;
 };
 
+class SentinelChannel : public DataChannel {
+ public:
+  /**
+   * Constructor.
+   *
+   * For sentinel channels the `PointerRNA` and `ParsedSourcePath` parameters
+   * generally match the item that the deepest (child-most in terms of real
+   * data) channel tag has.
+   */
+  SentinelChannel(const PointerRNA &data_ptr, ParsedSourcePath source_rna_path)
+      : DataChannel("__SENTINEL__", DataChannelType::SENTINEL, source_rna_path)
+  {
+    this->source_set(data_ptr);
+  }
+
+  void set_setting(ChannelSettingKey /* setting */, bool /* value */) override
+  {
+    /* Settings aren't relevant to sentinel channels. */
+  }
+  void change_datapoint_selection(SelectionMode /* mode */,
+                                  Bounds<float> /* range */ = {-INFINITY, INFINITY}) override
+  {
+    /* Sentinel channels have no data. */
+  }
+
+ protected:
+  void gather_channel_data() override
+  {
+    /* Sentinel channels have no data. */
+  }
+  void gather_channel_settings() override
+  {
+    /* Settings aren't relevant to sentinel channels. */
+  }
+};
+
 /**
  * Filters for data channel collection.
  *
@@ -898,6 +960,15 @@ struct CollectionFilters {
   /* For searching by free text (channelbox header input). */
   bool use_filter_text_invert = false;
   StringRefNull filter_text = "";
+
+  /* Bespoke flag for shape key mode of dopesheet.
+   * Show only the fcurve for the Key's eval time property.
+   * This is specifically used when the shape keys are non-relative. */
+  bool only_shape_key_eval_time = false;
+  /* Bespoke flag for shape key mode of dopesheet.
+   * Show only fcurves for properties that belong to shape keys.
+   * This is specifically used when the shape keys are relative. */
+  bool only_shape_keys = false;
 
   /* Limit the returned data to only channels of the given type.
    * If empty, all channel types are returned. */
@@ -1106,6 +1177,15 @@ class ChannelArena {
  * `get_filters`.
  */
 void collect_action_editor_channels(const bContext &C, ChannelArena &arena);
+
+/**
+ * Collect all channels for the Shape Key mode of the Dope Sheet.
+ *
+ * Ensures that all shape keys have channels even when unanimated, which is unique
+ * to Shape Key mode.
+ */
+void collect_shape_key_editor_channels(const bContext &C, ChannelArena &arena);
+
 /**
  * Collect all channels in the given context, for Dope Sheet and Graph Editor.
  *
@@ -1142,6 +1222,10 @@ struct ChannelTreeSettings {
   bool do_selection_syncing = false;
   /* Draw property sliders for fcurve channels that resolve to a property. */
   bool show_property_sliders = false;
+
+  /* Whether the channel tree is for the shape key editor.
+   * \see ChannelTreeView::is_shape_key_editor() */
+  bool is_shape_key_editor = false;
 
   ChannelTreeSettings(const CollectionFilters &filters)
   {
@@ -1274,6 +1358,15 @@ void sync_dopesheet(const bDopeSheet &from, bDopeSheet &to);
 void sync_runtime(const AnimfilterSpaceRuntime &from, AnimfilterSpaceRuntime &to);
 
 void sync_region_sizes(const ListBaseT<ARegion> &from, ListBaseT<ARegion> &to);
+
+/**
+ * Deletes the underlying data of the `data_channel`. The channel itself is not deleted.
+ *
+ * \param deleted_data Before deleting data, it is checked if the pointer is already in this set.
+ * The pointer of the deleted data (if any) is also added to this set. This is because multiple
+ * channels can point to the same source data potentially leading to double frees.
+ */
+void delete_datachannel_source(DataChannel &data_channel, Set<void *> &deleted_data);
 
 }  // namespace ed::animfilter
 }  // namespace blender

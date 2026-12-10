@@ -1449,7 +1449,7 @@ ID *WM_operator_drop_load_path(bContext *C, wmOperator *op, const short idcode)
   return id;
 }
 
-static void wm_block_redo_cb(bContext *C, void *arg_op)
+static void wm_block_redo_cb(bContext *C, void *arg_op, int /*arg_event*/)
 {
   wmOperator *op = static_cast<wmOperator *>(arg_op);
 
@@ -1897,7 +1897,7 @@ static wmOperatorStatus wm_operator_props_popup_ex(
   popup_block_ex(C, wm_block_create_redo, nullptr, wm_block_redo_cancel_cb, op, op);
 
   if (do_call) {
-    wm_block_redo_cb(C, op);
+    wm_block_redo_cb(C, op, 0);
   }
 
   return OPERATOR_RUNNING_MODAL;
@@ -2008,12 +2008,13 @@ std::optional<wmOperatorStatus> WM_operator_IME_insert_maybe(bContext *C,
     /* Keep the composition preview current, including #WM_IME_COMPOSITE_END which must
      * erase it (canceling inserts no text so nothing else redraws). */
     ED_region_tag_redraw(CTX_wm_region(C));
-  }
-  if (event->type == WM_IME_COMPOSITE_EVENT) {
-    const wmIMEData *ime_data = win->runtime->ime_data;
-    if (ime_data && !ime_data->result.empty()) {
-      RNA_string_set(op->ptr, prop_id, ime_data->result.c_str());
-      return op->type->exec(C, op);
+
+    if (event->type == WM_IME_COMPOSITE_EVENT) {
+      const wmIMEData *ime_data = win->runtime->ime_data;
+      if (ime_data && !ime_data->result.empty()) {
+        RNA_string_set(op->ptr, prop_id, ime_data->result.c_str());
+        return op->type->exec(C, op);
+      }
     }
   }
   if (win->runtime->ime_data_is_composing) {

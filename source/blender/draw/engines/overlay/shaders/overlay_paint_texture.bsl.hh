@@ -9,7 +9,7 @@
 #include "draw_view.bsl.hh"
 #include "overlay_common.bsl.hh"
 
-namespace overlay::paint::texture {
+namespace overlay::paint::tex {
 
 struct VertIn {
   [[attribute(0)]] float3 pos;
@@ -47,13 +47,13 @@ struct Resources {
   const ViewMatrices view = views.get(0);
   const ObjectMatrices obj = models.get(resource_id);
 
-  float3 world_pos = obj.point_object_to_world(v_in.pos);
-  out_pos = view.point_world_to_homogenous(world_pos);
+  float3 P = obj.point_object_to_world(v_in.pos);
+  out_pos = view.point_world_to_homogenous(P);
 
   v_out.uv = v_in.mu;
 
   if (clip.constants.use_clipping) [[static_branch]] {
-    clip.set_clipping_distances(world_pos,
+    clip.set_clipping_distances(P,
                                 clip_distances[0],
                                 clip_distances[1],
                                 clip_distances[2],
@@ -82,15 +82,15 @@ void frag_main([[resource_table]] const Resources &srt,
   frag_out.line_output = float4(0.0f);
 }
 
-}  // namespace overlay::paint::texture
+}  // namespace overlay::paint::tex
 
 namespace overlay {
 
-PipelineGraphic paint_texture(paint::texture::vert_main,
-                              paint::texture::frag_main,
+PipelineGraphic paint_texture(paint::tex::vert_main,
+                              paint::tex::frag_main,
                               ClippingConstant{.use_clipping = false});
-PipelineGraphic paint_texture_clipped(paint::texture::vert_main,
-                                      paint::texture::frag_main,
+PipelineGraphic paint_texture_clipped(paint::tex::vert_main,
+                                      paint::tex::frag_main,
                                       ClippingConstant{.use_clipping = true});
 
 }  // namespace overlay

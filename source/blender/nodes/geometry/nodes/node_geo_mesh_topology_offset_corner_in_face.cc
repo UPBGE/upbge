@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BLI_ranked_bit_span.hh"
+
 #include "DNA_mesh_types.h"
 
 #include "node_geometry_util.hh"
@@ -37,9 +39,9 @@ class OffsetCornerInFaceFieldInput final : public bke::MeshFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask &mask) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask &mask) const final
   {
     const IndexRange corner_range(mesh.corners_num);
     const OffsetIndices faces = mesh.faces();
@@ -52,18 +54,18 @@ class OffsetCornerInFaceFieldInput final : public bke::MeshFieldInput {
     const VArray<int> corner_indices = evaluator.get_evaluated<int>(0);
     const VArray<int> offsets = evaluator.get_evaluated<int>(1);
 
-    const Span<int> corner_to_face = mesh.corner_to_face_map();
+    const RankedBitSpan corner_to_face = mesh.corner_to_face_map();
 
     Array<int> offset_corners(mask.min_array_size());
     mask.foreach_index_optimized<int>(
         [&](const int selection_i) {
           const int corner = corner_indices[selection_i];
           const int offset = offsets[selection_i];
-          if (!corner_to_face.index_range().contains(corner)) {
+          if (!IndexRange(mesh.corners_num).contains(corner)) {
             offset_corners[selection_i] = 0;
             return;
           }
-          const IndexRange face = faces[corner_to_face[corner]];
+          const IndexRange face = faces[corner_to_face.rank(corner)];
           const int corner_index_in_face = corner - face.start();
           offset_corners[selection_i] = face.start() +
                                         math::mod_periodic<int>(corner_index_in_face + offset,

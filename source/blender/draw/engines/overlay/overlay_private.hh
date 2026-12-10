@@ -21,8 +21,6 @@
 #include "DNA_workspace_types.h"
 #include "DNA_world_types.h"
 
-#include "GPU_matrix.hh"
-
 #include "DRW_gpu_wrapper.hh"
 #include "DRW_render.hh"
 #include "UI_resources.hh"
@@ -30,12 +28,9 @@
 #include "draw_meshlet.hh"
 #include "draw_pass.hh"
 #include "draw_view_data.hh"
-#include "gpu_shader_create_info.hh"
 
 #include "../select/select_instance.hh"
 #include "overlay_shader_shared.hh"
-
-#include "draw_common.hh"
 
 namespace blender {
 
@@ -461,7 +456,7 @@ class ShaderModule {
   StaticShader curves_edit_line = shader_clippable("overlay_edit_curves_line");
   StaticShader curves_edit_handles = shader_clippable("overlay_edit_curves_handle");
   StaticShader facing = shader_clippable("overlay_facing");
-  StaticShader grid = {"overlay_grid_next"};
+  StaticShader grid = {"overlay_grid"};
   StaticShader grid_grease_pencil = shader_clippable("overlay_gpencil_canvas");
   StaticShader lattice_points = shader_clippable("overlay_edit_lattice_point");
   StaticShader lattice_wire = shader_clippable("overlay_edit_lattice_wire");
@@ -719,6 +714,7 @@ struct Resources : public select::SelectMap {
     shaders->fluid_velocity_streamline.ensure_compile_async();
     shaders->grid.ensure_compile_async();
     shaders->gsplat_points.ensure_compile_async();
+    shaders->image_plane.ensure_compile_async();
     shaders->lattice.ensure_compile_async();
     shaders->lattice_points.ensure_compile_async();
     shaders->lattice_wire.ensure_compile_async();

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
@@ -48,6 +49,8 @@
 #include "ANIM_fcurve.hh"
 #include "ANIM_keyframing.hh"
 #include "ED_anim_api.hh"
+#include "ED_anim_filter.hh"
+#include "ED_anim_filter_iter.hh"
 #include "ED_gpencil_legacy.hh"
 #include "ED_grease_pencil.hh"
 #include "ED_keyframes_edit.hh"
@@ -164,7 +167,54 @@ void ACTION_OT_markers_make_local(wmOperatorType *ot)
 /** \name Calculate Range
  * \{ */
 
-/* Get the min/max keyframes. */
+/**
+ * Compute min/max frames of the animation data in `arena`, in scene time.
+ *
+ * \parama only_selected_keys: only include selected keys in the computation.
+ *
+ * \returns Whether a min/max was found. False only when there is no relevant
+ * animation data to compute a min/max from (or if nothing is selected when
+ * `only_selected_keys` is true).
+ */
+static bool get_keyframe_extents(ed::animfilter::ChannelArena &arena,
+                                 float *r_min,
+                                 float *r_max,
+                                 bool only_selected_keys)
+{
+  using namespace ed::animfilter;
+
+  SummaryChannel *root = arena.root();
+  if (root == nullptr) {
+    return false;
+  };
+
+  bool found_range = false;
+
+  *r_min = std::numeric_limits<float>::infinity();
+  *r_max = -std::numeric_limits<float>::infinity();
+  for (const KeyPoint &key_point : root->datapoints()) {
+    if (only_selected_keys && !key_point.is_selected) {
+      continue;
+    }
+
+    *r_min = min_ff(*r_min, key_point.frame);
+    *r_max = max_ff(*r_max, key_point.frame);
+    found_range = true;
+  }
+
+  return found_range;
+}
+
+/**
+ * Legacy animfilter system. Compute min/max keyframes of the animation data in `ac`,
+ * in scene time.
+ *
+ * \parama onlySel: only include selected keys in the computation.
+ *
+ * \returns Whether a min/max was found. False only when there is no relevant
+ * animation data to compute a min/max from (or if nothing is selected when
+ * `onlySel` is true).
+ */
 static bool get_keyframe_extents(bAnimContext *ac, float *min, float *max, const short onlySel)
 {
   ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
@@ -270,23 +320,41 @@ static bool get_keyframe_extents(bAnimContext *ac, float *min, float *max, const
 
 static wmOperatorStatus actkeys_previewrange_exec(bContext *C, wmOperator * /*op*/)
 {
-  bAnimContext ac;
   Scene *scene;
   float min, max;
 
-  /* get editor data */
-  if (ANIM_animdata_get_context(C, &ac) == 0) {
-    return OPERATOR_CANCELLED;
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    using namespace ed::animfilter;
+
+    scene = CTX_data_scene(C);
+    ChannelArenaMaybeOwner arena = get_summary_tree_for_context(*C);
+
+    if (scene == nullptr || !arena.has_value()) {
+      return OPERATOR_CANCELLED;
+    }
+
+    if (!get_keyframe_extents(*arena, &min, &max, true)) {
+      return OPERATOR_CANCELLED;
+    }
   }
-  if (ac.scene == nullptr) {
-    return OPERATOR_CANCELLED;
+  else {
+    bAnimContext ac;
+
+    /* get editor data */
+    if (ANIM_animdata_get_context(C, &ac) == 0) {
+      return OPERATOR_CANCELLED;
+    }
+    if (ac.scene == nullptr) {
+      return OPERATOR_CANCELLED;
+    }
+
+    /* set the range directly */
+    if (!get_keyframe_extents(&ac, &min, &max, true)) {
+      return OPERATOR_CANCELLED;
+    }
+    scene = ac.scene;
   }
 
-  /* set the range directly */
-  if (!get_keyframe_extents(&ac, &min, &max, true)) {
-    return OPERATOR_CANCELLED;
-  }
-  scene = ac.scene;
   scene->r.flag |= SCER_PRV_RANGE;
   scene->r.psfra = floorf(min);
   scene->r.pefra = ceilf(max);
@@ -297,7 +365,7 @@ static wmOperatorStatus actkeys_previewrange_exec(bContext *C, wmOperator * /*op
 
   /* set notifier that things have changed */
   /* XXX err... there's nothing for frame ranges yet, but this should do fine too */
-  WM_event_add_notifier(C, NC_SCENE | ND_FRAME, ac.scene);
+  WM_event_add_notifier(C, NC_SCENE | ND_FRAME, scene);
 
   return OPERATOR_FINISHED;
 }
@@ -1151,56 +1219,114 @@ void ACTION_OT_duplicate(wmOperatorType *ot)
 /** \name Keyframes: Delete Operator
  * \{ */
 
-static bool delete_action_keys(bAnimContext *ac)
+static bool delete_action_keys(bContext &C)
 {
-  ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
-  eAnimFilter_Flags filter;
   bool changed_final = false;
-
-  /* filter data */
-  filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_VISIBLE | ANIMFILTER_FOREDIT |
-            ANIMFILTER_NODUPLIS);
-  ANIM_animdata_filter(ac, &anim_data, filter, ac->data, eAnimCont_Types(ac->datatype));
-
-  /* loop through filtered data and delete selected keys */
-  for (bAnimListElem &ale : anim_data) {
-    bool changed = false;
-
-    if (ale.type == ANIMTYPE_GPLAYER) {
-      changed = ED_gpencil_layer_frames_delete(static_cast<bGPDlayer *>(ale.data));
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    using namespace ed::animfilter;
+    ChannelArenaMaybeOwner arena = get_summary_tree_for_context(C);
+    if (!arena.has_value()) {
+      return false;
     }
-    else if (ale.type == ANIMTYPE_GREASE_PENCIL_LAYER) {
-      GreasePencil *grease_pencil = reinterpret_cast<GreasePencil *>(ale.id);
-      changed = ed::greasepencil::remove_all_selected_frames(
-          *grease_pencil, static_cast<GreasePencilLayer *>(ale.data)->wrap());
+    /* We want to visit all data channels here even if collapsed. Any channel selection will bubble
+     * up to the summary so it will be visible to the user. */
+    const ChannelVisitRule visit_rule = ChannelVisitRule::DATACHANNEL |
+                                        ChannelVisitRule::DATA_EDITABLE;
+    Set<void *> deleted_data;
+    foreach_channel(*arena->root(), visit_rule, [&](AnimationChannel &channel) {
+      BLI_assert(channel.type() == AnimationChannelType::DATA);
+      DataChannel &data_channel = static_cast<DataChannel &>(channel);
+      switch (data_channel.data_type()) {
+        case DataChannelType::DRIVER:
+        case DataChannelType::FCURVE: {
+          FCurve *fcurve = data_channel.get_source<FCurve>();
+          if (deleted_data.contains(fcurve)) {
+            return;
+          }
+          const bool changed = BKE_fcurve_delete_keys_selected(*fcurve);
+          if (changed && BKE_fcurve_is_empty(fcurve)) {
+            ed::animfilter::delete_datachannel_source(data_channel, deleted_data);
+          }
+          changed_final |= changed;
+          break;
+        }
+        case DataChannelType::GREASE_PENCIL: {
+          using namespace blender::bke::greasepencil;
+          const ChannelTag *id_tag = data_channel.tags().first_by_type(
+              ChannelTagType::ANIMATED_ID);
+          if (!id_tag) {
+            BLI_assert_unreachable();
+            return;
+          }
+          Layer &layer = data_channel.get_source<GreasePencilLayer>()->wrap();
+          GreasePencil *grease_pencil = id_cast<GreasePencil *>(id_tag->source_data().owner_id);
+          const bool changed = ed::greasepencil::remove_all_selected_frames(*grease_pencil, layer);
+          if (changed) {
+            DEG_id_tag_update(&grease_pencil->id, ID_RECALC_GEOMETRY);
+          }
+          changed_final |= changed;
+          break;
+        }
+        case DataChannelType::SENTINEL:
+          break;
+      }
+    });
+  }
+  else {
+    bAnimContext ac;
+
+    /* get editor data */
+    if (ANIM_animdata_get_context(&C, &ac) == 0) {
+      return false;
+    }
+    ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
+    eAnimFilter_Flags filter;
+
+    /* filter data */
+    filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_VISIBLE | ANIMFILTER_FOREDIT |
+              ANIMFILTER_NODUPLIS);
+    ANIM_animdata_filter(&ac, &anim_data, filter, ac.data, eAnimCont_Types(ac.datatype));
+
+    /* loop through filtered data and delete selected keys */
+    for (bAnimListElem &ale : anim_data) {
+      bool changed = false;
+
+      if (ale.type == ANIMTYPE_GPLAYER) {
+        changed = ED_gpencil_layer_frames_delete(static_cast<bGPDlayer *>(ale.data));
+      }
+      else if (ale.type == ANIMTYPE_GREASE_PENCIL_LAYER) {
+        GreasePencil *grease_pencil = reinterpret_cast<GreasePencil *>(ale.id);
+        changed = ed::greasepencil::remove_all_selected_frames(
+            *grease_pencil, static_cast<GreasePencilLayer *>(ale.data)->wrap());
+
+        if (changed) {
+          DEG_id_tag_update(&grease_pencil->id, ID_RECALC_GEOMETRY);
+        }
+      }
+      else if (ale.type == ANIMTYPE_MASKLAYER) {
+        changed = ED_masklayer_frames_delete(ac.bmain, static_cast<MaskLayer *>(ale.data));
+      }
+      else {
+        FCurve *fcu = static_cast<FCurve *>(ale.key_data);
+        if (fcu) {
+          changed = BKE_fcurve_delete_keys_selected(*fcu);
+        }
+
+        if (changed && BKE_fcurve_is_empty(fcu)) {
+          ED_anim_ale_fcurve_delete(ac, ale);
+          ale.key_data = nullptr;
+        }
+      }
 
       if (changed) {
-        DEG_id_tag_update(&grease_pencil->id, ID_RECALC_GEOMETRY);
-      }
-    }
-    else if (ale.type == ANIMTYPE_MASKLAYER) {
-      changed = ED_masklayer_frames_delete(ac->bmain, static_cast<MaskLayer *>(ale.data));
-    }
-    else {
-      FCurve *fcu = static_cast<FCurve *>(ale.key_data);
-      if (fcu) {
-        changed = BKE_fcurve_delete_keys_selected(*fcu);
-      }
-
-      if (changed && BKE_fcurve_is_empty(fcu)) {
-        ED_anim_ale_fcurve_delete(*ac, ale);
-        ale.key_data = nullptr;
+        ale.update |= ANIM_UPDATE_DEFAULT;
+        changed_final = true;
       }
     }
 
-    if (changed) {
-      ale.update |= ANIM_UPDATE_DEFAULT;
-      changed_final = true;
-    }
+    ANIM_animdata_update(&ac, &anim_data);
+    ANIM_animdata_freelist(&anim_data);
   }
-
-  ANIM_animdata_update(ac, &anim_data);
-  ANIM_animdata_freelist(&anim_data);
 
   return changed_final;
 }
@@ -1209,15 +1335,9 @@ static bool delete_action_keys(bAnimContext *ac)
 
 static wmOperatorStatus actkeys_delete_exec(bContext *C, wmOperator * /*op*/)
 {
-  bAnimContext ac;
-
-  /* get editor data */
-  if (ANIM_animdata_get_context(C, &ac) == 0) {
-    return OPERATOR_CANCELLED;
-  }
 
   /* delete keyframes */
-  if (!delete_action_keys(&ac)) {
+  if (!delete_action_keys(*C)) {
     return OPERATOR_CANCELLED;
   }
 

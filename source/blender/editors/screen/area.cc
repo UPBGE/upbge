@@ -553,8 +553,12 @@ void ED_region_do_draw(bContext *C, ARegion *region)
   if (at->cursor_ime && region->runtime->do_ime) {
     const bScreen *screen = WM_window_get_active_screen(win);
     if (!screen->animtimer && !screen->scrubbing && region == screen->active_region) {
+      /* Redraws follow the cursor (on every key-press for e.g.),
+       * so reposition the session instead of restarting it,
+       * which resets the IME (canceling any composition). */
+      const bool keep_session = true;
       /* Store the cursor for the preview, drawn over the region by the window. */
-      region->runtime->ime_cursor = WM_window_IME_region_refresh(win, area, region, true);
+      region->runtime->ime_cursor = WM_window_IME_region_refresh(win, area, region, keep_session);
       region->runtime->do_ime = false;
     }
   }
@@ -2944,7 +2948,7 @@ void ED_area_newspace(bContext *C, ScrArea *area, int type, const bool skip_regi
     /* Will be null for newly opened windows (file selector for e.g.). */
     if (win->runtime && win->runtime->ghostwin) {
       /* End any active IME session - the old space type's cursor_ime is no longer valid. */
-      WM_window_IME_end(win);
+      WM_window_IME_end_if_needed(win);
     }
 #endif
 

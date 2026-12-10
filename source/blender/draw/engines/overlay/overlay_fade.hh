@@ -10,7 +10,10 @@
 
 #include "BKE_modifier.hh"
 #include "BKE_paint.hh"
+#include "BLI_math_color_c.hh"
 
+#include "draw_cache.hh"
+#include "draw_sculpt.hh"
 #include "overlay_armature.hh"
 #include "overlay_base.hh"
 
@@ -55,7 +58,7 @@ class Fade : Overlay {
       if (state.v3d->shading.background_type == V3D_SHADING_BACKGROUND_THEME) {
         srgb_to_linearrgb_v4(color, color);
       }
-      sub.push_constant("ucolor", color);
+      sub.push_constant("color", color);
       mesh_fade_geometry_ps_ = &sub;
     }
 
@@ -65,13 +68,13 @@ class Fade : Overlay {
       float4 color = {0.0f, 0.0f, 0.0f, alpha};
       {
         auto &sub = ps_.sub("fade_geometry.active");
-        sub.push_constant("ucolor", color);
+        sub.push_constant("color", color);
         armature_fade_geometry_active_ps_ = &sub;
       }
       {
         color[3] = powf(alpha, 4);
         auto &sub = ps_.sub("fade_geometry");
-        sub.push_constant("ucolor", color);
+        sub.push_constant("color", color);
         armature_fade_geometry_other_ps_ = &sub;
       }
     }
