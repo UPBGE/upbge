@@ -19,78 +19,64 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
+      - name: Setup APT
+        run: |
+          sudo curl https://raw.githubusercontent.com/UPBGE/upbge/master/.github/workflows/03noble.list \
+          -o /etc/apt/sources.list.d/03noble.list && \
+          sudo curl https://raw.githubusercontent.com/UPBGE/upbge/master/.github/workflows/03ubuntu \
+          -o /etc/apt/apt.conf.d/03ubuntu
 
-    - name: Install Tools
-      run: |
-        sudo apt update && \
-        sudo apt install -y build-essential git-lfs git subversion cmake \
-        patch libx11-dev \
-        libxxf86vm-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libegl-dev \
-        libwayland-dev wayland-protocols libxkbcommon-dev libdbus-1-dev gcc-14 g++-14
+      - name: Checkout sources
+        run: |
+          git clone https://github.com/UPBGE/upbge.git
+        env:
+          GIT_LFS_SKIP_SMUDGE: 1
 
-    - name: Install Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '${{env.PYTHON_VERSION}}'
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '${{env.PYTHON_VERSION}}'
 
-    - name: Install Python Dependencies
-      run: |
-        curl https://bootstrap.pypa.io/get-pip.py | python && \
-        python -m pip install numpy requests cython idna charset-normalizer urllib3 certifi zstandard pybind11
+      - name: Install Python Dependencies
+        run: |
+          curl https://bootstrap.pypa.io/get-pip.py | python && \
+          python -m pip install numpy requests cython idna charset-normalizer urllib3 certifi zstandard pybind11
+          
+      - name: Install Dependecies
+        run: |
+          sudo apt update && \
+          sudo apt dist-upgrade && \
+          sudo apt install -y build-essential git-lfs git subversion cmake ninja-build \
+            cmake-curses-gui cmake-gui patch libx11-dev \
+            libxxf86vm-dev libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libegl-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libdbus-1-dev linux-libc-dev gcc-14 g++-14
 
-    - name: Setup Python Path
-      run: |
-        sudo sh -c "echo '$pythonLocation/lib' >> /etc/ld.so.conf.d/python.conf" && \
-        sudo ldconfig
+      - name: Download Precompiled Libs
+        run: |
+          cd upbge && \
+          ./build_files/utils/make_update.py --use-linux-libraries
 
-    - name: Checkout sources
-      run: |
-        git clone https://github.com/UPBGE/upbge.git
-      env:
-        GIT_LFS_SKIP_SMUDGE: 1
+      - name: Configure CMake
+        env:
+          CC: gcc-14
+          CXX: g++-14
+        run: cmake -S upbge -B build -C upbge/build_files/cmake/config/blender_release.cmake -DCMAKE_BUILD_TYPE=Release -DWITH_INSTALL_PORTABLE=ON -DWITH_VULKAN_BACKEND=ON -DWITH_GHOST_WAYLAND=ON -DPYTHON_VERSION="3.13"
+  
+      - name: Build UPBGE
+        run:  make -C build -j `nproc`
+  
+      - name: Copy Release Scripts
+        run: make -C build install
 
-    - name: Download Precompiled Libs
-      run: |
-        cd upbge && \
-        ./build_files/utils/make_update.py --use-linux-libraries
+      - name: Archive Build
+        run: tar zcvf build.tar.gz build
 
-    - name: Configure CMake
-      env:
-        CC: gcc-14
-        CXX: g++-14
-      run: |
-        cmake -S upbge -B build \
-                 -C upbge/build_files/cmake/config/blender_release.cmake \
-                 -DWITH_GAMEENGINE=ON \
-                 -DWITH_PLAYER=OFF \
-                 -DCMAKE_BUILD_TYPE=Release \
-                 -DWITH_INSTALL_PORTABLE=ON \
-                 -DWITH_MOD_OCEANSIM=OFF \
-                 -DWITH_CYCLES=OFF \
-                 -DWITH_LIBMV=OFF \
-                 -DWITH_LIBMV_SCHUR_SPECIALIZATIONS=OFF \
-                 -DWITH_HYDRA=OFF \
-                 -DWITH_VULKAN_BACKEND=OFF \
-                 -DWITH_GHOST_WAYLAND=OFF \
-                 -DPYTHON_VERSION=${{env.PYTHON_VERSION}}
-
-    - name: Build UPBGE
-      run:  make -C build -j `nproc`
-
-    - name: Copy Release Scripts
-      run: make -C build install
-
-    - name: Archive Build
-      if: ${{ !env.ACT }}
-      run: tar zcvf build.tar.gz build
-
-    - name: Upload Build
-      if: ${{ !env.ACT }}
-      uses: actions/upload-artifact@v4
-      with:
-        name: blender
-        path: build.tar.gz
-        retention-days: 3
+      - name: Upload Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender
+          path: build.tar.gz
+          retention-days: 3
 
   publish_api:
     name: Publish API Documentation
@@ -99,13 +85,11 @@ jobs:
 
     steps:
     - name: Download Build
-      if: ${{ !env.ACT }}
       uses: actions/download-artifact@v4
       with:
         name: blender
 
     - name: Extract Build
-      if: ${{ !env.ACT }}
       run: tar zxvf build.tar.gz
 
     - name: Setup APT
@@ -163,13 +147,11 @@ jobs:
         deploy_key: ${{ secrets.APIDOCS_DEPLOY_KEY }}
 
     - name: Archive Documents
-      if: ${{ !env.ACT }}
       run: |
         cd upbge/doc && \
         tar zcvf apidocs.tar.gz python_api
 
     - name: Upload Documents
-      if: ${{ !env.ACT }}
       uses: actions/upload-artifact@v4
       with:
         name: apidocs
@@ -183,23 +165,19 @@ jobs:
 
     steps:
     - name: Download Build
-      if: ${{ !env.ACT }}
       uses: actions/download-artifact@v4
       with:
         name: blender
 
     - name: Extract Build
-      if: ${{ !env.ACT }}
       run: tar zxvf build.tar.gz
 
     - name: Download Documents
-      if: ${{ !env.ACT }}
       uses: actions/download-artifact@v4
       with:
         name: apidocs
 
     - name: Extract Documents
-      if: ${{ !env.ACT }}
       run: tar zxvf apidocs.tar.gz
 
     - name: Install Python
