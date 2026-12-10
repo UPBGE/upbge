@@ -1394,7 +1394,6 @@ static void foreach_obref_in_game_objects(
 
   Depsgraph *depsgraph = draw_ctx.depsgraph;
   eEvaluationMode eval_mode = DEG_get_mode(depsgraph);
-  View3D *v3d = draw_ctx.v3d;
 
   const bool is_2d_view = draw_ctx.space_data && draw_ctx.space_data->spacetype == SPACE_IMAGE;
 
