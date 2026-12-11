@@ -2997,7 +2997,7 @@ static bool rna_SpaceNodeEditor_node_tree_poll(PointerRNA *ptr, const PointerRNA
   return true;
 }
 
-static void rna_SpaceNodeEditor_node_tree_update(const bContext *C, PointerRNA * /*ptr*/)
+static void rna_SpaceNodeEditor_node_tree_update(bContext *C, PointerRNA * /*ptr*/)
 {
   ed::space_node::tree_update(C);
 }

@@ -1253,6 +1253,8 @@ void DepsgraphNodeBuilder::build_animdata(ID *id)
     return;
   }
 
+  /* Make sure ID node exists. */
+  (void)add_id_node(id);
   /* Special handling for animated images/sequences. */
   build_animation_images(id);
   build_drivers_and_dynamic_overrides(id);
@@ -1264,8 +1266,7 @@ void DepsgraphNodeBuilder::build_animdata(ID *id)
   if (adt->action != nullptr) {
     build_action(adt->action);
   }
-  /* Make sure ID node exists. */
-  (void)add_id_node(id);
+
   ID *id_cow = get_cow_id(id);
   if (adt->action != nullptr || !adt->nla_tracks.is_empty()) {
     OperationNode *operation_node;
@@ -2251,6 +2252,9 @@ void DepsgraphNodeBuilder::build_nodetree(bNodeTree *ntree)
     }
     else if (id_type == ID_VF) {
       build_vfont(id_cast<VFont *>(id));
+    }
+    else if (id_type == ID_SO) {
+      build_sound(id_cast<bSound *>(id));
     }
     else if (id_type == ID_GR) {
       build_collection(nullptr, reinterpret_cast<Collection *>(id));

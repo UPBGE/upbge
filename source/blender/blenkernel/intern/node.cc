@@ -37,7 +37,6 @@
 #include "DNA_world_types.h"
 
 #include "BLI_color_types.hh"
-#include "BLI_ghash.hh"
 #include "BLI_listbase.hh"
 #include "BLI_map.hh"
 #include "BLI_math_rotation.hh"
@@ -4470,6 +4469,10 @@ bNode *node_copy_with_mapping(bNodeTree *dst_tree,
     return true;
   }
   if (node.is_type("GeometryNodeInputFont"_ustr)) {
+    node.id = *static_cast<ID *const *>(value);
+    return true;
+  }
+  if (node.is_type("GeometryNodeInputSound"_ustr)) {
     node.id = *static_cast<ID *const *>(value);
     return true;
   }

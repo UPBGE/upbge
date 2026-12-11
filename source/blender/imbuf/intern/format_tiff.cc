@@ -37,7 +37,10 @@ ImBuf *imb_load_tiff(const uchar *mem,
   ImBuf *ibuf = imb_oiio_read(ctx, config, r_colorspace, spec);
   if (ibuf) {
     if (flag_is_set(flags, ImBufFlags::AlphaDetect)) {
-      if (spec.nchannels == 4 && spec.format == TypeDesc::UINT16 &&
+      /* Gray-scale + alpha requires declared alpha, unspecified extra samples load as straight. */
+      const bool has_alpha = (spec.nchannels == 4) ||
+                             (spec.nchannels == 2 && spec.alpha_channel != -1);
+      if (has_alpha && spec.format == TypeDesc::UINT16 &&
           !spec.get_int_attribute("oiio:UnassociatedAlpha"))
       {
         ibuf->flags |= ImBufFlags::AlphaPremul;
@@ -60,7 +63,7 @@ static std::tuple<WriteContext, ImageSpec> prepare_save_tiff(ImBuf *ibuf, ImBufF
   WriteContext ctx = imb_create_write_context("tif", ibuf, flags, is_16bit);
   ImageSpec file_spec = imb_create_write_spec(ctx, file_channels, data_format);
 
-  if (is_16bit && file_channels == 4) {
+  if (is_16bit && ELEM(file_channels, 2, 4)) {
     file_spec.attribute("oiio:UnassociatedAlpha", 0);
   }
   else {

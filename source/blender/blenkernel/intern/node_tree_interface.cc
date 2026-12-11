@@ -228,9 +228,11 @@ template<typename T> void socket_data_read_data_impl(BlendDataReader *reader, T 
 template<> void socket_data_read_data_impl(BlendDataReader *reader, bNodeSocketValueMenu **data)
 {
   BLO_read_struct(reader, bNodeSocketValueMenu, data);
-  /* Clear runtime data. */
-  (*data)->enum_items = nullptr;
-  (*data)->runtime_flag = 0;
+  if (*data != nullptr) {
+    /* Clear runtime data. */
+    (*data)->enum_items = nullptr;
+    (*data)->runtime_flag = 0;
+  }
 }
 
 static const Map<StringRef, StringRef> &subtype_none_to_pixel()
@@ -248,9 +250,17 @@ static const Map<StringRef, StringRef> &subtype_none_to_pixel()
 
 static void socket_data_read_data(BlendDataReader *reader, bNodeTreeInterfaceSocket &socket)
 {
+  if (socket.socket_type == nullptr) {
+    return;
+  }
   bool data_read = false;
   socket_data_to_static_type(socket.socket_type, [&]<typename SocketDataType>() {
     socket_data_read_data_impl(reader, reinterpret_cast<SocketDataType **>(&socket.socket_data));
+    if (socket.socket_data == nullptr) {
+      /* Socket data can be null if the file was resaved in an older Blender version that did not
+       * recognize this socket type. Initialize default data to maintain invariants. */
+      socket.socket_data = make_socket_data(socket.socket_type);
+    }
 
     /* Pixel subtype was set to None to ensure forward compatibility.
      * So the pixel subtype is restored here. */
@@ -1400,7 +1410,6 @@ bNode *create_proxy_const_input_node(const eNodeSocketDatatype socket_type,
     case SOCK_SCENE:
     case SOCK_TEXT_ID:
     case SOCK_MASK:
-    case SOCK_SOUND:
     case SOCK_DYNAMIC:
       return nullptr;
 
@@ -1549,6 +1558,14 @@ bNode *create_proxy_const_input_node(const eNodeSocketDatatype socket_type,
       node->id = ptr ? &ptr->id : nullptr;
       id_us_plus(node->id);
       anim_basepaths.append({src_property_path, get_node_property_path(dst_tree, *node, "font")});
+      return node;
+    }
+    case SOCK_SOUND: {
+      bNode *node = bke::node_add_node(&C, dst_tree, "GeometryNodeInputSound"_ustr);
+      bSound *ptr = static_cast<const bNodeSocketValueSound *>(value)->value;
+      node->id = ptr ? &ptr->id : nullptr;
+      id_us_plus(node->id);
+      anim_basepaths.append({src_property_path, get_node_property_path(dst_tree, *node, "sound")});
       return node;
     }
   }

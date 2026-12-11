@@ -2663,9 +2663,13 @@ static wmOperatorStatus animchannels_ungroup_exec(bContext *C, wmOperator * /*op
     if (!arena.has_value()) {
       return OPERATOR_CANCELLED;
     }
+
     const ChannelVisitRule visit_rule = ChannelVisitRule::VISIBLE | ChannelVisitRule::SELECTED |
                                         ChannelVisitRule::DATACHANNEL;
-    foreach_channel(*arena->root(), visit_rule, [](AnimationChannel &channel) {
+    /* Collecting FCurves first, since ungrouping can free ActionGroups which would be a use after
+     * free in the iterator. */
+    Set<FCurve *> fcurves_to_ungroup;
+    foreach_channel(*arena->root(), visit_rule, [&fcurves_to_ungroup](AnimationChannel &channel) {
       BLI_assert(channel.type() == AnimationChannelType::DATA);
       DataChannel &data_channel = static_cast<DataChannel &>(channel);
       if (data_channel.data_type() != DataChannelType::FCURVE) {
@@ -2675,8 +2679,12 @@ static wmOperatorStatus animchannels_ungroup_exec(bContext *C, wmOperator * /*op
       if (fcurve->grp == nullptr || fcurve->grp->channelbag == nullptr) {
         return;
       }
-      fcurve->grp->channelbag->wrap().fcurve_ungroup(*fcurve);
+      fcurves_to_ungroup.add(fcurve);
     });
+
+    for (FCurve *fcurve : fcurves_to_ungroup) {
+      fcurve->grp->channelbag->wrap().fcurve_ungroup(*fcurve);
+    }
   }
   else {
     bAnimContext ac;
@@ -2957,30 +2965,28 @@ static wmOperatorStatus animchannels_delete_exec(bContext *C, wmOperator * /*op*
     if (!arena.has_value()) {
       return OPERATOR_CANCELLED;
     }
+
+    Vector<DataChannel *> datachannels_to_delete;
+    const ChannelVisitRule visit_rule = ChannelVisitRule::SELECTED | ChannelVisitRule::VISIBLE |
+                                        ChannelVisitRule::IGNORE_CHILDREN_OF_VISITED;
+    foreach_channel(
+        *arena->root(), visit_rule, [&datachannels_to_delete](AnimationChannel &channel) {
+          /* We visit all children since deleting a summary channel should delete all child
+           * channels. */
+          const ChannelVisitRule data_visit_rule = ChannelVisitRule::DATACHANNEL |
+                                                   ChannelVisitRule::DATA_EDITABLE;
+          foreach_channel(channel, data_visit_rule, [&](AnimationChannel &child_channel) {
+            BLI_assert(child_channel.type() == AnimationChannelType::DATA);
+            datachannels_to_delete.append(static_cast<DataChannel *>(&child_channel));
+          });
+        });
+
     /* We have to track which data was freed because the same data may be present in different
      * channels.*/
     Set<void *> deleted_data;
-    const ChannelVisitRule visit_rule = ChannelVisitRule::SELECTED | ChannelVisitRule::VISIBLE |
-                                        ChannelVisitRule::IGNORE_CHILDREN_OF_VISITED |
-                                        ChannelVisitRule::DATA_EDITABLE;
-    foreach_channel(*arena->root(), visit_rule, [&deleted_data](AnimationChannel &channel) {
-      if (channel.type() == AnimationChannelType::DATA) {
-        delete_datachannel_source(static_cast<DataChannel &>(channel), deleted_data);
-        return;
-      }
-      if (channel.type() != AnimationChannelType::SUMMARY) {
-        return;
-      }
-      SummaryChannel &summary_channel = static_cast<SummaryChannel &>(channel);
-      /* For summary channels we visit all children. This is safe because the outer loop iterates
-       * with IGNORE_CHILDREN_OF_VISITED. */
-      foreach_channel(summary_channel, {}, [&deleted_data](AnimationChannel &child_channel) {
-        if (child_channel.type() != AnimationChannelType::DATA) {
-          return;
-        }
-        delete_datachannel_source(static_cast<DataChannel &>(child_channel), deleted_data);
-      });
-    });
+    for (DataChannel *data_channel : datachannels_to_delete) {
+      delete_datachannel_source(*data_channel, deleted_data);
+    }
   }
   else {
     bAnimContext ac;
@@ -3311,7 +3317,40 @@ static wmOperatorStatus animchannels_setflag_exec(bContext *C, wmOperator *op)
     if (!key) {
       return OPERATOR_CANCELLED;
     }
-    set_setting_anim_channels(*arena, mode, *key);
+    const ScrArea *area = CTX_wm_area(C);
+    const ARegion *region = CTX_wm_region(C);
+    const bool is_graph_main_region = area && region && area->spacetype == SPACE_GRAPH &&
+                                      region->regiontype != RGN_TYPE_CHANNELS;
+    if (is_graph_main_region) {
+      /* The operator also runs in the graph editor main region for which the channel expansion
+       * states don't matter, but we have to check editor visibility. */
+      if (mode == ACHANNEL_SETFLAG_TOGGLE) {
+        mode = ACHANNEL_SETFLAG_CLEAR;
+        for (DataChannel *data_channel : arena->data_channels) {
+          if (!data_channel->is_selected()) {
+            continue;
+          }
+          if (!data_channel->is_setting_on(ChannelSettingKey::VISIBLE_ANIM_EDITOR)) {
+            continue;
+          }
+          if (data_channel->channel_settings().get_state(*key).value == ChannelSettingValue::OFF) {
+            mode = ACHANNEL_SETFLAG_ADD;
+          }
+        }
+      }
+      for (DataChannel *data_channel : arena->data_channels) {
+        if (!data_channel->is_selected()) {
+          continue;
+        }
+        if (!data_channel->is_setting_on(ChannelSettingKey::VISIBLE_ANIM_EDITOR)) {
+          continue;
+        }
+        data_channel->set_setting(*key, mode == ACHANNEL_SETFLAG_ADD);
+      }
+    }
+    else {
+      set_setting_anim_channels(*arena, mode, *key);
+    }
   }
   else {
     bAnimContext ac;
@@ -6345,22 +6384,19 @@ void setting_button_pushed(bContext *C, void *setting_key, void * /*arg2*/)
   WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN | NA_EDITED, nullptr);
 }
 
-void delete_datachannel_source(ed::animfilter::DataChannel &data_channel,
-                               Set<void *> &deleted_data)
+void delete_datachannel_source(DataChannel &data_channel, Set<void *> &deleted_data)
 {
-  using namespace ed::animfilter;
   switch (data_channel.data_type()) {
     case DataChannelType::DRIVER: {
       FCurve *fcurve = data_channel.get_source<FCurve>();
-      const ChannelTag *id_tag = data_channel.tags().first_by_type(ChannelTagType::ANIMATED_ID);
-      if (!id_tag) {
+      ID *id = data_channel.tags().data_of_first_tag<ID>(ChannelTagType::ANIMATED_ID);
+      if (!id) {
         BLI_assert_unreachable();
         return;
       }
       if (!deleted_data.add(fcurve)) {
         return;
       }
-      ID *id = id_tag->source_data().owner_id;
       animrig::animdata_fcurve_delete(BKE_animdata_from_id(id), fcurve);
       DEG_id_tag_update(id, ID_RECALC_ANIMATION);
       break;
@@ -6401,6 +6437,20 @@ void delete_datachannel_source(ed::animfilter::DataChannel &data_channel,
 
     case DataChannelType::SENTINEL:
       break;
+  }
+}
+
+void tag_id_for_update(AnimationChannel &channel)
+{
+  const ChannelTagSet &tags = channel.tags();
+  /* We check for the ACTION tag first which exists on FCurve channels. That will also update any
+   * ID using that action. */
+  ID *owner_id = tags.data_of_first_tag<ID>(ChannelTagType::ACTION);
+  if (!owner_id) {
+    owner_id = tags.data_of_first_tag<ID>(ChannelTagType::ANIMATED_ID);
+  }
+  if (owner_id) {
+    DEG_id_tag_update(owner_id, ID_RECALC_ANIMATION);
   }
 }
 
