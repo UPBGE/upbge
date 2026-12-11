@@ -255,7 +255,14 @@ class KX_CullingGate {
 
   /* MASK_LOCAL_CASTER: in the influence of a shadowed local light, whose shadow can reach what
    * the occlusion test cannot bound: never occluded. */
-  enum Mask : uint8_t { MASK_CAMERA = 1 << 0, MASK_CASTER = 1 << 1, MASK_LOCAL_CASTER = 1 << 2 };
+  enum Mask : uint8_t {
+    MASK_CAMERA = 1 << 0,
+    MASK_CASTER = 1 << 1,
+    MASK_LOCAL_CASTER = 1 << 2,
+    /* Seen by a planar probe: in the camera mirrored by the plane. Not occludable, the occlusion
+     * test only knows the depth of the main view. */
+    MASK_MIRROR = 1 << 3,
+  };
 
   bool OcclusionUsable(KX_Camera *cam) const;
   void ConsumeOcclusion(const uint32_t *results);
@@ -291,6 +298,8 @@ class KX_CullingGate {
   void UnregisterArmature(int slot);
 
   void Refresh(const blender::Scene *scene);
+  /* Adds MASK_MIRROR to the objects that touch the frustum of cam mirrored by a planar probe. */
+  void ClassifyMirrors(KX_Camera *cam, uint8_t *ob_mask);
   void RefreshEvalPointers(blender::Depsgraph *depsgraph);
   void RefreshObjectBounds();
   void RefreshArmatures();
@@ -319,6 +328,13 @@ class KX_CullingGate {
   std::vector<int> m_obPending;
   std::vector<uint32_t> m_obTagFrame;
   std::vector<uint8_t> m_obOccStreak; /* Consecutive occluded results. */
+
+  /* The planar probes of the scene: their mirrored camera sees objects the camera does not. */
+  struct MirrorRec {
+    KX_GameObject *owner;
+    float clip_offset;
+  };
+  std::vector<MirrorRec> m_mirrors;
 
   std::vector<LightRec> m_lights;
   std::vector<ArmRec> m_arms;

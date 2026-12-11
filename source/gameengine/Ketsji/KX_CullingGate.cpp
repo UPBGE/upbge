@@ -25,6 +25,7 @@
 #include "DNA_armature_types.h"
 #include "DNA_layer_types.h"
 #include "DNA_light_types.h"
+#include "DNA_lightprobe_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
 #include "DNA_object_types.h"
@@ -124,6 +125,14 @@ void KX_CullingGate::Register(KX_GameObject *gameobj,
 
   if (gameobj->GetGameObjectType() == SCA_IObject::OBJ_LIGHT) {
     RegisterLight(gameobj, ob_orig, ob_eval);
+    return;
+  }
+  if (ob_orig->type == OB_LIGHTPROBE) {
+    const LightProbe *probe = id_cast<const LightProbe *>(ob_orig->data);
+    if (probe && probe->type == LIGHTPROBE_TYPE_PLANE) {
+      m_mirrors.push_back({gameobj, probe->clipsta});
+    }
+    gameobj->SetCullingSlot(SLOT_NEVER, TABLE_OBJECT);
     return;
   }
   RegisterObject(gameobj, ob_orig, ob_eval);
@@ -380,6 +389,7 @@ void KX_CullingGate::Unregister(KX_GameObject *gameobj)
   const int slot = gameobj->GetCullingSlot();
   const Table table = table_of(gameobj);
   gameobj->SetCullingSlot(SLOT_UNREGISTERED, TABLE_OBJECT);
+  std::erase_if(m_mirrors, [&](const MirrorRec &mirror) { return mirror.owner == gameobj; });
   if (slot < 0) {
     return;
   }
@@ -988,6 +998,76 @@ void KX_CullingGate::ClassifyView(KX_Camera *cam,
   }
 }
 
+void KX_CullingGate::ClassifyMirrors(KX_Camera *cam, uint8_t *ob_mask)
+{
+  if (m_mirrors.empty()) {
+    return;
+  }
+  float frustum[6][4];
+  const std::array<MT_Vector4, 6> &fp = cam->GetFrustum().GetPlanes();
+  for (int p = 0; p < 6; p++) {
+    for (int k = 0; k < 4; k++) {
+      frustum[p][k] = fp[p][k];
+    }
+  }
+  float cam_pos[3];
+  cam->NodeGetWorldPosition().getValue(cam_pos);
+
+  const int n = int(m_obOwner.size());
+  for (const MirrorRec &mirror : m_mirrors) {
+    float mat[4][4];
+    world_matrix(mirror.owner, mat);
+    /* The plane of the probe: through its origin, normal along its Z axis, on the side of the
+     * camera, as the capture of the probe. */
+    float normal[3] = {mat[2][0], mat[2][1], mat[2][2]};
+    if (normalize_v3(normal) == 0.0f) {
+      continue;
+    }
+    float to_cam[3];
+    sub_v3_v3v3(to_cam, cam_pos, mat[3]);
+    if (dot_v3v3(to_cam, normal) < 0.0f) {
+      negate_v3(normal);
+    }
+    const float d = -dot_v3v3(normal, mat[3]);
+
+    /* The mirrored frustum: a point is inside when its reflection is inside the frustum, and
+     * the reflection of a plane n.x + w is (n - 2 (n.m) m).x + w - 2 (n.m) d. Behind the mirror,
+     * past the clipping offset, nothing is drawn. */
+    float planes[7][4];
+    for (int p = 0; p < 6; p++) {
+      const float k = dot_v3v3(frustum[p], normal);
+      for (int a = 0; a < 3; a++) {
+        planes[p][a] = frustum[p][a] - 2.0f * k * normal[a];
+      }
+      planes[p][3] = frustum[p][3] - 2.0f * k * d;
+    }
+    copy_v3_v3(planes[6], normal);
+    planes[6][3] = d + mirror.clip_offset;
+
+    float rel[BLOCK];
+    for (int b0 = 0; b0 < n; b0 += BLOCK) {
+      const int bn = std::min(BLOCK, n - b0);
+      std::fill(rel, rel + bn, BIG);
+      for (int p = 0; p < 7; p++) {
+        plane_min(planes[p],
+                  m_cx.data() + b0,
+                  m_cy.data() + b0,
+                  m_cz.data() + b0,
+                  m_ex.data() + b0,
+                  m_ey.data() + b0,
+                  m_ez.data() + b0,
+                  bn,
+                  rel);
+      }
+      for (int i = 0; i < bn; i++) {
+        if (rel[i] >= 0.0f) {
+          ob_mask[b0 + i] |= MASK_MIRROR;
+        }
+      }
+    }
+  }
+}
+
 void KX_CullingGate::Refresh(const Scene *scene)
 {
   RefreshArmatures();
@@ -1021,6 +1101,7 @@ void KX_CullingGate::BeginPass(KX_Camera *cam,
   }
   else {
     ClassifyView(cam, m_obMaskMain.data(), m_lightMaskMain.data(), false);
+    ClassifyMirrors(cam, m_obMaskMain.data());
     std::fill(m_obMaskAux.begin(), m_obMaskAux.end(), 0);
     std::fill(m_lightMaskAux.begin(), m_lightMaskAux.end(), 0);
     for (KX_Camera *aux : aux_cams) {
