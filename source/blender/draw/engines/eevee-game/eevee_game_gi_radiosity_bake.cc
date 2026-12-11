@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "eevee_game_gi_radiosity_private.hh"
 #include "eevee_game_tinybvh.hh"
@@ -256,6 +257,155 @@ static inline Hit trace(const Scene &scene, v3 o, v3 d, uint32_t open_group)
 
 }  // namespace
 
+/* Samples of one triangle at most: larger ones get their patches spread thinner. */
+constexpr uint32_t TRIANGLE_MAX_SAMPLES = 1u << 16;
+
+/* Sample i of triangle t: R2 sequence folded onto the triangle (fold keeps it uniform). */
+static v3 triangle_sample(const BakeInput &in, uint32_t t, uint32_t i)
+{
+  const v3 a = load3(in.positions[in.tris[t][0]]);
+  const v3 e1 = load3(in.positions[in.tris[t][1]]) - a;
+  const v3 e2 = load3(in.positions[in.tris[t][2]]) - a;
+  float u = std::fmod(0.5f + 0.7548776662f * float(i), 1.0f);
+  float v = std::fmod(0.5f + 0.5698402910f * float(i), 1.0f);
+  if (u + v > 1.0f) {
+    u = 1.0f - u;
+    v = 1.0f - v;
+  }
+  /* Shrink toward the centroid: a sample exactly on an edge shared with a wall would
+   * shoot half its rays through the corner. (The first R2 point is an edge midpoint.) */
+  u = (u - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
+  v = (v - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
+  return a + e1 * u + e2 * v;
+}
+
+BakeEstimate radiosity_bake_estimate(const BakeInput &in, const BakeSettings &s)
+{
+  BakeEstimate est;
+  est.max_patches = uint64_t(LINK_MAX_SRC) + 1;
+  const float ps = std::max(s.patch_size, 1e-3f);
+  const float sp = std::max(s.probe_spacing, 1e-3f);
+  const uint32_t group_count = in.tri_group ? std::min(in.group_count, MAX_OCCLUDER_GROUPS) : 0;
+
+  v3 bmin{1e30f, 1e30f, 1e30f}, bmax{-1e30f, -1e30f, -1e30f};
+  for (uint32_t i = 0; i < in.vert_count; i++) {
+    const v3 p = load3(in.positions[i]);
+    bmin = {std::min(bmin.x, p.x), std::min(bmin.y, p.y), std::min(bmin.z, p.z)};
+    bmax = {std::max(bmax.x, p.x), std::max(bmax.y, p.y), std::max(bmax.z, p.z)};
+  }
+  auto tri_area = [&](uint32_t t) -> float {
+    const v3 a = load3(in.positions[in.tris[t][0]]);
+    return 0.5f * length(cross(load3(in.positions[in.tris[t][1]]) - a,
+                               load3(in.positions[in.tris[t][2]]) - a));
+  };
+  /* Surface in patches and in probe spacings squared, within the samples of each triangle. */
+  double area_patches = 0.0, area_probes = 0.0;
+  for (uint32_t t = 0; t < in.tri_count; t++) {
+    const double a = tri_area(t);
+    area_patches += std::min(a / (double(ps) * ps), double(TRIANGLE_MAX_SAMPLES));
+    area_probes += std::min(a / (double(sp) * sp), double(TRIANGLE_MAX_SAMPLES));
+  }
+
+  if (area_patches > 2.0 * double(est.max_patches)) {
+    /* Far over the limit: counting would cost as much as it saves. 2.4 probes per spacing
+     * squared is what a town measures. */
+    est.patches = uint64_t(area_patches);
+    est.probes = uint64_t(2.4 * area_probes);
+  }
+  else {
+    const KeyBuilder kb{1.0f / ps, 4.0f / ps};
+    const v3 org{std::floor(bmin.x / sp) * sp - 1.5f * sp,
+                 std::floor(bmin.y / sp) * sp - 1.5f * sp,
+                 std::floor(bmin.z / sp) * sp - 1.5f * sp};
+    int32_t grid[3];
+    for (int k = 0; k < 3; k++) {
+      const float cells = (comp(bmax, k) - comp(org, k)) / sp + 2.0f;
+      grid[k] = std::max(1, int32_t(std::ceil(cells / float(BRICK_CELLS))));
+    }
+    auto brick_key = [](int32_t x, int32_t y, int32_t z) {
+      return uint64_t(uint32_t(x)) | (uint64_t(uint32_t(y)) << 21) | (uint64_t(uint32_t(z)) << 42);
+    };
+    std::vector<std::unordered_set<uint64_t>> keys(group_count + 1);
+    std::unordered_set<uint64_t> bricks;
+    for (uint32_t t = 0; t < in.tri_count; t++) {
+      const float a = tri_area(t);
+      if (a <= 1e-12f) {
+        continue;
+      }
+      const uint32_t grp = in.tri_group ? std::min<uint32_t>(in.tri_group[t], group_count) : 0u;
+      const v3 p0 = load3(in.positions[in.tris[t][0]]);
+      const v3 n = cross(load3(in.positions[in.tris[t][1]]) - p0,
+                         load3(in.positions[in.tris[t][2]]) - p0) *
+                   (0.5f / a);
+      /* About 4 samples per patch: enough to find the cells the triangle covers. */
+      const uint32_t ns = uint32_t(
+          std::min(std::ceil(a / (ps * ps / 4.0f)), float(TRIANGLE_MAX_SAMPLES)));
+      for (uint32_t i = 0; i < std::max(1u, ns); i++) {
+        const v3 p = triangle_sample(in, t, i);
+        int32_t c[3];
+        int dir;
+        kb.cell(p, n, c, dir);
+        if (!keys[grp].insert(KeyBuilder::pack(c, dir)).second) {
+          continue;
+        }
+        /* A new patch: the bricks around it. */
+        const v3 q = (p - org) * (1.0f / sp);
+        int32_t lo[3], hi[3];
+        for (int k = 0; k < 3; k++) {
+          lo[k] = std::clamp(
+              int32_t(std::floor((comp(q, k) - 1.5f) / BRICK_CELLS)), 0, grid[k] - 1);
+          hi[k] = std::clamp(
+              int32_t(std::floor((comp(q, k) + 1.5f) / BRICK_CELLS)), 0, grid[k] - 1);
+        }
+        for (int32_t z = lo[2]; z <= hi[2]; z++) {
+          for (int32_t y = lo[1]; y <= hi[1]; y++) {
+            for (int32_t x = lo[0]; x <= hi[0]; x++) {
+              bricks.insert(brick_key(x, y, z));
+            }
+          }
+        }
+      }
+    }
+    for (const std::unordered_set<uint64_t> &group_keys : keys) {
+      est.patches += group_keys.size();
+    }
+    /* Probes of the active bricks, the ones two bricks share counted once. */
+    const uint64_t mask = (1u << 21) - 1u;
+    for (const uint64_t key : bricks) {
+      const int32_t b[3] = {int32_t(key & mask), int32_t((key >> 21) & mask), int32_t(key >> 42)};
+      /* Points on the low faces whose lower brick is active belong to that brick. */
+      for (uint32_t low = 0; low < 8; low++) {
+        bool shared = false;
+        for (uint32_t other = 1; other < 8 && !shared; other++) {
+          if ((other & low) != other) {
+            continue;
+          }
+          const int32_t x = b[0] - int32_t(other & 1), y = b[1] - int32_t((other >> 1) & 1),
+                        z = b[2] - int32_t((other >> 2) & 1);
+          shared = x >= 0 && y >= 0 && z >= 0 && bricks.count(brick_key(x, y, z)) != 0;
+        }
+        if (!shared) {
+          uint64_t points = 1;
+          for (int k = 0; k < 3; k++) {
+            points *= (low >> k & 1) ? 1 : BRICK_CELLS;
+          }
+          est.probes += points;
+        }
+      }
+    }
+    /* The coarse lattice, less the corners the bricks already have. */
+    const uint64_t corners = uint64_t(grid[0] + 1) * uint64_t(grid[1] + 1) *
+                             uint64_t(grid[2] + 1);
+    est.probes += corners > bricks.size() ? corners - bricks.size() : 0;
+  }
+
+  /* Bytes per patch, probe and triangle, from measured bakes. */
+  est.blob_bytes = est.patches * 700 + est.probes * 330;
+  est.memory_bytes = est.patches * 4000 + est.probes * 1200 + uint64_t(in.tri_count) * 200 +
+                     est.blob_bytes;
+  return est;
+}
+
 bool radiosity_bake(const BakeInput &in,
                     const BakeSettings &s,
                     std::vector<uint8_t> &r_blob,
@@ -270,6 +420,25 @@ bool radiosity_bake(const BakeInput &in,
     else if (n > 0) {
       fn(0, n);
     }
+  };
+  /* False when the bake has to stop. */
+  auto progress = [&](float fraction) -> bool { return !s.progress || s.progress(fraction); };
+  /* Same as parallel_chunks() in slices, reporting the progress from `from` to `to`. */
+  auto parallel_slices = [&](uint32_t n,
+                             uint32_t grain,
+                             float from,
+                             float to,
+                             const std::function<void(uint32_t, uint32_t)> &fn) -> bool {
+    const uint32_t slice = std::max(grain * 16u, n / 100u + 1u);
+    for (uint32_t first = 0; first < n; first += slice) {
+      if (!progress(from + (to - from) * float(first) / float(n))) {
+        return false;
+      }
+      parallel_chunks(std::min(slice, n - first), grain, [&](uint32_t b, uint32_t e) {
+        fn(first + b, first + e);
+      });
+    }
+    return progress(to);
   };
   if (in.tri_count == 0 || in.vert_count == 0 || !in.positions || !in.tris || !in.tri_albedo) {
     return false;
@@ -350,7 +519,7 @@ bool radiosity_bake(const BakeInput &in,
     if (area <= 1e-12f) {
       return 0;
     }
-    return std::min<uint32_t>(1u << 16, std::max(1u, uint32_t(std::ceil(area / sample_area))));
+    return std::min<uint32_t>(TRIANGLE_MAX_SAMPLES, std::max(1u, uint32_t(std::ceil(area / sample_area))));
   };
   /* Sample i of triangle t: R2 sequence folded onto the triangle (fold keeps it uniform). */
   auto sample_point = [&](uint32_t t, uint32_t i) -> v3 {
@@ -379,7 +548,7 @@ bool radiosity_bake(const BakeInput &in,
    * the far side of a wall, which the shader blends with this side. Tested with 4 rays: the
    * normal and three around it at 45 degrees. */
   std::vector<uint8_t> buried(tri_samples[in.tri_count], 0);
-  parallel_chunks(in.tri_count, 256, [&](uint32_t t_begin, uint32_t t_end) {
+  const bool sampled = parallel_slices(in.tri_count, 256, 0.0f, 0.1f, [&](uint32_t t_begin, uint32_t t_end) {
     for (uint32_t t = t_begin; t < t_end; t++) {
       const v3 n = scene.tri_normal[t];
       v3 bt, bb;
@@ -399,6 +568,9 @@ bool radiosity_bake(const BakeInput &in,
       }
     }
   });
+  if (!sampled) {
+    return false;
+  }
 
   for (uint32_t t = 0; t < in.tri_count; t++) {
     const float area = tri_area[t];
@@ -409,7 +581,7 @@ bool radiosity_bake(const BakeInput &in,
     const v3 e1 = load3(in.positions[in.tris[t][1]]) - a;
     const v3 e2 = load3(in.positions[in.tris[t][2]]) - a;
     const v3 n = scene.tri_normal[t];
-    const uint32_t ns = std::min<uint32_t>(1u << 16, std::max(1u, uint32_t(std::ceil(area / sample_area))));
+    const uint32_t ns = std::min<uint32_t>(TRIANGLE_MAX_SAMPLES, std::max(1u, uint32_t(std::ceil(area / sample_area))));
     const double w = double(area) / ns;
     for (uint32_t i = 0; i < ns; i++) {
       /* R2 sequence folded onto the triangle (fold keeps it uniform). */
@@ -724,6 +896,9 @@ bool radiosity_bake(const BakeInput &in,
   std::vector<PatchRow> rows(patch_chunk);
   for (uint32_t chunk = 0; chunk < patch_count; chunk += patch_chunk) {
     const uint32_t chunk_end = std::min(patch_count, chunk + patch_chunk);
+    if (!progress(0.2f + 0.45f * float(chunk) / float(patch_count))) {
+      return false;
+    }
     parallel_chunks(chunk_end - chunk, 16, [&](uint32_t b, uint32_t e) {
       PatchScratch sc;
       sc.hits.reserve(R);
@@ -1004,7 +1179,7 @@ bool radiosity_bake(const BakeInput &in,
     std::vector<RawHit> raw;
   };
   AtomicRayCounts probe_counts;
-  parallel_chunks(probe_count, 64, [&](uint32_t p_begin, uint32_t p_end) {
+  const bool traced = parallel_slices(probe_count, 64, 0.7f, 0.97f, [&](uint32_t p_begin, uint32_t p_end) {
   ProbeScratch scratch;
   std::vector<RayOut> &base_out = scratch.base_out;
   std::vector<RayOut> &alt_out = scratch.alt_out;
@@ -1070,6 +1245,9 @@ bool radiosity_bake(const BakeInput &in,
   }
   probe_counts.add(counts);
   });
+  if (!traced) {
+    return false;
+  }
   stats.rays += probe_counts.rays;
 
   /* Valid probes first, buried last: the runtime fixes buried probes from neighbors that

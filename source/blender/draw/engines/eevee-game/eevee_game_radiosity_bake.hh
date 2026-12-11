@@ -13,6 +13,7 @@
  * property set on the object.
  */
 
+#include <functional>
 #include <string>
 
 namespace blender {
@@ -29,9 +30,14 @@ struct RadiosityBakeJob;
 RadiosityBakeJob *radiosity_bake_job_create(Depsgraph *depsgraph,
                                             Scene *scene,
                                             std::string &r_report);
-/** Any thread: the bake itself. */
-void radiosity_bake_job_run(RadiosityBakeJob *job);
-/** Main thread: stores the blob on the original scene. False, with r_report, on failure. */
+/** Main thread: estimates the size of the bake before running it. r_report gets the estimate, or,
+ * when it does not fit the limits or the memory of this computer (false), why and which sizes do. */
+bool radiosity_bake_job_check(RadiosityBakeJob *job, std::string &r_report);
+/** Any thread: the bake itself. `progress` gets the done fraction, false cancels the bake. */
+void radiosity_bake_job_run(RadiosityBakeJob *job,
+                            const std::function<bool(float)> &progress = {});
+/** Main thread: stores the blob on the original scene. r_report gets the summary of the bake, or
+ * why it failed (false). */
 bool radiosity_bake_job_finish(RadiosityBakeJob *job, Scene *scene, std::string &r_report);
 void radiosity_bake_job_free(RadiosityBakeJob *job);
 

@@ -1730,8 +1730,11 @@ struct GIBakeJobData {
 static void gi_bake_job_start(void *customdata, wmJobWorkerStatus *worker_status)
 {
   GIBakeJobData *data = static_cast<GIBakeJobData *>(customdata);
-  eevee_game::radiosity_bake_job_run(data->job);
-  worker_status->do_update = true;
+  eevee_game::radiosity_bake_job_run(data->job, [worker_status](const float fraction) {
+    worker_status->progress = fraction;
+    worker_status->do_update = true;
+    return !(worker_status->stop || G.is_break);
+  });
 }
 
 static void gi_bake_job_end(void *customdata)
@@ -1740,7 +1743,10 @@ static void gi_bake_job_end(void *customdata)
   if (data->job == nullptr) {
     return;
   }
-  eevee_game::radiosity_bake_job_finish(data->job, data->scene, data->report);
+  const bool ok = eevee_game::radiosity_bake_job_finish(data->job, data->scene, data->report);
+  WM_global_reportf(ok ? RPT_INFO : RPT_WARNING,
+                    ok ? "Radiosity bake finished: %s" : "%s",
+                    data->report.c_str());
   eevee_game::radiosity_bake_job_free(data->job);
   data->job = nullptr;
   WM_main_add_notifier(NC_SCENE | ND_RENDER_OPTIONS, data->scene);
@@ -1781,12 +1787,20 @@ static wmOperatorStatus gi_bake_invoke(bContext *C, wmOperator *op, const wmEven
     MEM_delete(data);
     return OPERATOR_CANCELLED;
   }
+  std::string estimate;
+  if (!eevee_game::radiosity_bake_job_check(data->job, estimate)) {
+    BKE_report(op->reports, RPT_ERROR, estimate.c_str());
+    eevee_game::radiosity_bake_job_free(data->job);
+    MEM_delete(data);
+    return OPERATOR_CANCELLED;
+  }
+  WM_global_reportf(RPT_INFO, "Baking radiosity: %s", estimate.c_str());
 
   wmJob *wm_job = WM_jobs_get(wm,
                               CTX_wm_window(C),
                               scene,
                               "Baking radiosity...",
-                              WM_JOB_EXCL_RENDER | WM_JOB_PRIORITY,
+                              WM_JOB_EXCL_RENDER | WM_JOB_PRIORITY | WM_JOB_PROGRESS,
                               WM_JOB_TYPE_LIGHT_BAKE);
   GIBakeOperatorData *op_data = MEM_new<GIBakeOperatorData>(__func__);
   op_data->scene = scene;
@@ -1798,6 +1812,7 @@ static wmOperatorStatus gi_bake_invoke(bContext *C, wmOperator *op, const wmEven
 
   op->customdata = op_data;
   WM_event_add_modal_handler(C, op);
+  G.is_break = false;
   WM_jobs_start(wm, wm_job);
   return OPERATOR_RUNNING_MODAL;
 }
@@ -1834,6 +1849,12 @@ static wmOperatorStatus gi_bake_exec(bContext *C, wmOperator *op)
     BKE_report(op->reports, RPT_ERROR, report.c_str());
     return OPERATOR_CANCELLED;
   }
+  if (!eevee_game::radiosity_bake_job_check(job, report)) {
+    BKE_report(op->reports, RPT_ERROR, report.c_str());
+    eevee_game::radiosity_bake_job_free(job);
+    return OPERATOR_CANCELLED;
+  }
+  BKE_reportf(op->reports, RPT_INFO, "Baking radiosity: %s", report.c_str());
   eevee_game::radiosity_bake_job_run(job);
   const bool ok = eevee_game::radiosity_bake_job_finish(job, scene, report);
   eevee_game::radiosity_bake_job_free(job);

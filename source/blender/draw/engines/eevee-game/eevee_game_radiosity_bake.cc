@@ -36,9 +36,17 @@
 #include "IMB_imbuf.hh"
 #include "IMB_imbuf_types.hh"
 
+#include "MEM_guardedalloc.h"
+
 #include "NOD_shader.h"
 
 #include <cmath>
+
+#ifdef _WIN32
+#  include "BLI_winstuff.hh"
+#else
+#  include <unistd.h>
+#endif
 
 namespace blender::eevee_game {
 
@@ -53,6 +61,7 @@ struct RadiosityBakeJob {
   std::vector<uint8_t> blob;
   gi::BakeStats stats;
   bool success = false;
+  bool cancelled = false;
 };
 
 /* -------------------------------------------------------------------- */
@@ -310,17 +319,119 @@ RadiosityBakeJob *radiosity_bake_job_create(Depsgraph *depsgraph,
   return job;
 }
 
-void radiosity_bake_job_run(RadiosityBakeJob *job)
+static gi::BakeInput job_input(const RadiosityBakeJob &job)
 {
   static_assert(sizeof(float3) == sizeof(float[3]) && sizeof(uint3) == sizeof(uint32_t[3]));
   gi::BakeInput input;
-  input.positions = reinterpret_cast<const float (*)[3]>(job->positions.data());
-  input.vert_count = uint32_t(job->positions.size());
-  input.tris = reinterpret_cast<const uint32_t (*)[3]>(job->tris.data());
-  input.tri_count = uint32_t(job->tris.size());
-  input.tri_albedo = reinterpret_cast<const float (*)[3]>(job->albedo.data());
-  input.tri_emission = reinterpret_cast<const float (*)[3]>(job->emission.data());
+  input.positions = reinterpret_cast<const float (*)[3]>(job.positions.data());
+  input.vert_count = uint32_t(job.positions.size());
+  input.tris = reinterpret_cast<const uint32_t (*)[3]>(job.tris.data());
+  input.tri_count = uint32_t(job.tris.size());
+  input.tri_albedo = reinterpret_cast<const float (*)[3]>(job.albedo.data());
+  input.tri_emission = reinterpret_cast<const float (*)[3]>(job.emission.data());
+  return input;
+}
+
+static std::string count_text(const uint64_t count)
+{
+  char text[32];
+  if (count >= 1000000) {
+    SNPRINTF(text, "%.1fM", double(count) / 1e6);
+  }
+  else {
+    SNPRINTF(text, "%.0fk", double(count) / 1e3);
+  }
+  return text;
+}
+
+static std::string bytes_text(const uint64_t bytes)
+{
+  char text[32];
+  if (bytes >= uint64_t(1000) << 20) {
+    SNPRINTF(text, "%.1f GB", double(bytes) / double(1 << 30));
+  }
+  else {
+    SNPRINTF(text, "%.0f MB", double(bytes) / double(1 << 20));
+  }
+  return text;
+}
+
+static std::string estimate_text(const gi::BakeEstimate &est)
+{
+  return "about " + count_text(est.patches) + " patches, adds " + bytes_text(est.blob_bytes) +
+         " to the .blend, " + bytes_text(est.memory_bytes) + " of peak memory";
+}
+
+/* RAM of the computer in bytes, 0 when unknown. */
+static uint64_t physical_memory()
+{
+#ifdef _WIN32
+  MEMORYSTATUSEX status;
+  status.dwLength = sizeof(status);
+  return GlobalMemoryStatusEx(&status) ? uint64_t(status.ullTotalPhys) : 0;
+#else
+  const long pages = sysconf(_SC_PHYS_PAGES);
+  const long page_size = sysconf(_SC_PAGESIZE);
+  return pages > 0 && page_size > 0 ? uint64_t(pages) * uint64_t(page_size) : 0;
+#endif
+}
+
+bool radiosity_bake_job_check(RadiosityBakeJob *job, std::string &r_report)
+{
+  const gi::BakeInput input = job_input(*job);
+  const uint64_t ram = physical_memory();
+  const uint64_t in_use = MEM_get_memory_in_use();
+  /* Some of the RAM belongs to the system and the other programs. */
+  const uint64_t ram_free = ram - ram / 8;
+  const uint64_t memory_max = ram == 0 ? UINT64_MAX : ram_free > in_use ? ram_free - in_use : 0;
+  /* The blob is a single ID property. */
+  const uint64_t blob_max = uint64_t(INT32_MAX);
+
+  auto fits = [&](const gi::BakeEstimate &est) {
+    return est.patches <= est.max_patches && est.blob_bytes <= blob_max &&
+           est.memory_bytes <= memory_max;
+  };
+
+  const gi::BakeEstimate est = gi::radiosity_bake_estimate(input, job->settings);
+  if (fits(est)) {
+    r_report = estimate_text(est);
+    return true;
+  }
+
+  r_report = "Radiosity bake out of limits: " + estimate_text(est) + "\n" +
+             "Limits: " + count_text(est.max_patches) + " patches, " + bytes_text(blob_max) +
+             " in the .blend, " + bytes_text(ram) + " of RAM on this computer\n";
+  /* The same proportion between both sizes, in steps of half a meter. */
+  gi::BakeSettings larger = job->settings;
+  for (float factor = 1.4f; factor < 200.0f; factor *= 1.4f) {
+    larger.patch_size = std::ceil(job->settings.patch_size * factor * 2.0f) / 2.0f;
+    larger.probe_spacing = std::ceil(job->settings.probe_spacing * factor * 2.0f) / 2.0f;
+    const gi::BakeEstimate other = gi::radiosity_bake_estimate(input, larger);
+    if (fits(other)) {
+      char sizes[96];
+      SNPRINTF(sizes,
+               "Try Patch Size %g and Probe Spacing %g: ",
+               larger.patch_size,
+               larger.probe_spacing);
+      r_report += sizes + estimate_text(other);
+      return false;
+    }
+  }
+  r_report += "Exclude geometry from the bake (gi_exclude property)";
+  return false;
+}
+
+void radiosity_bake_job_run(RadiosityBakeJob *job, const std::function<bool(float)> &progress)
+{
+  const gi::BakeInput input = job_input(*job);
+  if (progress) {
+    job->settings.progress = [job, &progress](const float fraction) {
+      job->cancelled |= !progress(fraction);
+      return !job->cancelled;
+    };
+  }
   job->success = gi::radiosity_bake(input, job->settings, job->blob, &job->stats);
+  job->settings.progress = nullptr;
 }
 
 static void info_set(IDProperty *group, const char *text)
@@ -330,8 +441,14 @@ static void info_set(IDProperty *group, const char *text)
 
 bool radiosity_bake_job_finish(RadiosityBakeJob *job, Scene *scene, std::string &r_report)
 {
+  if (job->cancelled) {
+    r_report = "Radiosity bake canceled";
+    return false;
+  }
   if (!job->success || job->blob.empty() || job->blob.size() > size_t(INT32_MAX)) {
-    r_report = "Radiosity bake failed (degenerate geometry?)";
+    r_report =
+        "Radiosity bake failed: degenerate geometry, or too large "
+        "(raise Patch Size and Probe Spacing)";
     return false;
   }
   IDProperty *group = IDP_EnsureProperties(&scene->id);
@@ -351,6 +468,7 @@ bool radiosity_bake_job_finish(RadiosityBakeJob *job, Scene *scene, std::string 
            double(s.blob_bytes) / (1024.0 * 1024.0),
            s.seconds);
   info_set(group, info);
+  r_report = info;
 
   DEG_id_tag_update(&scene->id, ID_RECALC_SYNC_TO_EVAL);
   return true;

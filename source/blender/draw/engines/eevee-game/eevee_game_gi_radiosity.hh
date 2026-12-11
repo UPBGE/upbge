@@ -76,6 +76,9 @@ struct BakeSettings {
   float probe_invalid_backface = 0.25f; /* Backface hit ratio that marks a probe as buried. */
   /* Threads of the ray tracing; null: the calling thread. The result does not depend on it. */
   ParallelFor parallel_for = nullptr;
+  /* Called between slices of the work, from the calling thread, with the done fraction (0 to
+   * 1). Returning false cancels the bake. */
+  std::function<bool(float)> progress;
 };
 
 struct BakeStats {
@@ -93,6 +96,20 @@ struct BakeStats {
   size_t blob_bytes = 0;
   double seconds = 0.0;
 };
+
+struct BakeEstimate {
+  uint64_t patches = 0;
+  uint64_t probes = 0;
+  uint64_t blob_bytes = 0;
+  /* Peak of the memory the bake needs on top of what is already in use. */
+  uint64_t memory_bytes = 0;
+  /* Most patches a bake can hold. */
+  uint64_t max_patches = 0;
+};
+
+/** Approximate size of radiosity_bake() for the same arguments, without ray tracing: a fraction
+ * of its time and memory. */
+BakeEstimate radiosity_bake_estimate(const BakeInput &input, const BakeSettings &settings);
 
 /** Returns false on empty or degenerate input. The blob is self-contained and versioned. */
 bool radiosity_bake(const BakeInput &input,
