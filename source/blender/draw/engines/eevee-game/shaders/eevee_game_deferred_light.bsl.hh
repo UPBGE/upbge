@@ -173,6 +173,11 @@ float closure_lobe(BsdfClosure cl, float3 L, float3 V, float size, float2 lobe_f
     case CLOSURE_BSDF_DIFFUSE_ID:
       /* Lambert: a constant 1 / pi in every direction. */
       return clamp(dot(float3(cl.N), L), 0.0f, 1.0f) * (M_1_PI * lobe_factor.x);
+    case CLOSURE_BSDF_OREN_NAYAR_ID:
+      /* data.x: the roughness. */
+      return oren_nayar_lobe(float3(cl.N), L, V, cl.data.x) * lobe_factor.x;
+    case CLOSURE_BSDF_SHEEN_ID:
+      return sheen_lobe(float3(cl.N), L, V, cl.data.x) * lobe_factor.x;
     case CLOSURE_BSDF_TRANSLUCENT_ID:
       /* Lit from behind. */
       return clamp(-dot(float3(cl.N), L), 0.0f, 1.0f) * (M_1_PI * lobe_factor.x);
@@ -314,6 +319,8 @@ void light_frag([[resource_table]] const Deferred &srt,
     switch (cl.type) {
       case CLOSURE_BSSRDF_BURLEY_ID:
       case CLOSURE_BSDF_DIFFUSE_ID:
+      case CLOSURE_BSDF_OREN_NAYAR_ID:
+      case CLOSURE_BSDF_SHEEN_ID:
         light_sum[i] += (bounce.rgb +
                          Indirect::diffuse(lights, ddgi, ddgi_atlas, radiosity, indirect, N) *
                              (1.0f - bounce.a)) *
@@ -493,6 +500,8 @@ void capture_frag([[resource_table]] const Capture &srt,
     switch (cl.type) {
       case CLOSURE_BSSRDF_BURLEY_ID:
       case CLOSURE_BSDF_DIFFUSE_ID:
+      case CLOSURE_BSDF_OREN_NAYAR_ID:
+      case CLOSURE_BSDF_SHEEN_ID:
         light_sum[i] += Indirect::diffuse(lights, ddgi, ddgi_atlas, radiosity, indirect, N);
         break;
       case CLOSURE_BSDF_TRANSLUCENT_ID:

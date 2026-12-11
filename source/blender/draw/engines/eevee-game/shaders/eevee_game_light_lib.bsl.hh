@@ -59,6 +59,74 @@ float ggx_lobe(float3 N, float3 L, float3 V, float roughness, float light_size)
   return D * vis * NL;
 }
 
+/* Hemispherical reflectance of the single scattering of Oren-Nayar at a cosine (Portsmouth 2024,
+ * eq. 13): EEVEE's OrenNayar::E. */
+float oren_nayar_albedo(float cos_theta, float A, float B)
+{
+  float G;
+  if (cos_theta < 1e-6f) {
+    G = (M_PI_2 - 2.0f / 3.0f) - cos_theta;
+  }
+  else {
+    float sin_t = sin_from_cos(cos_theta);
+    float theta = acos(clamp(cos_theta, -1.0f, 1.0f));
+    G = sin_t * (theta - 2.0f / 3.0f - sin_t * cos_theta) +
+        2.0f / 3.0f * (sin_t / cos_theta) * (1.0f - sin_t * sin_t * sin_t);
+  }
+  return A + B * M_1_PI * G;
+}
+
+/* Oren-Nayar diffuse lobe times N.L: the single and multiple scattering terms of EEVEE's
+ * OrenNayar, so a Diffuse BSDF with roughness and the Diffuse Roughness of the Principled BSDF
+ * shade as in EEVEE. The color is already in the closure. */
+float oren_nayar_lobe(float3 N, float3 L, float3 V, float roughness)
+{
+  float NL = dot(N, L);
+  if (NL <= 0.0f) {
+    return 0.0f;
+  }
+  float NV = max(dot(N, V), 0.0f);
+  float A = 1.0f / (1.0f + (0.5f - 2.0f / 3.0f * M_1_PI) * roughness);
+  float B = roughness * A;
+
+  float s = dot(L, V) - NL * NV;
+  float s_over_t = (s > 0.0f) ? s / (max(NL, NV) + 1e-30f) : s;
+  float single_scatter = A + B * s_over_t;
+
+  /* The energy the single scattering loses, given back. */
+  float Eavg = A + ((2.0f - 5.6f * M_1_PI) / 3.0f) * B;
+  float denom = 1.0f - Eavg;
+  float multi_scatter = 0.0f;
+  if (abs(denom) > 1e-8f) {
+    multi_scatter = (1.0f - oren_nayar_albedo(NV, A, B)) * (1.0f - oren_nayar_albedo(NL, A, B)) /
+                    denom;
+  }
+
+  return (single_scatter + multi_scatter) * NL * M_1_PI;
+}
+
+/* Sheen lobe times N.L: the microfiber distribution of Estevez and Kulla (2017) with the
+ * Neubelt visibility. EEVEE evaluates the sheen of Zeltner et al. (2022) from a lookup table,
+ * a fit of the same fabric model that the pass has no slot to bind; this one has the same
+ * grazing brightening and is marginally darker at the normal. */
+float sheen_lobe(float3 N, float3 L, float3 V, float roughness)
+{
+  float NL = dot(N, L);
+  if (NL <= 0.0f) {
+    return 0.0f;
+  }
+  float NV = max(dot(N, V), 1e-4f);
+  float3 H = normalize(L + V);
+  float NH = clamp(dot(N, H), 0.0f, 1.0f);
+
+  float inv_alpha = 1.0f / max(roughness, 0.07f);
+  float sin_h = sin_from_cos(NH);
+  float D = (2.0f + inv_alpha) * pow(sin_h, inv_alpha) * (0.5f * M_1_PI);
+  float vis = 1.0f / (4.0f * (NL + NV - NL * NV));
+
+  return D * vis * NL;
+}
+
 /* Light arriving at P from one light: direction towards the light, the irradiance on a surface
  * facing it, and the sine of the angular radius of the emitter seen from P. The color is already
  * the intensity (see GameLightData::color). */

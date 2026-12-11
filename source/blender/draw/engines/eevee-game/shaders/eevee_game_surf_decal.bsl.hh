@@ -232,6 +232,8 @@ void surf_decal([[resource_table]] KernelGlobals &kg,
       if (cl.weight() > CLOSURE_WEIGHT_CUTOFF) {
         switch (cl.type) {
           case CLOSURE_BSDF_DIFFUSE_ID:
+          case CLOSURE_BSDF_OREN_NAYAR_ID:
+          case CLOSURE_BSDF_SHEEN_ID:
           case CLOSURE_BSDF_TRANSLUCENT_ID:
           case CLOSURE_BSSRDF_BURLEY_ID:
             decal_diffuse += cl.color;
@@ -265,6 +267,8 @@ void surf_decal([[resource_table]] KernelGlobals &kg,
       case CLOSURE_NONE_ID:
         break;
       case CLOSURE_BSDF_DIFFUSE_ID:
+      case CLOSURE_BSDF_OREN_NAYAR_ID:
+      case CLOSURE_BSDF_SHEEN_ID:
       case CLOSURE_BSDF_TRANSLUCENT_ID:
       case CLOSURE_BSSRDF_BURLEY_ID:
         /* A metallic decal (reflection only) leaves no diffuse color. */

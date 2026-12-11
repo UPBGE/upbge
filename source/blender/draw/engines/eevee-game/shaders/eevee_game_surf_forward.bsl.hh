@@ -92,6 +92,12 @@ float3 forward_lighting(KernelGlobals &kg,
           case CLOSURE_BSDF_DIFFUSE_ID:
             lobe = clamp(dot(N, L), 0.0f, 1.0f) * (M_1_PI * lobe_factor.x);
             break;
+          case CLOSURE_BSDF_OREN_NAYAR_ID:
+            lobe = oren_nayar_lobe(N, L, V, cl[i].data.x) * lobe_factor.x;
+            break;
+          case CLOSURE_BSDF_SHEEN_ID:
+            lobe = sheen_lobe(N, L, V, cl[i].data.x) * lobe_factor.x;
+            break;
           case CLOSURE_BSDF_TRANSLUCENT_ID:
             lobe = clamp(-dot(N, L), 0.0f, 1.0f) * (M_1_PI * lobe_factor.x);
             break;
@@ -121,6 +127,8 @@ float3 forward_lighting(KernelGlobals &kg,
     switch (cl[i].type) {
       case CLOSURE_BSSRDF_BURLEY_ID:
       case CLOSURE_BSDF_DIFFUSE_ID:
+      case CLOSURE_BSDF_OREN_NAYAR_ID:
+      case CLOSURE_BSDF_SHEEN_ID:
         light_sum[i] += Indirect::diffuse(
             lights, game.ddgi, game.ddgi_atlas, game.radiosity, indirect, N);
         break;
