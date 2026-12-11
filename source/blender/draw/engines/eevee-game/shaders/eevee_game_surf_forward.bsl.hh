@@ -65,6 +65,10 @@ float3 forward_lighting(KernelGlobals &kg,
   int tile_base = lights.light_tile_mask_base(frag_co);
   for (int w = 0; w < lights.game_lighting_buf.word_count; w++) {
     uint mask = lights.light_tile_mask_buf[tile_base + w];
+    if (lights.game_lighting_buf.capture_all_lights) {
+      const int left = lights.game_lighting_buf.light_count - w * 32;
+      mask = (left >= 32) ? 0xFFFFFFFFu : ((left > 0) ? ((1u << uint(left)) - 1u) : 0u);
+    }
     while (mask != 0u) {
       int l = w * 32 + findLSB(mask);
       mask &= mask - 1u;

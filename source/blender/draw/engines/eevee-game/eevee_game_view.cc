@@ -191,7 +191,7 @@ void ShadingView::sync()
                       GPU_ATTACHMENT_TEXTURE(rbufs.combined_tx));
 }
 
-void ShadingView::render_capture_geometry(View &view, int2 extent)
+void ShadingView::render_capture_geometry(View &view, int2 extent, bool with_forward)
 {
   GPU_debug_group_begin("Capture.Prepass");
   /* Reversed depth, cleared to far. Velocity and object ids are written too, and cleared by
@@ -200,11 +200,18 @@ void ShadingView::render_capture_geometry(View &view, int2 extent)
   GPU_framebuffer_clear_depth(prepass_fb_, 0.0f);
   prepass_static_fb_.bind();
   GPU_framebuffer_viewport_set(prepass_static_fb_, 0, 0, extent.x, extent.y);
-  /* Not the forward surfaces: they have no G-Buffer to light in the capture. */
   inst_.manager->submit(inst_.pipelines.prepass_opaque_get(), view);
+  /* The forward surfaces have no G-Buffer to light: only the captures that shade them draw
+   * their depth. */
+  if (with_forward) {
+    inst_.manager->submit(inst_.pipelines.prepass_forward_get(), view);
+  }
   prepass_fb_.bind();
   GPU_framebuffer_viewport_set(prepass_fb_, 0, 0, extent.x, extent.y);
   inst_.manager->submit(inst_.pipelines.prepass_opaque_velocity_get(), view);
+  if (with_forward) {
+    inst_.manager->submit(inst_.pipelines.prepass_forward_velocity_get(), view);
+  }
   /* The viewport stays with the framebuffer: back to the whole frame. */
   GPU_framebuffer_viewport_reset(prepass_static_fb_);
   GPU_framebuffer_viewport_reset(prepass_fb_);

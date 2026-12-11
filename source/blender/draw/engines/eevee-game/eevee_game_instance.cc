@@ -379,9 +379,9 @@ void GameInstance::draw(Manager & /*manager*/)
   }
 }
 
-void GameInstance::capture_geometry(View &view, int2 extent)
+void GameInstance::capture_geometry(View &view, int2 extent, bool with_forward)
 {
-  main_view_.render_capture_geometry(view, extent);
+  main_view_.render_capture_geometry(view, extent, with_forward);
 }
 
 void GameInstance::render_sync()

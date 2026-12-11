@@ -652,6 +652,28 @@ void PipelineModule::render_capture_gbuffer(View &view, int2 extent)
   GPU_debug_group_end();
 }
 
+void PipelineModule::render_capture_forward(View &view, Framebuffer &fb)
+{
+  GPU_debug_group_begin("Capture.Forward");
+  /* The camera of the frame traces its reflections and reads its mirrors: not from here. */
+  const bool use_ssr = lighting_buf_.use_ssr;
+  const bool use_specular = lighting_buf_.use_indirect_specular;
+  lighting_buf_.use_ssr = false;
+  lighting_buf_.use_indirect_specular = false;
+  lighting_buf_.capture_all_lights = true;
+  lighting_buf_.push_update();
+
+  fb.bind();
+  inst_->manager->submit(forward_layer_.opaque_ps, view);
+  inst_->manager->submit(forward_layer_.transparent_ps, view);
+
+  lighting_buf_.use_ssr = use_ssr;
+  lighting_buf_.use_indirect_specular = use_specular;
+  lighting_buf_.capture_all_lights = false;
+  lighting_buf_.push_update();
+  GPU_debug_group_end();
+}
+
 void PipelineModule::render_velocity_resolve(View &view)
 {
   if (!use_velocity_resolve_) {

@@ -144,7 +144,9 @@ struct [[host_shared]] GameLightingData {
   bool32_t use_indirect_diffuse;
   /** Specular indirect light (Reflections on): off, indirect_specular() gives none. */
   bool32_t use_indirect_specular;
-  int _pad0;
+  /** A capture from another point of view (planar probes): the tile masks are the camera's, the
+   * forward surfaces walk every light. */
+  bool32_t capture_all_lights;
   int _pad1;
   int _pad2;
 };

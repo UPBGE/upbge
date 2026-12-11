@@ -177,7 +177,7 @@ class GameInstance : public DrawEngine {
   void draw(Manager &manager) final;
   /* Opaque prepass and G-Buffer of `view` in the [0, extent) corner of the frame's buffers,
    * for a sphere probe capture. Before the frame's own prepass. */
-  void capture_geometry(View &view, int2 extent);
+  void capture_geometry(View &view, int2 extent, bool with_forward = false);
 
   /* Shared by the viewport and the F12 path. */
   void init(const int2 &output_res, const rcti *output_rect);

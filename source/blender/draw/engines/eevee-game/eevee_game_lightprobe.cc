@@ -971,10 +971,16 @@ void PlanarProbeModule::display_draw(View &view, Framebuffer &fb)
 void PlanarProbeModule::capture(int layer, View &view)
 {
   /* Depth, closures and emission, in the frame's buffers. */
-  inst_.capture_geometry(view, inst_.film.render_extent_get());
-  capture_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE_LAYER(radiance_tx_, layer));
+  inst_.capture_geometry(view, inst_.film.render_extent_get(), true);
+  capture_fb_.ensure(GPU_ATTACHMENT_TEXTURE(inst_.render_buffers.depth_tx),
+                     GPU_ATTACHMENT_TEXTURE_LAYER(radiance_tx_, layer));
   capture_fb_.bind();
   inst_.manager->submit(light_ps_, view);
+  /* The forward surfaces over it, as the frame draws them over its deferred lighting. */
+  const int2 extent = inst_.film.render_extent_get();
+  GPU_framebuffer_viewport_set(capture_fb_, 0, 0, extent.x, extent.y);
+  inst_.pipelines.render_capture_forward(view, capture_fb_);
+  GPU_framebuffer_viewport_reset(capture_fb_);
 }
 
 }  // namespace blender::eevee_game
