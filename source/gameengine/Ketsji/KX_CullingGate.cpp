@@ -371,6 +371,7 @@ static void restore_eval_visibility(Depsgraph *depsgraph, Object *ob_orig, Objec
 {
   ob_eval->visibility_flag = (ob_eval->visibility_flag & ~OB_HIDE_VIEWPORT) |
                              (ob_orig->visibility_flag & OB_HIDE_VIEWPORT);
+  ob_eval->runtime->game_culled = false;
   restore_eval_base_flags(depsgraph, ob_orig, ob_eval);
 }
 
@@ -1186,6 +1187,8 @@ void KX_CullingGate::ApplyDrawState(Depsgraph *depsgraph)
     }
     if (!(ob_state[i] & STATE_DRAW)) {
       ev->visibility_flag |= OB_HIDE_VIEWPORT;
+      /* Hidden by the game logic hides the instances too, culled does not. */
+      ev->runtime->game_culled = m_obUserMask[i] != 0;
       m_obFlags[i] |= OB_FLAG_APPLIED_HIDDEN;
     }
     else if (m_obFlags[i] & OB_FLAG_APPLIED_HIDDEN) {
@@ -1235,6 +1238,8 @@ void KX_CullingGate::ApplyAuxView(KX_Camera *cam, const Scene *scene, Depsgraph 
     const bool draw = m_obMaskAux[i] && m_obUserMask[i];
     if (!draw) {
       ev->visibility_flag |= OB_HIDE_VIEWPORT;
+      /* Hidden by the game logic hides the instances too, culled does not. */
+      ev->runtime->game_culled = m_obUserMask[i] != 0;
       m_obFlags[i] |= OB_FLAG_APPLIED_HIDDEN;
     }
     else if (m_obFlags[i] & OB_FLAG_APPLIED_HIDDEN) {

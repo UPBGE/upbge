@@ -44,6 +44,12 @@ struct ObjectRuntime {
   /** Did last modifier stack generation need mapping support? */
   char last_need_mapping = false;
 
+  /**
+   * The game's culling gate set OB_HIDE_VIEWPORT because this object itself is out of every view.
+   * Its instances are drawn from it and can be anywhere, so they don't inherit that flag.
+   */
+  char game_culled = false;
+
 #ifndef NDEBUG
   /**
    * Draw code generates a single reference temporary object for multiple instances,

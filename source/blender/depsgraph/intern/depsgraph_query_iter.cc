@@ -510,6 +510,9 @@ bool evil::DEG_iterator_temp_object_from_dupli(const Object *dupli_parent,
         BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT | BASE_ENABLED_AND_VISIBLE_IN_DEFAULT_VIEWPORT;
     r_temp_object->visibility_flag &= ~OB_HIDE_VIEWPORT;
   }
+  if (dupli->ob->runtime->game_culled) {
+    r_temp_object->visibility_flag &= ~OB_HIDE_VIEWPORT;
+  }
   if (dupli->ob->data != dupli->ob_data) {
     BKE_object_replace_data_on_shallow_copy(r_temp_object, dupli->ob_data);
   }
