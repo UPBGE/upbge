@@ -969,9 +969,18 @@ void ShadowModule::dispatch_pcf(int2 extent)
                            GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE);
   pcf_ps_.bind_image("shadow_mask_img", &shadow_raw_tx_);
 
-  /* Inverse VP for world-space position reconstruction. */
-  pcf_ps_.push_constant("viewprojinv", math::invert(inst_->uniform_data.viewprojmat));
-  pcf_ps_.push_constant("viewprojmat", inst_->uniform_data.viewprojmat);
+  /* The matrices the depth buffer was drawn with: jittered under a temporal resolve (see
+   * ShadingView::update_view). Unprojecting with the unjittered ones moves the point off its
+   * surface by a different amount every frame, and the ray traced penumbra of a grazing
+   * surface then hits the surface itself on some of them. */
+  float4x4 viewproj = inst_->uniform_data.viewprojmat;
+  const float2 jitter = inst_->uniform_data.jitter;
+  for (int c = 0; c < 4; c++) {
+    viewproj[c][0] += jitter.x * viewproj[c][3];
+    viewproj[c][1] += jitter.y * viewproj[c][3];
+  }
+  pcf_ps_.push_constant("viewprojinv", math::invert(viewproj));
+  pcf_ps_.push_constant("viewprojmat", viewproj);
 
   /* One named constant per cascade: the pass API has no matrix array
    * overload. Unused cascades are identity with a zero split, so the shader
