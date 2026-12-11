@@ -49,6 +49,8 @@ struct ObjectRuntime {
    * Its instances are drawn from it and can be anywhere, so they don't inherit that flag.
    */
   char game_culled = false;
+  /** An instance of this culled object was drawn: the gate has to keep evaluating it. */
+  char game_instanced = false;
 
 #ifndef NDEBUG
   /**

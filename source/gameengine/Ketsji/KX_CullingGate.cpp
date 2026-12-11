@@ -1047,7 +1047,8 @@ void KX_CullingGate::BeginPass(KX_Camera *cam,
     const bool occ = occlusion && occludable && m_obOccStreak[i] >= 2;
     occluded += occ;
     const uint8_t s = uint8_t(((m && !occ) ? (STATE_DRAW | STATE_EVAL) : 0) |
-                              (m_obMaskAux[i] ? STATE_EVAL : 0));
+                              (m_obMaskAux[i] ? STATE_EVAL : 0) |
+                              ((m_obFlags[i] & OB_FLAG_INSTANCE_SOURCE) ? STATE_EVAL : 0));
     ob_state[i] = s & m_obUserMask[i];
   }
   uint8_t *light_state = m_state[TABLE_LIGHT].data();
@@ -1186,6 +1187,10 @@ void KX_CullingGate::ApplyDrawState(Depsgraph *depsgraph)
       continue;
     }
     if (!(ob_state[i] & STATE_DRAW)) {
+      /* Set by the draw loop of an earlier pass. */
+      if (ev->runtime->game_instanced) {
+        m_obFlags[i] |= OB_FLAG_INSTANCE_SOURCE;
+      }
       ev->visibility_flag |= OB_HIDE_VIEWPORT;
       /* Hidden by the game logic hides the instances too, culled does not. */
       ev->runtime->game_culled = m_obUserMask[i] != 0;

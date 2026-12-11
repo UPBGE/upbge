@@ -264,6 +264,9 @@ class KX_CullingGate {
   enum ObFlag : uint8_t {
     OB_FLAG_DYNAMIC_BOUNDS = 1 << 0,
     OB_FLAG_APPLIED_HIDDEN = 1 << 1,
+    /* Its instances are on screen while it is not: evaluated even when culled, or their
+     * armature animation would freeze. */
+    OB_FLAG_INSTANCE_SOURCE = 1 << 2,
   };
 
   uint32_t &TagFrame(int slot, uint8_t table)
