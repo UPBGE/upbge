@@ -257,8 +257,18 @@ static inline Hit trace(const Scene &scene, v3 o, v3 d, uint32_t open_group)
 
 }  // namespace
 
-/* Samples of one triangle at most: larger ones get their patches spread thinner. */
-constexpr uint32_t TRIANGLE_MAX_SAMPLES = 1u << 16;
+/* Samples of one triangle at most, only against overflows: a huge triangle (a ground plane)
+ * needs as many as its area asks for, or most of its cells get no patch. */
+constexpr uint32_t TRIANGLE_MAX_SAMPLES = 1u << 30;
+
+static uint32_t triangle_sample_count(float area, float sample_area)
+{
+  if (area <= 1e-12f) {
+    return 0;
+  }
+  const float count = std::min(std::ceil(area / sample_area), float(TRIANGLE_MAX_SAMPLES));
+  return std::max(1u, uint32_t(count));
+}
 
 /* Sample i of triangle t: R2 sequence folded onto the triangle (fold keeps it uniform). */
 static v3 triangle_sample(const BakeInput &in, uint32_t t, uint32_t i)
@@ -266,8 +276,10 @@ static v3 triangle_sample(const BakeInput &in, uint32_t t, uint32_t i)
   const v3 a = load3(in.positions[in.tris[t][0]]);
   const v3 e1 = load3(in.positions[in.tris[t][1]]) - a;
   const v3 e2 = load3(in.positions[in.tris[t][2]]) - a;
-  float u = std::fmod(0.5f + 0.7548776662f * float(i), 1.0f);
-  float v = std::fmod(0.5f + 0.5698402910f * float(i), 1.0f);
+  /* In double: a float product loses the fraction at large i and the samples of a big
+   * triangle fall on a coarse lattice. */
+  float u = float(std::fmod(0.5 + 0.7548776662466927 * double(i), 1.0));
+  float v = float(std::fmod(0.5 + 0.5698402909980532 * double(i), 1.0));
   if (u + v > 1.0f) {
     u = 1.0f - u;
     v = 1.0f - v;
@@ -298,19 +310,17 @@ BakeEstimate radiosity_bake_estimate(const BakeInput &in, const BakeSettings &s)
     return 0.5f * length(cross(load3(in.positions[in.tris[t][1]]) - a,
                                load3(in.positions[in.tris[t][2]]) - a));
   };
-  /* Surface in patches and in probe spacings squared, within the samples of each triangle. */
-  double area_patches = 0.0, area_probes = 0.0;
+  double area = 0.0;
   for (uint32_t t = 0; t < in.tri_count; t++) {
-    const double a = tri_area(t);
-    area_patches += std::min(a / (double(ps) * ps), double(TRIANGLE_MAX_SAMPLES));
-    area_probes += std::min(a / (double(sp) * sp), double(TRIANGLE_MAX_SAMPLES));
+    area += tri_area(t);
   }
+  const double area_patches = area / (double(ps) * ps);
 
   if (area_patches > 2.0 * double(est.max_patches)) {
     /* Far over the limit: counting would cost as much as it saves. 2.4 probes per spacing
      * squared is what a town measures. */
     est.patches = uint64_t(area_patches);
-    est.probes = uint64_t(2.4 * area_probes);
+    est.probes = uint64_t(2.4 * area / (double(sp) * sp));
   }
   else {
     const KeyBuilder kb{1.0f / ps, 4.0f / ps};
@@ -338,9 +348,8 @@ BakeEstimate radiosity_bake_estimate(const BakeInput &in, const BakeSettings &s)
                          load3(in.positions[in.tris[t][2]]) - p0) *
                    (0.5f / a);
       /* About 4 samples per patch: enough to find the cells the triangle covers. */
-      const uint32_t ns = uint32_t(
-          std::min(std::ceil(a / (ps * ps / 4.0f)), float(TRIANGLE_MAX_SAMPLES)));
-      for (uint32_t i = 0; i < std::max(1u, ns); i++) {
+      const uint32_t ns = triangle_sample_count(a, ps * ps / 4.0f);
+      for (uint32_t i = 0; i < ns; i++) {
         const v3 p = triangle_sample(in, t, i);
         int32_t c[3];
         int dir;
@@ -514,42 +523,27 @@ bool radiosity_bake(const BakeInput &in,
   std::vector<Sample> samples;
 
   /* Samples of triangle t: tri_samples[t] to tri_samples[t + 1]. */
-  auto sample_count = [&](uint32_t t) -> uint32_t {
-    const float area = tri_area[t];
-    if (area <= 1e-12f) {
-      return 0;
-    }
-    return std::min<uint32_t>(TRIANGLE_MAX_SAMPLES, std::max(1u, uint32_t(std::ceil(area / sample_area))));
-  };
-  /* Sample i of triangle t: R2 sequence folded onto the triangle (fold keeps it uniform). */
-  auto sample_point = [&](uint32_t t, uint32_t i) -> v3 {
-    const v3 a = load3(in.positions[in.tris[t][0]]);
-    const v3 e1 = load3(in.positions[in.tris[t][1]]) - a;
-    const v3 e2 = load3(in.positions[in.tris[t][2]]) - a;
-    float u = std::fmod(0.5f + 0.7548776662f * float(i), 1.0f);
-    float v = std::fmod(0.5f + 0.5698402910f * float(i), 1.0f);
-    if (u + v > 1.0f) {
-      u = 1.0f - u;
-      v = 1.0f - v;
-    }
-    /* Shrink toward the centroid: a sample exactly on an edge shared with a wall would
-     * shoot half its rays through the corner. (The first R2 point is an edge midpoint.) */
-    u = (u - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
-    v = (v - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
-    return a + e1 * u + e2 * v;
-  };
   std::vector<uint64_t> tri_samples(size_t(in.tri_count) + 1, 0);
   for (uint32_t t = 0; t < in.tri_count; t++) {
-    tri_samples[t + 1] = tri_samples[t] + sample_count(t);
+    tri_samples[t + 1] = tri_samples[t] + triangle_sample_count(tri_area[t], sample_area);
+  }
+  const uint64_t sample_total = tri_samples[in.tri_count];
+  /* Far more than the patch limit takes. */
+  if (sample_total > uint64_t(UINT32_MAX)) {
+    return false;
   }
   /* A sample inside other geometry (a ceiling where it rests on a wall, a floor under a box)
    * sees the back of that geometry around it. It is no surface: it would give its patch area
    * that no light reaches, a darker patch along every contact edge, and a patch of its own on
    * the far side of a wall, which the shader blends with this side. Tested with 4 rays: the
    * normal and three around it at 45 degrees. */
-  std::vector<uint8_t> buried(tri_samples[in.tri_count], 0);
-  const bool sampled = parallel_slices(in.tri_count, 256, 0.0f, 0.1f, [&](uint32_t t_begin, uint32_t t_end) {
-    for (uint32_t t = t_begin; t < t_end; t++) {
+  std::vector<uint8_t> buried(sample_total, 0);
+  /* By samples, not by triangles: one triangle can hold most of them. */
+  const bool sampled = parallel_slices(uint32_t(sample_total), 4096, 0.0f, 0.1f, [&](uint32_t begin, uint32_t end) {
+    const uint32_t first = uint32_t(
+        std::upper_bound(tri_samples.begin(), tri_samples.end(), uint64_t(begin)) -
+        tri_samples.begin() - 1);
+    for (uint32_t t = first; t < in.tri_count && tri_samples[t] < end; t++) {
       const v3 n = scene.tri_normal[t];
       v3 bt, bb;
       basis(n, bt, bb);
@@ -558,8 +552,9 @@ bool radiosity_bake(const BakeInput &in,
                           n * c + bt * c,
                           n * c + bt * (-0.5f * c) + bb * (0.8660254f * c),
                           n * c + bt * (-0.5f * c) + bb * (-0.8660254f * c)};
-      for (uint64_t k = tri_samples[t]; k < tri_samples[t + 1]; k++) {
-        const v3 o = sample_point(t, uint32_t(k - tri_samples[t])) + n * (2e-3f * ps);
+      const uint64_t k_end = std::min<uint64_t>(end, tri_samples[t + 1]);
+      for (uint64_t k = std::max<uint64_t>(begin, tri_samples[t]); k < k_end; k++) {
+        const v3 o = triangle_sample(in, t, uint32_t(k - tri_samples[t])) + n * (2e-3f * ps);
         int back = 0;
         for (int d = 0; d < 4; d++) {
           back += trace(scene, o, bdir[d], 0).kind == HitKind::Back ? 1 : 0;
@@ -572,33 +567,25 @@ bool radiosity_bake(const BakeInput &in,
     return false;
   }
 
+  samples.reserve(sample_total);
   for (uint32_t t = 0; t < in.tri_count; t++) {
     const float area = tri_area[t];
     if (area <= 1e-12f) {
       continue;
     }
-    const v3 a = load3(in.positions[in.tris[t][0]]);
-    const v3 e1 = load3(in.positions[in.tris[t][1]]) - a;
-    const v3 e2 = load3(in.positions[in.tris[t][2]]) - a;
     const v3 n = scene.tri_normal[t];
-    const uint32_t ns = std::min<uint32_t>(TRIANGLE_MAX_SAMPLES, std::max(1u, uint32_t(std::ceil(area / sample_area))));
+    const uint32_t ns = uint32_t(tri_samples[t + 1] - tri_samples[t]);
     const double w = double(area) / ns;
     for (uint32_t i = 0; i < ns; i++) {
-      /* R2 sequence folded onto the triangle (fold keeps it uniform). */
-      float u = std::fmod(0.5f + 0.7548776662f * float(i), 1.0f);
-      float v = std::fmod(0.5f + 0.5698402910f * float(i), 1.0f);
-      if (u + v > 1.0f) {
-        u = 1.0f - u;
-        v = 1.0f - v;
+      if (((tri_samples[t] + i) & 0xFFFFFu) == 0 &&
+          !progress(0.1f + 0.1f * float(double(tri_samples[t] + i) / double(sample_total))))
+      {
+        return false;
       }
-      /* Shrink toward the centroid: a sample exactly on an edge shared with a wall would
-       * shoot half its rays through the corner. (The first R2 point is an edge midpoint.) */
-      u = (u - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
-      v = (v - 1.0f / 3.0f) * 0.99f + 1.0f / 3.0f;
-      const v3 p = a + e1 * u + e2 * v;
       if (buried[tri_samples[t] + i]) {
         continue;
       }
+      const v3 p = triangle_sample(in, t, i);
       int32_t c[3];
       int dir;
       kb.cell(p, n, c, dir);
