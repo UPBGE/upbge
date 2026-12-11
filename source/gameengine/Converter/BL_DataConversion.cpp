@@ -1803,15 +1803,16 @@ void BL_ConvertBlenderObjects(
   // too slow - commented out.
   // kxscene->SetNodeTree(tf.MakeTree());
 
-  // instantiate dupli group, we will loop trough the object
-  // that are in active layers. Note that duplicating group
-  // has the effect of adding objects at the end of objectlist.
+  /* Static batching: hide the objects now drawn by their batch. */
   for (blender::Object *ob : static_batches.merged) {
     if (KX_GameObject *gameobj = converter->FindGameObject(ob)) {
       gameobj->SetVisible(false, false);
     }
   }
 
+  // instantiate dupli group, we will loop trough the object
+  // that are in active layers. Note that duplicating group
+  // has the effect of adding objects at the end of objectlist.
   // Only loop through the first part of the list.
   if (!converting_instance_col_at_runtime) {
     int objcount = objectlist->GetCount();
