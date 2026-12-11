@@ -54,8 +54,7 @@ void GTAOModule::render(View & /*view*/, gpu::Texture *depth_tx) {
     gtao_main_ps_.push_constant("gtao_quality_steps", settings_.quality_steps);
 
     /* Camera matrices — required for world-position reconstruction and step sizing. */
-    const float4x4 vp_inv = math::invert(
-        inst_->uniform_data.projectionmat * inst_->uniform_data.viewmat);
+    const float4x4 vp_inv = math::invert(inst_->jittered(inst_->uniform_data.viewprojmat));
     gtao_main_ps_.push_constant("viewprojinv", vp_inv);
     gtao_main_ps_.push_constant("z_planes",
         float2(inst_->uniform_data.z_near, inst_->uniform_data.z_far));

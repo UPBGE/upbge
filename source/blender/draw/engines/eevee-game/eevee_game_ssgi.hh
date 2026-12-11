@@ -42,7 +42,9 @@ private:
     /* Just turned on: the radiance of the previous frame is out of date, skip one frame. */
     bool radiance_stale_ = false;
     /* Camera of the frame whose radiance is traced, and of the history. */
+    /* Last frame's camera, without and with its jitter. */
     float4x4 viewproj_prev_ = float4x4::identity();
+    float4x4 radiance_viewproj_prev_ = float4x4::identity();
     /* Rotates the noise of the trace. */
     int frame_ = 0;
     /* The history holds the previous frame's result. */

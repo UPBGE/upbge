@@ -61,6 +61,7 @@ void SSGIModule::render(View & /*view*/, gpu::Texture *scene_color_tx, gpu::Text
      * history_valid will be true and SSGI resumes normally. */
     if (!inst_->frame_state.history_valid || radiance_stale_) {
         viewproj_prev_ = inst_->uniform_data.projectionmat * inst_->uniform_data.viewmat;
+        radiance_viewproj_prev_ = inst_->jittered(viewproj_prev_);
         /* Clear the output to black so the lighting pass reads zero indirect
          * radiance rather than stale data from the previous frame or uninitialised
          * VRAM. A single compute clear is cheaper than a full render pass. */
@@ -89,16 +90,18 @@ void SSGIModule::render(View & /*view*/, gpu::Texture *scene_color_tx, gpu::Text
     ssgi_main_ps_.push_constant("ssgi_frame",             frame_++);
 
     /* Camera data for world-pos reconstruction and reprojection. */
-    const float4x4 vp_inv = math::invert(
-        inst_->uniform_data.projectionmat * inst_->uniform_data.viewmat);
+    const float4x4 unjittered = inst_->uniform_data.projectionmat * inst_->uniform_data.viewmat;
+    const float4x4 viewproj = inst_->jittered(unjittered);
+    const float4x4 vp_inv = math::invert(viewproj);
     ssgi_main_ps_.push_constant("viewprojinv",  vp_inv);
-    const float4x4 viewproj = inst_->uniform_data.projectionmat * inst_->uniform_data.viewmat;
     ssgi_main_ps_.push_constant("viewproj", viewproj);
-    /* scene_color_tx is last frame's: its hits are looked up where they were then. The history
-     * too, in the temporal pass. */
-    ssgi_main_ps_.push_constant("viewproj_prev", viewproj_prev_);
-    const float4x4 history_viewproj = viewproj_prev_;
-    viewproj_prev_ = viewproj;
+    /* scene_color_tx is last frame's: its hits are looked up where they were rasterized then. */
+    ssgi_main_ps_.push_constant("viewproj_prev", radiance_viewproj_prev_);
+    radiance_viewproj_prev_ = viewproj;
+    /* The history keeps this frame's pixel grid: a still surface reprojects onto its own texel,
+     * so the jitter of this frame on both sides. */
+    const float4x4 history_viewproj = inst_->jittered(viewproj_prev_);
+    viewproj_prev_ = unjittered;
     ssgi_main_ps_.push_constant("z_planes",
         float2(inst_->uniform_data.z_near, inst_->uniform_data.z_far));
     ssgi_main_ps_.push_constant("screen_res",   inst_->uniform_data.screen_res);

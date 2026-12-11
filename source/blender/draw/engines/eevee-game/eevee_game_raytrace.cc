@@ -40,7 +40,8 @@ void RayTraceModule::render(gpu::Texture *scene_color_tx, gpu::Texture *depth_tx
     return;
   }
   const UniformData &ud = inst_->uniform_data;
-  const float4x4 viewproj = ud.projectionmat * ud.viewmat;
+  /* As this frame's depth, and last frame's radiance, were rasterized. */
+  const float4x4 viewproj = inst_->jittered(ud.projectionmat * ud.viewmat);
   if (!inst_->frame_state.history_valid) {
     /* No radiance to reflect yet: the lighting pass keeps the world reflection. */
     viewproj_prev_ = viewproj;

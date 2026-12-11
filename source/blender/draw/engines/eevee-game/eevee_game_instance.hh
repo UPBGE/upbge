@@ -258,6 +258,19 @@ class GameInstance : public DrawEngine {
    * without the world backdrop, the screen space effects nor the temporal methods. */
   bool is_overlay_pass = false;
 
+  /* `viewproj` with this frame's sub-pixel jitter, as the geometry is rasterized under a
+   * temporal resolve (see ShadingView::update_view). Whatever reconstructs positions from this
+   * frame's depth buffer, or projects them into it, needs it: with the unjittered matrix a point
+   * leaves its surface by a different amount every frame, and the effect flickers. */
+  float4x4 jittered(float4x4 viewproj) const
+  {
+    for (int c = 0; c < 4; c++) {
+      viewproj[c][0] += uniform_data.jitter.x * viewproj[c][3];
+      viewproj[c][1] += uniform_data.jitter.y * viewproj[c][3];
+    }
+    return viewproj;
+  }
+
   const Object *camera_eval_object = nullptr;
   Manager      *manager            = nullptr;
 
