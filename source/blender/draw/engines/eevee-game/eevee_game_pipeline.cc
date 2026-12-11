@@ -967,10 +967,10 @@ PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
                                                         blender::Material *blender_mat,
                                                         GPUMaterial *gpumat)
 {
-  /* Premultiplied: dst = radiance + dst * transmittance. Depth tested, not
+  /* Premultiplied: dst = radiance + dst * transmittance, for the alpha too. Depth tested, not
    * written: what is behind stays visible through the next layers. */
   DRWState state = DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_GREATER_EQUAL |
-                   DRW_STATE_BLEND_ALPHA_PREMUL | DRW_STATE_CLIP_CONTROL_UNIT_RANGE;
+                   DRW_STATE_BLEND_TRANSPARENCY | DRW_STATE_CLIP_CONTROL_UNIT_RANGE;
   if (blender_mat->blend_flag & MA_BL_CULL_BACKFACE) {
     state |= DRW_STATE_CULL_BACK;
   }

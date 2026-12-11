@@ -301,6 +301,8 @@ struct DRWContext {
 
   struct {
     bool draw_background = false;
+    /* UPBGE: game engine pass of the overlay collections, composited over the main pass. */
+    bool game_overlay_pass = false;
   } options;
 
   /** Convenience pointer to text_store owned by the viewport */

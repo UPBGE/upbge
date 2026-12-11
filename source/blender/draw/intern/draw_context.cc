@@ -3610,6 +3610,7 @@ void DRW_game_render_loop(bContext *C,
   draw_ctx.options.draw_background = ((scene->r.alphamode == R_ADDSKY) ||
                                       (v3d->shading.type != OB_RENDER)) &&
                                      !is_overlay_pass;
+  draw_ctx.options.game_overlay_pass = is_overlay_pass;
 
   draw_ctx.acquire_data();
 

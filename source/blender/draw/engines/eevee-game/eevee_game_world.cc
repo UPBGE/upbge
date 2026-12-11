@@ -184,9 +184,16 @@ bool WorldModule::sun_get(float3 &r_direction, float3 &r_irradiance)
   return has_sun_;
 }
 
+float4 WorldModule::background_clear_color() const
+{
+  /* Alpha is transmittance: an overlay stays transparent where it draws nothing. */
+  const bool black = gpumat_ != nullptr || inst_.is_overlay_pass;
+  return float4(black ? float3(0.0f) : constant_color_, 1.0f);
+}
+
 void WorldModule::render_background(View &view)
 {
-  if (gpumat_ == nullptr) {
+  if (gpumat_ == nullptr || inst_.is_overlay_pass) {
     return;
   }
   GPU_debug_group_begin("World.Background");

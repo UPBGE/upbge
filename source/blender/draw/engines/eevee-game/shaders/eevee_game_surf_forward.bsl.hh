@@ -8,8 +8,9 @@
  *
  * EEVEE's generated node tree evaluates the closures, the game light loop lights them: the same
  * lights, shadows and lobes as the deferred pass, plus the indirect lighting. Written
- * premultiplied: the blend is `dst = src.rgb + dst * (1 - src.a)` with
- * src.a = 1 - average transmittance (monochromatic transmittance).
+ * premultiplied: the blend is `dst = src.rgb + dst * src.a` with src.a = average
+ * transmittance (monochromatic). The alpha of the target is transmittance too, and is
+ * multiplied by it: an overlay pass is composited with it.
  *
  * The resources come through KernelGlobals::game (eevee_game_surface_lib.bsl.hh), which the
  * Shader to RGB node (closure_to_rgba_game_forward) reaches too.
@@ -310,7 +311,7 @@ void surf_forward(
     }
   }
 
-  frag_out.radiance = float4(radiance, coverage);
+  frag_out.radiance = float4(radiance, 1.0f - coverage);
 }
 
 }  // namespace eevee_game

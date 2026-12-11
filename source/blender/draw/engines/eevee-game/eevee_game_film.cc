@@ -49,7 +49,8 @@ void Film::sync()
 
   /* Automatic exposure. */
   const SceneEEVEE &eevee = inst_.scene->eevee;
-  use_auto_exposure_ = eevee.game_exposure_mode == SCE_EEVEE_GAME_EXPOSURE_AUTO;
+  use_auto_exposure_ = !inst_.is_overlay_pass &&
+                       eevee.game_exposure_mode == SCE_EEVEE_GAME_EXPOSURE_AUTO;
   if (!exposure_buf_initialized_) {
     for (uint &value : exposure_buf_) {
       value = 0u;

@@ -56,7 +56,7 @@ static float random_float(uint32_t &state)
 void DDGIModule::begin_sync()
 {
   const SceneEEVEE &eevee = inst_.scene->eevee;
-  enabled_ = eevee.game_gi_method == SCE_EEVEE_GAME_GI_DDGI &&
+  enabled_ = !inst_.is_overlay_pass && eevee.game_gi_method == SCE_EEVEE_GAME_GI_DDGI &&
              (eevee.game_flag & SCE_EEVEE_GAME_GI_DISABLED) == 0;
 
   voxel_ps_.init();

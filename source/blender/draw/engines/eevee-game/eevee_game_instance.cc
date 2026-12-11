@@ -173,7 +173,15 @@ void GameInstance::settings_sync()
       aa.mode = AAMode::FXAA;
       break;
   }
-  temporal.configure(eevee.game_aa_method == SCE_EEVEE_GAME_AA_HWTAA, eevee.game_upscale_quality);
+  bool use_temporal = eevee.game_aa_method == SCE_EEVEE_GAME_AA_HWTAA;
+  /* The temporal methods and SMAA do not keep the coverage the overlay is composited with. */
+  if (is_overlay_pass) {
+    use_temporal = false;
+    upscale_settings.mode = UpscaleMode::OFF;
+    aa.enabled = eevee.game_aa_method != SCE_EEVEE_GAME_AA_NONE;
+    aa.mode = AAMode::FXAA;
+  }
+  temporal.configure(use_temporal, eevee.game_upscale_quality);
 }
 
 /* ================================================================
@@ -470,6 +478,7 @@ void GameInstance::update_eval_members()
   draw_ctx = DRW_context_get();
   manager = DRW_manager_get();
   depsgraph = draw_ctx->depsgraph;
+  is_overlay_pass = draw_ctx->options.game_overlay_pass;
   scene = DEG_get_evaluated_scene(depsgraph);
   view_layer = DEG_get_evaluated_view_layer(depsgraph);
 

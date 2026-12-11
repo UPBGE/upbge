@@ -173,7 +173,8 @@ void fxaa_frag([[resource_table]] const Resources &srt,
    * kept. */
   float4 center = texture(srt.color_tx, uv);
   float4 across = texture(srt.color_tx, uv + step_uv);
-  frag_out.color = float4(mix(center.rgb, across.rgb, final_offset), center.a);
+  /* Alpha too: an overlay is composited with it. */
+  frag_out.color = mix(center, across, final_offset);
 }
 
 }  // namespace eevee_game::fxaa

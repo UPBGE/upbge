@@ -13,7 +13,8 @@ BloomModule::BloomModule(GameInstance &inst) : inst_(&inst) {}
 void BloomModule::sync()
 {
   const SceneEEVEE &eevee = inst_->scene->eevee;
-  enabled_ = (eevee.flag & SCE_EEVEE_BLOOM_ENABLED) && eevee.bloom_intensity > 0.0f;
+  enabled_ = !inst_->is_overlay_pass && (eevee.flag & SCE_EEVEE_BLOOM_ENABLED) &&
+             eevee.bloom_intensity > 0.0f;
   if (!enabled_) {
     /* Nothing to keep for a scene that does not use it. */
     blit_tx_.free();

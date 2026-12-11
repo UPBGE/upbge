@@ -50,7 +50,7 @@ void DepthOfField::sync()
    * read every frame and not once at startup. */
   enabled_ = false;
   const Object *cam_ob = inst_->camera_eval_object;
-  if (cam_ob == nullptr || cam_ob->type != OB_CAMERA) {
+  if (inst_->is_overlay_pass || cam_ob == nullptr || cam_ob->type != OB_CAMERA) {
     return;
   }
   const blender::Camera &cam = DRW_object_get_data_for_drawing<const blender::Camera>(*cam_ob);

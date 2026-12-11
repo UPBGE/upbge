@@ -254,6 +254,9 @@ class GameInstance : public DrawEngine {
   Depsgraph    *depsgraph    = nullptr;
   const DRWContext *draw_ctx = nullptr;
   RenderEngine *render_engine_ = nullptr;
+  /* Overlay collections of the game: drawn over the main camera on a transparent background,
+   * without the world backdrop, the screen space effects nor the temporal methods. */
+  bool is_overlay_pass = false;
 
   const Object *camera_eval_object = nullptr;
   Manager      *manager            = nullptr;

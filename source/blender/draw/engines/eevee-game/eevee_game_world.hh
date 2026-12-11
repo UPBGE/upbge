@@ -43,10 +43,7 @@ class WorldModule {
    * prepass depth. No-op for a world without a shader: the color clear is the background. */
   void render_background(View &view);
   /* Color the frame is cleared to: the background of a world without a shader. */
-  float4 background_clear_color() const
-  {
-    return float4((gpumat_ != nullptr) ? float3(0.0f) : constant_color_, 1.0f);
-  }
+  float4 background_clear_color() const;
 
   /* The sun extracted from the world (radiance above the world sun threshold, as in EEVEE):
    * the direction toward it and its irradiance. False while there is none, or before the first

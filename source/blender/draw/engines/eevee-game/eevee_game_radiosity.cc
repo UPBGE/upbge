@@ -160,7 +160,8 @@ void RadiosityModule::end_sync()
   task_join();
 
   const SceneEEVEE &eevee = inst_.scene->eevee;
-  const bool method = eevee.game_gi_method == SCE_EEVEE_GAME_GI_RADIOSITY &&
+  const bool method = !inst_.is_overlay_pass &&
+                      eevee.game_gi_method == SCE_EEVEE_GAME_GI_RADIOSITY &&
                       (eevee.game_flag & SCE_EEVEE_GAME_GI_DISABLED) == 0;
 
   /* The bake of the original scene: the evaluated copy is a new allocation at every update. */

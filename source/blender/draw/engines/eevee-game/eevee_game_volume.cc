@@ -414,7 +414,7 @@ void VolumeModule::sync()
   }
 
   use_voxels_ = use_world_voxels_ || (layer_count_ > 0);
-  enabled_ = (box_count_ > 0) || use_voxels_;
+  enabled_ = !inst_->is_overlay_pass && ((box_count_ > 0) || use_voxels_);
   if (!enabled_) {
     /* The grids stop following the camera. */
     history_valid_ = false;

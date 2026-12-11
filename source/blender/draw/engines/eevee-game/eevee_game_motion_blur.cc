@@ -16,7 +16,8 @@ void MotionBlurModule::sync()
   const Scene *scene = inst_.scene;
   const ViewLayer *view_layer = inst_.view_layer;
 
-  enabled_ = (scene->r.mode & R_MBLUR) != 0 && scene->r.motion_blur_shutter > 0.0f &&
+  enabled_ = !inst_.is_overlay_pass && (scene->r.mode & R_MBLUR) != 0 &&
+             scene->r.motion_blur_shutter > 0.0f &&
              (view_layer == nullptr || (view_layer->layflag & SCE_LAY_MOTION_BLUR) != 0);
   if (!enabled_) {
     return;
