@@ -316,6 +316,7 @@ void light_frag([[resource_table]] const Deferred &srt,
   for (int i = 0; i < GBUFFER_LAYER_MAX; i++) {
     const BsdfClosure cl = gbuf.layer[i];
     const float3 N = float3(cl.N);
+    float3 closure_color = float3(cl.color);
     switch (cl.type) {
       case CLOSURE_BSSRDF_BURLEY_ID:
       case CLOSURE_BSDF_DIFFUSE_ID:
@@ -354,6 +355,8 @@ void light_frag([[resource_table]] const Deferred &srt,
                                                           (clamp(1.0f - ior, 0.0f, 1.0f) * 0.64f));
         if (reader.read_thickness(gbuf.header, texel).value() != 0.0f) {
           ior = 1.0f / ior;
+          /* Two transmission events: the surface color applies twice. */
+          closure_color *= closure_color;
         }
         /* Dominant direction: from the refracted ray toward the inner normal as the lobe
          * widens. Total internal reflection leaves the inner normal. */
@@ -368,7 +371,7 @@ void light_frag([[resource_table]] const Deferred &srt,
       default:
         break;
     }
-    radiance += light_sum[i] * float3(cl.color);
+    radiance += light_sum[i] * closure_color;
   }
 
   /* Alpha is transmittance and the blend is additive: adding zero keeps what the G-Buffer pass
