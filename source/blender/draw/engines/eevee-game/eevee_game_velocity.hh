@@ -64,7 +64,7 @@ class VelocityModule {
 
   /** Persistent map: ObjectKey -> velocity indices for previous/current step. */
   Map<ObjectKey, VelocityObjectData> velocity_map;
-  /** Transient per-frame geometry data (deforming meshes). Cleared after geometry_steps_fill(). */
+  /** Transient per-frame geometry data (deforming meshes). Cleared after step_swap(). */
   Map<uint64_t, VelocityGeometryData> geometry_map;
 
   /** Object world matrices for previous and current frame. */
@@ -112,17 +112,14 @@ class VelocityModule {
                         int recalc,
                         ResourceHandleRange resource_handle);
 
-  /**
-   * Copy geometry vertex buffers into the geometry step buffer.
-   * Must be called after all batch caches are extracted (end of sync).
-   */
-  void geometry_steps_fill();
+  /** Finalise the indirection buffer and upload the object steps to GPU. */
+  void end_sync();
 
   /**
-   * Finalise the indirection buffer and upload all steps to GPU.
-   * Swaps current -> previous for the next frame.
+   * Copy the geometry of this frame and swap current -> previous for the next one.
+   * Must be called after the draw, once the GPU deformed positions are written.
    */
-  void end_sync();
+  void step_swap();
 
   /** Bind velocity SSBOs to a render pass (prepass, shadow, etc.). */
   template<typename PassType> void bind_resources(PassType &pass)
@@ -135,6 +132,8 @@ class VelocityModule {
   }
 
  private:
+  /** Copy the position buffers of the deforming meshes into the current geometry step. */
+  void geometry_steps_fill();
   bool object_has_velocity(const Object *ob);
   bool object_is_deform(const Object *ob);
 };

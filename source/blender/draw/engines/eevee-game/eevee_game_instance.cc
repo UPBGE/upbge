@@ -334,7 +334,6 @@ void GameInstance::end_sync()
 
   lights.upload(); /* Re-pack and push to GPU with updated shadow indices. */
 
-  velocity.geometry_steps_fill();
   velocity.end_sync();
   sync.end_sync();
   temporal.end_sync();
@@ -373,6 +372,7 @@ void GameInstance::render_sample()
 void GameInstance::draw(Manager & /*manager*/)
 {
   render_sample();
+  velocity.step_swap();
   /* The dynamic probes converge over the frames: keep drawing until they settle. */
   if (ddgi.converging() || radiosity.converging()) {
     DRW_viewport_request_redraw();

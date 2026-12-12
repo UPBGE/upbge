@@ -31,6 +31,8 @@ void VelocityModule::begin_sync()
    * Reset current-step counters; previous-step data is kept from last frame. */
   step_ = eevee::STEP_CURRENT;
   object_steps_usage[eevee::STEP_CURRENT] = 0;
+  /* Not emptied if the last sync was not followed by a draw: its batches may have been freed. */
+  geometry_map.clear();
 }
 
 bool VelocityModule::step_object_sync(ObjectKey &object_key,
@@ -186,11 +188,12 @@ void VelocityModule::end_sync()
   indirection_buf.resize(ceil_to_multiple_u(max_resource_id + 1, 128));
 
   for (VelocityObjectData &vel : velocity_map.values()) {
-    /* Deformation is valid only if vertex counts match between previous and current step. */
-    const bool geom_match = (vel.geo.len[eevee::STEP_CURRENT] != 0) &&
-                            (vel.geo.len[eevee::STEP_CURRENT] ==
-                             vel.geo.len[eevee::STEP_PREVIOUS]);
-    vel.geo.do_deform = geom_match;
+    /* Deformation is valid only if vertex counts match between previous and current step. The
+     * current step is only copied after the draw (step_swap()): take the length from the buffer. */
+    gpu::VertBuf *pos_buf =
+        geometry_map.lookup_default(vel.id, VelocityGeometryData()).pos_buf_get();
+    vel.geo.do_deform = pos_buf != nullptr &&
+                        (vel.geo.len[eevee::STEP_PREVIOUS] == GPU_vertbuf_get_vertex_len(pos_buf));
 
     indirection_buf[vel.obj.resource_index] = vel;
     /* Reset resource_id so deleted objects can be detected next frame. */
@@ -203,6 +206,13 @@ void VelocityModule::end_sync()
   /* Not the geometry steps: they are written on the GPU only (geometry_steps_fill()), an
    * upload would overwrite the previous positions with the never written host copy. */
   indirection_buf.push_update();
+}
+
+void VelocityModule::step_swap()
+{
+  /* After the draw: GPU skinning and the other GPU modifiers only write the positions once the
+   * sync is done (do_gpu_skinning()), a copy made during it would miss them. */
+  geometry_steps_fill();
 
   /* Swap current -> previous for the next frame (viewport mode only swap). */
   std::swap(object_steps[eevee::STEP_PREVIOUS], object_steps[eevee::STEP_CURRENT]);
