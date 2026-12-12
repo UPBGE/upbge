@@ -11,6 +11,8 @@
 #include "DRW_render.hh"    /* Object */
 #include "../eevee/eevee_defines.hh" /* Resource slots of the forward interface */
 
+#include "BLI_map.hh"
+
 #include <memory>
 #include <vector>
 
@@ -109,6 +111,7 @@ struct ShadowPunctual {
   bool     is_dynamic;    /* True → lives in the dynamic atlas */
   bool     needs_update;  /* True → must re-render this frame (static path only) */
   uint32_t update_mask;   /* Faces to re-render this frame (static path only) */
+  uint32_t overlay_mask;  /* Faces the casters that move touch this frame (static path only) */
 };
 
 /* -----------------------------------------------------------------------
@@ -140,9 +143,11 @@ class ShadowModule {
   void end_sync();
 
   /* Register an object as a shadow caster.
-   * Called once per mesh from SyncModule::sync_mesh(). uid is the stable
+   * Called once per mesh from SyncModule::sync_mesh(), before its draws. uid is the stable
    * ObjectKey hash. Feeds the cascade near plane and the caster signatures
-   * that decide which static tiles are re-rendered. */
+   * that decide which static tiles are re-rendered.
+   * Returns true when the object moves (or just stopped): its shadow is drawn over the cached
+   * maps each frame instead of being kept in them. */
   bool sync_object(Object *ob, uint64_t uid);
 
   /* Render both shadow atlases, then dispatch the PCF compute pass that
@@ -199,15 +204,19 @@ class ShadowModule {
   /* Re-render all dynamic slots (runs every frame). */
   void render_dynamic_atlas();
 
+  /* The casters a tile is drawn with: the ones that stay where they are (the cached maps), the
+   * ones that move (drawn over them), or both (the maps redrawn every frame). */
+  enum class CasterSet { Static, Dynamic, All };
   /* Draw the shadow casters into one atlas tile from one light's viewpoint. */
-  void render_tile(Framebuffer &fb, View &view, int2 tile_origin, int tile_size);
-  /* Render every face of a punctual slot into its tile. */
+  void render_tile(Framebuffer &fb, View &view, int2 tile_origin, int tile_size, CasterSet set);
+  /* Render the `faces` of a punctual slot into its tile. */
   void render_punctual(Framebuffer &fb,
                        std::vector<std::unique_ptr<View>> &views,
                        const ShadowPunctual &slot,
                        int2 tile_origin,
                        int tile_size,
-                       uint32_t faces);
+                       uint32_t faces,
+                       CasterSet set);
   /* Build the faces of a slot and write them to tile_buf_. */
   void punctual_faces_build(ShadowPunctual &slot, const LightEntry &light, int tile_size);
   void punctual_tiles_write(const ShadowPunctual &slot,
@@ -215,8 +224,10 @@ class ShadowModule {
                             int tile_size,
                             int atlas_res,
                             int atlas);
-  /* Order independent hash of the casters touching a sphere. */
+  /* Order independent hash of the casters that stay where they are touching a face. */
   uint64_t caster_signature(const ShadowPunctual &slot, int face) const;
+  /* The faces of a slot the casters that move touch. */
+  uint32_t dynamic_face_mask(const ShadowPunctual &slot) const;
 
   /* Dispatch the PCF 3x3 compute shader.
    * Reads G-Buffer depth + normals, writes shadow_mask_tx. */
@@ -228,9 +239,16 @@ class ShadowModule {
   ShadowData         &data_;
   DynamicShadowSlots  dynamic_slots_ = DynamicShadowSlots::S16;
 
-  /* Static atlas: persistent, re-rendered on dirty only */
+  /* Static atlas: what the shaders read. The cache below, and over it the shadow of the casters
+   * that move, redrawn every frame they do. */
   Texture static_atlas_tx_ = {"shadow_static_atlas"};
   Framebuffer static_fb_ = {"shadow_static_fb"};
+  /* The casters that stay where they are only, persistent, re-rendered on dirty only. */
+  Texture static_cache_tx_ = {"shadow_static_cache"};
+  Framebuffer cache_fb_ = {"shadow_cache_fb"};
+  /* The atlas holds casters that move: it is copied from the cache before the next frame's. */
+  bool overlay_prev_ = false;
+  bool cascade_overlay_prev_ = false;
 
   /* Dynamic atlas: re-rendered every frame; null when OFF */
   Texture dynamic_atlas_tx_ = {"shadow_dynamic_atlas"};
@@ -292,9 +310,25 @@ class ShadowModule {
     float3   center;
     float3   half_size;
     uint64_t key;
+    bool     dynamic;
   };
   std::vector<CasterRecord> casters_;
+  /* Sum of the keys of the casters that stay where they are. */
   uint64_t casters_signature_ = 0;
+  int dynamic_caster_count_ = 0;
+
+  /* What the casters did in the last frames: one that moved is drawn over the cached maps until
+   * it has been still for a while. */
+  struct CasterState {
+    uint64_t key;
+    uint32_t still;  /* Frames without changes, up to `caster_still_frames` */
+    uint32_t seen;   /* Frame it was last synced */
+  };
+  static constexpr uint32_t caster_still_frames = 30;
+  Map<uint64_t, CasterState> caster_state_;
+  uint32_t sync_serial_ = 0;
+  /* The sun cascades are drawn over by casters that move. */
+  bool cascades_overlay_ = false;
 
   /* What each static tile holds, to skip the tiles that would be redrawn
    * identical: same light, same matrices, same casters. */

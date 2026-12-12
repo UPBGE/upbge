@@ -66,6 +66,11 @@ void ShadowModule::allocate_static_atlas()
   GPU_texture_filter_mode(static_atlas_tx_, false);
 
   static_fb_.ensure(GPU_ATTACHMENT_TEXTURE(static_atlas_tx_));
+  static_cache_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_DEPTH, int2(STATIC_ATLAS_RES), usage);
+  GPU_texture_filter_mode(static_cache_tx_, false);
+  cache_fb_.ensure(GPU_ATTACHMENT_TEXTURE(static_cache_tx_));
+  overlay_prev_ = false;
+  cascade_overlay_prev_ = false;
   /* Bound until the moments of the variance filter are built. */
   moments_dummy_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_32, int2(1));
   static_moments_bind_ = moments_dummy_tx_;
@@ -109,6 +114,12 @@ void ShadowModule::begin_sync()
   caster_max_ = float3(-FLT_MAX);
   casters_.clear();
   casters_signature_ = 0;
+  dynamic_caster_count_ = 0;
+  sync_serial_++;
+  /* Objects that stopped being synced (deleted, far away) forget their history. */
+  if ((sync_serial_ & 255u) == 0) {
+    caster_state_.remove_if([&](auto item) { return sync_serial_ - item.value.seen > 600u; });
+  }
 }
 
 int shadow_pcf_kernel(const SceneEEVEE &eevee)
@@ -440,43 +451,74 @@ void ShadowModule::punctual_tiles_write(
   }
 }
 
-uint64_t ShadowModule::caster_signature(const ShadowPunctual &slot, int face) const
+/* True when the box of the caster touches the frustum of the face, within the radius of the light:
+ * the face is the view of the tile, a caster outside it is not drawn there, whatever it does. */
+static bool caster_touches_face(const ShadowPunctual &slot,
+                                int face,
+                                const float3 &caster_center,
+                                const float3 &caster_half_size)
 {
-  /* Sum of the keys of every caster box touching the frustum of the face, within the radius of
-   * the light: changes when one of them moves, deforms, appears or disappears. The face is the
-   * view of the tile: a caster outside it is not drawn there, whatever it does. */
+  const float r2 = slot.radius * slot.radius;
+  const float3 d = math::max(math::abs(slot.position - caster_center) - caster_half_size,
+                             float3(0.0f));
+  if (math::dot(d, d) > r2) {
+    return false;
+  }
   const float4x4 &view = slot.face_view[face];
   const float tan_half = 1.0f / slot.proj[0][0];
-  const float r2 = slot.radius * slot.radius;
-  uint64_t sum = 0;
-  for (const CasterRecord &c : casters_) {
-    const float3 d = math::max(math::abs(slot.position - c.center) - c.half_size, float3(0.0f));
-    if (math::dot(d, d) > r2) {
-      continue;
-    }
-    /* The box in the view of the face: the center, and the half size along each view axis. */
-    const float3 center = math::transform_point(view, c.center);
-    float3 half;
-    for (int i = 0; i < 3; i++) {
-      half[i] = fabsf(view[0][i]) * c.half_size.x + fabsf(view[1][i]) * c.half_size.y +
-                fabsf(view[2][i]) * c.half_size.z;
-    }
-    /* Outside one of the four side planes |x|, |y| <= tan_half * depth, with the depth along -Z:
-     * the value of g(p) = tan_half * -z - sign * p[axis] is positive inside, and its greatest
-     * value over the box is the one at the center plus the half size along the normal. */
-    bool outside = false;
-    for (int axis = 0; axis < 2 && !outside; axis++) {
-      for (int sign = -1; sign <= 1 && !outside; sign += 2) {
-        const float value = -tan_half * center.z - float(sign) * center[axis];
-        const float extent = tan_half * half.z + half[axis];
-        outside = (value + extent) < 0.0f;
+  /* The box in the view of the face: the center, and the half size along each view axis. */
+  const float3 center = math::transform_point(view, caster_center);
+  float3 half;
+  for (int i = 0; i < 3; i++) {
+    half[i] = fabsf(view[0][i]) * caster_half_size.x + fabsf(view[1][i]) * caster_half_size.y +
+              fabsf(view[2][i]) * caster_half_size.z;
+  }
+  /* Outside one of the four side planes |x|, |y| <= tan_half * depth, with the depth along -Z:
+   * the value of g(p) = tan_half * -z - sign * p[axis] is positive inside, and its greatest
+   * value over the box is the one at the center plus the half size along the normal. */
+  for (int axis = 0; axis < 2; axis++) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+      const float value = -tan_half * center.z - float(sign) * center[axis];
+      const float extent = tan_half * half.z + half[axis];
+      if ((value + extent) < 0.0f) {
+        return false;
       }
     }
-    if (!outside) {
+  }
+  return true;
+}
+
+uint64_t ShadowModule::caster_signature(const ShadowPunctual &slot, int face) const
+{
+  /* Sum of the keys of every caster that stays where it is touching the face: changes when one
+   * of them appears, disappears or starts to move. */
+  uint64_t sum = 0;
+  for (const CasterRecord &c : casters_) {
+    if (!c.dynamic && caster_touches_face(slot, face, c.center, c.half_size)) {
       sum += c.key;
     }
   }
   return sum;
+}
+
+uint32_t ShadowModule::dynamic_face_mask(const ShadowPunctual &slot) const
+{
+  uint32_t mask = 0;
+  if (dynamic_caster_count_ == 0) {
+    return mask;
+  }
+  for (int f = 0; f < slot.face_count; f++) {
+    if ((slot.face_mask & (1u << f)) == 0) {
+      continue;
+    }
+    for (const CasterRecord &c : casters_) {
+      if (c.dynamic && caster_touches_face(slot, f, c.center, c.half_size)) {
+        mask |= 1u << f;
+        break;
+      }
+    }
+  }
+  return mask;
 }
 
 void ShadowModule::end_sync()
@@ -630,6 +672,7 @@ void ShadowModule::end_sync()
       cache.face_signature[f] = signature;
     }
     slot.needs_update = slot.update_mask != 0;
+    slot.overlay_mask = dynamic_face_mask(slot);
     cache.light_uid = slot.uid;
     cache.face_mask = slot.face_mask;
     cache.face_view0 = slot.face_view[0];
@@ -671,6 +714,7 @@ void ShadowModule::end_sync()
     cascades_same = cc.view_proj[i] == cascades_[i].view_proj;
   }
   cascades_need_update_ = !cascades_same && !cascades_.empty();
+  cascades_overlay_ = !cascades_.empty() && dynamic_caster_count_ > 0;
   cc.count = int(cascades_.size());
   cc.signature = casters_signature_;
   cc.valid = true;
@@ -706,10 +750,32 @@ bool ShadowModule::sync_object(Object *ob, uint64_t uid)
     key = mix64(key ^ float_bits(wc[k]) ^ (float_bits(we[k]) << 32));
   }
   key = mix64(key ^ ob->runtime->last_update_geometry);
-  casters_.push_back({wc, we, key});
-  casters_signature_ += key;
-  /* Every caster is drawn into the cached maps for now: none is taken as one that moves. */
-  return false;
+
+  /* A new object is taken as one that stays: its shadow is drawn into the cached maps, and it
+   * leaves them the frame it moves. */
+  CasterState *state = caster_state_.lookup_ptr(uid);
+  if (state == nullptr) {
+    caster_state_.add_new(uid, CasterState{key, caster_still_frames, sync_serial_});
+    state = caster_state_.lookup_ptr(uid);
+  }
+  else if (state->key != key) {
+    state->key = key;
+    state->still = 0;
+  }
+  else if (state->still < caster_still_frames) {
+    state->still++;
+  }
+  state->seen = sync_serial_;
+  const bool dynamic = state->still < caster_still_frames;
+
+  casters_.push_back({wc, we, key, dynamic});
+  if (dynamic) {
+    dynamic_caster_count_++;
+  }
+  else {
+    casters_signature_ += key;
+  }
+  return dynamic;
 }
 
 /* =========================================================================
@@ -754,15 +820,20 @@ void ShadowModule::set_view(View & /*view*/, int2 extent)
   dispatch_pcf(extent);
 }
 
-void ShadowModule::render_tile(Framebuffer &fb, View &view, int2 tile_origin, int tile_size)
+void ShadowModule::render_tile(
+    Framebuffer &fb, View &view, int2 tile_origin, int tile_size, CasterSet set)
 {
   GPU_framebuffer_viewport_set(fb, tile_origin.x, tile_origin.y, tile_size, tile_size);
 
   /* Shadow casters are the depth shaders of the materials (alpha clip included) drawn from the
    * light, and the Manager culls them against this view's own frustum. The atlas stores what
    * those shaders write, reversed depth (1 = near the light, 0 = far), tested with
-   * GREATER_EQUAL. */
+   * GREATER_EQUAL: drawing the casters that move over a map that holds the others gives the
+   * map of all of them. */
   for (const bool dynamic : {false, true}) {
+    if (set == (dynamic ? CasterSet::Static : CasterSet::Dynamic)) {
+      continue;
+    }
     PassMain &casters = inst_->pipelines.shadow_casters_get(dynamic);
     if (!casters.is_empty()) {
       inst_->manager->submit(casters, view);
@@ -787,7 +858,8 @@ void ShadowModule::render_punctual(Framebuffer &fb,
                                    const ShadowPunctual &slot,
                                    int2 tile_origin,
                                    int tile_size,
-                                   uint32_t faces)
+                                   uint32_t faces,
+                                   CasterSet set)
 {
   const int face_size = face_size_get(tile_size, slot.face_count);
   for (int f = 0; f < slot.face_count; f++) {
@@ -796,7 +868,8 @@ void ShadowModule::render_punctual(Framebuffer &fb,
     }
     View &view = view_ensure(views, int(slot.atlas_index) * 6 + f, "Shadow.Punctual");
     view.sync(slot.face_view[f], slot.proj);
-    render_tile(fb, view, face_origin_get(tile_origin, face_size, slot.face_count, f), face_size);
+    render_tile(
+        fb, view, face_origin_get(tile_origin, face_size, slot.face_count, f), face_size, set);
   }
 }
 
@@ -822,50 +895,100 @@ static void clear_rect(Framebuffer &fb, int2 origin, int2 size)
 void ShadowModule::render_static_atlas()
 {
   bool any_punctual = false;
+  bool any_overlay = false;
   for (const ShadowPunctual &p : static_punctual_) {
     any_punctual |= p.active && p.needs_update;
+    any_overlay |= p.active && p.overlay_mask != 0;
   }
-  if (!cascades_need_update_ && !any_punctual) {
+  const bool cache_changed = cascades_need_update_ || any_punctual;
+  const bool overlay_now = any_overlay || cascades_overlay_;
+  if (!cache_changed && !overlay_now && !overlay_prev_) {
     /* Nothing changed: the atlas still holds this frame's shadows. */
     return;
   }
 
   GPU_debug_group_begin("Shadow.Static");
-  static_fb_.bind();
 
-  /* CSM cascades: row 0. */
-  if (cascades_need_update_) {
-    moments_dirty_ = true;
-    clear_rect(static_fb_, int2(0), int2(STATIC_ATLAS_RES, STATIC_TILE_SIZE));
-    for (int i = 0; i < int(cascades_.size()); ++i) {
-      View &view = *cascade_views_[i];
-      view.sync(cascades_[i].view, cascades_[i].proj);
-      render_tile(static_fb_, view, int2(i * STATIC_TILE_SIZE, 0), STATIC_TILE_SIZE);
-    }
-  }
+  /* The casters that stay where they are, into the cache. */
+  if (cache_changed) {
+    cache_fb_.bind();
 
-  /* Static punctual lights: rows 1..3, only the tiles whose content changed. */
-  for (ShadowPunctual &p : static_punctual_) {
-    if (!p.active || !p.needs_update) {
-      continue;
-    }
-    const int2 origin = static_tile_origin(p.atlas_index);
-    /* Only the faces that changed: a cube packs 3x2 faces, a spot has the tile to itself. */
-    const int face_size = face_size_get(STATIC_TILE_SIZE, p.face_count);
-    for (int f = 0; f < p.face_count; f++) {
-      if (p.update_mask & (1u << f)) {
-        clear_rect(static_fb_,
-                   face_origin_get(origin, face_size, p.face_count, f),
-                   int2(p.face_count == 6 ? face_size : STATIC_TILE_SIZE));
+    /* CSM cascades: row 0. */
+    if (cascades_need_update_) {
+      clear_rect(cache_fb_, int2(0), int2(STATIC_ATLAS_RES, STATIC_TILE_SIZE));
+      for (int i = 0; i < int(cascades_.size()); ++i) {
+        View &view = *cascade_views_[i];
+        view.sync(cascades_[i].view, cascades_[i].proj);
+        render_tile(
+            cache_fb_, view, int2(i * STATIC_TILE_SIZE, 0), STATIC_TILE_SIZE, CasterSet::Static);
       }
     }
-    render_punctual(static_fb_, static_views_, p, origin, STATIC_TILE_SIZE, p.update_mask);
-    p.needs_update = false;
-    p.update_mask = 0;
-    static_local_moments_dirty_ = true;
+
+    /* Static punctual lights: rows 1..3, only the tiles whose content changed. */
+    for (ShadowPunctual &p : static_punctual_) {
+      if (!p.active || !p.needs_update) {
+        continue;
+      }
+      const int2 origin = static_tile_origin(p.atlas_index);
+      /* Only the faces that changed: a cube packs 3x2 faces, a spot has the tile to itself. */
+      const int face_size = face_size_get(STATIC_TILE_SIZE, p.face_count);
+      for (int f = 0; f < p.face_count; f++) {
+        if (p.update_mask & (1u << f)) {
+          clear_rect(cache_fb_,
+                     face_origin_get(origin, face_size, p.face_count, f),
+                     int2(p.face_count == 6 ? face_size : STATIC_TILE_SIZE));
+        }
+      }
+      render_punctual(cache_fb_,
+                      static_views_,
+                      p,
+                      origin,
+                      STATIC_TILE_SIZE,
+                      p.update_mask,
+                      CasterSet::Static);
+      p.needs_update = false;
+      p.update_mask = 0;
+    }
+    GPU_framebuffer_viewport_reset(cache_fb_);
   }
 
-  GPU_framebuffer_viewport_reset(static_fb_);
+  /* What the shaders read: the cache, with the casters that move drawn over it. The copy is
+   * only due when the cache changed, or to take back what the last frame drew over it. */
+  if (cache_changed || overlay_prev_) {
+    GPU_texture_copy(static_atlas_tx_, static_cache_tx_);
+  }
+  if (overlay_now) {
+    static_fb_.bind();
+    if (cascades_overlay_) {
+      for (int i = 0; i < int(cascades_.size()); ++i) {
+        View &view = *cascade_views_[i];
+        view.sync(cascades_[i].view, cascades_[i].proj);
+        render_tile(
+            static_fb_, view, int2(i * STATIC_TILE_SIZE, 0), STATIC_TILE_SIZE, CasterSet::Dynamic);
+      }
+    }
+    for (const ShadowPunctual &p : static_punctual_) {
+      if (p.active && p.overlay_mask != 0) {
+        render_punctual(static_fb_,
+                        static_views_,
+                        p,
+                        static_tile_origin(p.atlas_index),
+                        STATIC_TILE_SIZE,
+                        p.overlay_mask,
+                        CasterSet::Dynamic);
+      }
+    }
+    GPU_framebuffer_viewport_reset(static_fb_);
+  }
+
+  /* The moments follow the atlas. */
+  if (cascades_need_update_ || cascades_overlay_ || cascade_overlay_prev_) {
+    moments_dirty_ = true;
+  }
+  static_local_moments_dirty_ = true;
+  overlay_prev_ = overlay_now;
+  cascade_overlay_prev_ = cascades_overlay_;
+
   GPU_debug_group_end();
 }
 
@@ -895,7 +1018,8 @@ void ShadowModule::render_dynamic_atlas()
     const int2 origin = int2(int(p.atlas_index) % tiles_per_side,
                              int(p.atlas_index) / tiles_per_side) *
                         DYNAMIC_TILE_SIZE;
-    render_punctual(dynamic_fb_, dynamic_views_, p, origin, DYNAMIC_TILE_SIZE, p.face_mask);
+    render_punctual(
+        dynamic_fb_, dynamic_views_, p, origin, DYNAMIC_TILE_SIZE, p.face_mask, CasterSet::All);
   }
 
   GPU_framebuffer_viewport_reset(dynamic_fb_);
