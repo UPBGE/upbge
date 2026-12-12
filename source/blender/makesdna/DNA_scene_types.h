@@ -3065,7 +3065,9 @@ struct SceneEEVEE {
   int game_gi_ray_count = 128;
   /** #eEEVEEGameGIResolution. */
   char game_gi_resolution = SCE_EEVEE_GAME_GI_RES_MEDIUM;
-  char _pad4[3] = {};
+  /** Static batching: the cell size is computed from the scene, not game_batch_cell_size. */
+  char game_batch_cell_auto = 0;
+  char _pad4[2] = {};
   /** Radiosity bake: edge length of the surface patches. */
   float game_gi_patch_size = 1.0f;
   /** Radiosity bake: distance between the probes of the volume (dynamic objects). */

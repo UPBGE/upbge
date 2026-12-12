@@ -515,6 +515,16 @@ void blo_do_versions_upbge(FileData *fd, Library * /*lib*/, Main *bmain)
       }
     }
   }
+
+  if (!MAIN_VERSION_UPBGE_ATLEAST(bmain, 54, 2)) {
+    /* Static batching: manual cell size, as it always was. */
+    if (!DNA_struct_member_exists(fd->filesdna, "SceneEEVEE", "char", "game_batch_cell_auto")) {
+      const SceneEEVEE default_eevee;
+      for (Scene &scene : bmain->scenes) {
+        scene.eevee.game_batch_cell_auto = default_eevee.game_batch_cell_auto;
+      }
+    }
+  }
 }
 
 }  // namespace blender

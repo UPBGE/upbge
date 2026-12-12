@@ -59,6 +59,33 @@ constexpr int64_t max_batch_verts = 1000000;
 constexpr int64_t max_batch_faces = 1000000;
 constexpr size_t max_batch_materials = 64;
 
+/** Cell size of the automatic mode: a grid of about 64 objects per cell over the largest extent of
+ * the objects, 16 cells per side at most. Big cells make few, big draws; small ones keep the
+ * culling of the parts out of view. 0, one batch per material set, when there are too few objects
+ * for two cells per side. */
+float auto_cell_size(Span<float3> centers)
+{
+  constexpr float objects_per_cell = 64.0f;
+  constexpr int max_cells_per_side = 16;
+  if (centers.is_empty()) {
+    return 0.0f;
+  }
+  float3 min = centers[0];
+  float3 max = centers[0];
+  for (const float3 &center : centers) {
+    min = math::min(min, center);
+    max = math::max(max, center);
+  }
+  const float3 size = max - min;
+  const float extent = math::max(size.x, math::max(size.y, size.z));
+  const int cells_per_side = math::clamp(
+      int(std::sqrt(float(centers.size()) / objects_per_cell)), 1, max_cells_per_side);
+  if (cells_per_side < 2 || !(extent > 0.0f)) {
+    return 0.0f;
+  }
+  return extent / float(cells_per_side);
+}
+
 /** Empty when the merged mesh is usable, else why it is not. */
 std::string batch_mesh_problem(const Mesh &mesh)
 {
@@ -171,8 +198,13 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
   ViewLayer *view_layer = BKE_view_layer_default_view(scene);
   BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
 
-  const float cell = scene->eevee.game_batch_cell_size;
-  std::map<BatchKey, std::vector<Object *>> groups;
+  /* The objects that can be batched, with their materials and the center of their bounds. */
+  struct Candidate {
+    Object *ob;
+    std::vector<Material *> materials;
+    float3 center;
+  };
+  std::vector<Candidate> candidates;
   for (Base &base : *BKE_view_layer_object_bases_get(view_layer)) {
     Object *ob = base.object;
     if (!(base.flag & BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT) || !is_batchable(ob)) {
@@ -189,21 +221,34 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
       Material *mat = BKE_object_material_get_eval(ob_eval, short(i + 1));
       materials.push_back(mat ? DEG_get_original(mat) : nullptr);
     }
+    /* The cell of the bounds center, so an object belongs to one cell only. */
+    float3 center = ob_eval->object_to_world().location();
+    if (const std::optional<Bounds<float3>> bounds = BKE_object_boundbox_eval_cached_get(ob_eval)) {
+      center = math::transform_point(ob_eval->object_to_world(),
+                                     math::midpoint(bounds->min, bounds->max));
+    }
+    candidates.push_back({ob, std::move(materials), center});
+  }
+
+  const bool cell_auto = scene->eevee.game_batch_cell_auto != 0;
+  float cell = scene->eevee.game_batch_cell_size;
+  if (cell_auto) {
+    Array<float3> centers(candidates.size());
+    for (const int64_t i : centers.index_range()) {
+      centers[i] = candidates[i].center;
+    }
+    cell = auto_cell_size(centers);
+  }
+  std::map<BatchKey, std::vector<Object *>> groups;
+  for (Candidate &candidate : candidates) {
     int3 cell_index(0);
     if (cell > 0.0f) {
-      /* The cell of the bounds center, so an object belongs to one cell only. */
-      float3 center = ob_eval->object_to_world().location();
-      if (const std::optional<Bounds<float3>> bounds = BKE_object_boundbox_eval_cached_get(ob_eval))
-      {
-        center = math::transform_point(ob_eval->object_to_world(),
-                                       math::midpoint(bounds->min, bounds->max));
-      }
       for (int k = 0; k < 3; k++) {
-        cell_index[k] = int(std::floor(center[k] / cell));
+        cell_index[k] = int(std::floor(candidate.center[k] / cell));
       }
     }
-    groups[BatchKey(std::move(materials), cell_index.x, cell_index.y, cell_index.z)].push_back(
-        ob);
+    groups[BatchKey(std::move(candidate.materials), cell_index.x, cell_index.y, cell_index.z)]
+        .push_back(candidate.ob);
   }
 
   /* The groups that can be merged, in the order of the map: the batch names do not depend on
@@ -261,7 +306,8 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
   if (!result.batches.empty()) {
     BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
     DEG_relations_tag_update(bmain);
-    CM_Message("Static batching: " << result.merged.size() << " objects merged into "
+    CM_Message("Static batching: " << (cell_auto ? "automatic" : "manual") << " cell size " << cell
+                                   << " m, " << result.merged.size() << " objects merged into "
                                    << result.batches.size() << " batches in "
                                    << int(merge_time * 1000.0) << " ms"
                                    << (skipped_groups ? ", " + std::to_string(skipped_groups) +

@@ -9914,6 +9914,14 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       {0, nullptr, 0, nullptr, nullptr},
   };
 
+  prop = RNA_def_property(srna, "game_batch_cell_auto", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "game_batch_cell_auto", 1);
+  RNA_def_property_ui_text(prop,
+                           "Automatic Batch Cell Size",
+                           "Choose the cell size of the static batches from the extent of the "
+                           "objects and their number, instead of the size set by hand");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+
   prop = RNA_def_property(srna, "game_batch_cell_size", PROP_FLOAT, PROP_DISTANCE);
   RNA_def_property_range(prop, 0.0f, FLT_MAX);
   RNA_def_property_ui_range(prop, 0.0f, 1000.0f, 100, 1);
