@@ -50,6 +50,37 @@ bool is_batchable(const Object *ob)
          ob->instance_collection == nullptr;
 }
 
+/* A batch is skipped, and its objects drawn as they are, when it could not be converted or
+ * drawn safely. Merging one huge group would also stall the loading. */
+constexpr int64_t max_batch_verts = 1000000;
+constexpr int64_t max_batch_faces = 1000000;
+constexpr size_t max_batch_materials = 64;
+
+/** Empty when the merged mesh is usable, else why it is not. */
+std::string batch_mesh_problem(const Mesh &mesh)
+{
+  if (mesh.verts_num <= 0 || mesh.faces_num <= 0) {
+    return "empty mesh";
+  }
+  if (mesh.verts_num > max_batch_verts || mesh.faces_num > max_batch_faces) {
+    return "too many vertices or faces";
+  }
+  if (mesh.totcol < 0 || size_t(mesh.totcol) > max_batch_materials) {
+    return "too many materials";
+  }
+  for (const float3 &co : mesh.vert_positions()) {
+    if (!std::isfinite(co.x) || !std::isfinite(co.y) || !std::isfinite(co.z)) {
+      return "vertex position is not finite";
+    }
+  }
+  for (const int vert : mesh.corner_verts()) {
+    if (vert < 0 || vert >= mesh.verts_num) {
+      return "corner vertex index out of range";
+    }
+  }
+  return "";
+}
+
 }  // namespace
 
 BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph *depsgraph)
@@ -94,11 +125,42 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
   }
 
   int batch_index = 0;
+  int skipped_groups = 0;
   for (auto &[key, objects] : groups) {
     if (objects.size() < 2) {
       continue;
     }
     const std::vector<Material *> &materials = std::get<0>(key);
+
+    /* Before merging anything: a group that is too big, or has a mesh that is not valid, stays as
+     * separate objects. */
+    int64_t group_verts = 0;
+    int64_t group_faces = 0;
+    std::string problem;
+    if (materials.size() > max_batch_materials) {
+      problem = "too many materials";
+    }
+    for (const Object *src : objects) {
+      if (!problem.empty()) {
+        break;
+      }
+      const Mesh *src_mesh = BKE_object_get_evaluated_mesh(DEG_get_evaluated(depsgraph, src));
+      if (!src_mesh) {
+        problem = "object without an evaluated mesh";
+        break;
+      }
+      group_verts += src_mesh->verts_num;
+      group_faces += src_mesh->faces_num;
+      if (group_verts > max_batch_verts || group_faces > max_batch_faces) {
+        problem = "too many vertices or faces";
+      }
+    }
+    if (!problem.empty()) {
+      CM_Warning("Static batching: " << objects.size() << " objects left unmerged ("
+                                      << problem << ", first: " << objects[0]->id.name + 2 << ")");
+      skipped_groups++;
+      continue;
+    }
 
     /* One instance per object: its evaluated mesh, with the object's own materials (they can be
      * linked to the object rather than the mesh), at its world transform. realize_instances()
@@ -130,6 +192,15 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
                                     .geometry;
     Mesh *merged = realized.get_component_for_write<bke::MeshComponent>().release();
     if (!merged) {
+      skipped_groups++;
+      continue;
+    }
+    problem = batch_mesh_problem(*merged);
+    if (!problem.empty()) {
+      CM_Warning("Static batching: " << objects.size() << " objects left unmerged (" << problem
+                                      << ", first: " << objects[0]->id.name + 2 << ")");
+      BKE_id_free(nullptr, merged);
+      skipped_groups++;
       continue;
     }
 
@@ -156,7 +227,10 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
     BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
     DEG_relations_tag_update(bmain);
     CM_Message("Static batching: " << result.merged.size() << " objects merged into "
-                                   << result.batches.size() << " batches");
+                                   << result.batches.size() << " batches"
+                                   << (skipped_groups ? ", " + std::to_string(skipped_groups) +
+                                                            " groups left unmerged" :
+                                                        ""));
   }
   return result;
 }

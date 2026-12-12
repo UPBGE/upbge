@@ -380,7 +380,9 @@ RAS_MeshObject *BL_ConvertMesh(Mesh *mesh,
   StringRefNull active_uv_name = final_me->active_uv_map_name();
   unsigned short activeUv = 0;
   if (uvLayers > 0) {
-    const int active_uv_index = uv_names.index_of(active_uv_name);
+    /* index_of() never returns for a name that is not in the set (merged meshes can have an active
+     * UV map that is not listed): index_of_try() gives -1. */
+    const int64_t active_uv_index = uv_names.index_of_try(active_uv_name);
     activeUv = static_cast<unsigned short>(active_uv_index >= 0 ? active_uv_index : 0);
   }
 
