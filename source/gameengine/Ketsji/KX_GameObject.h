@@ -125,6 +125,8 @@ class KX_GameObject : public SCA_IObject {
   std::vector<RAS_MeshObject *> m_meshes;
   KX_LodManager *m_lodManager;
   short m_currentLodLevel;
+  /* The evaluated object draws the mesh of another level of detail. */
+  bool m_lodMeshApplied;
   blender::Object *m_pBlenderObject;
   blender::Object *m_pBlenderGroupObject;
 
@@ -695,6 +697,8 @@ class KX_GameObject : public SCA_IObject {
    * If nullptr the object's mesh backs to the mesh of the previous first lod level.
    */
   void SetLodManager(KX_LodManager *lodManager);
+  /// Evaluate again the geometry of the object, after a level of detail replaced it.
+  void RestoreLodGeometry();
   /// Get current lod manager.
   KX_LodManager *GetLodManager() const;
 

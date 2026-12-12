@@ -810,6 +810,14 @@ void DepsgraphNodeBuilder::build_object(int base_index,
   }
   /* Modifiers. */
   build_object_modifiers(object);
+  /* Levels of detail: the game reads their evaluated mesh, hidden or not. */
+  for (const LodLevel &level : object->lodlevels) {
+    if (level.source && level.source != object &&
+        BLI_listbase_count_at_most(&level.source->lodlevels, 2) <= 1)
+    {
+      build_object(-1, level.source, DEG_ID_LINKED_INDIRECTLY, is_visible);
+    }
+  }
   /* Grease Pencil Modifiers. */
   if (object->greasepencil_modifiers.first() != nullptr) {
     BuilderWalkUserData data;

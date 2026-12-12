@@ -97,6 +97,7 @@ KX_GameObject::KX_GameObject()
       m_layer(0),
       m_lodManager(nullptr),
       m_currentLodLevel(0),
+      m_lodMeshApplied(false),
       m_pBlenderObject(nullptr),
       m_pBlenderGroupObject(nullptr),
       m_bIsNegativeScaling(false),
@@ -1195,6 +1196,10 @@ void KX_GameObject::SetLodManager(KX_LodManager *lodManager)
     scene->ReplaceMesh(this, origmesh, true, false);
   }
 
+  if (!lodManager && m_lodMeshApplied) {
+    RestoreLodGeometry();
+  }
+
   if (m_lodManager) {
     m_lodManager->Release();
   }
@@ -1211,6 +1216,16 @@ KX_LodManager *KX_GameObject::GetLodManager() const
   return m_lodManager;
 }
 
+void KX_GameObject::RestoreLodGeometry()
+{
+  /* The mesh of the level replaced the evaluated one: only the depsgraph can build it again, with
+   * its modifiers. It does so before the next frame is drawn. */
+  if (blender::Object *ob = GetBlenderObject()) {
+    DEG_id_tag_update(&ob->id, ID_RECALC_GEOMETRY);
+  }
+  m_lodMeshApplied = false;
+}
+
 void KX_GameObject::UpdateLod(const MT_Vector3 &cam_pos, float lodfactor)
 {
   if (!m_lodManager) {
@@ -1222,7 +1237,6 @@ void KX_GameObject::UpdateLod(const MT_Vector3 &cam_pos, float lodfactor)
   KX_LodLevel *lodLevel = m_lodManager->GetLevel(scene, m_currentLodLevel, distance2);
 
   bool updatePhysicsShape = false;
-  bool back_to_level0 = false;
   if (m_currentLodLevel != m_previousLodLevel) {
     if (GetBlenderObject()->gameflag & OB_LOD_UPDATE_PHYSICS) {
       if (GetPhysicsController()) {
@@ -1232,9 +1246,6 @@ void KX_GameObject::UpdateLod(const MT_Vector3 &cam_pos, float lodfactor)
          */
         updatePhysicsShape = true;
       }
-    }
-    if (m_currentLodLevel == 0) {
-      back_to_level0 = true;
     }
     m_previousLodLevel = m_currentLodLevel;
   }
@@ -1250,37 +1261,43 @@ void KX_GameObject::UpdateLod(const MT_Vector3 &cam_pos, float lodfactor)
   KX_LodLevel *currentLodLevel = m_lodManager->GetLevel(m_currentLodLevel);
 
   if (currentLodLevel) {
-    blender::bContext *C = KX_GetActiveEngine()->GetContext();
-    blender::Depsgraph *depsgraph = CTX_data_expect_evaluated_depsgraph(C);
-
-    /* Here we want to change the object which will be rendered, then the evaluated object by the
-     * depsgraph */
-    blender::Object *ob_eval = DEG_get_evaluated(depsgraph, GetBlenderObject());
-
-    blender::Object *eval_lod_ob = DEG_get_evaluated(depsgraph, currentLodLevel->GetObject());
-    /* Try to get the object with all modifiers applied */
-    blender::Mesh *lod_mesh = (Mesh *)eval_lod_ob->runtime->data_eval;
-    if (back_to_level0 || (Mesh *)ob_eval->runtime->data_eval != lod_mesh) {
-      BKE_object_free_derived_caches(ob_eval);
-      if (back_to_level0) {
-        DEG_bump_update_count(depsgraph);
-        ob_eval->runtime->last_update_geometry = DEG_get_update_count(depsgraph) + 1;
+    /* Level 0 of a manager with several levels is the object itself (or, for a replica, the one it
+     * was copied from): it keeps its own geometry, modifiers included. */
+    const bool own_geometry = (m_currentLodLevel == 0 && m_lodManager->GetLevelCount() > 1) ||
+                              currentLodLevel->GetObject() == GetBlenderObject();
+    if (own_geometry) {
+      if (m_lodMeshApplied) {
+        RestoreLodGeometry();
       }
-      else {
+    }
+    else {
+      blender::bContext *C = KX_GetActiveEngine()->GetContext();
+      blender::Depsgraph *depsgraph = CTX_data_expect_evaluated_depsgraph(C);
+
+      /* Here we want to change the object which will be rendered, then the evaluated object by the
+       * depsgraph */
+      blender::Object *ob_eval = DEG_get_evaluated(depsgraph, GetBlenderObject());
+
+      blender::Object *eval_lod_ob = DEG_get_evaluated(depsgraph, currentLodLevel->GetObject());
+      /* Try to get the object with all modifiers applied */
+      blender::Mesh *lod_mesh = (Mesh *)eval_lod_ob->runtime->data_eval;
+      if (lod_mesh && (Mesh *)ob_eval->runtime->data_eval != lod_mesh) {
+        BKE_object_free_derived_caches(ob_eval);
         /* We assign lod_mesh data to ob_eval */
         BKE_object_eval_assign_data(ob_eval, &lod_mesh->id, false);
         /* Bump depsgraph count to avoid issues with TAA + shadows problems */
         DEG_bump_update_count(depsgraph);
-        /* Never do that before UpdateDepsgraph, else last_update_geometry can still be < depsgraph counter */
+        /* Never do that before UpdateDepsgraph, else last_update_geometry can still be < depsgraph
+         * counter */
         ob_eval->runtime->last_update_geometry = DEG_get_update_count(depsgraph) + 1;
+        m_lodMeshApplied = true;
       }
     }
   }
 
   if (updatePhysicsShape) {
-    /* If we come back to level 0, physics shape will be reinstanced from RAS_MeshObject
-     * as ob_eval->data has been cleared (free derived caches), else, physics shape will
-     * be reinstanced from assigned lodmesh. */
+    /* Physics shape is reinstanced from the evaluated mesh: the assigned lodmesh, or the object's
+     * own one once evaluated again. */
     GetPhysicsController()->ReinstancePhysicsShape(this, nullptr, false, true);
   }
 }

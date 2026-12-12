@@ -792,6 +792,19 @@ void DepsgraphRelationBuilder::build_object(Object *object)
 
   /* Modifiers. */
   build_object_modifiers(object);
+  /* Levels of detail. The relation only makes the levels evaluated while the object is, and before
+   * it. A level with levels of its own is left out, to not make cycles. */
+  for (const LodLevel &level : object->lodlevels) {
+    if (level.source && level.source != object &&
+        BLI_listbase_count_at_most(&level.source->lodlevels, 2) <= 1)
+    {
+      build_object(level.source);
+      add_relation(ComponentKey(&level.source->id, NodeType::GEOMETRY),
+                   ComponentKey(&object->id, NodeType::GEOMETRY),
+                   "Level of Detail",
+                   RELATION_FLAG_NO_FLUSH);
+    }
+  }
 
   /* Grease Pencil Modifiers. */
   if (object->greasepencil_modifiers.first() != nullptr) {

@@ -1013,28 +1013,33 @@ class LodClearAll(Operator):
 
 
 class LodGenerate(Operator):
-    """Generate levels of detail using the decimate modifier"""
+    """Generate levels of detail using the decimate modifier. The levels are kept in a collection """ \
+        """excluded from the view layer"""
     bl_idname = "object.lod_generate"
     bl_label = "Generate Levels of Detail"
     bl_options = {'REGISTER', 'UNDO'}
 
     count: IntProperty(
         name="Count",
+        description="Number of levels, the object itself included",
+        min=2,
+        soft_max=8,
         default=3,
     )
     target: FloatProperty(
         name="Target Size",
+        description="Fraction of the faces kept by the last level",
         min=0.0, max=1.0,
         default=0.1,
-    )
-    package: BoolProperty(
-        name="Package into Group",
-        default=False,
     )
 
     @classmethod
     def poll(cls, context):
-        return (context.active_object is not None)
+        ob = context.active_object
+        return ob is not None and ob.type == 'MESH' and context.mode == 'OBJECT'
+
+    def invoke(self, context, _event):
+        return context.window_manager.invoke_props_dialog(self)
 
     def execute(self, context):
         scene = context.scene
@@ -1051,50 +1056,40 @@ class LodGenerate(Operator):
             lod_prefix = lod_name[:3]
             lod_name = lod_name[4:]
 
-        group_name = lod_name.strip(' ._')
-        if self.package:
-            try:
-                bpy.ops.object.group_link(group=group_name)
-            except TypeError:
-                bpy.ops.group.create(name=group_name)
+        collection_name = lod_name.strip(' ._') + " LODs"
+        collection = bpy.data.collections.get(collection_name)
+        if collection is None:
+            collection = bpy.data.collections.new(collection_name)
+        if collection.name not in scene.collection.children:
+            scene.collection.children.link(collection)
 
+        # Replace the levels of a previous run, also the ones left by "Clear All".
+        while len(ob.lod_levels) > 1:
+            bpy.ops.object.lod_remove(index=1)
+        used = {level.object for other in bpy.data.objects for level in other.lod_levels}
+        for old in list(collection.objects):
+            if old.data == ob.data and "lod_decimate" in old.modifiers and old not in used:
+                bpy.data.objects.remove(old)
+
+        # Copy before adding any level, a copy takes the levels of the object with it.
         step = (1.0 - self.target) / (self.count - 1)
+        levels = []
         for i in range(1, self.count):
-            context.view_layer.objects.active = ob
-            bpy.ops.object.duplicate()
-            lod = context.selected_objects[0]
-
-            context.view_layer.objects.active = ob
-            bpy.ops.object.lod_add()
-            context.view_layer.objects.active = lod
-
-            if lod_prefix:
-                lod.name = lod_prefix + str(i) + lod_name
-            else:
-                lod.name = lod_name + lod_suffix + str(i)
-
-            lod.location.y = ob.location.y + 3.0 * i
-
-            if i == 1:
-                modifier = lod.modifiers.new("lod_decimate", 'DECIMATE')
-            else:
-                modifier = lod.modifiers[-1]
-
+            lod = ob.copy()
+            lod.name = lod_prefix + str(i) + lod_name if lod_prefix else lod_name + lod_suffix + str(i)
+            modifier = lod.modifiers.new("lod_decimate", 'DECIMATE')
             modifier.ratio = 1.0 - step * i
+            collection.objects.link(lod)
+            levels.append(lod)
 
+        for i, lod in enumerate(levels, 1):
+            bpy.ops.object.lod_add()
             ob.lod_levels[i].object = lod
 
-            if self.package:
-                bpy.ops.object.group_link(group=group_name)
-                lod.parent = ob
-
-        if self.package:
-            for level in ob.lod_levels[1:]:
-                level.object.hide = level.object.hide_render = True
-
-        lod.select_set(False)
-        ob.select_set(True)
-        context.view_layer.objects.active = ob
+        for view_layer in scene.view_layers:
+            layer_collection = view_layer.layer_collection.children.get(collection.name)
+            if layer_collection is not None:
+                layer_collection.exclude = True
 
         return {'FINISHED'}
 
