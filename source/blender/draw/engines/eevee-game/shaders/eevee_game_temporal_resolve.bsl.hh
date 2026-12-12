@@ -25,7 +25,9 @@
  * 4. Locks. A thin feature (a luma ridge that no 2x2 quad around it explains) is undersampled:
  *    most frames miss it, so the 3x3 box would erase what the history accumulated. A lock skips
  *    the clip while the neighborhood median luma stays within LOCK_KILL_RATIO of its value at
- *    creation, so a moving shadow still kills it. No locks on geometric edges.
+ *    creation, so a moving shadow still kills it. No locks on geometric edges, on pixels the
+ *    motion blur changed or on objects that move on their own: the median does not see a thin
+ *    feature leave, and the lock would hold it there as a trail.
  * 5. Clip the history to the variance box of the 3x3, toward the center so the hue is kept;
  *    clipped history loses confidence. Blend with alpha = w / (n + w), n being the confidence
  *    accumulated in the history alpha.
@@ -125,6 +127,9 @@ namespace eevee_game::temporal {
  * 3e-5 pixels on a third of the pixels at 1080p), and any window_mix above zero runs the whole
  * window: measured on a GTX 1660, the static scene paid 0.12 ms per window frame at 1080p. */
 #define WINDOW_REST_PX 0.01f
+/* Color difference (the mask, scaled by TEMPORAL_REACTIVE_SCALE) from which the motion blur
+ * changed a pixel: above the rounding of the 8 bit copy it is compared with. */
+#define LOCK_BLUR_THRESHOLD 0.05f
 /* Frames of the window for deformed meshes. Their past positions are extrapolated from this
  * frame's velocity, which drifts from the true path as the motion changes. Wobbling disk:
  * disk error -38 % (native) to -50 % (render scale 0.67) at 6 frames; at 4 less gain, from 8
@@ -145,6 +150,8 @@ struct Resolve {
   [[sampler(5)]] sampler2D reactive_tx;
   [[sampler(6)]] sampler2D lock_tx;
   [[sampler(7)]] sampler2D color_tx;
+  /* Pixels the motion blur changed. */
+  [[sampler(8)]] sampler2D blur_tx;
   [[storage(0, read)]] const uint (&motion_buf)[];
   [[storage(1, read)]] const float4 (&chain_buf)[];
   [[uniform(0)]] const TemporalWindowData &window_data;
@@ -364,6 +371,13 @@ struct Resolve {
     /* Transparent surfaces drawn over the opaque scene have no motion of their own. Issued with
      * the tile: nothing depends on it before step 3. */
     const float reactive = textureLod(reactive_tx, uv, 0.0f).r;
+    /* Over the 3x3 the locks look at: the gaps of a noisy blur tail are unchanged themselves. */
+    const float2 texel_uv = 1.0f / float2(render_size);
+    const float blur = max(max(textureLod(blur_tx, uv - texel_uv, 0.0f).r,
+                               textureLod(blur_tx, uv + texel_uv, 0.0f).r),
+                           max(textureLod(blur_tx, uv + float2(texel_uv.x, -texel_uv.y), 0.0f).r,
+                               textureLod(blur_tx, uv + float2(-texel_uv.x, texel_uv.y), 0.0f).r));
+    const bool blurred = blur > LOCK_BLUR_THRESHOLD;
 
     if (i_0 < tile_len) {
       tile_store(local_0, color_0, ring_0);
@@ -475,6 +489,8 @@ struct Resolve {
     float2 uv_prev;
     float expected_w = 0.0f;
     bool check_depth = false;
+    /* The surface moves on its own, not only across the screen with the camera. */
+    bool own_motion = false;
     if (is_background) {
       const float4 clip = prev_reproject * float4(ndc, ndc_z, 1.0f);
       uv_prev = clip.xy / clip.w * 0.5f + 0.5f;
@@ -487,6 +503,9 @@ struct Resolve {
       if ((entry & TEMPORAL_DEFORM_BIT) != 0u) {
         /* EEVEE velocity: previous minus current UV, packed * 0.01 (velocity_pack). */
         uv_prev = uv + texelFetch(vector_tx, closest_texel, 0).xy * 100.0f;
+        const float4 still = prev_reproject * float4(ndc, (1.0f - depth) * 2.0f - 1.0f, 1.0f);
+        own_motion = length((uv_prev - (still.xy / still.w * 0.5f + 0.5f)) * display_f) >
+                     WINDOW_MOTION_PX;
       }
       else {
         /* Full precision depth: the ring holds a half float. */
@@ -504,6 +523,11 @@ struct Resolve {
           clip = prev_reproject * float4(ndc, ndc_z, 1.0f);
         }
         uv_prev = clip.xy / clip.w * 0.5f + 0.5f;
+        if (chain_slot != 0u) {
+          const float4 still = prev_reproject * float4(ndc, ndc_z, 1.0f);
+          own_motion = length((uv_prev - (still.xy / still.w * 0.5f + 0.5f)) * display_f) >
+                       WINDOW_MOTION_PX;
+        }
         expected_w = inverse_depth(clip.z / clip.w, prev_depth_params);
         check_depth = true;
       }
@@ -611,12 +635,13 @@ struct Resolve {
         }
         lock_life = max(lock_life - lock_decay, 0.0f);
       }
-      if (geometric_edge) {
+      const bool lockable = !geometric_edge && !blurred && !own_motion;
+      if (!lockable) {
         lock_life = 0.0f;
       }
       /* Decided before creation: a new lock has no history of its own yet. */
       const bool locked = lock_life > 0.0f;
-      if (!geometric_edge) {
+      if (lockable) {
         /* Ridge: the center is outside the range of the neighbors that differ from it. Thin: no
          * 2x2 quad containing the center is made of similar samples only.
          * luma_within(luma, center, LOCK_SIMILAR_RATIO) split by side: a neighbor differs when it

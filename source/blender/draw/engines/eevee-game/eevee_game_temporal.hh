@@ -70,6 +70,11 @@ class TemporalModule {
   void transparency_begin(gpu::Texture *combined_tx);
   void transparency_end(gpu::Texture *combined_tx);
 
+  /* Mask of the pixels the motion blur changes: the image before it, then after. They get no
+   * locks, the noise of the blur passes for thin features and would stay as trails. */
+  void motion_blur_begin(gpu::Texture *color_tx);
+  void motion_blur_end(gpu::Texture *color_tx);
+
   /* Store and resolve. Returns the output, at display resolution. */
   gpu::Texture *resolve(gpu::Texture *color_tx);
 
@@ -136,6 +141,7 @@ class TemporalModule {
   Texture object_id_tx_ = {"hwtaa_object_id"};
   Texture opaque_tx_ = {"hwtaa_opaque"};
   Texture reactive_tx_ = {"hwtaa_reactive"};
+  Texture blur_tx_ = {"hwtaa_blur_mask"};
   Texture output_tx_ = {"hwtaa_output"};
 
   StorageVectorBuffer<uint, 128> motion_buf_ = {"hwtaa_motion"};
@@ -146,6 +152,11 @@ class TemporalModule {
   PassSimple store_ps_ = {"HWTAA.Store"};
   PassSimple resolve_ps_ = {"HWTAA.Resolve"};
   bool reactive_written_ = false;
+  bool blur_written_ = false;
+
+  /* The reactive shader: keeps color_tx (capture), or writes how much it differs from the kept
+   * image into mask. */
+  void difference_pass(gpu::Texture *color_tx, Texture &mask, bool capture);
 
   FrameRecord &frame_record(uint64_t frame)
   {

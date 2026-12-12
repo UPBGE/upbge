@@ -289,8 +289,14 @@ void ShadingView::render()
 
   if (inst_.motion_blur.enabled()) {
     gpu::Texture *out_tx = other_tx();
+    if (inst_.temporal.enabled()) {
+      inst_.temporal.motion_blur_begin(color_tx);
+    }
     inst_.motion_blur.render(render_view_, color_tx, out_tx);
     color_tx = out_tx;
+    if (inst_.temporal.enabled()) {
+      inst_.temporal.motion_blur_end(color_tx);
+    }
   }
 
   /* Bloom: build the downsample/upsample pyramid, then additively composite

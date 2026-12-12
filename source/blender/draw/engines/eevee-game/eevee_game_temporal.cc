@@ -83,6 +83,7 @@ void TemporalModule::configure(bool enabled, int quality)
       object_id_tx_.free();
       opaque_tx_.free();
       reactive_tx_.free();
+      blur_tx_.free();
       output_tx_.free();
       objects_.clear();
       resources_valid_ = false;
@@ -161,6 +162,7 @@ void TemporalModule::init(int2 render_res, int2 display_res)
   opaque_tx_.ensure_2d(gpu::TextureFormat::UNORM_8_8_8_8, render_res, rw);
   reactive_tx_.ensure_2d(gpu::TextureFormat::UNORM_8, render_res, rw);
   reactive_tx_.clear(float4(0.0f));
+  blur_tx_.ensure_2d(gpu::TextureFormat::UNORM_8, render_res, rw);
   output_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16,
                        display_res,
                        rw | GPU_TEXTURE_USAGE_ATTACHMENT);
@@ -278,22 +280,27 @@ void TemporalModule::end_sync()
   });
 }
 
+void TemporalModule::difference_pass(gpu::Texture *color_tx, Texture &mask, bool capture)
+{
+  reactive_ps_.init();
+  reactive_ps_.shader_set(inst_.shaders.static_shader_get(SH_TEMPORAL_REACTIVE));
+  reactive_ps_.bind_texture("color_tx", color_tx);
+  reactive_ps_.bind_image("opaque_img", opaque_tx_);
+  reactive_ps_.bind_image("reactive_img", mask);
+  reactive_ps_.push_constant("render_size", render_res_);
+  reactive_ps_.push_constant("capture", capture);
+  reactive_ps_.dispatch(int3(math::divide_ceil(render_res_, int2(TEMPORAL_GROUP_SIZE)), 1));
+  reactive_ps_.barrier(capture ? GPU_BARRIER_SHADER_IMAGE_ACCESS : GPU_BARRIER_TEXTURE_FETCH);
+  inst_.manager->submit(reactive_ps_);
+}
+
 void TemporalModule::transparency_begin(gpu::Texture *combined_tx)
 {
   reactive_written_ = false;
   if (!enabled_) {
     return;
   }
-  reactive_ps_.init();
-  reactive_ps_.shader_set(inst_.shaders.static_shader_get(SH_TEMPORAL_REACTIVE));
-  reactive_ps_.bind_texture("color_tx", combined_tx);
-  reactive_ps_.bind_image("opaque_img", opaque_tx_);
-  reactive_ps_.bind_image("reactive_img", reactive_tx_);
-  reactive_ps_.push_constant("render_size", render_res_);
-  reactive_ps_.push_constant("capture", true);
-  reactive_ps_.dispatch(int3(math::divide_ceil(render_res_, int2(TEMPORAL_GROUP_SIZE)), 1));
-  reactive_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS);
-  inst_.manager->submit(reactive_ps_);
+  difference_pass(combined_tx, reactive_tx_, true);
 }
 
 void TemporalModule::transparency_end(gpu::Texture *combined_tx)
@@ -301,17 +308,20 @@ void TemporalModule::transparency_end(gpu::Texture *combined_tx)
   if (!enabled_) {
     return;
   }
-  reactive_ps_.init();
-  reactive_ps_.shader_set(inst_.shaders.static_shader_get(SH_TEMPORAL_REACTIVE));
-  reactive_ps_.bind_texture("color_tx", combined_tx);
-  reactive_ps_.bind_image("opaque_img", opaque_tx_);
-  reactive_ps_.bind_image("reactive_img", reactive_tx_);
-  reactive_ps_.push_constant("render_size", render_res_);
-  reactive_ps_.push_constant("capture", false);
-  reactive_ps_.dispatch(int3(math::divide_ceil(render_res_, int2(TEMPORAL_GROUP_SIZE)), 1));
-  reactive_ps_.barrier(GPU_BARRIER_TEXTURE_FETCH);
-  inst_.manager->submit(reactive_ps_);
+  difference_pass(combined_tx, reactive_tx_, false);
   reactive_written_ = true;
+}
+
+/* After the transparent surfaces: the kept image is free again. */
+void TemporalModule::motion_blur_begin(gpu::Texture *color_tx)
+{
+  difference_pass(color_tx, blur_tx_, true);
+}
+
+void TemporalModule::motion_blur_end(gpu::Texture *color_tx)
+{
+  difference_pass(color_tx, blur_tx_, false);
+  blur_written_ = true;
 }
 
 gpu::Texture *TemporalModule::resolve(gpu::Texture *color_tx)
@@ -321,6 +331,11 @@ gpu::Texture *TemporalModule::resolve(gpu::Texture *color_tx)
     reactive_tx_.clear(float4(0.0f));
   }
   reactive_written_ = false;
+  if (!blur_written_) {
+    /* No motion blur this frame. */
+    blur_tx_.clear(float4(0.0f));
+  }
+  blur_written_ = false;
 
   const UniformData &ud = inst_.uniform_data;
   const bool history_valid = resources_valid_ && inst_.frame_state.history_valid;
@@ -394,6 +409,7 @@ gpu::Texture *TemporalModule::resolve(gpu::Texture *color_tx)
   resolve_ps_.bind_texture("reactive_tx", reactive_tx_, linear);
   resolve_ps_.bind_texture("lock_tx", lock_tx_[prev], nearest);
   resolve_ps_.bind_texture("color_tx", color_tx, nearest);
+  resolve_ps_.bind_texture("blur_tx", blur_tx_, linear);
   resolve_ps_.bind_ssbo("motion_buf", motion_buf_);
   resolve_ps_.bind_ssbo("chain_buf", chain_buf_);
   resolve_ps_.bind_ubo("window_data", window_buf_);
