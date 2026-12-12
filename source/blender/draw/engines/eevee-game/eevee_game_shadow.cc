@@ -771,6 +771,11 @@ void ShadowModule::render_punctual(Framebuffer &fb,
  * scissor. Reversed depth: 0 is the far plane. */
 static void clear_rect(Framebuffer &fb, int2 origin, int2 size)
 {
+  /* The scissor is a state of the bound framebuffer: the draws of the previous tile may have bound
+   * another one. Without the depth write mask the Vulkan backend clears the whole texture and
+   * ignores the scissor, which wiped every other tile of the atlas. */
+  fb.bind();
+  GPU_depth_mask(true);
   GPU_scissor_test(true);
   GPU_scissor(origin.x, origin.y, size.x, size.y);
   GPU_framebuffer_clear_depth(fb, 0.0f);
