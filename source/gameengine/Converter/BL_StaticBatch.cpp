@@ -12,6 +12,7 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "BKE_collection.hh"
 #include "BKE_geometry_set.hh"
@@ -23,6 +24,8 @@
 #include "BKE_object.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_math_matrix.hh"
+#include "BLI_task.hh"
+#include "BLI_time.hh"
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_query.hh"
@@ -81,6 +84,85 @@ std::string batch_mesh_problem(const Mesh &mesh)
   return "";
 }
 
+/** A group of objects merged into one mesh. */
+struct BatchJob {
+  const std::vector<Material *> *materials;
+  std::vector<Object *> *objects;
+  /** The merged mesh, owned by the job until it is moved into Main. Null when not merged. */
+  Mesh *merged;
+  /** Why the group is not merged. */
+  std::string problem;
+};
+
+/** Merges the objects of a group. Runs on any thread: only reads the depsgraph, and does not
+ * touch Main. Sets `job.merged`, or `job.problem`. */
+void merge_group(Depsgraph *depsgraph, BatchJob &job)
+{
+  const std::vector<Material *> &materials = *job.materials;
+  const std::vector<Object *> &objects = *job.objects;
+
+  /* Before merging anything: a group that is too big, or has a mesh that is not valid, stays as
+   * separate objects. */
+  if (materials.size() > max_batch_materials) {
+    job.problem = "too many materials";
+    return;
+  }
+  int64_t group_verts = 0;
+  int64_t group_faces = 0;
+  for (const Object *src : objects) {
+    const Mesh *src_mesh = BKE_object_get_evaluated_mesh(DEG_get_evaluated(depsgraph, src));
+    if (!src_mesh) {
+      job.problem = "object without an evaluated mesh";
+      return;
+    }
+    group_verts += src_mesh->verts_num;
+    group_faces += src_mesh->faces_num;
+    if (group_verts > max_batch_verts || group_faces > max_batch_faces) {
+      job.problem = "too many vertices or faces";
+      return;
+    }
+  }
+
+  /* One instance per object: its evaluated mesh, with the object's own materials (they can be
+   * linked to the object rather than the mesh), at its world transform. realize_instances()
+   * merges the material lists and remaps the material indices. */
+  auto instances = std::make_unique<bke::Instances>();
+  instances->resize(int(objects.size()));
+  MutableSpan<int> handles = instances->reference_handles_for_write();
+  MutableSpan<float4x4> transforms = instances->transforms_for_write();
+  for (int i = 0; i < int(objects.size()); i++) {
+    const Object *ob_eval = DEG_get_evaluated(depsgraph, objects[i]);
+    Mesh *mesh = BKE_mesh_copy_for_eval(*BKE_object_get_evaluated_mesh(ob_eval));
+    MEM_SAFE_DELETE(mesh->mat);
+    mesh->totcol = short(materials.size());
+    mesh->mat = MEM_new_array_zeroed<Material *>(materials.size() + 1, __func__);
+    for (size_t m = 0; m < materials.size(); m++) {
+      mesh->mat[m] = materials[m];
+    }
+    handles[i] = instances->add_new_reference(
+        bke::InstanceReference(bke::GeometrySet::from_mesh(mesh)));
+    transforms[i] = ob_eval->object_to_world();
+  }
+
+  geometry::RealizeInstancesOptions options;
+  options.keep_original_ids = true;
+  options.realize_instance_attributes = false;
+  bke::GeometrySet realized = geometry::realize_instances(
+                                  bke::GeometrySet::from_instances(std::move(instances)), options)
+                                  .geometry;
+  Mesh *merged = realized.get_component_for_write<bke::MeshComponent>().release();
+  if (!merged) {
+    job.problem = "no mesh after merging";
+    return;
+  }
+  job.problem = batch_mesh_problem(*merged);
+  if (!job.problem.empty()) {
+    BKE_id_free(nullptr, merged);
+    return;
+  }
+  job.merged = merged;
+}
+
 }  // namespace
 
 BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph *depsgraph)
@@ -124,85 +206,38 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
         ob);
   }
 
+  /* The groups that can be merged, in the order of the map: the batch names do not depend on
+   * the threads. */
+  std::vector<BatchJob> jobs;
+  for (auto &[key, objects] : groups) {
+    if (objects.size() >= 2) {
+      jobs.push_back({&std::get<0>(key), &objects, nullptr, ""});
+    }
+  }
+
+  /* Every group is merged on its own: nothing here touches Main, so they run in parallel. The
+   * depsgraph is only read. */
+  const double start_time = BLI_time_now_seconds();
+  threading::parallel_for(IndexRange(jobs.size()), 1, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      merge_group(depsgraph, jobs[i]);
+    }
+  });
+  const double merge_time = BLI_time_now_seconds() - start_time;
+
+  /* Main is not thread safe: the objects of the batches are added one after the other. */
   int batch_index = 0;
   int skipped_groups = 0;
-  for (auto &[key, objects] : groups) {
-    if (objects.size() < 2) {
-      continue;
-    }
-    const std::vector<Material *> &materials = std::get<0>(key);
-
-    /* Before merging anything: a group that is too big, or has a mesh that is not valid, stays as
-     * separate objects. */
-    int64_t group_verts = 0;
-    int64_t group_faces = 0;
-    std::string problem;
-    if (materials.size() > max_batch_materials) {
-      problem = "too many materials";
-    }
-    for (const Object *src : objects) {
-      if (!problem.empty()) {
-        break;
-      }
-      const Mesh *src_mesh = BKE_object_get_evaluated_mesh(DEG_get_evaluated(depsgraph, src));
-      if (!src_mesh) {
-        problem = "object without an evaluated mesh";
-        break;
-      }
-      group_verts += src_mesh->verts_num;
-      group_faces += src_mesh->faces_num;
-      if (group_verts > max_batch_verts || group_faces > max_batch_faces) {
-        problem = "too many vertices or faces";
-      }
-    }
-    if (!problem.empty()) {
+  for (BatchJob &job : jobs) {
+    const std::vector<Object *> &objects = *job.objects;
+    if (!job.merged) {
       CM_Warning("Static batching: " << objects.size() << " objects left unmerged ("
-                                      << problem << ", first: " << objects[0]->id.name + 2 << ")");
+                                      << job.problem << ", first: " << objects[0]->id.name + 2
+                                      << ")");
       skipped_groups++;
       continue;
     }
-
-    /* One instance per object: its evaluated mesh, with the object's own materials (they can be
-     * linked to the object rather than the mesh), at its world transform. realize_instances()
-     * merges the material lists and remaps the material indices. */
-    auto instances = std::make_unique<bke::Instances>();
-    instances->resize(int(objects.size()));
-    MutableSpan<int> handles = instances->reference_handles_for_write();
-    MutableSpan<float4x4> transforms = instances->transforms_for_write();
-    for (int i = 0; i < int(objects.size()); i++) {
-      const Object *ob_eval = DEG_get_evaluated(depsgraph, objects[i]);
-      Mesh *mesh = BKE_mesh_copy_for_eval(*BKE_object_get_evaluated_mesh(ob_eval));
-      MEM_SAFE_DELETE(mesh->mat);
-      mesh->totcol = short(materials.size());
-      mesh->mat = MEM_new_array_zeroed<Material *>(materials.size() + 1, __func__);
-      for (size_t m = 0; m < materials.size(); m++) {
-        mesh->mat[m] = materials[m];
-      }
-      handles[i] = instances->add_new_reference(
-          bke::InstanceReference(bke::GeometrySet::from_mesh(mesh)));
-      transforms[i] = ob_eval->object_to_world();
-    }
-
-    geometry::RealizeInstancesOptions options;
-    options.keep_original_ids = true;
-    options.realize_instance_attributes = false;
-    bke::GeometrySet realized = geometry::realize_instances(
-                                    bke::GeometrySet::from_instances(std::move(instances)),
-                                    options)
-                                    .geometry;
-    Mesh *merged = realized.get_component_for_write<bke::MeshComponent>().release();
-    if (!merged) {
-      skipped_groups++;
-      continue;
-    }
-    problem = batch_mesh_problem(*merged);
-    if (!problem.empty()) {
-      CM_Warning("Static batching: " << objects.size() << " objects left unmerged (" << problem
-                                      << ", first: " << objects[0]->id.name + 2 << ")");
-      BKE_id_free(nullptr, merged);
-      skipped_groups++;
-      continue;
-    }
+    Mesh *merged = job.merged;
 
     const std::string name = "StaticBatch." + std::to_string(batch_index++);
     Mesh *mesh = BKE_mesh_add(bmain, name.c_str());
@@ -227,7 +262,8 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
     BKE_view_layer_synced_ensure(*bmain, scene, view_layer);
     DEG_relations_tag_update(bmain);
     CM_Message("Static batching: " << result.merged.size() << " objects merged into "
-                                   << result.batches.size() << " batches"
+                                   << result.batches.size() << " batches in "
+                                   << int(merge_time * 1000.0) << " ms"
                                    << (skipped_groups ? ", " + std::to_string(skipped_groups) +
                                                             " groups left unmerged" :
                                                         ""));
