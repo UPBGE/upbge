@@ -108,6 +108,7 @@ struct ShadowPunctual {
   bool     active;
   bool     is_dynamic;    /* True → lives in the dynamic atlas */
   bool     needs_update;  /* True → must re-render this frame (static path only) */
+  uint32_t update_mask;   /* Faces to re-render this frame (static path only) */
 };
 
 /* -----------------------------------------------------------------------
@@ -205,7 +206,8 @@ class ShadowModule {
                        std::vector<std::unique_ptr<View>> &views,
                        const ShadowPunctual &slot,
                        int2 tile_origin,
-                       int tile_size);
+                       int tile_size,
+                       uint32_t faces);
   /* Build the faces of a slot and write them to tile_buf_. */
   void punctual_faces_build(ShadowPunctual &slot, const LightEntry &light, int tile_size);
   void punctual_tiles_write(const ShadowPunctual &slot,
@@ -214,7 +216,7 @@ class ShadowModule {
                             int atlas_res,
                             int atlas);
   /* Order independent hash of the casters touching a sphere. */
-  uint64_t caster_signature(float3 center, float radius) const;
+  uint64_t caster_signature(const ShadowPunctual &slot, int face) const;
 
   /* Dispatch the PCF 3x3 compute shader.
    * Reads G-Buffer depth + normals, writes shadow_mask_tx. */
@@ -300,7 +302,8 @@ class ShadowModule {
     uint64_t light_uid;
     float4x4 face_view0;
     float4x4 proj;
-    uint64_t signature;
+    /* Per face: the sum of the keys of the casters its frustum holds. */
+    uint64_t face_signature[6];
     uint32_t face_mask;
     bool     valid;
     bool     used;        /* Claimed by a light this frame */

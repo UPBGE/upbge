@@ -440,15 +440,39 @@ void ShadowModule::punctual_tiles_write(
   }
 }
 
-uint64_t ShadowModule::caster_signature(float3 center, float radius) const
+uint64_t ShadowModule::caster_signature(const ShadowPunctual &slot, int face) const
 {
-  /* Sum of the keys of every caster box touching the sphere: changes when
-   * one of them moves, deforms, appears or disappears. */
+  /* Sum of the keys of every caster box touching the frustum of the face, within the radius of
+   * the light: changes when one of them moves, deforms, appears or disappears. The face is the
+   * view of the tile: a caster outside it is not drawn there, whatever it does. */
+  const float4x4 &view = slot.face_view[face];
+  const float tan_half = 1.0f / slot.proj[0][0];
+  const float r2 = slot.radius * slot.radius;
   uint64_t sum = 0;
-  const float r2 = radius * radius;
   for (const CasterRecord &c : casters_) {
-    const float3 d = math::max(math::abs(center - c.center) - c.half_size, float3(0.0f));
-    if (math::dot(d, d) <= r2) {
+    const float3 d = math::max(math::abs(slot.position - c.center) - c.half_size, float3(0.0f));
+    if (math::dot(d, d) > r2) {
+      continue;
+    }
+    /* The box in the view of the face: the center, and the half size along each view axis. */
+    const float3 center = math::transform_point(view, c.center);
+    float3 half;
+    for (int i = 0; i < 3; i++) {
+      half[i] = fabsf(view[0][i]) * c.half_size.x + fabsf(view[1][i]) * c.half_size.y +
+                fabsf(view[2][i]) * c.half_size.z;
+    }
+    /* Outside one of the four side planes |x|, |y| <= tan_half * depth, with the depth along -Z:
+     * the value of g(p) = tan_half * -z - sign * p[axis] is positive inside, and its greatest
+     * value over the box is the one at the center plus the half size along the normal. */
+    bool outside = false;
+    for (int axis = 0; axis < 2 && !outside; axis++) {
+      for (int sign = -1; sign <= 1 && !outside; sign += 2) {
+        const float value = -tan_half * center.z - float(sign) * center[axis];
+        const float extent = tan_half * half.z + half[axis];
+        outside = (value + extent) < 0.0f;
+      }
+    }
+    if (!outside) {
       sum += c.key;
     }
   }
@@ -589,15 +613,27 @@ void ShadowModule::end_sync()
   /* Static tiles are redrawn only when what they hold would change. */
   for (ShadowPunctual &slot : static_punctual_) {
     StaticTileCache &cache = static_cache_[slot.atlas_index];
-    const uint64_t signature = caster_signature(slot.position, slot.radius);
-    slot.needs_update = !cache.valid || cache.light_uid != slot.uid ||
-                        cache.signature != signature || cache.proj != slot.proj ||
-                        cache.face_view0 != slot.face_view[0] || cache.face_mask != slot.face_mask;
+    /* The whole tile when the light itself changed, else the faces whose casters changed. */
+    const bool light_changed = !cache.valid || cache.light_uid != slot.uid ||
+                               cache.proj != slot.proj || cache.face_view0 != slot.face_view[0] ||
+                               cache.face_mask != slot.face_mask;
+    slot.update_mask = 0;
+    for (int f = 0; f < slot.face_count; f++) {
+      if ((slot.face_mask & (1u << f)) == 0) {
+        cache.face_signature[f] = 0;
+        continue;
+      }
+      const uint64_t signature = caster_signature(slot, f);
+      if (light_changed || cache.face_signature[f] != signature) {
+        slot.update_mask |= 1u << f;
+      }
+      cache.face_signature[f] = signature;
+    }
+    slot.needs_update = slot.update_mask != 0;
     cache.light_uid = slot.uid;
     cache.face_mask = slot.face_mask;
     cache.face_view0 = slot.face_view[0];
     cache.proj = slot.proj;
-    cache.signature = signature;
     cache.valid = true;
 
     const int first = tile_count_;
@@ -754,11 +790,12 @@ void ShadowModule::render_punctual(Framebuffer &fb,
                                    std::vector<std::unique_ptr<View>> &views,
                                    const ShadowPunctual &slot,
                                    int2 tile_origin,
-                                   int tile_size)
+                                   int tile_size,
+                                   uint32_t faces)
 {
   const int face_size = face_size_get(tile_size, slot.face_count);
   for (int f = 0; f < slot.face_count; f++) {
-    if ((slot.face_mask & (1u << f)) == 0) {
+    if ((faces & slot.face_mask & (1u << f)) == 0) {
       continue;
     }
     View &view = view_ensure(views, int(slot.atlas_index) * 6 + f, "Shadow.Punctual");
@@ -817,9 +854,18 @@ void ShadowModule::render_static_atlas()
       continue;
     }
     const int2 origin = static_tile_origin(p.atlas_index);
-    clear_rect(static_fb_, origin, int2(STATIC_TILE_SIZE));
-    render_punctual(static_fb_, static_views_, p, origin, STATIC_TILE_SIZE);
+    /* Only the faces that changed: a cube packs 3x2 faces, a spot has the tile to itself. */
+    const int face_size = face_size_get(STATIC_TILE_SIZE, p.face_count);
+    for (int f = 0; f < p.face_count; f++) {
+      if (p.update_mask & (1u << f)) {
+        clear_rect(static_fb_,
+                   face_origin_get(origin, face_size, p.face_count, f),
+                   int2(p.face_count == 6 ? face_size : STATIC_TILE_SIZE));
+      }
+    }
+    render_punctual(static_fb_, static_views_, p, origin, STATIC_TILE_SIZE, p.update_mask);
     p.needs_update = false;
+    p.update_mask = 0;
     static_local_moments_dirty_ = true;
   }
 
@@ -853,7 +899,7 @@ void ShadowModule::render_dynamic_atlas()
     const int2 origin = int2(int(p.atlas_index) % tiles_per_side,
                              int(p.atlas_index) / tiles_per_side) *
                         DYNAMIC_TILE_SIZE;
-    render_punctual(dynamic_fb_, dynamic_views_, p, origin, DYNAMIC_TILE_SIZE);
+    render_punctual(dynamic_fb_, dynamic_views_, p, origin, DYNAMIC_TILE_SIZE, p.face_mask);
   }
 
   GPU_framebuffer_viewport_reset(dynamic_fb_);
