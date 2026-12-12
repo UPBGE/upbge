@@ -290,10 +290,9 @@ class RENDER_PT_eevee_game_performance(EEVEEGameRenderPanel, Panel):
         props = context.scene.eevee
 
         col = layout.column()
-        col.prop(props, "game_batch_cell_auto")
-        sub = col.column()
-        sub.active = not props.game_batch_cell_auto
-        sub.prop(props, "game_batch_cell_size")
+        col.prop(props, "game_batch_cell_mode")
+        if props.game_batch_cell_mode == 'MANUAL':
+            col.prop(props, "game_batch_cell_size")
         col.prop(props, "light_threshold")
 
 

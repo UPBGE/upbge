@@ -2919,6 +2919,12 @@ enum eEEVEEGameUpscaleQuality {
   SCE_EEVEE_GAME_UPSCALE_PERFORMANCE = 4,
 };
 
+/** #SceneEEVEE.game_batch_cell_mode: how the cell size of the static batches is chosen. */
+enum eEEVEEGameBatchCellMode {
+  SCE_EEVEE_GAME_BATCH_CELL_AUTO = 0,
+  SCE_EEVEE_GAME_BATCH_CELL_MANUAL = 1,
+};
+
 /** #SceneEEVEE.game_gi_method: diffuse light of the surfaces beyond the screen. */
 enum eEEVEEGameGIMethod {
   /** Baked irradiance volumes of the light probes, the world lighting elsewhere. */
@@ -3065,8 +3071,8 @@ struct SceneEEVEE {
   int game_gi_ray_count = 128;
   /** #eEEVEEGameGIResolution. */
   char game_gi_resolution = SCE_EEVEE_GAME_GI_RES_MEDIUM;
-  /** Static batching: the cell size is computed from the scene, not game_batch_cell_size. */
-  char game_batch_cell_auto = 0;
+  /** #eEEVEEGameBatchCellMode: automatic, or #game_batch_cell_size. */
+  char game_batch_cell_mode = SCE_EEVEE_GAME_BATCH_CELL_AUTO;
   char _pad4[2] = {};
   /** Radiosity bake: edge length of the surface patches. */
   float game_gi_patch_size = 1.0f;

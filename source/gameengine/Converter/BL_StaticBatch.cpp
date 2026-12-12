@@ -230,7 +230,7 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
     candidates.push_back({ob, std::move(materials), center});
   }
 
-  const bool cell_auto = scene->eevee.game_batch_cell_auto != 0;
+  const bool cell_auto = scene->eevee.game_batch_cell_mode == SCE_EEVEE_GAME_BATCH_CELL_AUTO;
   float cell = scene->eevee.game_batch_cell_size;
   if (cell_auto) {
     Array<float3> centers(candidates.size());

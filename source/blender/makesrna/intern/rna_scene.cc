@@ -9914,12 +9914,24 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       {0, nullptr, 0, nullptr, nullptr},
   };
 
-  prop = RNA_def_property(srna, "game_batch_cell_auto", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "game_batch_cell_auto", 1);
-  RNA_def_property_ui_text(prop,
-                           "Automatic Batch Cell Size",
-                           "Choose the cell size of the static batches from the extent of the "
-                           "objects and their number, instead of the size set by hand");
+  static const EnumPropertyItem eevee_game_batch_cell_mode_items[] = {
+      {SCE_EEVEE_GAME_BATCH_CELL_AUTO,
+       "AUTO",
+       0,
+       "Automatic",
+       "Choose the cell size from the extent of the objects and their number"},
+      {SCE_EEVEE_GAME_BATCH_CELL_MANUAL,
+       "MANUAL",
+       0,
+       "Manual",
+       "Use the cell size set by hand"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "game_batch_cell_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, eevee_game_batch_cell_mode_items);
+  RNA_def_property_ui_text(
+      prop, "Batch Cells", "How the cell size of the static batches is chosen");
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
 
   prop = RNA_def_property(srna, "game_batch_cell_size", PROP_FLOAT, PROP_DISTANCE);
