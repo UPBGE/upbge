@@ -215,6 +215,8 @@ void GameInstance::begin_sync()
   lights.begin_sync();
   shadows.begin_sync();
   velocity.begin_sync();
+  /* Before the objects: it makes them track their motion. */
+  motion_blur.begin_sync();
   volume.begin_sync();
   volume_probes.begin_sync();
   sphere_probes.begin_sync();

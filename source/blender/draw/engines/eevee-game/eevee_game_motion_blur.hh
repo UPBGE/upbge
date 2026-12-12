@@ -31,8 +31,12 @@ class MotionBlurModule {
  public:
   MotionBlurModule(class GameInstance &inst) : inst_(inst) {}
 
-  /* Reads the scene settings. Before PipelineModule::sync(): the motion buffer only gets the
-   * camera motion of the static pixels when something reads it. */
+  /* Reads whether it is enabled. Before the object sync: objects are only tracked when
+   * something reads their motion. */
+  void begin_sync();
+
+  /* Builds the passes. Before PipelineModule::sync(): the motion buffer only gets the camera
+   * motion of the static pixels when something reads it. */
   void sync();
 
   bool enabled() const

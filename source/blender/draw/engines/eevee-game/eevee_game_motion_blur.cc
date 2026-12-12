@@ -11,7 +11,7 @@
 
 namespace blender::eevee_game {
 
-void MotionBlurModule::sync()
+void MotionBlurModule::begin_sync()
 {
   const Scene *scene = inst_.scene;
   const ViewLayer *view_layer = inst_.view_layer;
@@ -19,9 +19,14 @@ void MotionBlurModule::sync()
   enabled_ = !inst_.is_overlay_pass && (scene->r.mode & R_MBLUR) != 0 &&
              scene->r.motion_blur_shutter > 0.0f &&
              (view_layer == nullptr || (view_layer->layflag & SCE_LAY_MOTION_BLUR) != 0);
+}
+
+void MotionBlurModule::sync()
+{
   if (!enabled_) {
     return;
   }
+  const Scene *scene = inst_.scene;
 
   /* Fraction of the last frame's motion blurred on each side of the frame. The motion buffer
    * holds previous minus current position; the gather reads it twice (RG swizzled to RGRG),
@@ -45,6 +50,8 @@ void MotionBlurModule::sync()
   data.motion_scale = float2(scale.x, -scale.y);
   data.depth_scale = scene->eevee.motion_blur_depth_scale;
   data.target_size_inv = 1.0f / float2(inst_.film.render_extent_get());
+  /* Longest blur in pixels: no limit but the image itself (the shader clamps to it). */
+  data.motion_max_offset_px = math::length(float2(inst_.film.render_extent_get()));
   data_.push_update();
 
   /* The gather offsets its samples along the motion by a per-pixel noise. With a temporal
