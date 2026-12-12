@@ -8,7 +8,8 @@
 # engine (output, physics, game, material nodes...) list 'BLENDER_EEVEE_GAME' in their own
 # COMPAT_ENGINES. Most settings are the EEVEE properties: EEVEE-Game reads the same scene data.
 
-from bpy.types import Panel
+from bpy.types import Operator, Panel
+from bpy.props import BoolProperty
 
 
 class EEVEEGameButtonsPanel:
@@ -290,10 +291,91 @@ class RENDER_PT_eevee_game_performance(EEVEEGameRenderPanel, Panel):
         props = context.scene.eevee
 
         col = layout.column()
+        col.prop(props, "light_threshold")
+
+
+class RENDER_PT_eevee_game_performance_batching(EEVEEGameRenderPanel, Panel):
+    bl_label = "Static Batching"
+    bl_parent_id = "RENDER_PT_eevee_game_performance"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        props = context.scene.eevee
+
+        col = layout.column()
         col.prop(props, "game_batch_cell_mode")
         if props.game_batch_cell_mode == 'MANUAL':
             col.prop(props, "game_batch_cell_size")
-        col.prop(props, "light_threshold")
+
+        row = layout.row(align=True)
+        row.operator("render.eevee_game_batch_mark_static", text="Mark Static").mark = True
+        row.operator("render.eevee_game_batch_mark_static", text="Clear").mark = False
+
+
+def batch_skip_reason(ob):
+    """Why the object cannot be marked for static batching, or None when it can."""
+    if ob.type != 'MESH':
+        return "not a mesh"
+    if ob.hide_render:
+        return "hidden in renders"
+    if ob.instance_type != 'NONE' or ob.instance_collection is not None:
+        return "instances"
+    if ob.game.physics_type not in {'STATIC', 'NO_COLLISION'}:
+        return "dynamic physics"
+    if ob.rigid_body is not None:
+        return "rigid body"
+    if ob.parent is not None:
+        return "has a parent"
+    if ob.animation_data is not None and (ob.animation_data.action or ob.animation_data.drivers):
+        return "animated"
+    game = ob.game
+    if game.sensors or game.controllers or game.actuators or game.components:
+        return "has game logic"
+    return None
+
+
+class RENDER_OT_eevee_game_batch_mark_static(Operator):
+    """Mark the static meshes of the scene for static batching, or clear the mark of all"""
+    bl_idname = "render.eevee_game_batch_mark_static"
+    bl_label = "Mark Static Objects for Batching"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    mark: BoolProperty(
+        name="Mark",
+        description="Mark the static meshes, otherwise clear the mark of every object",
+        default=True,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene is not None
+
+    def execute(self, context):
+        changed = 0
+        skipped = {}
+        for ob in context.scene.objects:
+            if ob.type != 'MESH':
+                continue
+            if not self.mark:
+                if ob.game.use_static_batch:
+                    ob.game.use_static_batch = False
+                    changed += 1
+                continue
+            reason = batch_skip_reason(ob)
+            if reason is not None:
+                skipped[reason] = skipped.get(reason, 0) + 1
+                continue
+            if not ob.game.use_static_batch:
+                ob.game.use_static_batch = True
+                changed += 1
+        if self.mark:
+            detail = ", ".join(f"{n} {reason}" for reason, n in sorted(skipped.items()))
+            self.report({'INFO'}, f"{changed} objects marked" + (f" (left out: {detail})" if detail else ""))
+        else:
+            self.report({'INFO'}, f"{changed} objects cleared")
+        return {'FINISHED'}
 
 
 # -----------------------------------------------------------------------------
@@ -565,6 +647,8 @@ classes = (
     RENDER_PT_eevee_game_bloom,
     RENDER_PT_eevee_game_shadows,
     RENDER_PT_eevee_game_performance,
+    RENDER_PT_eevee_game_performance_batching,
+    RENDER_OT_eevee_game_batch_mark_static,
     WORLD_PT_eevee_game_sun,
     WORLD_PT_eevee_game_mist,
     OBJECT_PT_eevee_game_batching,
