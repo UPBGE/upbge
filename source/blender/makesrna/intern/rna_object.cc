@@ -3167,7 +3167,7 @@ static void rna_def_object_game_settings(BlenderRNA *brna)
                            "Static Batch",
                            "Merge with the other static batch objects of the same materials at "
                            "game start: drawn as one object, transform and visibility no longer "
-                           "followed");
+                           "followed. Objects with levels of detail, or used as one, are not merged");
 
   /* is this used anywhere ? */
   prop = RNA_def_property(srna, "use_activity_culling", PROP_BOOLEAN, PROP_NONE);

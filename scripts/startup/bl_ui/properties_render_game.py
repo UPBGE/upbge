@@ -314,7 +314,7 @@ class RENDER_PT_eevee_game_performance_batching(EEVEEGameRenderPanel, Panel):
         row.operator("render.eevee_game_batch_mark_static", text="Clear").mark = False
 
 
-def batch_skip_reason(ob):
+def batch_skip_reason(ob, lod_sources):
     """Why the object cannot be marked for static batching, or None when it can."""
     if ob.type != 'MESH':
         return "not a mesh"
@@ -322,6 +322,10 @@ def batch_skip_reason(ob):
         return "hidden in renders"
     if ob.instance_type != 'NONE' or ob.instance_collection is not None:
         return "instances"
+    if len(ob.lod_levels) > 1:
+        return "levels of detail"
+    if ob in lod_sources:
+        return "used as a level of detail"
     if ob.game.physics_type not in {'STATIC', 'NO_COLLISION'}:
         return "dynamic physics"
     if ob.rigid_body is not None:
@@ -355,6 +359,9 @@ class RENDER_OT_eevee_game_batch_mark_static(Operator):
     def execute(self, context):
         changed = 0
         skipped = {}
+        lod_sources = {
+            level.object for ob in context.blend_data.objects if len(ob.lod_levels) > 1 for level in ob.lod_levels
+        }
         for ob in context.scene.objects:
             if ob.type != 'MESH':
                 continue
@@ -363,7 +370,7 @@ class RENDER_OT_eevee_game_batch_mark_static(Operator):
                     ob.game.use_static_batch = False
                     changed += 1
                 continue
-            reason = batch_skip_reason(ob)
+            reason = batch_skip_reason(ob, lod_sources)
             if reason is not None:
                 skipped[reason] = skipped.get(reason, 0) + 1
                 continue

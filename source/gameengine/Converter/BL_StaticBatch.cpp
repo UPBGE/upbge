@@ -19,11 +19,14 @@
 #include "BKE_instances.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_main.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.h"
 #include "BKE_object.hh"
+#include "BLI_listbase.hh"
 #include "BLI_listbase_iterator.hh"
 #include "BLI_math_matrix.hh"
+#include "BLI_set.hh"
 #include "BLI_task.hh"
 #include "BLI_time.hh"
 #include "DEG_depsgraph.hh"
@@ -50,7 +53,9 @@ bool is_batchable(const Object *ob)
 {
   return ob->type == OB_MESH && (ob->gameflag2 & OB_STATIC_BATCH) &&
          !(ob->gameflag & OB_DUPLI_UPBGE) && !(ob->visibility_flag & OB_HIDE_RENDER) &&
-         ob->instance_collection == nullptr;
+         ob->instance_collection == nullptr &&
+         /* A merged mesh cannot change its level of detail. */
+         BLI_listbase_count_at_most(&ob->lodlevels, 2) <= 1;
 }
 
 /* A batch is skipped, and its objects drawn as they are, when it could not be converted or
@@ -205,9 +210,21 @@ BL_StaticBatchResult BL_BuildStaticBatches(Main *bmain, Scene *scene, Depsgraph 
     float3 center;
   };
   std::vector<Candidate> candidates;
+  /* The level of detail switch reads the evaluated mesh of the object of the level, which a merged
+   * (hidden) object no longer has. */
+  Set<const Object *> lod_sources;
+  for (const Object &ob : bmain->objects) {
+    if (BLI_listbase_count_at_most(&ob.lodlevels, 2) > 1) {
+      for (const LodLevel &level : ob.lodlevels) {
+        lod_sources.add(level.source);
+      }
+    }
+  }
   for (Base &base : *BKE_view_layer_object_bases_get(view_layer)) {
     Object *ob = base.object;
-    if (!(base.flag & BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT) || !is_batchable(ob)) {
+    if (!(base.flag & BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT) || !is_batchable(ob) ||
+        lod_sources.contains(ob))
+    {
       continue;
     }
     Object *ob_eval = DEG_get_evaluated(depsgraph, ob);

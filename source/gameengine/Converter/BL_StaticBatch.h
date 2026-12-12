@@ -12,7 +12,8 @@
  *
  * The flagged objects stay game objects, with their logic and physics, but are not drawn: the
  * batches draw them. Their transform and visibility are not followed once merged, and their
- * texture coordinates in object or generated space become those of the batch.
+ * texture coordinates in object or generated space become those of the batch. Objects with levels
+ * of detail, and the ones used as a level, are never merged: they switch their mesh one by one.
  */
 
 #pragma once
