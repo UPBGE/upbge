@@ -143,7 +143,7 @@ class ShadowModule {
    * Called once per mesh from SyncModule::sync_mesh(). uid is the stable
    * ObjectKey hash. Feeds the cascade near plane and the caster signatures
    * that decide which static tiles are re-rendered. */
-  void sync_object(Object *ob, uint64_t uid);
+  bool sync_object(Object *ob, uint64_t uid);
 
   /* Render both shadow atlases, then dispatch the PCF compute pass that
    * writes shadow_mask_tx for the deferred lighting pass. */

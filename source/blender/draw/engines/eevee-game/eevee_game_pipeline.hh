@@ -123,10 +123,11 @@ class PipelineModule {
   {
     return opaque_layer_.prepass_forward_velocity_ps;
   }
-  /* Casters drawn from the lights only, after the opaque prepass. */
-  PassMain &shadow_casters_get()
+  /* The shadow casters, drawn from the lights only: the ones that stay where they are, and the
+   * ones that move. */
+  PassMain &shadow_casters_get(bool dynamic)
   {
-    return shadow_casters_ps_;
+    return dynamic ? shadow_dynamic_casters_ps_ : shadow_casters_ps_;
   }
   /* Fixed EEVEE interface of a generated shader drawn outside the geometry
    * passes (world capture, volume properties): globals, sampling and the
@@ -169,8 +170,11 @@ class PipelineModule {
   /* Render pass and cryptomatte outputs some infos declare; never read back.
    * Their image slots overlap the volume property ones. */
   void render_pass_outputs_bind(PassSimple &pass);
-  /* Depth-only bucket of the shadow casters without a camera prepass. */
-  PassMain::Sub *shadow_caster_add(blender::Material *blender_mat, GPUMaterial *gpumat);
+  /* Depth-only bucket of the shadow casters. */
+  PassMain::Sub *shadow_caster_add(blender::Material *blender_mat,
+                                   GPUMaterial *gpumat,
+                                   bool dynamic,
+                                   bool opaque);
   /* A decal object, drawn after the G-Buffer pass (see eevee_game_surf_decal_frag.glsl).
    * `gpumat` from MaterialModule::decal_material_get(). */
   void decal_add(Object *ob, GPUMaterial *gpumat, ResourceHandleRange res_handle);
@@ -214,8 +218,10 @@ class PipelineModule {
     PassSimple lighting_ps_{"Deferred.Lighting"};
   } opaque_layer_;
 
-  /* Blended surfaces have no opaque prepass to cast shadows with. */
+  /* Shadow casters: a depth pass per light view, apart from the camera prepass. The ones that
+   * move are apart from the others, whose shadow maps are cached. */
   PassMain shadow_casters_ps_{"Shadow.Casters"};
+  PassMain shadow_dynamic_casters_ps_{"Shadow.DynamicCasters"};
 
   /* Decals, one sub-pass each, in sync order: each rewrites the G-Buffer the next one reads. The
    * framebuffer only has the radiance, for their emission. */

@@ -48,6 +48,8 @@ static inline eevee::eMaterialGeometry to_material_geometry(const Object *ob)
 struct MaterialPass {
   GPUMaterial    *gpumat   = nullptr;
   PassMain::Sub  *sub_pass = nullptr;
+  /* Shadow casters only: the same draw for the casters that move (Material::shadow). */
+  PassMain::Sub  *dynamic_sub_pass = nullptr;
 };
 
 struct Material {
@@ -60,7 +62,8 @@ struct Material {
   MaterialPass prepass;
   /* Main surface shading (deferred G-Buffer fill or forward) */
   MaterialPass shading;
-  /* Shadow map rendering */
+  /* Shadow map rendering: the depth of the casters seen from the lights, in one pass for the
+   * casters that stay where they are (cached shadow maps) and one for those that move. */
   MaterialPass shadow;
   /* Transparent overlap masking (forward only) */
   MaterialPass overlap_masking;
@@ -150,7 +153,8 @@ class MaterialModule {
                                  blender::Material *blender_mat,
                                  eevee::eMaterialPipeline pipeline_type,
                                  eevee::eMaterialGeometry geometry_type,
-                                 bool shadow_caster = false);
+                                 bool shadow_caster = false,
+                                 bool opaque_caster = false);
 
   /** Create/update a Material entry in material_map_ for this object+material combination. */
   Material &material_sync(Object *ob,
@@ -171,6 +175,7 @@ class MaterialModule {
   Map<uint64_t, PassMain::Sub *>    shader_map_;
   /* Same, for the shadow-only casters (PipelineModule::shadow_caster_add). */
   Map<uint64_t, PassMain::Sub *>    shadow_shader_map_;
+  Map<uint64_t, PassMain::Sub *>    shadow_dynamic_shader_map_;
 
   MaterialArray material_array_;
 

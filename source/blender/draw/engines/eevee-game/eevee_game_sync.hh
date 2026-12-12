@@ -66,7 +66,10 @@ class SyncModule {
   /** Volume object: voxelized from its grids. */
   void sync_volume(Object *ob, const ObjectRef &ob_ref);
   /** Particle hair of a mesh, drawn with the object's resource handle. */
-  void sync_hair_particles(Object *ob, const ObjectRef &ob_ref, ResourceHandleRange res_handle);
+  void sync_hair_particles(Object *ob,
+                           const ObjectRef &ob_ref,
+                           ResourceHandleRange res_handle,
+                           bool shadow_dynamic);
 
   /** Register a light object into LightModule. */
   void sync_light(Object *ob, ObjectHandle &handle);

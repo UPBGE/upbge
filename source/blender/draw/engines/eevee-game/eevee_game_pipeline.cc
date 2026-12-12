@@ -180,15 +180,14 @@ void PipelineModule::begin_sync()
     /* No "next" step without motion blur. */
     pass->bind_ubo(VELOCITY_CAMERA_NEXT_BUF, &camera_curr_buf_);
   }
-  {
-    /* `eevee_surf_depth` of the blended surfaces, from the lights only. */
-    PassMain &pass = shadow_casters_ps_;
-    pass.init();
-    pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
-    pass.bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
-    pass.bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
-    pass.bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
-    pass.bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
+  for (PassMain *pass : {&shadow_casters_ps_, &shadow_dynamic_casters_ps_}) {
+    /* `eevee_surf_depth` of the casters, from the lights only. */
+    pass->init();
+    pass->bind_texture(RBUFS_UTILITY_TEX_SLOT, eevee_utility_tx_);
+    pass->bind_ubo(UNIFORM_BUF_SLOT, &eevee_uniform_buf_);
+    pass->bind_ubo(PIPELINE_BUF_SLOT, &eevee_pipeline_buf_);
+    pass->bind_ubo(RAYTRACE_BUF_SLOT, &eevee_raytrace_buf_);
+    pass->bind_ssbo(SAMPLING_BUF_SLOT, &eevee_sampling_buf_);
   }
   {
     /* `eevee_surf_deferred` + render pass and cryptomatte outputs. */
@@ -949,15 +948,19 @@ void PipelineModule::render_pass_outputs_bind(PassSimple &pass)
 }
 
 PassMain::Sub *PipelineModule::shadow_caster_add(blender::Material *blender_mat,
-                                                 GPUMaterial *gpumat)
+                                                 GPUMaterial *gpumat,
+                                                 bool dynamic,
+                                                 bool opaque)
 {
-  /* Same depth state as the opaque prepass the atlases are drawn with. */
+  /* Same depth state as the opaque prepass, without the color. The opaque surfaces keep the
+   * culling of the camera, as when the prepass was their caster. */
   DRWState state = DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_GREATER_EQUAL |
                    DRW_STATE_CLIP_CONTROL_UNIT_RANGE;
-  if (blender_mat->blend_flag & MA_BL_CULL_BACKFACE_SHADOW) {
+  if (blender_mat->blend_flag & (opaque ? MA_BL_CULL_BACKFACE : MA_BL_CULL_BACKFACE_SHADOW)) {
     state |= DRW_STATE_CULL_BACK;
   }
-  PassMain::Sub &sub = shadow_casters_ps_.sub(GPU_material_get_name(gpumat));
+  PassMain::Sub &sub = (dynamic ? shadow_dynamic_casters_ps_ : shadow_casters_ps_)
+                           .sub(GPU_material_get_name(gpumat));
   sub.state_set(state);
   sub.shader_set(GPU_material_get_shader(gpumat));
   return &sub;

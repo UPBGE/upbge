@@ -679,14 +679,14 @@ void ShadowModule::end_sync()
   }
 }
 
-void ShadowModule::sync_object(Object *ob, uint64_t uid)
+bool ShadowModule::sync_object(Object *ob, uint64_t uid)
 {
   if (ob->visibility_flag & OB_HIDE_SHADOW) {
-    return;
+    return false;
   }
   const std::optional<Bounds<float3>> bounds = BKE_object_boundbox_eval_cached_get(ob);
   if (!bounds) {
-    return;
+    return false;
   }
   /* World AABB of the local box in center / half size form: the half size
    * along a world axis is |row| . local half size (Arvo), exact for a box. */
@@ -708,6 +708,8 @@ void ShadowModule::sync_object(Object *ob, uint64_t uid)
   key = mix64(key ^ ob->runtime->last_update_geometry);
   casters_.push_back({wc, we, key});
   casters_signature_ += key;
+  /* Every caster is drawn into the cached maps for now: none is taken as one that moves. */
+  return false;
 }
 
 /* =========================================================================
@@ -756,21 +758,15 @@ void ShadowModule::render_tile(Framebuffer &fb, View &view, int2 tile_origin, in
 {
   GPU_framebuffer_viewport_set(fb, tile_origin.x, tile_origin.y, tile_size, tile_size);
 
-  /* Shadow casters are the opaque depth prepass drawn from the light. Same
-   * draws, same material depth shaders (alpha clip included), and the
-   * Manager culls them against this view's own frustum. No second geometry
-   * pass has to be built or kept in sync with the first.
-   *
-   * Consequence: the atlas stores what those shaders write, reversed depth
-   * (1 = near the light, 0 = far), tested with GREATER_EQUAL. */
-  inst_->manager->submit(inst_->pipelines.prepass_opaque_get(), view);
-  inst_->manager->submit(inst_->pipelines.prepass_opaque_velocity_get(), view);
-  inst_->manager->submit(inst_->pipelines.prepass_forward_get(), view);
-  inst_->manager->submit(inst_->pipelines.prepass_forward_velocity_get(), view);
-  /* Blended surfaces, which have no opaque prepass. */
-  PassMain &casters = inst_->pipelines.shadow_casters_get();
-  if (!casters.is_empty()) {
-    inst_->manager->submit(casters, view);
+  /* Shadow casters are the depth shaders of the materials (alpha clip included) drawn from the
+   * light, and the Manager culls them against this view's own frustum. The atlas stores what
+   * those shaders write, reversed depth (1 = near the light, 0 = far), tested with
+   * GREATER_EQUAL. */
+  for (const bool dynamic : {false, true}) {
+    PassMain &casters = inst_->pipelines.shadow_casters_get(dynamic);
+    if (!casters.is_empty()) {
+      inst_->manager->submit(casters, view);
+    }
   }
 }
 

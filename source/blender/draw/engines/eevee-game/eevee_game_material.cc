@@ -135,6 +135,7 @@ void MaterialModule::begin_sync()
   material_map_.clear();
   shader_map_.clear();
   shadow_shader_map_.clear();
+  shadow_dynamic_shader_map_.clear();
 }
 
 void MaterialModule::end_sync()
@@ -208,7 +209,8 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
                                                blender::Material *blender_mat,
                                                eMaterialPipeline pipeline_type,
                                                eMaterialGeometry geometry_type,
-                                               bool shadow_caster)
+                                               bool shadow_caster,
+                                               bool opaque_caster)
 {
   bNodeTree *ntree = blender_mat->nodetree ? blender_mat->nodetree : default_surface->nodetree;
 
@@ -281,9 +283,18 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
   PassMain::Sub *shader_sub = bucket_map.lookup_or_add_cb(key_hash, [&]() {
     /* First object using this shader: create the sub-pass bucket in the pipeline */
     return shadow_caster ?
-               inst_.pipelines.shadow_caster_add(blender_mat, matpass.gpumat) :
+               inst_.pipelines.shadow_caster_add(blender_mat, matpass.gpumat, false, opaque_caster) :
                inst_.pipelines.material_add(ob, blender_mat, matpass.gpumat, pipeline_type);
   });
+  if (shadow_caster) {
+    /* The casters that move are drawn apart: the maps of the others stay cached. */
+    PassMain::Sub *dynamic_sub = shadow_dynamic_shader_map_.lookup_or_add_cb(key_hash, [&]() {
+      return inst_.pipelines.shadow_caster_add(blender_mat, matpass.gpumat, true, opaque_caster);
+    });
+    matpass.dynamic_sub_pass = &dynamic_sub->sub(GPU_material_get_name(matpass.gpumat));
+    matpass.dynamic_sub_pass->material_set(
+        *inst_.manager, matpass.gpumat, true, inst_.anisotropic_filtering);
+  }
 
   if (shader_sub != nullptr) {
     /* Each material gets its own sub of the shader sub so per-material uniforms
@@ -380,14 +391,6 @@ Material &MaterialModule::material_sync(Object *ob,
       m.shading.sub_pass = nullptr;
     }
 
-    /* No dedicated shadow pass for surfaces with a depth prepass:
-     * ShadowModule draws that prepass from each light (see
-     * ShadowModule::render_tile). MAT_PIPE_SHADOW would compile EEVEE's
-     * virtual shadow map shader, which writes through page tables this engine
-     * does not have. Blended surfaces get theirs below.
-     * Limitation: for prepass casters, per-object shadow visibility
-     * (OB_HIDE_SHADOW, or shadow only objects hidden from the camera) is not
-     * honoured yet. */
     m.shadow = MaterialPass();
 
     m.has_surface = GPU_material_has_surface_output(m.shading.gpumat);
@@ -416,6 +419,17 @@ Material &MaterialModule::material_sync(Object *ob,
                                    MAT_PIPE_PREPASS_DEFERRED,
                                    geometry_type,
                                    true);
+    }
+    /* The opaque surfaces cast with the depth shader of their material (alpha clip included),
+     * in passes of their own: the shadow maps keep the casters that stay where they are apart
+     * from the ones that move (see ShadowModule::sync_object). MAT_PIPE_SHADOW would compile
+     * EEVEE's virtual shadow map shader, which writes through page tables this engine does not
+     * have. Shadow only objects hidden from the camera do not cast. */
+    else if (m.has_surface && !m.is_alpha_blend_transparent && !hide_on_camera &&
+             !(ob->visibility_flag & OB_HIDE_SHADOW))
+    {
+      m.shadow = material_pass_get(
+          ob, blender_mat, MAT_PIPE_PREPASS_DEFERRED, geometry_type, true, true);
     }
     /* Voxels of the dynamic global illumination: the opaque surfaces the light probes see (the
      * blended ones would block the light like walls). */
