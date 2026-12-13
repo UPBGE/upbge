@@ -183,7 +183,9 @@ void MaterialModule::queue_texture_loading(GPUMaterial *gpumat)
 {
   ListBaseT<GPUMaterialTexture> textures = GPU_material_textures(gpumat);
   for (GPUMaterialTexture *tex : ListBaseWrapper<GPUMaterialTexture>(textures)) {
-    if (tex->ima) {
+    /* A video or render texture replaces some images: there is nothing to load, and the
+     * loading functions would release that texture, which they do not own. */
+    if (tex->ima && !tex->ima->runtime->gpu_texture_override) {
       const bool use_tile_mapping = tex->tiled_mapping_name[0];
       ImageUser *iuser = tex->iuser_available ? &tex->iuser : nullptr;
       if (!BKE_image_has_gpu_material_texture(tex->ima, iuser, use_tile_mapping)) {
