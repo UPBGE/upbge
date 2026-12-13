@@ -1084,6 +1084,75 @@ DrawFilter draw_filter_from_viewport_object_for_select(const DRWContext &draw_ct
 }
 }  // namespace
 
+/* UPBGE */
+/**
+ * Mesh of the level of detail that `ob` draws at `position`, null to draw its own one. Nothing is
+ * changed on the object: its instances share it, and each one takes its own level.
+ */
+static ID *lod_mesh_get(Depsgraph *depsgraph,
+                        const Object &ob,
+                        const float3 &position,
+                        const float3 &camera_pos)
+{
+  if (ob.type != OB_MESH || ob.mode != OB_MODE_OBJECT || BLI_listbase_is_empty(&ob.lodlevels)) {
+    return nullptr;
+  }
+  const float distance2 = math::distance_squared(position, camera_pos);
+  const LodLevel *selected = nullptr;
+  for (const LodLevel &level : ob.lodlevels) {
+    if (distance2 < level.distance * level.distance) {
+      break;
+    }
+    if (level.source && level.source->type == OB_MESH) {
+      selected = &level;
+    }
+  }
+  /* The first level is the object itself. */
+  if (selected == nullptr || selected == ob.lodlevels.first()) {
+    return nullptr;
+  }
+  const Object *lod_ob = DEG_get_evaluated(depsgraph, DEG_get_original(selected->source));
+  /* A level that the depsgraph does not evaluate has no mesh to give. */
+  ID *lod_data = lod_ob->runtime->data_eval;
+  return (lod_data && GS(lod_data->name) == ID_ME) ? lod_data : nullptr;
+}
+
+/** Draws an object that is not an instance with the mesh of its level of detail. */
+static void draw_with_lod(Depsgraph *depsgraph,
+                          ObjectRef &ob_ref,
+                          const float3 &camera_pos,
+                          FunctionRef<void(ObjectRef &)> draw_object_cb)
+{
+  Object &ob = *ob_ref.object;
+  ID *lod_data = ob_ref.is_dupli() ?
+                     nullptr :
+                     lod_mesh_get(depsgraph, ob, ob.object_to_world().location(), camera_pos);
+  if (lod_data == nullptr) {
+    draw_object_cb(ob_ref);
+    return;
+  }
+  /* Only while the object is synced: the evaluated object keeps its own geometry. */
+  const ObjectType type = ObjectType(ob.type);
+  auto *data = ob.data;
+  ID *data_eval = ob.runtime->data_eval;
+  bke::GeometrySet *geometry_set = ob.runtime->geometry_set_eval;
+  const auto geometry_types = ob.runtime->contained_geometry_types;
+  const std::optional<Bounds<float3>> bounds = ob.runtime->bounds_eval;
+  void *py_instance = ob.id.py_instance;
+
+  BKE_object_replace_data_on_shallow_copy(&ob, lod_data);
+  draw_object_cb(ob_ref);
+
+  ob.type = type;
+  ob.data = data;
+  ob.runtime->data_eval = data_eval;
+  ob.runtime->geometry_set_eval = geometry_set;
+  ob.runtime->contained_geometry_types = geometry_types;
+  ob.runtime->bounds_eval = bounds;
+  ob.id.py_instance = static_cast<decltype(ob.id.py_instance)>(py_instance);
+}
+/* End of UPBGE */
+
 /**
  * Iterate the scene, invoking `draw_object_cb` for objects and duplis that
  * `should_draw_object_cb` accepts.
@@ -1111,7 +1180,9 @@ DrawFilter draw_filter_from_viewport_object_for_select(const DRWContext &draw_ct
 static void foreach_obref_in_scene(
     DRWContext &draw_ctx,
     FunctionRef<DrawFilter(Object &, const DupliObject *dupli)> should_draw_object_cb,
-    FunctionRef<void(ObjectRef &)> draw_object_cb)
+    FunctionRef<void(ObjectRef &)> draw_object_cb,
+    /* UPBGE: camera position to draw the levels of detail, null to draw the objects as they are. */
+    const float3 *lod_camera_pos = nullptr)
 {
   DupliList duplilist;
   Map<InstancesKey, VectorList<DupliObject *>> dupli_map;
@@ -1189,6 +1260,16 @@ static void foreach_obref_in_scene(
 
       if (!DEG_iterator_dupli_is_visible(&dupli, eval_mode)) {
         continue;
+      }
+
+      /* UPBGE: each instance takes its own level of detail. The list is built for this draw, and
+       * the key below groups the instances by the data they draw. */
+      if (lod_camera_pos && dupli.ob_data == dupli.ob->data) {
+        if (ID *lod_data = lod_mesh_get(
+                depsgraph, *dupli.ob, float3(dupli.mat[3]), *lod_camera_pos))
+        {
+          dupli.ob_data = lod_data;
+        }
       }
 
       /* TODO: Optimize.
@@ -2501,31 +2582,6 @@ DRWTextStore *DRW_text_cache_ensure()
 /** \name Main Draw Loops (DRW_draw)
  * \{ */
 
-/* UPBGE */
-static void update_lods(Depsgraph *depsgraph, draw::ObjectRef &obref, float camera_pos[3])
-{
-  if (obref.is_dupli()) {
-    /* It would eventually be possible in DEG_iterator_temp_object_from_dupli
-     * to change DupliObject.ob_data on the fly... To be investigated.
-     */
-    return;
-  }
-  Object *ob_eval = obref.object;
-  Object *ob_orig = DEG_get_original(ob_eval);
-  BKE_object_lod_update(ob_orig, camera_pos);
-
-  if (ob_orig->currentlod) {
-    Object *base_eval = DEG_get_evaluated(depsgraph, ob_orig);
-    Object *lod_ob = BKE_object_lod_meshob_get(ob_orig);
-    Object *eval_lod_ob = DEG_get_evaluated(depsgraph, lod_ob);
-    if (base_eval->runtime->data_eval != eval_lod_ob->runtime->data_eval) {
-      BKE_object_free_derived_caches(ob_eval);
-      BKE_object_eval_assign_data(ob_eval, (ID *)eval_lod_ob->runtime->data_eval, false);
-    }
-  }
-}
-/* End of UPBGE */
-
 /**
  * Used for both regular and off-screen drawing.
  * The global `DRWContext` needs to be set before calling this function.
@@ -2554,12 +2610,17 @@ static void drw_draw_render_loop_3d(DRWContext &draw_ctx, RenderEngineType *engi
   draw_ctx.engines_init_and_sync([&](DupliCacheManager &duplis, ExtractionGraph &extraction) {
     /* Only iterate over objects for internal engines or when overlays are enabled */
     if (do_populate_loop) {
-      foreach_obref_in_scene(draw_ctx, should_draw_object, [&](ObjectRef &ob_ref) {
-        /* UPBGE */
-        update_lods(depsgraph, ob_ref, draw_ctx.rv3d->viewinv[3]);
-        /* End of UPBGE */
+      /* UPBGE */
+      const float3 camera_pos(draw_ctx.rv3d->viewinv[3]);
+      auto populate = [&](ObjectRef &ob_ref) {
         drw_engines_cache_populate(ob_ref, duplis, extraction);
-      });
+      };
+      foreach_obref_in_scene(
+          draw_ctx,
+          should_draw_object,
+          [&](ObjectRef &ob_ref) { draw_with_lod(depsgraph, ob_ref, camera_pos, populate); },
+          &camera_pos);
+      /* End of UPBGE */
     }
   });
 
