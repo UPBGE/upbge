@@ -11,6 +11,10 @@
 #include "Exception.h"
 #include "ImageBase.h"
 
+namespace blender::gpu {
+class Texture;
+}  // namespace blender::gpu
+
 // source states
 const int SourceError = -1;
 const int SourceEmpty = 0;
@@ -75,6 +79,20 @@ class VideoBase : public ImageBase {
       m_status = SourceStopped;
       return true;
     }
+    return false;
+  }
+
+  /* Sources that decode on the GPU deliver their frames as textures, without a CPU buffer. */
+
+  /// true when the frames are GPU textures, r_size receives the size of the picture
+  virtual bool usesGPUFrames(short r_size[2])
+  {
+    return false;
+  }
+  /** Write the current frame into target, unless serial says it already holds it.
+   * Returns true when the target holds a picture. */
+  virtual bool updateGPUFrame(double ts, blender::gpu::Texture *target, unsigned int &serial)
+  {
     return false;
   }
 

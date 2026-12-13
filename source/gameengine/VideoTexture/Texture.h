@@ -15,6 +15,9 @@
 
 #include "../imbuf/IMB_imbuf.hh"
 
+namespace blender {
+struct GPUPixelBuffer;
+}  // namespace blender
 namespace blender::gpu {
 class Texture;
 }  // namespace blender::gpu
@@ -56,6 +59,18 @@ class Texture : public EXP_Value {
 
   // cached result of dynamic_cast<ImageRender*>
   bool m_isImageRender;
+  // cached result of dynamic_cast<VideoBase*>
+  bool m_isVideo;
+
+  /* Staging buffers for video frames decoded on the CPU. One is written per new frame, they are
+   * rotated so a buffer still read by an earlier frame in flight is not overwritten. */
+  static constexpr int PIXEL_BUFFER_COUNT = 3;
+  blender::GPUPixelBuffer *m_pixelBuffers[PIXEL_BUFFER_COUNT];
+  int m_pixelBufferIndex;
+  size_t m_pixelBufferSize;
+
+  // frame of a video decoded on the GPU that m_modifiedGPUTexture holds
+  unsigned int m_gpuFrameSerial;
 
   Texture();
   virtual ~Texture();
@@ -63,6 +78,9 @@ class Texture : public EXP_Value {
   virtual std::string GetName();
 
   void Close();
+  void FreePixelBuffers();
+  void ensureGPUTexture(const short size[2]);
+  void uploadVideoFrame(const unsigned int *texture, const short size[2]);
   void SetSource(PyImage *source);
 
   // load texture
@@ -72,6 +90,8 @@ class Texture : public EXP_Value {
                    blender::gpu::TextureFormat format);
 
   static void FreeAllTextures(KX_Scene *scene);
+  // close what uses the GPU outside of the textures, at engine exit
+  static void FreeVideoDecoders();
 
   EXP_PYMETHOD_DOC(Texture, close);
   EXP_PYMETHOD_DOC(Texture, refresh);

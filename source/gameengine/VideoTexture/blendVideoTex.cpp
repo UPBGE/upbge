@@ -182,6 +182,11 @@ PyMODINIT_FUNC initVideoTexturePythonBinding(void)
   PyModule_AddIntConstant(m, "SOURCE_PLAYING", SourcePlaying);
   PyModule_AddIntConstant(m, "SOURCE_STOPPED", SourceStopped);
 
+  /* Clocks of a video, VideoFFmpeg.syncMode. */
+  PyModule_AddIntConstant(m, "SYNC_NONE", 0);
+  PyModule_AddIntConstant(m, "SYNC_AUDIO", 1);
+  PyModule_AddIntConstant(m, "SYNC_ACTUATOR", 2);
+
   PyModule_AddIntConstant(m, "IMB_BLEND_MIX", IMB_BLEND_MIX);
   PyModule_AddIntConstant(m, "IMB_BLEND_ADD", IMB_BLEND_ADD);
   PyModule_AddIntConstant(m, "IMB_BLEND_SUB", IMB_BLEND_SUB);

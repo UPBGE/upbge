@@ -27,8 +27,11 @@ extern "C" {
 }
 
 #  include "VideoBase.h"
+#  include "VideoHardware.h"
 
 #  define CACHE_FRAME_SIZE 10
+/* Frames decoded on the GPU: each one holds a shared image, about 50 MB of video memory at 8K. */
+#  define HW_CACHE_FRAME_SIZE 4
 #  define CACHE_PACKET_SIZE 30
 
 // type VideoFFmpeg declaration
@@ -78,6 +81,55 @@ class VideoFFmpeg : public VideoBase {
   {
     m_deinterlace = deinterlace;
   }
+  /** Close the videos that decode on the GPU or play sound. To call before those modules are shut
+   * down, python objects can live longer than them. */
+  static void releaseEngineResources();
+
+  enum SyncMode { SyncNone = 0, SyncAudio = 1, SyncActuator = 2 };
+
+  /// play the sound of the file, only for files
+  void setAudio(bool enable);
+  bool getAudio(void)
+  {
+    return m_audioEnabled;
+  }
+  void setAudioVolume(float volume)
+  {
+    m_audioVolume = volume;
+  }
+  float getAudioVolume(void)
+  {
+    return m_audioVolume;
+  }
+  /// seconds the sound is delayed with respect to the picture
+  void setAudioDelay(float delay)
+  {
+    m_audioDelay = delay;
+  }
+  float getAudioDelay(void)
+  {
+    return m_audioDelay;
+  }
+  /// follow the clock of a sound actuator, nullptr or None to stop
+  void setActuator(PyObject *actuator);
+  PyObject *getActuator(void)
+  {
+    return m_actuator;
+  }
+  SyncMode getSyncMode(void);
+
+
+  /// is the video decoded on the GPU?
+  bool isHardwareDecoded(void)
+  {
+    return m_hardware != nullptr;
+  }
+  virtual bool isImageAvailable(void)
+  {
+    return m_avail || m_gpuAvail;
+  }
+  virtual bool usesGPUFrames(short r_size[2]);
+  virtual bool updateGPUFrame(double ts, blender::gpu::Texture *target, unsigned int &serial);
   char *getImageName(void)
   {
     return (m_isImage) ? (char *)m_imageName.c_str() : nullptr;
@@ -152,6 +204,61 @@ class VideoFFmpeg : public VideoBase {
     return m_frameRate * m_baseFrameRate;
   }
 
+  /// GPU decoder, nullptr when decoding on the CPU
+  VideoHardware *m_hardware;
+  /// frame read without the cache when decoding on the GPU
+  AVFrame *m_frameHW;
+  /// frame of the current time when decoding on the GPU
+  AVFrame *m_frameCurrent;
+  /// incremented for each new m_frameCurrent
+  unsigned int m_serial;
+  /// calcImage is called for a GPU frame
+  bool m_gpuRequest;
+  /// m_frameCurrent is valid until the next refresh
+  bool m_gpuAvail;
+
+  /// name the file was opened with
+  std::string m_fileName;
+  /// sound of the file, created on first use
+  class VideoAudio *m_sound;
+  bool m_audioEnabled;
+  float m_audioVolume;
+  float m_audioDelay;
+  /// python proxy of the sound actuator that gives the clock, or nullptr
+  PyObject *m_actuator;
+  /// video time of the last call, to notice a script that holds a time
+  double m_soundTime;
+  /// clock time when m_soundTime last changed
+  double m_soundWall;
+  /* The engine takes long to draw its first frame. The clock of a file starts with the second
+   * request for a picture, so that time does not count. */
+  bool m_clockStarted;
+  double m_firstRequest;
+  /* Frames of the cache, decoded on the GPU or not. */
+  int cacheSize() const;
+
+  /// match the sound and the clock of the video, actTime is the time about to be shown
+  void synchronize(double &actTime, bool externalTime);
+  /// stop the sound, the video is not running
+  void pauseSound();
+  /// discard the cache, the next frame is found by seeking
+  void forceSeek();
+
+  /// time stamp that gives the position of the decoded m_frame
+  int64_t frameTimestamp(int64_t packetDts) const;
+  /// matrix and range set in m_imgConvertCtx, -1 before the first frame
+  int m_convertColors;
+  /// convert the decoded m_frame (input is it or its deinterlaced copy) to target
+  void convertToRGB(const AVFrame *input, AVFrame *target);
+  /// open the decoder of a stream, with m_hardware when it is set
+  AVCodecContext *openCodec(AVStream *stream);
+  /// check that the first frame of the stream is really decoded on the GPU
+  bool probeHardware(AVFormatContext *formatCtx, AVCodecContext *codecCtx, int stream);
+  /// release the GPU decoder and its frames
+  void freeHardware();
+  /// continue on the CPU, when something needs the pixels
+  void switchToSoftware();
+
   /// common function to video file and capture
   int openStream(const char *filename, const AVInputFormat *inputFormat, AVDictionary **formatParams);
 
@@ -165,6 +272,10 @@ class VideoFFmpeg : public VideoBase {
   /// start thread to load the video file/capture/stream
   bool startCache();
   void stopCache();
+  /// discard the packets that the cache read and did not decode
+  void dropPackets();
+  /// next packet of the file, those left by the cache first
+  int readPacket(AVPacket *r_packet);
 
  private:
   typedef struct {

@@ -317,6 +317,7 @@ void LA_Launcher::ExitEngine()
 {
 #ifdef WITH_PYTHON
   Texture::FreeAllTextures(nullptr);
+  Texture::FreeVideoDecoders();
 #endif  // WITH_PYTHON
 
   DEV_Joystick::Close();

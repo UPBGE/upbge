@@ -33,7 +33,7 @@ class ImageBase {
   virtual bool release(void);
 
   /// is an image available
-  bool isImageAvailable(void)
+  virtual bool isImageAvailable(void)
   {
     return m_avail;
   }

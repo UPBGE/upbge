@@ -97,6 +97,9 @@ class SCA_SoundActuator : public SCA_IActuator {
 
   virtual bool Update(double curtime);
 
+  /// position of the sound in seconds, false when it is not playing
+  bool GetPlaybackPosition(double &r_position) const;
+
   EXP_Value *GetReplica();
   void ProcessReplica();
 
