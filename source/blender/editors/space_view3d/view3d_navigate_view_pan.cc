@@ -9,6 +9,7 @@
 #include "WM_api.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "view3d_intern.hh"
@@ -35,7 +36,6 @@ static const EnumPropertyItem prop_view_pan_items[] = {
     {V3D_VIEW_PANRIGHT, "PANRIGHT", 0, "Pan Right", "Pan the view to the right"},
     {V3D_VIEW_PANUP, "PANUP", 0, "Pan Up", "Pan the view up"},
     {V3D_VIEW_PANDOWN, "PANDOWN", 0, "Pan Down", "Pan the view down"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static wmOperatorStatus viewpan_invoke_impl(bContext * /*C*/,
@@ -84,8 +84,11 @@ void VIEW3D_OT_view_pan(wmOperatorType *ot)
   ot->flag = 0;
 
   /* Properties */
-  ot->prop = RNA_def_enum(
-      ot->srna, "type", prop_view_pan_items, 0, "Pan", "Direction of View Pan");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Pan")
+                 .description("Direction of View Pan")
+                 .items(prop_view_pan_items);
 }
 
 /** \} */

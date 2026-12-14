@@ -4537,6 +4537,7 @@ static BHead *read_userdef(BlendFileData *bfd, FileData *fd, BHead *bhead)
 
   for (wmKeyMap &keymap : user->user_keymaps) {
     keymap.modal_items = nullptr;
+    keymap.modal_items_num = 0;
     keymap.poll = nullptr;
     keymap.flag &= ~KEYMAP_UPDATE;
 

@@ -54,6 +54,7 @@
 #include "sculpt_undo.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "GPU_immediate.hh"
@@ -2004,7 +2005,7 @@ enum class ClothFilterType {
   Scale,
 };
 
-static EnumPropertyItem prop_cloth_filter_type[] = {
+static const EnumPropertyItem prop_cloth_filter_type[] = {
     {int(ClothFilterType::Gravity), "GRAVITY", 0, "Gravity", "Applies gravity to the simulation"},
     {int(ClothFilterType::Inflate), "INFLATE", 0, "Inflate", "Inflates the cloth"},
     {int(ClothFilterType::Expand), "EXPAND", 0, "Expand", "Expands the cloth's dimensions"},
@@ -2018,10 +2019,9 @@ static EnumPropertyItem prop_cloth_filter_type[] = {
      0,
      "Scale",
      "Scales the mesh as a soft body using the origin of the object as scale"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
-static EnumPropertyItem prop_cloth_filter_orientation_items[] = {
+static const EnumPropertyItem prop_cloth_filter_orientation_items[] = {
     {int(filter::FilterOrientation::Local),
      "LOCAL",
      0,
@@ -2037,7 +2037,6 @@ static EnumPropertyItem prop_cloth_filter_orientation_items[] = {
      0,
      "View",
      "Use the view axis to limit the force and set the gravity direction"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum eClothFilterForceAxis {
@@ -2046,11 +2045,10 @@ enum eClothFilterForceAxis {
   CLOTH_FILTER_FORCE_Z = 1 << 2,
 };
 
-static EnumPropertyItem prop_cloth_filter_force_axis_items[] = {
+static const EnumPropertyItem prop_cloth_filter_force_axis_items[] = {
     {CLOTH_FILTER_FORCE_X, "X", 0, "X", "Apply force in the X axis"},
     {CLOTH_FILTER_FORCE_Y, "Y", 0, "Y", "Apply force in the Y axis"},
     {CLOTH_FILTER_FORCE_Z, "Z", 0, "Z", "Apply force in the Z axis"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static bool cloth_filter_is_deformation_filter(ClothFilterType filter_type)
@@ -2536,53 +2534,41 @@ void SCULPT_OT_cloth_filter(wmOperatorType *ot)
 
   filter::register_operator_props(ot);
 
-  ot->prop = RNA_def_enum(ot->srna,
-                          "type",
-                          prop_cloth_filter_type,
-                          int(ClothFilterType::Gravity),
-                          "Filter Type",
-                          "Operation that is going to be applied to the mesh");
-  RNA_def_property_translation_context(ot->prop, BLT_I18NCONTEXT_OPERATOR_DEFAULT);
-  RNA_def_enum_flag(ot->srna,
-                    "force_axis",
-                    prop_cloth_filter_force_axis_items,
-                    CLOTH_FILTER_FORCE_X | CLOTH_FILTER_FORCE_Y | CLOTH_FILTER_FORCE_Z,
-                    "Force Axis",
-                    "Apply the force in the selected axis");
-  RNA_def_enum(ot->srna,
-               "orientation",
-               prop_cloth_filter_orientation_items,
-               int(filter::FilterOrientation::Local),
-               "Orientation",
-               "Orientation of the axis to limit the filter force");
-  RNA_def_float(ot->srna,
-                "cloth_mass",
-                1.0f,
-                0.0f,
-                2.0f,
-                "Cloth Mass",
-                "Mass of each simulation particle",
-                0.0f,
-                1.0f);
-  RNA_def_float(ot->srna,
-                "cloth_damping",
-                0.0f,
-                0.0f,
-                1.0f,
-                "Cloth Damping",
-                "How much the applied forces are propagated through the cloth",
-                0.0f,
-                1.0f);
-  ot->prop = RNA_def_boolean(ot->srna,
-                             "use_face_sets",
-                             false,
-                             "Use Face Sets",
-                             "Apply the filter only to the face set under the cursor");
-  ot->prop = RNA_def_boolean(ot->srna,
-                             "use_collisions",
-                             false,
-                             "Use Collisions",
-                             "Collide with other collider objects in the scene");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Filter Type")
+                 .description("Operation that is going to be applied to the mesh")
+                 .items(prop_cloth_filter_type)
+                 .default_value(int(ClothFilterType::Gravity))
+                 .translation_context(BLT_I18NCONTEXT_OPERATOR_DEFAULT);
+  srna.add_enum_flag("force_axis")
+      .label("Force Axis")
+      .description("Apply the force in the selected axis")
+      .items(prop_cloth_filter_force_axis_items)
+      .default_value(CLOTH_FILTER_FORCE_X | CLOTH_FILTER_FORCE_Y | CLOTH_FILTER_FORCE_Z);
+  srna.add_enum("orientation")
+      .label("Orientation")
+      .description("Orientation of the axis to limit the filter force")
+      .items(prop_cloth_filter_orientation_items)
+      .default_value(int(filter::FilterOrientation::Local));
+  srna.add_float("cloth_mass")
+      .label("Cloth Mass")
+      .description("Mass of each simulation particle")
+      .default_value(1.0f)
+      .range(0.0f, 2.0f)
+      .soft_range(0.0f, 1.0f)
+      .step(1);
+  srna.add_float("cloth_damping")
+      .label("Cloth Damping")
+      .description("How much the applied forces are propagated through the cloth")
+      .range(0.0f, 1.0f)
+      .step(1);
+  ot->prop = srna.add_bool("use_face_sets")
+                 .label("Use Face Sets")
+                 .description("Apply the filter only to the face set under the cursor");
+  ot->prop = srna.add_bool("use_collisions")
+                 .label("Use Collisions")
+                 .description("Collide with other collider objects in the scene");
 }
 
 }  // namespace blender::ed::sculpt_paint::cloth

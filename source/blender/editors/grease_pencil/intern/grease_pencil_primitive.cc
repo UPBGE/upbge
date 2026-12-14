@@ -27,6 +27,7 @@
 #include "WM_types.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 
@@ -1566,24 +1567,21 @@ static void grease_pencil_primitive_common_props(wmOperatorType *ot,
       {int(PrimitiveType::Circle), "CIRCLE", 0, "Circle", ""},
       {int(PrimitiveType::Arc), "ARC", 0, "Arc", ""},
       {int(PrimitiveType::Curve), "CURVE", 0, "Curve", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  PropertyRNA *prop;
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("subdivision")
+      .label("Subdivisions")
+      .description("Number of subdivisions per segment")
+      .default_value(default_subdiv)
+      .range(0, INT_MAX)
+      .skip_save();
 
-  prop = RNA_def_int(ot->srna,
-                     "subdivision",
-                     default_subdiv,
-                     0,
-                     INT_MAX,
-                     "Subdivisions",
-                     "Number of subdivisions per segment",
-                     0,
-                     INT_MAX);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-
-  RNA_def_enum(
-      ot->srna, "type", grease_pencil_primitive_type, int(default_type), "Type", "Type of shape");
+  srna.add_enum("type")
+      .label("Type")
+      .description("Type of shape")
+      .items(grease_pencil_primitive_type)
+      .default_value(int(default_type));
 }
 
 static void GREASE_PENCIL_OT_primitive_line(wmOperatorType *ot)
@@ -1736,7 +1734,6 @@ void ED_primitivetool_modal_keymap(wmKeyConfig *keyconf)
        ""},
       {int(ModalKeyMode::ChangeRadius), "CHANGE_RADIUS", 0, "Change Radius", ""},
       {int(ModalKeyMode::ChangeOpacity), "CHANGE_OPACITY", 0, "Change Opacity", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   wmKeyMap *keymap = WM_modalkeymap_find(keyconf, "Primitive Tool Modal Map");

@@ -26,6 +26,7 @@
 #include "BKE_report.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "UI_interface_layout.hh"
@@ -571,7 +572,8 @@ void ARMATURE_OT_select_linked(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* Leave disabled by default as this matches pose mode. */
-  RNA_def_boolean(ot->srna, "all_forks", false, "All Forks", "Follow forks in the parents chain");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("all_forks").label("All Forks").description("Follow forks in the parents chain");
 }
 
 /** \} */
@@ -635,9 +637,10 @@ void ARMATURE_OT_select_linked_pick(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_boolean(ot->srna, "deselect", false, "Deselect", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("deselect").label("Deselect");
   /* Leave disabled by default as this matches pose mode. */
-  RNA_def_boolean(ot->srna, "all_forks", false, "All Forks", "Follow forks in the parents chain");
+  srna.add_bool("all_forks").label("All Forks").description("Follow forks in the parents chain");
 }
 
 /** \} */
@@ -1514,10 +1517,13 @@ void ARMATURE_OT_select_deform(wmOperatorType *ot)
        "DEFORM",
        0,
        "Enabled",
-       "Select bones that have the 'deform' option enabled"},
-      {0, nullptr, 0, nullptr, nullptr}};
+       "Select bones that have the 'deform' option enabled"}};
 
-  RNA_def_enum(ot->srna, "deform", deform_items, int(BoneDeform::DEFORM), "Deform", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("deform")
+      .label("Deform")
+      .items(deform_items)
+      .default_value(int(BoneDeform::DEFORM));
 }
 
 /** \} */
@@ -1716,7 +1722,6 @@ static const EnumPropertyItem prop_similar_types[] = {
     {SIMEDBONE_COLLECTION, "BONE_COLLECTION", 0, "Bone Collection", ""},
     {SIMEDBONE_COLOR, "COLOR", 0, "Color", ""},
     {SIMEDBONE_SHAPE, "SHAPE", 0, "Shape", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static float bone_length_squared_worldspace_get(Object *ob, EditBone *ebone)
@@ -2159,8 +2164,12 @@ void ARMATURE_OT_select_similar(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  ot->prop = RNA_def_enum(ot->srna, "type", prop_similar_types, SIMEDBONE_LENGTH, "Type", "");
-  RNA_def_float(ot->srna, "threshold", 0.1f, 0.0f, 1.0f, "Threshold", "", 0.0f, 1.0f);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Type")
+                 .items(prop_similar_types)
+                 .default_value(SIMEDBONE_LENGTH);
+  srna.add_float("threshold").label("Threshold").default_value(0.1f).range(0.0f, 1.0f).step(1);
 }
 
 /** \} */
@@ -2253,7 +2262,6 @@ void ARMATURE_OT_select_hierarchy(wmOperatorType *ot)
   static const EnumPropertyItem direction_items[] = {
       {BONE_SELECT_PARENT, "PARENT", 0, "Select Parent", ""},
       {BONE_SELECT_CHILD, "CHILD", 0, "Select Child", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   /* identifiers */
@@ -2269,8 +2277,12 @@ void ARMATURE_OT_select_hierarchy(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* props */
-  RNA_def_enum(ot->srna, "direction", direction_items, BONE_SELECT_PARENT, "Direction", "");
-  RNA_def_boolean(ot->srna, "extend", false, "Extend", "Extend the selection");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("direction")
+      .label("Direction")
+      .items(direction_items)
+      .default_value(BONE_SELECT_PARENT);
+  srna.add_bool("extend").label("Extend").description("Extend the selection");
 }
 
 /** \} */
@@ -2357,9 +2369,9 @@ void ARMATURE_OT_select_mirror(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  RNA_def_boolean(
-      ot->srna, "only_active", false, "Active Only", "Only operate on the active bone");
-  RNA_def_boolean(ot->srna, "extend", false, "Extend", "Extend the selection");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("only_active").label("Active Only").description("Only operate on the active bone");
+  srna.add_bool("extend").label("Extend").description("Extend the selection");
 }
 
 /** \} */

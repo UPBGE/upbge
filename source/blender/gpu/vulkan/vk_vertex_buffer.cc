@@ -282,6 +282,7 @@ void VKVertexBuffer::release_data()
 void VKVertexBuffer::upload_data_direct(const VKBuffer &host_buffer)
 {
   host_buffer.update_immediately(data_);
+  host_buffer.flush();
 }
 
 void VKVertexBuffer::upload_data_via_staging_buffer(VKContext &context)
@@ -353,6 +354,10 @@ void VKVertexBuffer::allocate()
     vma_usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     /* Prefer host-visible memory suitable for random host access (reads). */
     alloc_flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+  }
+  else {
+    alloc_flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                     VMA_ALLOCATION_CREATE_HOST_ACCESS_ALLOW_TRANSFER_INSTEAD_BIT;
   }
 
   buffer_.create(size_alloc_get(),

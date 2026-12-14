@@ -28,6 +28,7 @@
 #include "ED_userpref.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
@@ -216,10 +217,8 @@ static void new_project_existing_directory_update(Main *bmain, Scene * /*scene*/
   }
 }
 
-static const EnumPropertyItem *new_project_existing_directory_itemf(bContext *C,
-                                                                    PointerRNA * /*ptr*/,
-                                                                    PropertyRNA * /*prop*/,
-                                                                    bool *r_free)
+static Span<EnumPropertyItem> new_project_existing_directory_itemf(
+    bContext *C, PointerRNA * /*ptr*/, PropertyRNA * /*prop*/, Vector<EnumPropertyItem> &r_items)
 {
   /* Item strings must remain valid after returning, keep them until they change. */
   static Vector<std::string> directories;
@@ -229,18 +228,14 @@ static const EnumPropertyItem *new_project_existing_directory_itemf(bContext *C,
     directories = std::move(new_directories);
   }
 
-  EnumPropertyItem *items = nullptr;
-  int totitem = 0;
   for (const int i : directories.index_range()) {
     EnumPropertyItem item = {};
     item.value = i;
     item.identifier = directories[i].c_str();
     item.name = directories[i].c_str();
-    RNA_enum_item_add(&items, &totitem, &item);
+    r_items.append(item);
   }
-  RNA_enum_item_end(&items, &totitem);
-  *r_free = true;
-  return items;
+  return r_items;
 }
 
 static bool project_new_poll(bContext *C)
@@ -439,36 +434,35 @@ void PROJECT_OT_new(wmOperatorType *ot)
   ot->poll = project_new_poll;
   ot->ui = project_new_ui;
 
-  PropertyRNA *prop;
-  prop = RNA_def_string(ot->srna, "name", "Untitled Project", 0, "Name", "Name of the project");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_property_update_runtime(prop, new_project_name_update);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_string("name")
+      .label("Name")
+      .description("Name of the project")
+      .default_value("Untitled Project")
+      .skip_save()
+      .update(new_project_name_update);
 
-  prop = RNA_def_string_dir_path(ot->srna,
-                                 "directory",
-                                 nullptr,
-                                 FILE_MAX,
-                                 "Project Root Folder",
-                                 "Project folder, created if missing");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_property_update_runtime(prop, new_project_directory_update);
+  srna.add_string("directory", PROP_DIRPATH)
+      .label("Project Root Folder")
+      .description("Project folder, created if missing")
+      .maxlength(FILE_MAX)
+      .skip_save()
+      .update(new_project_directory_update);
 
-  prop = RNA_def_boolean(
-      ot->srna, "update_directory_from_name", false, "Update Directory From Name", "");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  srna.add_bool("update_directory_from_name")
+      .label("Update Directory From Name")
+      .skip_save()
+      .hidden();
 
   /* Choice of folder when a blend file is open, used if `directory` is not set. */
-  prop = RNA_def_enum(ot->srna,
-                      "existing_directory",
-                      rna_enum_dummy_NULL_items,
-                      0,
-                      "Project Root Folder",
-                      "Folder of the current file or one of its parents, to turn into a project");
-  RNA_def_enum_funcs(prop, new_project_existing_directory_itemf);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_property_flag(prop, PROP_ENUM_NO_TRANSLATE);
-  RNA_def_property_update_runtime(prop, new_project_existing_directory_update);
+  srna.add_enum("existing_directory")
+      .label("Project Root Folder")
+      .description("Folder of the current file or one of its parents, to turn into a project")
+      .items(rna_enum_dummy_NULL_items)
+      .items_func(new_project_existing_directory_itemf)
+      .skip_save()
+      .enum_no_translate()
+      .update(new_project_existing_directory_update);
 }
 
 /** \} */
@@ -562,13 +556,11 @@ void PROJECT_OT_open(wmOperatorType *ot)
                                  FILE_DEFAULTDISPLAY,
                                  FILE_SORT_DEFAULT);
 
-  PropertyRNA *prop = RNA_def_boolean(ot->srna,
-                                      "skip_save_check",
-                                      false,
-                                      "Skip check to prevent unsaved changes from being lost",
-                                      "");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("skip_save_check")
+      .label("Skip check to prevent unsaved changes from being lost")
+      .skip_save()
+      .hidden();
 }
 
 /** \} */
@@ -627,13 +619,11 @@ void PROJECT_OT_close(wmOperatorType *ot)
   ot->exec = project_close_exec;
   ot->poll = has_vaild_project_poll;
 
-  PropertyRNA *prop = RNA_def_boolean(ot->srna,
-                                      "skip_save_check",
-                                      false,
-                                      "Skip check to prevent unsaved changes from being lost",
-                                      "");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("skip_save_check")
+      .label("Skip check to prevent unsaved changes from being lost")
+      .skip_save()
+      .hidden();
 }
 
 /** \} */
@@ -738,13 +728,11 @@ static void project_asset_library_add_ui(bContext * /*C*/, wmOperator *op)
   }
 }
 
-static const EnumPropertyItem *custom_library_type_itemf(bContext * /*C*/,
-                                                         PointerRNA * /*ptr*/,
-                                                         PropertyRNA * /*prop*/,
-                                                         bool *r_free)
+static Span<EnumPropertyItem> custom_library_type_itemf(bContext * /*C*/,
+                                                        PointerRNA * /*ptr*/,
+                                                        PropertyRNA * /*prop*/,
+                                                        Vector<EnumPropertyItem> & /*r_items*/)
 {
-  *r_free = false;
-
   if (USER_EXPERIMENTAL_TEST(&U, use_remote_asset_libraries)) {
     /* Experimental flag is enabled, just return all items. */
     return custom_library_type_items;
@@ -753,7 +741,7 @@ static const EnumPropertyItem *custom_library_type_itemf(bContext * /*C*/,
   /* Since the Remote item is the first in the list, we can just return a pointer to
    * the 2nd item in the list, when remote asset libraries should be hidden. */
   BLI_assert(custom_library_type_items[0].value == int(bUserAssetLibraryAddType::Remote));
-  return custom_library_type_items + 1;
+  return custom_library_type_items.drop_front(1);
 }
 
 void PROJECT_OT_asset_library_add(wmOperatorType *ot)
@@ -780,38 +768,35 @@ void PROJECT_OT_asset_library_add(wmOperatorType *ot)
   /* Copy the RNA values are copied into the operator to avoid repetition. */
   StructRNA *type_ref = RNA_UserAssetLibrary;
 
+  rna::StructBuilder srna = ot->srna;
   { /* Name. */
     const char *prop_id = "name";
     const PropertyRNA *prop_ref = RNA_struct_type_find_property(type_ref, prop_id);
-    PropertyRNA *prop = RNA_def_string(ot->srna,
-                                       prop_id,
-                                       nullptr,
-                                       sizeof(bUserExtensionRepo::name),
-                                       RNA_property_ui_name_raw(prop_ref),
-                                       RNA_property_ui_description_raw(prop_ref));
-    RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+    srna.add_string(prop_id)
+        .label(RNA_property_ui_name_raw(prop_ref))
+        .description(RNA_property_ui_description_raw(prop_ref))
+        .maxlength(sizeof(bUserExtensionRepo::name))
+        .skip_save();
   }
 
   { /* Remote Path. */
     const char *prop_id = "remote_url";
     const PropertyRNA *prop_ref = RNA_struct_type_find_property(type_ref, prop_id);
-    PropertyRNA *prop = RNA_def_string(ot->srna,
-                                       prop_id,
-                                       nullptr,
-                                       sizeof(bUserAssetLibrary::remote_url),
-                                       RNA_property_ui_name_raw(prop_ref),
-                                       RNA_property_ui_description_raw(prop_ref));
-    RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+    srna.add_string(prop_id)
+        .label(RNA_property_ui_name_raw(prop_ref))
+        .description(RNA_property_ui_description_raw(prop_ref))
+        .maxlength(sizeof(bUserAssetLibrary::remote_url))
+        .skip_save();
   }
 
-  ot->prop = RNA_def_enum(ot->srna,
-                          "type",
-                          custom_library_type_items,
-                          int(bUserAssetLibraryAddType::Local),
-                          "Type",
-                          "The kind of asset library to add");
-  RNA_def_enum_funcs(ot->prop, custom_library_type_itemf);
-  RNA_def_property_flag(ot->prop, PROP_SKIP_SAVE | PROP_HIDDEN);
+  ot->prop = srna.add_enum("type")
+                 .label("Type")
+                 .description("The kind of asset library to add")
+                 .items(custom_library_type_items)
+                 .default_value(int(bUserAssetLibraryAddType::Local))
+                 .items_func(custom_library_type_itemf)
+                 .hidden()
+                 .skip_save();
 }
 
 /** \} */
@@ -890,7 +875,8 @@ void PROJECT_OT_asset_library_remove(wmOperatorType *ot)
 
   ot->flag = OPTYPE_INTERNAL;
 
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "", 0, 1000);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index").label("Index").range(0, INT_MAX).soft_range(0, 1000);
 }
 
 /** \} */
@@ -911,7 +897,6 @@ static constexpr EnumPropertyItem project_variable_type_items[] = {
     {VariableType::FILEPATH, "FILEPATH", 0, "Filepath Variable", ""},
     {VariableType::INTEGER, "INTEGER", 0, "Integer Variable", ""},
     {VariableType::FLOAT, "FLOAT", 0, "Float Variable", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static wmOperatorStatus project_variable_add_exec(bContext *C, wmOperator *op)
@@ -965,13 +950,14 @@ void PROJECT_OT_variable_add(wmOperatorType *ot)
 
   ot->flag = OPTYPE_INTERNAL;
 
-  ot->prop = RNA_def_enum(ot->srna,
-                          "variable_type",
-                          project_variable_type_items,
-                          int(bke::ProjectVariableType::STRING),
-                          "Variable Type",
-                          "The kind of variable type to add");
-  RNA_def_property_flag(ot->prop, PROP_SKIP_SAVE | PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("variable_type")
+                 .label("Variable Type")
+                 .description("The kind of variable type to add")
+                 .items(project_variable_type_items)
+                 .default_value(int(bke::ProjectVariableType::STRING))
+                 .hidden()
+                 .skip_save();
 }
 
 /** \} */
@@ -1024,7 +1010,6 @@ enum DirectionType {
 static constexpr EnumPropertyItem project_variable_move_items[] = {
     {DirectionType::UP, "UP", 0, "Move Up", ""},
     {DirectionType::DOWN, "DOWN", 0, "Move Down", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static wmOperatorStatus project_variable_move_exec(bContext *C, wmOperator *op)
 {
@@ -1057,13 +1042,13 @@ void PROJECT_OT_variable_move(wmOperatorType *ot)
 
   ot->flag = OPTYPE_INTERNAL;
 
-  ot->prop = RNA_def_enum(ot->srna,
-                          "direction",
-                          project_variable_move_items,
-                          0,
-                          "Move Direction",
-                          "Which direction to move the variable");
-  RNA_def_property_flag(ot->prop, PROP_SKIP_SAVE | PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("direction")
+                 .label("Move Direction")
+                 .description("Which direction to move the variable")
+                 .items(project_variable_move_items)
+                 .hidden()
+                 .skip_save();
 }
 
 /** \} */

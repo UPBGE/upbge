@@ -36,6 +36,14 @@ class VKStorageBuffer : public StorageBuf {
   /** Indicates the mapped read buffer is currently the target of an async copy. */
   mutable std::atomic_bool read_if_ready_in_use_ = false; // upbge
 
+  /**
+   * Is there data uploaded to the GPU buffer.
+   *
+   * Is used to determine if the buffer could be uploaded directly from the CPU without a staging
+   * buffer.
+   */
+  bool data_uploaded_ = false;
+
  public:
   VKStorageBuffer(size_t size, GPUUsageType usage, const char *name);
   ~VKStorageBuffer();

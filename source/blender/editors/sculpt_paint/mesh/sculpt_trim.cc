@@ -31,6 +31,7 @@
 #include "ED_sculpt.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "WM_api.hh"
@@ -55,7 +56,7 @@ enum class OperationType {
 
 /* Intersect is not exposed in the UI because it does not work correctly with symmetry (it deletes
  * the symmetrical part of the mesh in the first symmetry pass). */
-static EnumPropertyItem operation_types[] = {
+static const EnumPropertyItem operation_types[] = {
     {int(OperationType::Difference),
      "DIFFERENCE",
      0,
@@ -67,14 +68,13 @@ static EnumPropertyItem operation_types[] = {
      0,
      "Join",
      "Join the new mesh as separate geometry, without performing any boolean operation"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum class OrientationType {
   View = 0,
   Surface = 1,
 };
-static EnumPropertyItem orientation_types[] = {
+static const EnumPropertyItem orientation_types[] = {
     {int(OrientationType::View),
      "VIEW",
      0,
@@ -85,7 +85,6 @@ static EnumPropertyItem orientation_types[] = {
      0,
      "Surface",
      "Use the surface normal to orientate the trimming shape"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum class ExtrudeMode {
@@ -93,7 +92,7 @@ enum class ExtrudeMode {
   Fixed = 1,
 };
 
-static EnumPropertyItem extrude_modes[] = {
+static const EnumPropertyItem extrude_modes[] = {
     {int(ExtrudeMode::Project),
      "PROJECT",
      0,
@@ -104,7 +103,6 @@ static EnumPropertyItem extrude_modes[] = {
      0,
      "Fixed",
      "Align trim geometry orthogonally for a shape with 90 degree angles"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem solver_items[] = {
@@ -123,7 +121,6 @@ static const EnumPropertyItem solver_items[] = {
      0,
      "Manifold",
      "Fastest solver that works only on manifold meshes but gives better results"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 struct TrimOperation {
@@ -704,51 +701,39 @@ static void init_operation(gesture::GestureData &gesture_data, wmOperator &op)
 
 static void operator_properties(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .description("Mouse location")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
 
-  prop = RNA_def_int_vector(ot->srna,
-                            "location",
-                            2,
-                            nullptr,
-                            INT_MIN,
-                            INT_MAX,
-                            "Location",
-                            "Mouse location",
-                            INT_MIN,
-                            INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  srna.add_enum("trim_mode")
+      .label("Trim Mode")
+      .description(nullptr)
+      .items(operation_types)
+      .default_value(int(OperationType::Difference));
+  srna.add_bool("use_cursor_depth")
+      .label("Use Cursor for Depth")
+      .description(
+          "Use cursor location and radius for the dimensions and position of the trimming shape");
+  srna.add_enum("trim_orientation")
+      .label("Shape Orientation")
+      .description(nullptr)
+      .items(orientation_types)
+      .default_value(int(OrientationType::View));
+  srna.add_enum("trim_extrude_mode")
+      .label("Extrude Mode")
+      .description(nullptr)
+      .items(extrude_modes)
+      .default_value(int(ExtrudeMode::Fixed));
 
-  RNA_def_enum(ot->srna,
-               "trim_mode",
-               operation_types,
-               int(OperationType::Difference),
-               "Trim Mode",
-               nullptr);
-  RNA_def_boolean(
-      ot->srna,
-      "use_cursor_depth",
-      false,
-      "Use Cursor for Depth",
-      "Use cursor location and radius for the dimensions and position of the trimming shape");
-  RNA_def_enum(ot->srna,
-               "trim_orientation",
-               orientation_types,
-               int(OrientationType::View),
-               "Shape Orientation",
-               nullptr);
-  RNA_def_enum(ot->srna,
-               "trim_extrude_mode",
-               extrude_modes,
-               int(ExtrudeMode::Fixed),
-               "Extrude Mode",
-               nullptr);
-
-  RNA_def_enum(ot->srna,
-               "trim_solver",
-               solver_items,
-               int(blender::geometry::boolean::Solver::Manifold),
-               "Solver",
-               nullptr);
+  srna.add_enum("trim_solver")
+      .label("Solver")
+      .description(nullptr)
+      .items(solver_items)
+      .default_value(int(blender::geometry::boolean::Solver::Manifold));
 }
 
 static bool can_invoke(const bContext &C)

@@ -41,7 +41,7 @@ namespace blender {
 struct BlenderRNA;
 struct StructRNA;
 
-extern const EnumPropertyItem prop_shader_output_target_items[];
+extern const Span<EnumPropertyItem> prop_shader_output_target_items;
 
 #ifdef RNA_RUNTIME
 
@@ -104,9 +104,11 @@ bool rna_Node_pair_with_output(
     ID *id, bNode *node, bContext *C, ReportList *reports, bNode *output_node);
 void rna_Node_Viewer_shortcut_node_set(PointerRNA *ptr, int value);
 
-const EnumPropertyItem *itemf_function_check(
-    const EnumPropertyItem *original_item_array,
-    FunctionRef<bool(const EnumPropertyItem *item)> value_supported);
+/** Append the items that pass \a value_supported to \a r_items. */
+Span<EnumPropertyItem> itemf_function_check(
+    Span<EnumPropertyItem> original_items,
+    FunctionRef<bool(const EnumPropertyItem *item)> value_supported,
+    Vector<EnumPropertyItem> &r_items);
 
 template<typename Accessor>
 void rna_Node_ItemArray_remove(ID *id,
@@ -206,17 +208,18 @@ void rna_Node_ItemArray_item_update(Main *bmain, Scene * /*scene*/, PointerRNA *
 }
 
 template<typename Accessor>
-const EnumPropertyItem *rna_Node_ItemArray_socket_type_itemf(bContext * /*C*/,
-                                                             PointerRNA *ptr,
-                                                             PropertyRNA * /*prop*/,
-                                                             bool *r_free)
+Span<EnumPropertyItem> rna_Node_ItemArray_socket_type_itemf(bContext * /*C*/,
+                                                            PointerRNA *ptr,
+                                                            PropertyRNA * /*prop*/,
+                                                            Vector<EnumPropertyItem> &r_items)
 {
-  *r_free = true;
   bNodeTree &ntree = *reinterpret_cast<bNodeTree *>(ptr->owner_id);
   return itemf_function_check(
-      rna_enum_node_socket_data_type_items, [&](const EnumPropertyItem *item) {
+      rna_enum_node_socket_data_type_items,
+      [&](const EnumPropertyItem *item) {
         return Accessor::supports_socket_type(eNodeSocketDatatype(item->value), ntree.type);
-      });
+      },
+      r_items);
 }
 
 template<typename Accessor>
@@ -261,17 +264,17 @@ typename Accessor::ItemT *rna_Node_ItemArray_new_with_socket_and_name(
 }
 
 template<typename Accessor>
-const EnumPropertyItem *rna_Node_ItemArray_structure_type_itemf(bContext * /*C*/,
-                                                                PointerRNA *ptr,
-                                                                PropertyRNA * /*prop*/,
-                                                                bool *r_free)
+Span<EnumPropertyItem> rna_Node_ItemArray_structure_type_itemf(bContext * /*C*/,
+                                                               PointerRNA *ptr,
+                                                               PropertyRNA * /*prop*/,
+                                                               Vector<EnumPropertyItem> &r_items)
 {
   using ItemT = typename Accessor::ItemT;
 
   const bNodeTree *ntree = reinterpret_cast<const bNodeTree *>(ptr->owner_id);
   const ItemT &item = *static_cast<const ItemT *>(ptr->data);
   const eNodeSocketDatatype socket_type = Accessor::get_socket_type(item);
-  return rna_NodeSocket_structure_type_item_filter(ntree, socket_type, r_free);
+  return rna_NodeSocket_structure_type_item_filter(ntree, socket_type, r_items);
 }
 
 void rna_NodeGroup_update(Main *bmain, Scene *scene, PointerRNA *ptr);
@@ -282,21 +285,21 @@ bool rna_NodeGroup_node_tree_poll(PointerRNA *ptr, PointerRNA value);
 
 StructRNA *define_specific_node(BlenderRNA *brna, const char *struct_name, const char *base_name);
 
-void def_group(BlenderRNA *brna, StructRNA *srna);
-void def_math(BlenderRNA *brna, StructRNA *srna);
-void def_mix_rgb(BlenderRNA *brna, StructRNA *srna);
-void def_rgb_curve(BlenderRNA *brna, StructRNA *srna);
-void def_time(BlenderRNA *brna, StructRNA *srna);
-void def_colorramp(BlenderRNA *brna, StructRNA *srna);
-void def_common_zone_input(BlenderRNA *, StructRNA *srna);
-extern const EnumPropertyItem prop_image_extension[];
-void rna_def_node_item_array_common_functions(StructRNA *srna,
+void def_group(BlenderRNA *brna, rna::StructBuilder srna);
+void def_math(BlenderRNA *brna, rna::StructBuilder srna);
+void def_mix_rgb(BlenderRNA *brna, rna::StructBuilder srna);
+void def_rgb_curve(BlenderRNA *brna, rna::StructBuilder srna);
+void def_time(BlenderRNA *brna, rna::StructBuilder srna);
+void def_colorramp(BlenderRNA *brna, rna::StructBuilder srna);
+void def_common_zone_input(BlenderRNA *, rna::StructBuilder srna);
+extern const Span<EnumPropertyItem> prop_image_extension;
+void rna_def_node_item_array_common_functions(rna::StructBuilder srna,
                                               const char *item_name,
                                               const char *accessor_name);
-void rna_def_node_item_array_new_with_socket_and_name(StructRNA *srna,
+void rna_def_node_item_array_new_with_socket_and_name(rna::StructBuilder srna,
                                                       const char *item_name,
                                                       const char *accessor_name);
-void rna_def_node_item_array_socket_item_common(StructRNA *srna,
+void rna_def_node_item_array_socket_item_common(rna::StructBuilder srna,
                                                 const char *accessor,
                                                 const bool add_socket_type,
                                                 const bool add_vector_socket_dimensions = false);

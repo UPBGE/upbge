@@ -40,6 +40,7 @@
 #include "curve_intern.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "DEG_depsgraph.hh"
@@ -758,11 +759,10 @@ void CURVE_OT_select_linked_pick(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  RNA_def_boolean(ot->srna,
-                  "deselect",
-                  false,
-                  "Deselect",
-                  "Deselect linked control points rather than selecting them");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("deselect")
+      .label("Deselect")
+      .description("Deselect linked control points rather than selecting them");
 }
 
 /** \} */
@@ -1503,8 +1503,6 @@ static const EnumPropertyItem curve_prop_similar_compare_types[] = {
     {SIM_CMP_EQ, "EQUAL", 0, "Equal", ""},
     {SIM_CMP_GT, "GREATER", 0, "Greater", ""},
     {SIM_CMP_LT, "LESS", 0, "Less", ""},
-
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum {
@@ -1519,7 +1517,6 @@ static const EnumPropertyItem curve_prop_similar_types[] = {
     {SIMCURHAND_RADIUS, "RADIUS", 0, "Radius", ""},
     {SIMCURHAND_WEIGHT, "WEIGHT", 0, "Weight", ""},
     {SIMCURHAND_DIRECTION, "DIRECTION", 0, "Direction", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void nurb_bezt_direction_worldspace_get(Object *ob,
@@ -1864,10 +1861,21 @@ void CURVE_OT_select_similar(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  ot->prop = RNA_def_enum(
-      ot->srna, "type", curve_prop_similar_types, SIMCURHAND_WEIGHT, "Type", "");
-  RNA_def_enum(ot->srna, "compare", curve_prop_similar_compare_types, SIM_CMP_EQ, "Compare", "");
-  RNA_def_float(ot->srna, "threshold", 0.1, 0.0, FLT_MAX, "Threshold", "", 0.0, 100.0);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Type")
+                 .items(curve_prop_similar_types)
+                 .default_value(SIMCURHAND_WEIGHT);
+  srna.add_enum("compare")
+      .label("Compare")
+      .items(curve_prop_similar_compare_types)
+      .default_value(SIM_CMP_EQ);
+  srna.add_float("threshold")
+      .label("Threshold")
+      .default_value(0.1)
+      .range(0.0, FLT_MAX)
+      .soft_range(0.0, 100.0)
+      .step(1);
 }
 
 /** \} */

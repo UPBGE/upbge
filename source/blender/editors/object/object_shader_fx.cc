@@ -31,6 +31,7 @@
 #include "DEG_depsgraph_build.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
@@ -312,22 +313,21 @@ static wmOperatorStatus shaderfx_add_exec(bContext *C, wmOperator *op)
   return OPERATOR_FINISHED;
 }
 
-static const EnumPropertyItem *shaderfx_add_itemf(bContext *C,
-                                                  PointerRNA * /*ptr*/,
-                                                  PropertyRNA * /*prop*/,
-                                                  bool *r_free)
+static Span<EnumPropertyItem> shaderfx_add_itemf(bContext *C,
+                                                 PointerRNA * /*ptr*/,
+                                                 PropertyRNA * /*prop*/,
+                                                 Vector<EnumPropertyItem> &r_items)
 {
   Object *ob = (C) ? context_active_object(C) : nullptr;
-  EnumPropertyItem *item = nullptr;
   const EnumPropertyItem *fx_item, *group_item = nullptr;
   const ShaderFxTypeInfo *mti;
-  int totitem = 0, a;
+  int a;
 
   if (!ob) {
     return rna_enum_object_shaderfx_type_items;
   }
 
-  for (a = 0; rna_enum_object_shaderfx_type_items[a].identifier; a++) {
+  for (a = 0; a < rna_enum_object_shaderfx_type_items.size(); a++) {
     fx_item = &rna_enum_object_shaderfx_type_items[a];
     if (fx_item->identifier[0]) {
       mti = BKE_shaderfx_get_info(ShaderFxType(fx_item->value));
@@ -344,17 +344,14 @@ static const EnumPropertyItem *shaderfx_add_itemf(bContext *C,
     }
 
     if (group_item) {
-      RNA_enum_item_add(&item, &totitem, group_item);
+      r_items.append(*group_item);
       group_item = nullptr;
     }
 
-    RNA_enum_item_add(&item, &totitem, fx_item);
+    r_items.append(*fx_item);
   }
 
-  RNA_enum_item_end(&item, &totitem);
-  *r_free = true;
-
-  return item;
+  return r_items;
 }
 
 void OBJECT_OT_shaderfx_add(wmOperatorType *ot)
@@ -373,12 +370,14 @@ void OBJECT_OT_shaderfx_add(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  ot->prop = RNA_def_enum(
-      ot->srna, "type", rna_enum_object_shaderfx_type_items, eShaderFxType_Blur, "Type", "");
-  RNA_def_enum_funcs(ot->prop, shaderfx_add_itemf);
-
-  /* Abused, for "Light"... */
-  RNA_def_property_translation_context(ot->prop, BLT_I18NCONTEXT_ID_ID);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Type")
+                 .items(rna_enum_object_shaderfx_type_items)
+                 .default_value(eShaderFxType_Blur)
+                 .items_func(shaderfx_add_itemf)
+                 /* Abused, for "Light"... */
+                 .translation_context(BLT_I18NCONTEXT_ID_ID);
 }
 
 /** \} */
@@ -389,16 +388,22 @@ void OBJECT_OT_shaderfx_add(wmOperatorType *ot)
 
 static void edit_shaderfx_properties(wmOperatorType *ot)
 {
-  PropertyRNA *prop = RNA_def_string(
-      ot->srna, "shaderfx", nullptr, MAX_NAME, "Shader", "Name of the shaderfx to edit");
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_string("shaderfx")
+      .label("Shader")
+      .description("Name of the shaderfx to edit")
+      .maxlength(MAX_NAME)
+      .hidden();
 }
 
 static void edit_shaderfx_report_property(wmOperatorType *ot)
 {
-  PropertyRNA *prop = RNA_def_boolean(
-      ot->srna, "report", false, "Report", "Create a notification after the operation");
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("report")
+      .label("Report")
+      .description("Create a notification after the operation")
+      .hidden()
+      .skip_save();
 }
 
 /**
@@ -663,8 +668,11 @@ void OBJECT_OT_shaderfx_move_to_index(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_INTERNAL;
   edit_shaderfx_properties(ot);
-  RNA_def_int(
-      ot->srna, "index", 0, 0, INT_MAX, "Index", "The index to move the effect to", 0, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index")
+      .label("Index")
+      .description("The index to move the effect to")
+      .range(0, INT_MAX);
 }
 
 /** \} */

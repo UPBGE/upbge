@@ -42,6 +42,7 @@
 #include "DEG_depsgraph_build.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_prototypes.hh"
 
@@ -931,7 +932,6 @@ static void bone_connect_to_new_parent(ListBaseT<EditBone> *edbo,
 static const EnumPropertyItem prop_editarm_make_parent_types[] = {
     {ARM_PAR_CONNECT, "CONNECTED", 0, "Connected", ""},
     {ARM_PAR_OFFSET, "OFFSET", 0, "Keep Offset", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static wmOperatorStatus armature_parent_set_exec(bContext *C, wmOperator *op)
@@ -1088,14 +1088,16 @@ void ARMATURE_OT_parent_set(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_enum(
-      ot->srna, "type", prop_editarm_make_parent_types, 0, "Parent Type", "Type of parenting");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("type")
+      .label("Parent Type")
+      .description("Type of parenting")
+      .items(prop_editarm_make_parent_types);
 }
 
 static const EnumPropertyItem prop_editarm_clear_parent_types[] = {
     {ARM_PAR_CLEAR, "CLEAR", 0, "Clear Parent", ""},
     {ARM_PAR_CLEAR_DISCONNECT, "DISCONNECT", 0, "Disconnect Bone", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void editbone_clear_parent(EditBone *ebone, int mode)
@@ -1210,12 +1212,11 @@ void ARMATURE_OT_parent_clear(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  ot->prop = RNA_def_enum(ot->srna,
-                          "type",
-                          prop_editarm_clear_parent_types,
-                          0,
-                          "Clear Type",
-                          "What way to clear parenting");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Clear Type")
+                 .description("What way to clear parenting")
+                 .items(prop_editarm_clear_parent_types);
 }
 
 /** \} */

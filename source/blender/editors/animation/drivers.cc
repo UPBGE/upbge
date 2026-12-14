@@ -37,6 +37,7 @@
 #include "WM_types.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_path.hh"
 #include "RNA_prototypes.hh"
@@ -799,7 +800,7 @@ void ANIM_copy_as_driver(ID *target_id, const char *target_path, const char *var
 
 /* Add Driver - Enum Defines ------------------------- */
 
-const EnumPropertyItem prop_driver_create_mapping_types[] = {
+static const EnumPropertyItem prop_driver_create_mapping_types_data[] = {
     /* XXX: These names need reviewing. */
     {CREATEDRIVER_MAPPING_1_N,
      "SINGLE_MANY",
@@ -828,23 +829,22 @@ const EnumPropertyItem prop_driver_create_mapping_types[] = {
      0,
      "Manually Create Later (Single)",
      "Create driver for this property only and without assigning any targets yet"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
+const Span<EnumPropertyItem> prop_driver_create_mapping_types =
+    prop_driver_create_mapping_types_data;
+
 /* Filtering callback for driver mapping types enum */
-static const EnumPropertyItem *driver_mapping_type_itemf(bContext *C,
-                                                         PointerRNA * /*owner_ptr*/,
-                                                         PropertyRNA * /*owner_prop*/,
-                                                         bool *r_free)
+static Span<EnumPropertyItem> driver_mapping_type_itemf(bContext *C,
+                                                        PointerRNA * /*owner_ptr*/,
+                                                        PropertyRNA * /*owner_prop*/,
+                                                        Vector<EnumPropertyItem> &r_items)
 {
-  const EnumPropertyItem *input = prop_driver_create_mapping_types;
-  EnumPropertyItem *item = nullptr;
+  const Span<EnumPropertyItem> input = prop_driver_create_mapping_types;
 
   PointerRNA ptr = {};
   PropertyRNA *prop = nullptr;
   int index;
-
-  int totitem = 0;
 
   if (!C) { /* needed for docs */
     return prop_driver_create_mapping_types;
@@ -855,22 +855,18 @@ static const EnumPropertyItem *driver_mapping_type_itemf(bContext *C,
   if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     const bool is_array = RNA_property_array_check(prop);
 
-    while (input->identifier) {
-      if (ELEM(input->value, CREATEDRIVER_MAPPING_1_1, CREATEDRIVER_MAPPING_NONE) || (is_array)) {
-        RNA_enum_item_add(&item, &totitem, input);
+    for (const EnumPropertyItem &item : input) {
+      if (ELEM(item.value, CREATEDRIVER_MAPPING_1_1, CREATEDRIVER_MAPPING_NONE) || (is_array)) {
+        r_items.append(item);
       }
-      input++;
     }
   }
   else {
     /* We need at least this one! */
-    RNA_enum_items_add_value(&item, &totitem, input, CREATEDRIVER_MAPPING_NONE);
+    RNA_enum_items_add_value(r_items, input, CREATEDRIVER_MAPPING_NONE);
   }
 
-  RNA_enum_item_end(&item, &totitem);
-
-  *r_free = true;
-  return item;
+  return r_items;
 }
 
 /* Add Driver (With Menu) Button Operator ------------------------ */
@@ -987,13 +983,12 @@ static void UNUSED_FUNCTION(ANIM_OT_driver_button_add_menu)(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO | OPTYPE_INTERNAL;
 
   /* properties */
-  ot->prop = RNA_def_enum(ot->srna,
-                          "mapping_type",
-                          prop_driver_create_mapping_types,
-                          0,
-                          "Mapping Type",
-                          "Method used to match target and driven properties");
-  RNA_def_enum_funcs(ot->prop, driver_mapping_type_itemf);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("mapping_type")
+                 .label("Mapping Type")
+                 .description("Method used to match target and driven properties")
+                 .items(prop_driver_create_mapping_types)
+                 .items_func(driver_mapping_type_itemf);
 }
 
 /* Add Driver Button Operator ------------------------ */
@@ -1100,7 +1095,11 @@ void ANIM_OT_driver_button_remove(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO | OPTYPE_INTERNAL;
 
   /* properties */
-  RNA_def_boolean(ot->srna, "all", true, "All", "Delete drivers for all elements of the array");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("all")
+      .label("All")
+      .description("Delete drivers for all elements of the array")
+      .default_value(true);
 }
 
 /* Edit Driver Button Operator ------------------------ */

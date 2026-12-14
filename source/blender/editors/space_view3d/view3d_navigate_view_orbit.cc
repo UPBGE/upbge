@@ -16,6 +16,7 @@
 #include "BKE_view3d_runtime.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "view3d_intern.hh"
@@ -42,7 +43,6 @@ static const EnumPropertyItem prop_view_orbit_items[] = {
     {V3D_VIEW_STEPRIGHT, "ORBITRIGHT", 0, "Orbit Right", "Orbit the view around to the right"},
     {V3D_VIEW_STEPUP, "ORBITUP", 0, "Orbit Up", "Orbit the view up"},
     {V3D_VIEW_STEPDOWN, "ORBITDOWN", 0, "Orbit Down", "Orbit the view down"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static wmOperatorStatus vieworbit_exec(bContext *C, wmOperator *op)
@@ -144,8 +144,6 @@ static wmOperatorStatus vieworbit_exec(bContext *C, wmOperator *op)
 
 void VIEW3D_OT_view_orbit(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "View Orbit";
   ot->description = "Orbit the view";
@@ -159,11 +157,13 @@ void VIEW3D_OT_view_orbit(wmOperatorType *ot)
   ot->flag = 0;
 
   /* properties */
-  prop = RNA_def_float(ot->srna, "angle", 0, -FLT_MAX, FLT_MAX, "Roll", "", -FLT_MAX, FLT_MAX);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float("angle").label("Roll").range(-FLT_MAX, FLT_MAX).step(1).skip_save();
 
-  ot->prop = RNA_def_enum(
-      ot->srna, "type", prop_view_orbit_items, 0, "Orbit", "Direction of View Orbit");
+  ot->prop = srna.add_enum("type")
+                 .label("Orbit")
+                 .description("Direction of View Orbit")
+                 .items(prop_view_orbit_items);
 }
 
 /** \} */

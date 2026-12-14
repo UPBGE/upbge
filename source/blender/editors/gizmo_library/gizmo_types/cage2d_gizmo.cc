@@ -32,6 +32,7 @@
 #include "GPU_state.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "WM_api.hh"
@@ -1436,39 +1437,39 @@ static void GIZMO_GT_cage_2d(wmGizmoType *gzt)
       {ED_GIZMO_CAGE2D_STYLE_BOX, "BOX", 0, "Box", ""},
       {ED_GIZMO_CAGE2D_STYLE_BOX_TRANSFORM, "BOX_TRANSFORM", 0, "Box Transform", ""},
       {ED_GIZMO_CAGE2D_STYLE_CIRCLE, "CIRCLE", 0, "Circle", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem rna_enum_transform[] = {
       {ED_GIZMO_CAGE_XFORM_FLAG_TRANSLATE, "TRANSLATE", 0, "Move", ""},
       {ED_GIZMO_CAGE_XFORM_FLAG_ROTATE, "ROTATE", 0, "Rotate", ""},
       {ED_GIZMO_CAGE_XFORM_FLAG_SCALE, "SCALE", 0, "Scale", ""},
       {ED_GIZMO_CAGE_XFORM_FLAG_SCALE_UNIFORM, "SCALE_UNIFORM", 0, "Scale Uniform", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem rna_enum_draw_options[] = {
       {ED_GIZMO_CAGE_DRAW_FLAG_XFORM_CENTER_HANDLE, "XFORM_CENTER_HANDLE", 0, "Center Handle", ""},
       {ED_GIZMO_CAGE_DRAW_FLAG_CORNER_HANDLES, "CORNER_HANDLES", 0, "Corner Handles", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const float unit_v2[2] = {1.0f, 1.0f};
   static const float zero_v2[2] = {0.0f, 0.0f};
-  RNA_def_float_vector(
-      gzt->srna, "dimensions", 2, unit_v2, 0, FLT_MAX, "Dimensions", "", 0.0f, FLT_MAX);
-  RNA_def_float_vector(
-      gzt->srna, "pivot", 2, zero_v2, FLT_MIN, FLT_MAX, "Pivot", "", FLT_MIN, FLT_MAX);
-  RNA_def_enum_flag(gzt->srna, "transform", rna_enum_transform, 0, "Transform Options", "");
-  RNA_def_enum(gzt->srna,
-               "draw_style",
-               rna_enum_draw_style,
-               ED_GIZMO_CAGE2D_STYLE_BOX_TRANSFORM,
-               "Draw Style",
-               "");
-  RNA_def_enum_flag(gzt->srna,
-                    "draw_options",
-                    rna_enum_draw_options,
-                    ED_GIZMO_CAGE_DRAW_FLAG_XFORM_CENTER_HANDLE,
-                    "Draw Options",
-                    "");
+  rna::StructBuilder srna = gzt->srna;
+  srna.add_float_array("dimensions", 2, PROP_XYZ)
+      .label("Dimensions")
+      .default_value(unit_v2)
+      .range(0, FLT_MAX)
+      .step(1);
+  srna.add_float_array("pivot", 2, PROP_XYZ)
+      .label("Pivot")
+      .default_value(zero_v2)
+      .range(FLT_MIN, FLT_MAX)
+      .step(1);
+  srna.add_enum_flag("transform").label("Transform Options").items(rna_enum_transform);
+  srna.add_enum("draw_style")
+      .label("Draw Style")
+      .items(rna_enum_draw_style)
+      .default_value(ED_GIZMO_CAGE2D_STYLE_BOX_TRANSFORM);
+  srna.add_enum_flag("draw_options")
+      .label("Draw Options")
+      .items(rna_enum_draw_options)
+      .default_value(ED_GIZMO_CAGE_DRAW_FLAG_XFORM_CENTER_HANDLE);
 
   WM_gizmotype_target_property_def(gzt, "matrix", PROP_FLOAT, 16);
 }

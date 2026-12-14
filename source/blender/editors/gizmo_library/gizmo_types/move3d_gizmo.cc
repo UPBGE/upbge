@@ -31,6 +31,7 @@
 #include "GPU_state.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "WM_api.hh"
@@ -452,19 +453,20 @@ static void GIZMO_GT_move_3d(wmGizmoType *gzt)
   static const EnumPropertyItem rna_enum_draw_style[] = {
       {ED_GIZMO_MOVE_STYLE_RING_2D, "RING_2D", 0, "Ring", ""},
       {ED_GIZMO_MOVE_STYLE_CROSS_2D, "CROSS_2D", 0, "Ring", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem rna_enum_draw_options[] = {
       {ED_GIZMO_MOVE_DRAW_FLAG_FILL, "FILL", 0, "Filled", ""},
       {ED_GIZMO_MOVE_DRAW_FLAG_FILL_SELECT, "FILL_SELECT", 0, "Use fill for selection test", ""},
       {ED_GIZMO_MOVE_DRAW_FLAG_ALIGN_VIEW, "ALIGN_VIEW", 0, "Align View", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  RNA_def_enum(
-      gzt->srna, "draw_style", rna_enum_draw_style, ED_GIZMO_MOVE_STYLE_RING_2D, "Draw Style", "");
-  RNA_def_enum_flag(gzt->srna, "draw_options", rna_enum_draw_options, 0, "Draw Options", "");
-  RNA_def_boolean(gzt->srna, "use_snap", false, "Use Snap", "");
+  rna::StructBuilder srna = gzt->srna;
+  srna.add_enum("draw_style")
+      .label("Draw Style")
+      .items(rna_enum_draw_style)
+      .default_value(ED_GIZMO_MOVE_STYLE_RING_2D);
+  srna.add_enum_flag("draw_options").label("Draw Options").items(rna_enum_draw_options);
+  srna.add_bool("use_snap").label("Use Snap");
 
   WM_gizmotype_target_property_def(gzt, "offset", PROP_FLOAT, 3);
 }

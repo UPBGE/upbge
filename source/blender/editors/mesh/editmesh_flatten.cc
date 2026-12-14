@@ -23,6 +23,7 @@
 #include "ED_screen.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "UI_interface.hh"
@@ -36,7 +37,6 @@ static const EnumPropertyItem prop_method_items[] = {
     {FLATTEN_BEST_FIT, "BEST_FIT", 0, "Best Fit", "Calculate a best fitting plane"},
     {FLATTEN_NORMAL, "NORMAL", 0, "Normal", "Derive plane by averaging face normals"},
     {FLATTEN_VIEW, "VIEW", 0, "View", "Flatten on a plane perpendicular to the viewing angle"},
-    {0, nullptr},
 };
 
 static wmOperatorStatus edbm_flatten_exec(bContext *C, wmOperator *op)
@@ -116,11 +116,18 @@ void MESH_OT_flatten(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_float_factor(
-      ot->srna, "factor", 1.0f, 0.0f, 1.0f, "Factor", "Flattening factor", 0.0f, 1.0f);
-  RNA_def_enum(
-      ot->srna, "method", prop_method_items, 0, "Method", "Plane on which vertices are flattened");
-  RNA_def_boolean_array(ot->srna, "lock", 3, nullptr, "Lock", "Lock editing of the axis");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float("factor", PROP_FACTOR)
+      .label("Factor")
+      .description("Flattening factor")
+      .default_value(1.0f)
+      .range(0.0f, 1.0f)
+      .step(1);
+  srna.add_enum("method")
+      .label("Method")
+      .description("Plane on which vertices are flattened")
+      .items(prop_method_items);
+  srna.add_bool_array("lock", 3).label("Lock").description("Lock editing of the axis");
 }
 
 }  // namespace blender

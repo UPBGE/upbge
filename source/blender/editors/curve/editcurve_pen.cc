@@ -31,6 +31,7 @@
 #include "curve_intern.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include <cfloat>
@@ -126,7 +127,6 @@ struct CurvePenData {
 static const EnumPropertyItem prop_handle_types[] = {
     {HD_AUTO, "AUTO", 0, "Auto", ""},
     {HD_VECT, "VECTOR", 0, "Vector", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum eClose_opt {
@@ -139,7 +139,6 @@ static const EnumPropertyItem prop_close_spline_method[] = {
     {OFF, "OFF", 0, "None", ""},
     {ON_PRESS, "ON_PRESS", 0, "On Press", "Move handles after closing the spline"},
     {ON_CLICK, "ON_CLICK", 0, "On Click", "Spline closes on release if not dragged"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void update_location_for_2d_curve(const ViewContext *vc, float location[3])
@@ -1536,7 +1535,6 @@ wmKeyMap *curve_pen_modal_keymap(wmKeyConfig *keyconf)
        0,
        "Lock Angle",
        "Move the handle along its current angle"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   wmKeyMap *keymap = WM_modalkeymap_find(keyconf, "Curve Pen Modal Map");
@@ -1852,43 +1850,39 @@ void CURVE_OT_pen(wmOperatorType *ot)
   /* properties */
   WM_operator_properties_mouse_select(ot);
 
-  RNA_def_boolean(ot->srna,
-                  "extrude_point",
-                  false,
-                  "Extrude Point",
-                  "Add a point connected to the last selected point");
-  RNA_def_enum(ot->srna,
-               "extrude_handle",
-               prop_handle_types,
-               HD_VECT,
-               "Extrude Handle Type",
-               "Type of the extruded handle");
-  RNA_def_boolean(ot->srna, "delete_point", false, "Delete Point", "Delete an existing point");
-  RNA_def_boolean(
-      ot->srna, "insert_point", false, "Insert Point", "Insert Point into a curve segment");
-  RNA_def_boolean(
-      ot->srna, "move_segment", false, "Move Segment", "Move an existing curve segment");
-  RNA_def_boolean(
-      ot->srna, "select_point", false, "Select Point", "Select a point or its handles");
-  RNA_def_boolean(ot->srna, "move_point", false, "Move Point", "Move a point or its handles");
-  RNA_def_boolean(ot->srna,
-                  "close_spline",
-                  true,
-                  "Close Spline",
-                  "Make a spline cyclic by clicking endpoints");
-  RNA_def_enum(ot->srna,
-               "close_spline_method",
-               prop_close_spline_method,
-               OFF,
-               "Close Spline Method",
-               "The condition for close spline to activate");
-  RNA_def_boolean(
-      ot->srna, "toggle_vector", false, "Toggle Vector", "Toggle between Vector and Auto handles");
-  RNA_def_boolean(ot->srna,
-                  "cycle_handle_type",
-                  false,
-                  "Cycle Handle Type",
-                  "Cycle between all four handle types");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extrude_point")
+      .label("Extrude Point")
+      .description("Add a point connected to the last selected point");
+  srna.add_enum("extrude_handle")
+      .label("Extrude Handle Type")
+      .description("Type of the extruded handle")
+      .items(prop_handle_types)
+      .default_value(HD_VECT);
+  srna.add_bool("delete_point").label("Delete Point").description("Delete an existing point");
+  srna.add_bool("insert_point")
+      .label("Insert Point")
+      .description("Insert Point into a curve segment");
+  srna.add_bool("move_segment")
+      .label("Move Segment")
+      .description("Move an existing curve segment");
+  srna.add_bool("select_point").label("Select Point").description("Select a point or its handles");
+  srna.add_bool("move_point").label("Move Point").description("Move a point or its handles");
+  srna.add_bool("close_spline")
+      .label("Close Spline")
+      .description("Make a spline cyclic by clicking endpoints")
+      .default_value(true);
+  srna.add_enum("close_spline_method")
+      .label("Close Spline Method")
+      .description("The condition for close spline to activate")
+      .items(prop_close_spline_method)
+      .default_value(OFF);
+  srna.add_bool("toggle_vector")
+      .label("Toggle Vector")
+      .description("Toggle between Vector and Auto handles");
+  srna.add_bool("cycle_handle_type")
+      .label("Cycle Handle Type")
+      .description("Cycle between all four handle types");
 }
 
 }  // namespace blender

@@ -55,6 +55,7 @@
 #include "MEM_guardedalloc.h"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "UI_interface.hh"
@@ -2126,8 +2127,6 @@ static void grease_pencil_fill_cancel(bContext *C, wmOperator *op)
 
 static void GREASE_PENCIL_OT_fill(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   ot->name = "Grease Pencil Fill";
   ot->idname = "GREASE_PENCIL_OT_fill";
   ot->description = "Fill with color the shape formed by strokes";
@@ -2139,13 +2138,16 @@ static void GREASE_PENCIL_OT_fill(wmOperatorType *ot)
 
   ot->flag = OPTYPE_UNDO | OPTYPE_REGISTER;
 
-  prop = RNA_def_boolean(
-      ot->srna, "invert", false, "Invert", "Find boundary of unfilled instead of filled regions");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("invert")
+      .label("Invert")
+      .description("Find boundary of unfilled instead of filled regions")
+      .skip_save();
 
-  prop = RNA_def_boolean(
-      ot->srna, "precision", false, "Precision", "Use precision movement for extension lines");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_bool("precision")
+      .label("Precision")
+      .description("Use precision movement for extension lines")
+      .skip_save();
 }
 
 /* Ensure a drawing at the current frame up front. For erasing, we don't want the auto-key to
@@ -2454,7 +2456,6 @@ void ED_filltool_modal_keymap(wmKeyConfig *keyconf)
       {int(FillToolModalKey::ExtensionCollide), "EXTENSION_COLLIDE", 0, "Collide Extensions", ""},
       {int(FillToolModalKey::Invert), "INVERT", 0, "Invert", ""},
       {int(FillToolModalKey::Precision), "PRECISION", 0, "Precision", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   wmKeyMap *keymap = WM_modalkeymap_find(keyconf, "Fill Tool Modal Map");

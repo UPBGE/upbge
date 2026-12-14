@@ -26,6 +26,7 @@
 #include "ED_screen.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "UI_interface.hh"
@@ -57,7 +58,6 @@ static const EnumPropertyItem prop_method_items[] = {
      "Project",
      "Project vertices onto the stroke using vertex normals and connected edges. "
      "Requires more exact annotation placement, otherwise it may do nothing"},
-    {0, nullptr},
 };
 
 static wmOperatorStatus edbm_fit_edge_loops_to_annotation_exec(bContext *C, wmOperator *op)
@@ -186,20 +186,21 @@ void MESH_OT_fit_edge_loops_to_annotation(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_float_factor(
-      ot->srna, "factor", 1.0f, 0.0f, 1.0f, "Factor", "Annotation factor", 0.0f, 1.0f);
-  RNA_def_boolean(ot->srna,
-                  "delete_strokes",
-                  false,
-                  "Delete Strokes",
-                  "Remove strokes if they have been used");
-  RNA_def_enum(ot->srna,
-               "method",
-               prop_method_items,
-               0,
-               "Method",
-               "Method of distributing the vertices over the stroke");
-  RNA_def_boolean_array(ot->srna, "lock", 3, nullptr, "Lock", "Lock editing of the axis");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float("factor", PROP_FACTOR)
+      .label("Factor")
+      .description("Annotation factor")
+      .default_value(1.0f)
+      .range(0.0f, 1.0f)
+      .step(1);
+  srna.add_bool("delete_strokes")
+      .label("Delete Strokes")
+      .description("Remove strokes if they have been used");
+  srna.add_enum("method")
+      .label("Method")
+      .description("Method of distributing the vertices over the stroke")
+      .items(prop_method_items);
+  srna.add_bool_array("lock", 3).label("Lock").description("Lock editing of the axis");
 }
 
 }  // namespace blender

@@ -246,17 +246,16 @@ static void node_rna(StructRNA *srna)
        "Relative",
        "Bring the input object geometry, location, rotation and scale into the modified object, "
        "maintaining the relative position between the two objects in the scene"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  PropertyRNA *prop = RNA_def_node_enum(srna,
-                                        "transform_space",
-                                        "Transform Space",
-                                        "The transformation of the vector and geometry outputs",
-                                        rna_node_geometry_object_info_transform_space_items,
-                                        NOD_storage_enum_accessors(transform_space),
-                                        GEO_NODE_TRANSFORM_SPACE_ORIGINAL);
-  RNA_def_property_update_runtime(prop, rna_Node_update_relations);
+  RNA_def_node_enum(srna,
+                    "transform_space",
+                    "Transform Space",
+                    "The transformation of the vector and geometry outputs",
+                    rna_node_geometry_object_info_transform_space_items,
+                    NOD_storage_enum_accessors(transform_space),
+                    GEO_NODE_TRANSFORM_SPACE_ORIGINAL)
+      .update(rna_Node_update_relations);
 }
 
 static void node_gather_link_searches(nodes::GatherLinkSearchOpParams &params)

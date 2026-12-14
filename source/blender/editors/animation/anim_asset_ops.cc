@@ -24,6 +24,7 @@
 #include "WM_api.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_prototypes.hh"
 
@@ -58,19 +59,17 @@
 
 namespace blender::ed::animrig {
 
-static const EnumPropertyItem *rna_asset_library_reference_itemf(bContext * /*C*/,
-                                                                 PointerRNA * /*ptr*/,
-                                                                 PropertyRNA * /*prop*/,
-                                                                 bool *r_free)
+static Span<EnumPropertyItem> rna_asset_library_reference_itemf(bContext * /*C*/,
+                                                                PointerRNA * /*ptr*/,
+                                                                PropertyRNA * /*prop*/,
+                                                                Vector<EnumPropertyItem> &r_items)
 {
-  const EnumPropertyItem *items = ed::asset::library_reference_to_rna_enum_itemf(
+  return ed::asset::library_reference_to_rna_enum_itemf(
       /*include_readonly=*/false,
       /*include_current_file=*/true,
       /*include_remote_libraries=*/false,
-      /*include_separate_online_essentials=*/false);
-  *r_free = true;
-  BLI_assert(items != nullptr);
-  return items;
+      /*include_separate_online_essentials=*/false,
+      r_items);
 }
 
 static Vector<RNAPath> construct_pose_rna_paths(const PointerRNA &bone_pointer)
@@ -458,18 +457,24 @@ void POSELIB_OT_create_pose_asset(wmOperatorType *ot)
   ot->invoke = pose_asset_create_invoke;
   ot->poll = pose_asset_create_poll;
 
-  ot->prop = RNA_def_string(
-      ot->srna, "pose_name", nullptr, MAX_NAME, "Pose Name", "Name for the new pose asset");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_string("pose_name")
+                 .label("Pose Name")
+                 .description("Name for the new pose asset")
+                 .maxlength(MAX_NAME);
 
-  PropertyRNA *prop = RNA_def_property(ot->srna, "asset_library_reference", PROP_ENUM, PROP_NONE);
-  RNA_def_enum_funcs(prop, rna_asset_library_reference_itemf);
-  RNA_def_property_enum_default(prop, ASSET_LIBRARY_LOCAL);
-  RNA_def_property_ui_text(prop, "Library", "Asset library used to store the new pose");
+  srna.add_enum("asset_library_reference")
+      .items_func(rna_asset_library_reference_itemf)
+      .default_value(ASSET_LIBRARY_LOCAL)
+      .label("Library")
+      .description("Asset library used to store the new pose");
 
-  prop = RNA_def_string(
-      ot->srna, "catalog_path", nullptr, MAX_NAME, "Catalog", "Catalog to use for the new asset");
-  RNA_def_property_string_search_func_runtime(
-      prop, visit_library_prop_catalogs_catalog_for_search_fn, PROP_STRING_SEARCH_SUGGESTION);
+  srna.add_string("catalog_path")
+      .label("Catalog")
+      .description("Catalog to use for the new asset")
+      .maxlength(MAX_NAME)
+      .search_func(visit_library_prop_catalogs_catalog_for_search_fn,
+                   PROP_STRING_SEARCH_SUGGESTION);
 }
 
 enum AssetModifyMode {
@@ -500,7 +505,6 @@ static const EnumPropertyItem prop_asset_overwrite_modes[] = {
      0,
      "Remove Selected Bones",
      "Remove channels of the selection from the pose asset"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /**
@@ -790,12 +794,12 @@ void POSELIB_OT_asset_modify(wmOperatorType *ot)
   ot->poll = pose_asset_modify_poll;
   ot->get_description = pose_asset_modify_description;
 
-  RNA_def_enum(ot->srna,
-               "mode",
-               prop_asset_overwrite_modes,
-               MODIFY_ADJUST,
-               "Overwrite Mode",
-               "Specify which parts of the pose asset are overwritten");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("mode")
+      .label("Overwrite Mode")
+      .description("Specify which parts of the pose asset are overwritten")
+      .items(prop_asset_overwrite_modes)
+      .default_value(MODIFY_ADJUST);
 }
 
 static wmOperatorStatus pose_asset_delete_exec(bContext *C, wmOperator *op)

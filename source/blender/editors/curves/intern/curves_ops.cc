@@ -56,6 +56,7 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
@@ -766,15 +767,14 @@ static void CURVES_OT_snap_curves_to_surface(wmOperatorType *ot)
        "Deform",
        "Re-attach curves to a deformed surface using the existing attachment information. This "
        "only works when the topology of the surface mesh has not changed"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  RNA_def_enum(ot->srna,
-               "attach_mode",
-               attach_mode_items,
-               int(AttachMode::Nearest),
-               "Attach Mode",
-               "How to find the point on the surface to attach to");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("attach_mode")
+      .label("Attach Mode")
+      .description("How to find the point on the surface to attach to")
+      .items(attach_mode_items)
+      .default_value(int(AttachMode::Nearest));
 }
 
 namespace set_selection_domain {
@@ -835,8 +835,6 @@ static wmOperatorStatus curves_set_selection_domain_exec(bContext *C, wmOperator
 
 static void CURVES_OT_set_selection_domain(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   ot->name = "Set Select Mode";
   ot->idname = __func__;
   ot->description = "Change the mode used for selection masking in curves sculpt mode";
@@ -846,9 +844,12 @@ static void CURVES_OT_set_selection_domain(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  ot->prop = prop = RNA_def_enum(
-      ot->srna, "domain", rna_enum_attribute_curves_domain_items, 0, "Domain", "");
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("domain")
+                 .label("Domain")
+                 .items(rna_enum_attribute_curves_domain_items)
+                 .hidden()
+                 .skip_save();
 }
 
 static bool has_anything_selected(const Span<Curves *> curves_ids)
@@ -949,24 +950,17 @@ static void CURVES_OT_select_random(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_int(ot->srna,
-              "seed",
-              0,
-              INT32_MIN,
-              INT32_MAX,
-              "Seed",
-              "Source of randomness",
-              INT32_MIN,
-              INT32_MAX);
-  RNA_def_float(ot->srna,
-                "probability",
-                0.5f,
-                0.0f,
-                1.0f,
-                "Probability",
-                "Chance of every point or curve being included in the selection",
-                0.0f,
-                1.0f);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("seed")
+      .label("Seed")
+      .description("Source of randomness")
+      .range(INT32_MIN, INT32_MAX);
+  srna.add_float("probability")
+      .label("Probability")
+      .description("Chance of every point or curve being included in the selection")
+      .default_value(0.5f)
+      .range(0.0f, 1.0f)
+      .step(1);
 }
 
 static wmOperatorStatus select_ends_exec(bContext *C, wmOperator *op)
@@ -1030,24 +1024,16 @@ static void CURVES_OT_select_ends(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_int(ot->srna,
-              "amount_start",
-              0,
-              0,
-              INT32_MAX,
-              "Amount Front",
-              "Number of points to select from the front",
-              0,
-              INT32_MAX);
-  RNA_def_int(ot->srna,
-              "amount_end",
-              1,
-              0,
-              INT32_MAX,
-              "Amount Back",
-              "Number of points to select from the back",
-              0,
-              INT32_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("amount_start")
+      .label("Amount Front")
+      .description("Number of points to select from the front")
+      .range(0, INT32_MAX);
+  srna.add_int("amount_end")
+      .label("Amount Back")
+      .description("Number of points to select from the back")
+      .default_value(1)
+      .range(0, INT32_MAX);
 }
 
 static wmOperatorStatus select_linked_exec(bContext *C, wmOperator * /*op*/)
@@ -1453,14 +1439,16 @@ static void CURVES_OT_curve_type_set(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  ot->prop = RNA_def_enum(
-      ot->srna, "type", rna_enum_curves_type_items, CURVE_TYPE_POLY, "Type", "Curve type");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Type")
+                 .description("Curve type")
+                 .items(rna_enum_curves_type_items)
+                 .default_value(CURVE_TYPE_POLY);
 
-  RNA_def_boolean(ot->srna,
-                  "use_handles",
-                  false,
-                  "Handles",
-                  "Take handle information into account in the conversion");
+  srna.add_bool("use_handles")
+      .label("Handles")
+      .description("Take handle information into account in the conversion");
 }
 
 namespace switch_direction {
@@ -1558,10 +1546,15 @@ static void CURVES_OT_subdivide(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  PropertyRNA *prop;
-  prop = RNA_def_int(ot->srna, "number_cuts", 1, 1, 1000, "Number of Cuts", "", 1, 10);
-  /* Avoid re-using last value because it can cause an unexpectedly high number of subdivisions. */
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("number_cuts")
+      .label("Number of Cuts")
+      .default_value(1)
+      .range(1, 1000)
+      .soft_range(1, 10)
+      /* Avoid re-using last value because it can cause an unexpectedly high number of
+         subdivisions. */
+      .skip_save();
 }
 
 /** Add new curves primitive to an existing curves object in edit mode. */
@@ -1789,7 +1782,7 @@ static wmOperatorStatus exec(bContext *C, wmOperator *op)
 
 }  // namespace set_handle_type
 
-const EnumPropertyItem rna_enum_set_handle_type_items[] = {
+static const EnumPropertyItem rna_enum_set_handle_type_items_data[] = {
     {int(SetHandleType::Auto),
      "AUTO",
      ICON_HANDLE_AUTO,
@@ -1815,8 +1808,9 @@ const EnumPropertyItem rna_enum_set_handle_type_items[] = {
      0,
      "Toggle Free/Align",
      "Replace Free handles with Align, and all Align with Free handles"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
+
+const Span<EnumPropertyItem> rna_enum_set_handle_type_items = rna_enum_set_handle_type_items_data;
 
 static void CURVES_OT_handle_type_set(wmOperatorType *ot)
 {
@@ -1830,12 +1824,12 @@ static void CURVES_OT_handle_type_set(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  ot->prop = RNA_def_enum(ot->srna,
-                          "type",
-                          rna_enum_set_handle_type_items,
-                          int(ed::curves::SetHandleType::Auto),
-                          "Type",
-                          nullptr);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Type")
+                 .description(nullptr)
+                 .items(rna_enum_set_handle_type_items)
+                 .default_value(int(ed::curves::SetHandleType::Auto));
 }
 
 void operatortypes_curves()

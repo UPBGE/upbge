@@ -17,6 +17,7 @@
 #include "BKE_scene.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "WM_api.hh"
@@ -510,9 +511,9 @@ void VIEW3D_GGT_xform_extrude(wmGizmoGroupType *gzgt)
   static const EnumPropertyItem axis_type_items[] = {
       {EXTRUDE_AXIS_NORMAL, "NORMAL", 0, "Normal", "Only show normal axis"},
       {EXTRUDE_AXIS_XYZ, "XYZ", 0, "XYZ", "Follow scene orientation"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(gzgt->srna, "axis_type", axis_type_items, 0, "Axis Type", "");
+  rna::StructBuilder srna = gzgt->srna;
+  srna.add_enum("axis_type").label("Axis Type").items(axis_type_items);
 }
 
 /** \} */

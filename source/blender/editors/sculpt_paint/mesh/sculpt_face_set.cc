@@ -64,6 +64,7 @@
 #include "sculpt_undo.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "bmesh.hh"
@@ -584,7 +585,7 @@ void SCULPT_OT_face_sets_create(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  static EnumPropertyItem modes[] = {
+  static const EnumPropertyItem modes[] = {
       {int(CreateMode::Masked),
        "MASKED",
        0,
@@ -605,9 +606,9 @@ void SCULPT_OT_face_sets_create(wmOperatorType *ot)
        0,
        "Face Set from Edit Mode Selection",
        "Create a face set corresponding to the Edit Mode face selection"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(ot->srna, "mode", modes, int(CreateMode::Masked), "Mode", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("mode").label("Mode").items(modes).default_value(int(CreateMode::Masked));
 }
 
 enum class InitMode {
@@ -849,7 +850,7 @@ void SCULPT_OT_face_sets_init(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  static EnumPropertyItem modes[] = {
+  static const EnumPropertyItem modes[] = {
       {int(InitMode::LooseParts),
        "LOOSE_PARTS",
        0,
@@ -890,19 +891,16 @@ void SCULPT_OT_face_sets_init(wmOperatorType *ot)
        0,
        "Face Sets from Face Set Boundaries",
        "Create a face set per isolated face set"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(ot->srna, "mode", modes, int(InitMode::LooseParts), "Mode", "");
-  RNA_def_float(
-      ot->srna,
-      "threshold",
-      0.5f,
-      0.0f,
-      1.0f,
-      "Threshold",
-      "Minimum value to consider a certain attribute a boundary when creating the face sets",
-      0.0f,
-      1.0f);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("mode").label("Mode").items(modes).default_value(int(InitMode::LooseParts));
+  srna.add_float("threshold")
+      .label("Threshold")
+      .description(
+          "Minimum value to consider a certain attribute a boundary when creating the face sets")
+      .default_value(0.5f)
+      .range(0.0f, 1.0f)
+      .step(1);
 }
 
 enum class VisibilityMode {
@@ -1141,7 +1139,7 @@ void SCULPT_OT_face_set_change_visibility(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_DEPENDS_ON_CURSOR;
 
-  static EnumPropertyItem modes[] = {
+  static const EnumPropertyItem modes[] = {
       {int(VisibilityMode::Toggle),
        "TOGGLE",
        0,
@@ -1157,13 +1155,11 @@ void SCULPT_OT_face_set_change_visibility(wmOperatorType *ot)
        0,
        "Hide Active Face Set",
        "Hide the active face set"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(ot->srna, "mode", modes, int(VisibilityMode::Toggle), "Mode", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("mode").label("Mode").items(modes).default_value(int(VisibilityMode::Toggle));
 
-  PropertyRNA *prop = RNA_def_int(
-      ot->srna, "active_face_set", 0, 0, INT_MAX, "Active Face Set", "", 0, INT_MAX);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_int("active_face_set").label("Active Face Set").range(0, INT_MAX).skip_save();
 }
 
 static wmOperatorStatus randomize_colors_exec(bContext *C, wmOperator * /*op*/)
@@ -1618,11 +1614,15 @@ void SCULPT_OT_face_sets_edit(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_DEPENDS_ON_CURSOR;
 
-  PropertyRNA *prop = RNA_def_int(
-      ot->srna, "active_face_set", 1, 0, INT_MAX, "Active Face Set", "", 0, 64);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("active_face_set")
+      .label("Active Face Set")
+      .default_value(1)
+      .range(0, INT_MAX)
+      .soft_range(0, 64)
+      .hidden();
 
-  static EnumPropertyItem modes[] = {
+  static const EnumPropertyItem modes[] = {
       {int(EditMode::Grow),
        "GROW",
        0,
@@ -1650,17 +1650,18 @@ void SCULPT_OT_face_sets_edit(wmOperatorType *ot)
        "Fair Tangency",
        "Creates the smoothest possible geometry patch from the face set minimizing changes in "
        "vertex tangents"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(ot->srna, "mode", modes, int(EditMode::Grow), "Mode", "");
-  prop = RNA_def_float(ot->srna, "strength", 1.0f, 0.0f, 1.0f, "Strength", "", 0.0f, 1.0f);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_AMOUNT);
+  srna.add_enum("mode").label("Mode").items(modes).default_value(int(EditMode::Grow));
+  srna.add_float("strength")
+      .label("Strength")
+      .default_value(1.0f)
+      .range(0.0f, 1.0f)
+      .step(1)
+      .translation_context(BLT_I18NCONTEXT_AMOUNT);
 
-  ot->prop = RNA_def_boolean(ot->srna,
-                             "modify_hidden",
-                             false,
-                             "Modify Hidden",
-                             "Apply the edit operation to hidden geometry");
+  ot->prop = srna.add_bool("modify_hidden")
+                 .label("Modify Hidden")
+                 .description("Apply the edit operation to hidden geometry");
 }
 
 /** \} */

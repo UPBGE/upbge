@@ -55,6 +55,7 @@
 #include "ED_uvedit.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 
@@ -78,7 +79,6 @@ static const EnumPropertyItem uv_delimit_mode_items[] = {
     {int(UVDelimitMode::Seam), "SEAM", 0, "Seam", "Delimit by edge seams"},
     {int(UVDelimitMode::Sharp), "SHARP", 0, "Sharp", "Delimit by sharp edges"},
     {int(UVDelimitMode::Material), "MATERIAL", 0, "Material", "Delimit by face material"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void uv_select_all_perform_multi_ex(const Scene *scene,
@@ -4237,22 +4237,18 @@ void UV_OT_select(wmOperatorType *ot)
   ot->get_name = ED_select_pick_get_name;
 
   /* properties */
-  PropertyRNA *prop;
 
   WM_operator_properties_mouse_select(ot);
 
-  prop = RNA_def_float_vector(
-      ot->srna,
-      "location",
-      2,
-      nullptr,
-      -FLT_MAX,
-      FLT_MAX,
-      "Location",
-      "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds",
-      -100.0f,
-      100.0f);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .description(
+          "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds")
+      .range(-FLT_MAX, FLT_MAX)
+      .soft_range(-100.0f, 100.0f)
+      .step(1)
+      .skip_save();
 }
 
 /** \} */
@@ -4390,25 +4386,19 @@ void UV_OT_select_loop(wmOperatorType *ot)
   ot->poll = ED_operator_uvedit; /* requires space image */
 
   /* properties */
-  PropertyRNA *prop;
-  prop = RNA_def_boolean(ot->srna,
-                         "extend",
-                         false,
-                         "Extend",
-                         "Extend selection rather than clearing the existing selection");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_float_vector(
-      ot->srna,
-      "location",
-      2,
-      nullptr,
-      -FLT_MAX,
-      FLT_MAX,
-      "Location",
-      "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds",
-      -100.0f,
-      100.0f);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend")
+      .label("Extend")
+      .description("Extend selection rather than clearing the existing selection")
+      .skip_save();
+  srna.add_float_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .description(
+          "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds")
+      .range(-FLT_MAX, FLT_MAX)
+      .soft_range(-100.0f, 100.0f)
+      .step(1)
+      .skip_save();
 }
 
 /** \} */
@@ -4454,25 +4444,19 @@ void UV_OT_select_edge_ring(wmOperatorType *ot)
   ot->poll = ED_operator_uvedit; /* requires space image */
 
   /* properties */
-  PropertyRNA *prop;
-  prop = RNA_def_boolean(ot->srna,
-                         "extend",
-                         false,
-                         "Extend",
-                         "Extend selection rather than clearing the existing selection");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_float_vector(
-      ot->srna,
-      "location",
-      2,
-      nullptr,
-      -FLT_MAX,
-      FLT_MAX,
-      "Location",
-      "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds",
-      -100.0f,
-      100.0f);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend")
+      .label("Extend")
+      .description("Extend selection rather than clearing the existing selection")
+      .skip_save();
+  srna.add_float_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .description(
+          "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds")
+      .range(-FLT_MAX, FLT_MAX)
+      .soft_range(-100.0f, 100.0f)
+      .step(1)
+      .skip_save();
 }
 
 /** \} */
@@ -4574,12 +4558,11 @@ void UV_OT_select_linked(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  RNA_def_enum_flag(ot->srna,
-                    "delimit",
-                    uv_delimit_mode_items,
-                    0,
-                    "Delimit",
-                    "Delimit selection when selecting linked UVs");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum_flag("delimit")
+      .label("Delimit")
+      .description("Delimit selection when selecting linked UVs")
+      .items(uv_delimit_mode_items);
 }
 
 /** \} */
@@ -4616,37 +4599,27 @@ void UV_OT_select_linked_pick(wmOperatorType *ot)
   ot->poll = ED_operator_uvedit; /* requires space image */
 
   /* properties */
-  PropertyRNA *prop;
-  prop = RNA_def_boolean(ot->srna,
-                         "extend",
-                         false,
-                         "Extend",
-                         "Extend selection rather than clearing the existing selection");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna,
-                         "deselect",
-                         false,
-                         "Deselect",
-                         "Deselect linked UV vertices rather than selecting them");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_enum_flag(ot->srna,
-                    "delimit",
-                    uv_delimit_mode_items,
-                    0,
-                    "Delimit",
-                    "Delimit selection when selecting linked UVs");
-  prop = RNA_def_float_vector(
-      ot->srna,
-      "location",
-      2,
-      nullptr,
-      -FLT_MAX,
-      FLT_MAX,
-      "Location",
-      "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds",
-      -100.0f,
-      100.0f);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend")
+      .label("Extend")
+      .description("Extend selection rather than clearing the existing selection")
+      .skip_save();
+  srna.add_bool("deselect")
+      .label("Deselect")
+      .description("Deselect linked UV vertices rather than selecting them")
+      .skip_save();
+  srna.add_enum_flag("delimit")
+      .label("Delimit")
+      .description("Delimit selection when selecting linked UVs")
+      .items(uv_delimit_mode_items);
+  srna.add_float_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .description(
+          "Mouse location in normalized coordinates, 0.0 to 1.0 is within the image bounds")
+      .range(-FLT_MAX, FLT_MAX)
+      .soft_range(-100.0f, 100.0f)
+      .step(1)
+      .skip_save();
 }
 
 /** \} */
@@ -5390,7 +5363,8 @@ void UV_OT_select_box(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO;
 
   /* properties */
-  RNA_def_boolean(ot->srna, "pinned", false, "Pinned", "Border select pinned UVs only");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("pinned").label("Pinned").description("Border select pinned UVs only");
 
   WM_operator_properties_gesture_box(ot);
   WM_operator_properties_select_operation_simple(ot);
@@ -6387,11 +6361,9 @@ void UV_OT_select_overlap(wmOperatorType *ot)
   ot->poll = ED_operator_uvedit;
 
   /* properties */
-  RNA_def_boolean(ot->srna,
-                  "extend",
-                  false,
-                  "Extend",
-                  "Extend selection rather than clearing the existing selection");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend").label("Extend").description(
+      "Extend selection rather than clearing the existing selection");
 }
 
 enum class UVWinding {
@@ -6459,7 +6431,6 @@ void UV_OT_select_by_winding(wmOperatorType *ot)
   static const EnumPropertyItem prop_winding_types[] = {
       {int(UVWinding::Positive), "POSITIVE", 0, "Positive", ""},
       {int(UVWinding::Negative), "NEGATIVE", 0, "Negative", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   /* identifiers */
@@ -6473,17 +6444,14 @@ void UV_OT_select_by_winding(wmOperatorType *ot)
   ot->poll = ED_operator_uvedit;
 
   /* properties */
-  RNA_def_enum(ot->srna,
-               "winding",
-               prop_winding_types,
-               int(UVWinding::Negative),
-               "Winding",
-               "Select faces with positive or negative winding");
-  RNA_def_boolean(ot->srna,
-                  "extend",
-                  false,
-                  "Extend",
-                  "Extend selection rather than clearing the existing selection");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("winding")
+      .label("Winding")
+      .description("Select faces with positive or negative winding")
+      .items(prop_winding_types)
+      .default_value(int(UVWinding::Negative));
+  srna.add_bool("extend").label("Extend").description(
+      "Extend selection rather than clearing the existing selection");
 }
 
 /** \} */
@@ -7162,7 +7130,7 @@ static wmOperatorStatus uv_select_similar_exec(bContext *C, wmOperator *op)
   return uv_select_similar_vert_exec(C, op);
 }
 
-static EnumPropertyItem uv_select_similar_type_items[] = {
+static const EnumPropertyItem uv_select_similar_type_items[] = {
     {UV_SSIM_PIN, "PIN", 0, "Pinned", ""},
     {UV_SSIM_LENGTH_UV, "LENGTH", 0, "Length", "Edge length in UV space"},
     {UV_SSIM_LENGTH_3D, "LENGTH_3D", 0, "Length 3D", "Length of edge in 3D space"},
@@ -7176,22 +7144,18 @@ static EnumPropertyItem uv_select_similar_type_items[] = {
      0,
      "Winding",
      "Face direction defined by clockwise or anti-clockwise winding (facing up or facing down)"},
-    {UV_SSIM_FACE, "FACE", 0, "Amount of Faces in Island", ""},
-    {0}};
+    {UV_SSIM_FACE, "FACE", 0, "Amount of Faces in Island", ""}};
 
-static EnumPropertyItem prop_similar_compare_types[] = {{SIM_CMP_EQ, "EQUAL", 0, "Equal", ""},
-                                                        {SIM_CMP_GT, "GREATER", 0, "Greater", ""},
-                                                        {SIM_CMP_LT, "LESS", 0, "Less", ""},
-                                                        {0}};
+static const EnumPropertyItem prop_similar_compare_types[] = {
+    {SIM_CMP_EQ, "EQUAL", 0, "Equal", ""},
+    {SIM_CMP_GT, "GREATER", 0, "Greater", ""},
+    {SIM_CMP_LT, "LESS", 0, "Less", ""}};
 
-static const EnumPropertyItem *uv_select_similar_type_itemf(bContext *C,
-                                                            PointerRNA * /*ptr*/,
-                                                            PropertyRNA * /*prop*/,
-                                                            bool *r_free)
+static Span<EnumPropertyItem> uv_select_similar_type_itemf(bContext *C,
+                                                           PointerRNA * /*ptr*/,
+                                                           PropertyRNA * /*prop*/,
+                                                           Vector<EnumPropertyItem> &r_items)
 {
-  EnumPropertyItem *item = nullptr;
-  int totitem = 0;
-
   const ToolSettings *ts = (C) ? CTX_data_tool_settings(C) : nullptr;
   if (ts) {
     const bool use_select_linked = ED_uvedit_select_island_check(ts);
@@ -7199,35 +7163,33 @@ static const EnumPropertyItem *uv_select_similar_type_itemf(bContext *C,
                                                                  int(ts->uv_selectmode);
     /* TODO: co-exist with selection modes. */
     if (use_select_linked) {
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_AREA_UV);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_AREA_3D);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_FACE);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_AREA_UV);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_AREA_3D);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_FACE);
     }
     else if (selectmode & UV_SELECT_FACE) {
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_AREA_UV);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_AREA_3D);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_MATERIAL);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_OBJECT);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_SIDES);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_WINDING);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_AREA_UV);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_AREA_3D);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_MATERIAL);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_OBJECT);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_SIDES);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_WINDING);
     }
     else if (selectmode & UV_SELECT_EDGE) {
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_LENGTH_UV);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_LENGTH_3D);
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_PIN);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_LENGTH_UV);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_LENGTH_3D);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_PIN);
     }
     else {
       /* #UV_SELECT_VERT */
-      RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_PIN);
+      RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_PIN);
     }
   }
   else {
-    RNA_enum_items_add_value(&item, &totitem, uv_select_similar_type_items, UV_SSIM_PIN);
+    RNA_enum_items_add_value(r_items, uv_select_similar_type_items, UV_SSIM_PIN);
   }
 
-  RNA_enum_item_end(&item, &totitem);
-  *r_free = true;
-  return item;
+  return r_items;
 }
 
 void UV_OT_select_similar(wmOperatorType *ot)
@@ -7246,12 +7208,19 @@ void UV_OT_select_similar(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  PropertyRNA *prop = ot->prop = RNA_def_enum(
-      ot->srna, "type", uv_select_similar_type_items, SIMVERT_NORMAL, "Type", "");
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_MESH);
-  RNA_def_enum_funcs(prop, uv_select_similar_type_itemf);
-  RNA_def_enum(ot->srna, "compare", prop_similar_compare_types, SIM_CMP_EQ, "Compare", "");
-  RNA_def_float(ot->srna, "threshold", 0.0f, 0.0f, 1.0f, "Threshold", "", 0.0f, 1.0f);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .items(uv_select_similar_type_items)
+                 .default_value(SIMVERT_NORMAL)
+                 .label("Type")
+                 .description("")
+                 .translation_context(BLT_I18NCONTEXT_ID_MESH)
+                 .items_func(uv_select_similar_type_itemf);
+  srna.add_enum("compare")
+      .label("Compare")
+      .items(prop_similar_compare_types)
+      .default_value(SIM_CMP_EQ);
+  srna.add_float("threshold").label("Threshold").range(0.0f, 1.0f).step(1);
 }
 
 /** \} */
@@ -7575,10 +7544,12 @@ void UV_OT_select_mode(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* RNA props */
-  PropertyRNA *prop;
-  ot->prop = prop = RNA_def_enum(
-      ot->srna, "type", rna_enum_mesh_select_mode_uv_items, 0, "Type", "");
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .label("Type")
+                 .items(rna_enum_mesh_select_mode_uv_items)
+                 .hidden()
+                 .skip_save();
 }
 
 static wmOperatorStatus uv_select_tile_exec(bContext *C, wmOperator *op)
@@ -7676,17 +7647,12 @@ void UV_OT_select_tile(wmOperatorType *ot)
   ot->exec = uv_select_tile_exec;
   ot->poll = ED_operator_uvedit;
 
-  RNA_def_boolean(ot->srna, "extend", false, "Extend", "Extend the selection");
-  RNA_def_int_array(ot->srna,
-                    "tile",
-                    2,
-                    nullptr,
-                    std::numeric_limits<int>::min(),
-                    std::numeric_limits<int>::max(),
-                    "Tile",
-                    "Tile location to select UVs",
-                    std::numeric_limits<int>::min(),
-                    std::numeric_limits<int>::max());
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend").label("Extend").description("Extend the selection");
+  srna.add_int_array("tile", 2)
+      .label("Tile")
+      .description("Tile location to select UVs")
+      .range(std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;

@@ -60,6 +60,7 @@
 #include "ED_viewer_path.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_prototypes.hh"
 
@@ -497,7 +498,6 @@ wmKeyMap *node_resize_modal_keymap(wmKeyConfig *keyconf)
       {int(NodeResizeAction::Cancel), "CANCEL", 0, "Cancel", ""},
       {int(NodeResizeAction::SnapInvertOn), "SNAP_INVERT_ON", 0, "Snap Invert", ""},
       {int(NodeResizeAction::SnapInvertOff), "SNAP_INVERT_OFF", 0, "Snap Invert", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   wmKeyMap *keymap = WM_modalkeymap_find(keyconf, "Node Resize Modal Map");
@@ -1093,8 +1093,6 @@ static wmOperatorStatus node_duplicate_exec(bContext *C, wmOperator *op)
 
 void NODE_OT_duplicate(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Duplicate Nodes";
   ot->description = "Duplicate selected nodes";
@@ -1107,15 +1105,16 @@ void NODE_OT_duplicate(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_boolean(
-      ot->srna, "keep_inputs", false, "Keep Inputs", "Keep the input links to duplicated nodes");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("keep_inputs")
+      .label("Keep Inputs")
+      .description("Keep the input links to duplicated nodes");
 
-  prop = RNA_def_boolean(ot->srna,
-                         "linked",
-                         true,
-                         "Linked",
-                         "Duplicate node but not node trees, linking to the original data");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_bool("linked")
+      .label("Linked")
+      .description("Duplicate node but not node trees, linking to the original data")
+      .default_value(true)
+      .skip_save();
 }
 
 /* Goes over all scenes, reads render layers. */
@@ -1719,13 +1718,14 @@ void NODE_OT_comment_edit(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *prop = RNA_def_boolean(ot->srna,
-                                      "use_active",
-                                      false,
-                                      "Use Active",
-                                      "Edit the active comment node, rather than the one under "
-                                      "the cursor");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE | PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("use_active")
+      .label("Use Active")
+      .description(
+          "Edit the active comment node, rather than the one under "
+          "the cursor")
+      .hidden()
+      .skip_save();
 }
 
 /** \} */

@@ -23,6 +23,7 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "WM_api.hh"
@@ -912,7 +913,6 @@ const EnumPropertyItem rna_enum_copy_range_items[] = {
      0,
      "Playback Range",
      "Use the playback range of the scene"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static wmOperatorStatus world_space_copy_exec(bContext *C, wmOperator *op)
@@ -968,16 +968,23 @@ void ANIM_OT_world_space_copy(wmOperatorType *ot)
 
   /* No undo possible since this creates data outside the current blend file. */
   ot->flag = OPTYPE_REGISTER;
-  RNA_def_enum(ot->srna,
-               "range_mode",
-               rna_enum_copy_range_items,
-               int(CopyRange::PLAYBACK_RANGE),
-               "Range Mode",
-               "Determines which range should be copied");
-  RNA_def_int(
-      ot->srna, "start", 0, -INT_MAX, INT_MAX, "Start", "Start frame to copy from", 0, INT_MAX);
-  RNA_def_int(
-      ot->srna, "end", 250, -INT_MAX, INT_MAX, "End", "End frame to copy from", 0, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("range_mode")
+      .label("Range Mode")
+      .description("Determines which range should be copied")
+      .items(rna_enum_copy_range_items)
+      .default_value(int(CopyRange::PLAYBACK_RANGE));
+  srna.add_int("start")
+      .label("Start")
+      .description("Start frame to copy from")
+      .range(-INT_MAX, INT_MAX)
+      .soft_range(0, INT_MAX);
+  srna.add_int("end")
+      .label("End")
+      .description("End frame to copy from")
+      .default_value(250)
+      .range(-INT_MAX, INT_MAX)
+      .soft_range(0, INT_MAX);
 }
 
 static bool has_constraints(const Span<AnimTransformable> transformables)
@@ -1065,7 +1072,6 @@ const EnumPropertyItem rna_enum_animation_paste_offset_items[] = {
      0,
      "Start at Current Frame",
      "Paste data starting at current frame"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 void ANIM_OT_world_space_paste(wmOperatorType *ot)
@@ -1079,12 +1085,12 @@ void ANIM_OT_world_space_paste(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_enum(ot->srna,
-               "offset",
-               rna_enum_animation_paste_offset_items,
-               int(AnimationPasteOffset::NONE),
-               "Frame Offset",
-               "Paste time offset of keys");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("offset")
+      .label("Frame Offset")
+      .description("Paste time offset of keys")
+      .items(rna_enum_animation_paste_offset_items)
+      .default_value(int(AnimationPasteOffset::NONE));
 }
 
 /** \} */

@@ -39,6 +39,7 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
@@ -655,11 +656,10 @@ void OBJECT_OT_hook_add_selob(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_boolean(ot->srna,
-                  "use_bone",
-                  false,
-                  "Active Bone",
-                  "Assign the hook to the hook object's active bone");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("use_bone")
+      .label("Active Bone")
+      .description("Assign the hook to the hook object's active bone");
 }
 
 static wmOperatorStatus object_add_hook_newob_exec(bContext *C, wmOperator *op)
@@ -718,16 +718,15 @@ static wmOperatorStatus object_hook_remove_exec(bContext *C, wmOperator *op)
   return OPERATOR_FINISHED;
 }
 
-static const EnumPropertyItem *hook_mod_itemf(bContext *C,
-                                              PointerRNA * /*ptr*/,
-                                              PropertyRNA * /*prop*/,
-                                              bool *r_free)
+static Span<EnumPropertyItem> hook_mod_itemf(bContext *C,
+                                             PointerRNA * /*ptr*/,
+                                             PropertyRNA * /*prop*/,
+                                             Vector<EnumPropertyItem> &r_items)
 {
   Object *ob = (C) ? CTX_data_edit_object(C) : nullptr;
   EnumPropertyItem tmp = {0, "", 0, "", ""};
-  EnumPropertyItem *item = nullptr;
   ModifierData *md = nullptr;
-  int a, totitem = 0;
+  int a;
 
   if (!ob) {
     return rna_enum_dummy_NULL_items;
@@ -739,14 +738,11 @@ static const EnumPropertyItem *hook_mod_itemf(bContext *C,
       tmp.icon = ICON_HOOK;
       tmp.identifier = md->name;
       tmp.name = md->name;
-      RNA_enum_item_add(&item, &totitem, &tmp);
+      r_items.append(tmp);
     }
   }
 
-  RNA_enum_item_end(&item, &totitem);
-  *r_free = true;
-
-  return item;
+  return r_items;
 }
 
 void OBJECT_OT_hook_remove(wmOperatorType *ot)
@@ -769,10 +765,13 @@ void OBJECT_OT_hook_remove(wmOperatorType *ot)
   ot->flag = /*OPTYPE_REGISTER|*/ OPTYPE_UNDO;
 
   /* properties */
-  prop = RNA_def_enum(
-      ot->srna, "modifier", rna_enum_dummy_NULL_items, 0, "Modifier", "Modifier number to remove");
-  RNA_def_enum_funcs(prop, hook_mod_itemf);
-  RNA_def_property_flag(prop, PROP_ENUM_NO_TRANSLATE);
+  rna::StructBuilder srna = ot->srna;
+  prop = srna.add_enum("modifier")
+             .label("Modifier")
+             .description("Modifier number to remove")
+             .items(rna_enum_dummy_NULL_items)
+             .items_func(hook_mod_itemf)
+             .enum_no_translate();
   ot->prop = prop;
 }
 
@@ -799,8 +798,6 @@ static wmOperatorStatus object_hook_reset_exec(bContext *C, wmOperator *op)
 
 void OBJECT_OT_hook_reset(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Reset Hook";
   ot->description = "Recalculate and clear offset transformation";
@@ -814,14 +811,13 @@ void OBJECT_OT_hook_reset(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  prop = RNA_def_enum(ot->srna,
-                      "modifier",
-                      rna_enum_dummy_NULL_items,
-                      0,
-                      "Modifier",
-                      "Modifier number to assign to");
-  RNA_def_enum_funcs(prop, hook_mod_itemf);
-  RNA_def_property_flag(prop, PROP_ENUM_NO_TRANSLATE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("modifier")
+      .label("Modifier")
+      .description("Modifier number to assign to")
+      .items(rna_enum_dummy_NULL_items)
+      .items_func(hook_mod_itemf)
+      .enum_no_translate();
 }
 
 static wmOperatorStatus object_hook_recenter_exec(bContext *C, wmOperator *op)
@@ -854,8 +850,6 @@ static wmOperatorStatus object_hook_recenter_exec(bContext *C, wmOperator *op)
 
 void OBJECT_OT_hook_recenter(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Recenter Hook";
   ot->description = "Set hook center to cursor position";
@@ -869,14 +863,13 @@ void OBJECT_OT_hook_recenter(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  prop = RNA_def_enum(ot->srna,
-                      "modifier",
-                      rna_enum_dummy_NULL_items,
-                      0,
-                      "Modifier",
-                      "Modifier number to assign to");
-  RNA_def_enum_funcs(prop, hook_mod_itemf);
-  RNA_def_property_flag(prop, PROP_ENUM_NO_TRANSLATE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("modifier")
+      .label("Modifier")
+      .description("Modifier number to assign to")
+      .items(rna_enum_dummy_NULL_items)
+      .items_func(hook_mod_itemf)
+      .enum_no_translate();
 }
 
 static wmOperatorStatus object_hook_assign_exec(bContext *C, wmOperator *op)
@@ -919,8 +912,6 @@ static wmOperatorStatus object_hook_assign_exec(bContext *C, wmOperator *op)
 
 void OBJECT_OT_hook_assign(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Assign to Hook";
   ot->description = "Assign the selected vertices to a hook";
@@ -936,14 +927,13 @@ void OBJECT_OT_hook_assign(wmOperatorType *ot)
   ot->flag = /*OPTYPE_REGISTER|*/ OPTYPE_UNDO;
 
   /* properties */
-  prop = RNA_def_enum(ot->srna,
-                      "modifier",
-                      rna_enum_dummy_NULL_items,
-                      0,
-                      "Modifier",
-                      "Modifier number to assign to");
-  RNA_def_enum_funcs(prop, hook_mod_itemf);
-  RNA_def_property_flag(prop, PROP_ENUM_NO_TRANSLATE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("modifier")
+      .label("Modifier")
+      .description("Modifier number to assign to")
+      .items(rna_enum_dummy_NULL_items)
+      .items_func(hook_mod_itemf)
+      .enum_no_translate();
 }
 
 static wmOperatorStatus object_hook_select_exec(bContext *C, wmOperator *op)
@@ -970,8 +960,6 @@ static wmOperatorStatus object_hook_select_exec(bContext *C, wmOperator *op)
 
 void OBJECT_OT_hook_select(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Select Hook";
   ot->description = "Select affected vertices on mesh";
@@ -985,10 +973,13 @@ void OBJECT_OT_hook_select(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  prop = RNA_def_enum(
-      ot->srna, "modifier", rna_enum_dummy_NULL_items, 0, "Modifier", "Modifier number to remove");
-  RNA_def_enum_funcs(prop, hook_mod_itemf);
-  RNA_def_property_flag(prop, PROP_ENUM_NO_TRANSLATE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("modifier")
+      .label("Modifier")
+      .description("Modifier number to remove")
+      .items(rna_enum_dummy_NULL_items)
+      .items_func(hook_mod_itemf)
+      .enum_no_translate();
 }
 
 }  // namespace blender::ed::object

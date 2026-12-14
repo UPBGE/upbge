@@ -14,6 +14,7 @@
 
 #include "DNA_node_types.h"
 
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "WM_types.hh" /* For notifier defines */
@@ -24,8 +25,10 @@ void rna_Node_update(Main *bmain, Scene *scene, PointerRNA *ptr);
 void rna_Node_socket_update(Main *bmain, Scene *scene, PointerRNA *ptr);
 void rna_Node_update_relations(Main *bmain, Scene *scne, PointerRNA *ptr);
 void rna_Node_Viewer_shortcut_node_set(PointerRNA *ptr, PropertyRNA *prop, int value);
-const EnumPropertyItem *rna_NodeSocket_structure_type_item_filter(
-    const bNodeTree *ntree, const eNodeSocketDatatype socket_type, bool *r_free);
+Span<EnumPropertyItem> rna_NodeSocket_structure_type_item_filter(
+    const bNodeTree *ntree,
+    const eNodeSocketDatatype socket_type,
+    Vector<EnumPropertyItem> &r_items);
 
 namespace nodes {
 
@@ -110,26 +113,28 @@ struct BooleanRNAAccessors {
         SET_FLAG_FROM_TEST(node_storage(node).member, value, (flag)); \
       })
 
-const EnumPropertyItem *enum_items_filter(const EnumPropertyItem *original_item_array,
-                                          FunctionRef<bool(const EnumPropertyItem &item)> fn);
+/** Append items from \a original_items for which \a fn returns true. */
+Span<EnumPropertyItem> enum_items_filter(Span<EnumPropertyItem> original_items,
+                                         FunctionRef<bool(const EnumPropertyItem &item)> fn,
+                                         Vector<EnumPropertyItem> &r_items);
 
-PropertyRNA *RNA_def_node_enum(StructRNA *srna,
-                               const char *identifier,
-                               const char *ui_name,
-                               const char *ui_description,
-                               const EnumPropertyItem *static_items,
-                               const EnumRNAAccessors accessors,
-                               std::optional<int> default_value = std::nullopt,
-                               const EnumPropertyItemFunc item_func = nullptr,
-                               bool allow_animation = false);
+rna::EnumPropertyBuilder RNA_def_node_enum(StructRNA *srna,
+                                           const char *identifier,
+                                           const char *ui_name,
+                                           const char *ui_description,
+                                           Span<EnumPropertyItem> static_items,
+                                           const EnumRNAAccessors accessors,
+                                           std::optional<int> default_value = std::nullopt,
+                                           const EnumPropertyItemFunc item_func = nullptr,
+                                           bool allow_animation = false);
 
-PropertyRNA *RNA_def_node_boolean(StructRNA *srna,
-                                  const char *identifier,
-                                  const char *ui_name,
-                                  const char *ui_description,
-                                  const BooleanRNAAccessors accessors,
-                                  std::optional<bool> default_value = std::nullopt,
-                                  bool allow_animation = false);
+rna::BoolPropertyBuilder RNA_def_node_boolean(StructRNA *srna,
+                                              const char *identifier,
+                                              const char *ui_name,
+                                              const char *ui_description,
+                                              const BooleanRNAAccessors accessors,
+                                              std::optional<bool> default_value = std::nullopt,
+                                              bool allow_animation = false);
 
 }  // namespace nodes
 }  // namespace blender
