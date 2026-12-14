@@ -2246,13 +2246,16 @@ void OBJECT_OT_game_property_new(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_enum(ot->srna,
-               "type",
-               rna_enum_gameproperty_type_items,
-               GPROP_FLOAT,
-               "Type",
-               "Type of game property to add");
-  RNA_def_string(ot->srna, "name", nullptr, MAX_NAME, "Name", "Name of the game property to add");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("type")
+      .items(rna_enum_gameproperty_type_items)
+      .default_value(GPROP_FLOAT)
+      .label("Type")
+      .description("Type of game property to add");
+  srna.add_string("name")
+      .maxlength(MAX_NAME)
+      .label("Name")
+      .description("Name of the game property to add");
 }
 
 static wmOperatorStatus game_property_remove_exec(bContext *C, wmOperator *op)
@@ -2292,7 +2295,12 @@ void OBJECT_OT_game_property_remove(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "Property index to remove ", 0, INT_MAX);
+  rna::StructBuilder(ot->srna)
+      .add_int("index")
+      .default_value(0)
+      .range(0, INT_MAX)
+      .label("Index")
+      .description("Property index to remove ");
 }
 
 #define GAME_PROPERTY_MOVE_UP 1
@@ -2341,7 +2349,6 @@ void OBJECT_OT_game_property_move(wmOperatorType *ot)
       {GAME_PROPERTY_MOVE_UP, "UP", 0, "Up", ""},
       {GAME_PROPERTY_MOVE_DOWN, "DOWN", 0, "Down", ""},
       {0, nullptr, 0, nullptr, nullptr}};
-  PropertyRNA *prop;
 
   /* identifiers */
   ot->name = "Move Game Property";
@@ -2356,15 +2363,18 @@ void OBJECT_OT_game_property_move(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  prop = RNA_def_int(
-      ot->srna, "index", 0, 0, INT_MAX, "Index", "Property index to move", 0, INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
-  RNA_def_enum(ot->srna,
-               "direction",
-               direction_property_move,
-               0,
-               "Direction",
-               "Direction for moving the property");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index")
+      .default_value(0)
+      .range(0, INT_MAX)
+      .label("Index")
+      .description("Property index to move")
+      .hidden();
+  srna.add_enum("direction")
+      .items(direction_property_move)
+      .default_value(0)
+      .label("Direction")
+      .description("Direction for moving the property");
 }
 
 #undef GAME_PROPERTY_MOVE_UP
@@ -2380,31 +2390,24 @@ static const EnumPropertyItem game_properties_copy_operations[] = {
     {COPY_PROPERTIES_COPY, "COPY", 0, "Copy a Property", ""},
     {0, nullptr, 0, nullptr, nullptr}};
 
-static const EnumPropertyItem *gameprops_itemf(bContext *C,
-                                               PointerRNA */*ptr*/,
-                                               PropertyRNA */*prop*/,
-                                               bool *r_free)
+static Span<EnumPropertyItem> gameprops_itemf(bContext *C,
+                                              PointerRNA */*ptr*/,
+                                              PropertyRNA */*prop*/,
+                                              Vector<EnumPropertyItem> &r_items)
 {
   Object *ob = blender::ed::object::context_active_object(C);
-  EnumPropertyItem tmp = {0, "", 0, "", ""};
-  EnumPropertyItem *item = nullptr;
   bProperty *prop;
-  int a, totitem = 0;
+  int a;
 
-  if (!ob)
+  if (!ob) {
     return rna_enum_dummy_NULL_items;
-
-  for (a = 1, prop = ob->prop.first(); prop; prop = prop->next, a++) {
-    tmp.value = a;
-    tmp.identifier = prop->name;
-    tmp.name = prop->name;
-    RNA_enum_item_add(&item, &totitem, &tmp);
   }
 
-  RNA_enum_item_end(&item, &totitem);
-  *r_free = true;
+  for (a = 1, prop = ob->prop.first(); prop; prop = prop->next, a++) {
+    r_items.append({a, prop->name, 0, prop->name, ""});
+  }
 
-  return item;
+  return r_items;
 }
 
 static wmOperatorStatus game_property_copy_exec(bContext *C, wmOperator *op)
@@ -2448,7 +2451,6 @@ static wmOperatorStatus game_property_copy_exec(bContext *C, wmOperator *op)
 
 void OBJECT_OT_game_property_copy(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
   /* identifiers */
   ot->name = "Copy Game Property";
   ot->idname = "OBJECT_OT_game_property_copy";
@@ -2462,12 +2464,20 @@ void OBJECT_OT_game_property_copy(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_enum(ot->srna, "operation", game_properties_copy_operations, 3, "Operation", "");
-  prop = RNA_def_enum(
-      ot->srna, "property", rna_enum_dummy_NULL_items, 0, "Property", "Properties to copy");
-  RNA_def_property_flag(prop, PropertyFlag(PROP_SKIP_SAVE | PROP_ENUM_NO_TRANSLATE));
-  RNA_def_enum_funcs(prop, gameprops_itemf);
-  ot->prop = prop;
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("operation")
+      .items(game_properties_copy_operations)
+      .default_value(3)
+      .label("Operation")
+      .description("");
+  ot->prop = srna.add_enum("property")
+                 .items(rna_enum_dummy_NULL_items)
+                 .default_value(0)
+                 .label("Property")
+                 .description("Properties to copy")
+                 .skip_save()
+                 .enum_no_translate()
+                 .items_func(gameprops_itemf);
 }
 
 static wmOperatorStatus game_property_clear_exec(bContext *C, wmOperator */*op*/)

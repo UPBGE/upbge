@@ -38,6 +38,7 @@
 #include "BLT_translation.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 
@@ -493,14 +494,12 @@ static void rna_StateActuator_state_set(PointerRNA *ptr, const bool *values)
 }
 
 /* Always keep in alphabetical order */
-const EnumPropertyItem *rna_Actuator_type_itemf(bContext *C,
-                                                PointerRNA *ptr,
-                                                PropertyRNA */*prop*/,
-                                                bool *r_free)
+Span<EnumPropertyItem> rna_Actuator_type_itemf(bContext *C,
+                                               PointerRNA *ptr,
+                                               PropertyRNA */*prop*/,
+                                               Vector<EnumPropertyItem> &r_items)
 {
-  EnumPropertyItem *item = nullptr;
   Object *ob = nullptr;
-  int totitem = 0;
 
   if (ptr->type == RNA_Actuator || RNA_struct_is_a(ptr->type, RNA_Actuator)) {
     ob = (Object *)ptr->owner_id;
@@ -511,36 +510,31 @@ const EnumPropertyItem *rna_Actuator_type_itemf(bContext *C,
   }
 
   /* Keep the RNA items in alphabetic order */
-  if (ob != nullptr) {
-    if (ob->type == OB_ARMATURE) {
-      RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_ARMATURE);
-    }
+  if (ob != nullptr && ob->type == OB_ARMATURE) {
+    RNA_enum_items_add_value(r_items, actuator_type_items, ACT_ARMATURE);
   }
 
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_ACTION);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_CAMERA);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_COLLECTION);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_CONSTRAINT);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_EDIT_OBJECT);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_2DFILTER);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_GAME);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_MESSAGE);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_OBJECT);  // MOTION
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_MOUSE);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_PARENT);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_PROPERTY);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_RANDOM);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_SCENE);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_SOUND);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_STATE);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_STEERING);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_VIBRATION);
-  RNA_enum_items_add_value(&item, &totitem, actuator_type_items, ACT_VISIBILITY);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_ACTION);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_CAMERA);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_COLLECTION);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_CONSTRAINT);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_EDIT_OBJECT);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_2DFILTER);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_GAME);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_MESSAGE);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_OBJECT);  // MOTION
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_MOUSE);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_PARENT);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_PROPERTY);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_RANDOM);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_SCENE);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_SOUND);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_STATE);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_STEERING);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_VIBRATION);
+  RNA_enum_items_add_value(r_items, actuator_type_items, ACT_VISIBILITY);
 
-  RNA_enum_item_end(&item, &totitem);
-  *r_free = true;
-
-  return item;
+  return r_items;
 }
 
 static void rna_Actuator_Armature_update(Main */*bmain*/,
@@ -626,49 +620,44 @@ namespace blender {
 
 static void rna_def_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "Actuator", nullptr);
-  RNA_def_struct_ui_text(srna, "Actuator", "Actuator to apply actions in the game engine");
-  RNA_def_struct_sdna(srna, "bActuator");
-  RNA_def_struct_refine_func(srna, "rna_Actuator_refine");
+  rna::StructBuilder srna = rna::add_struct(brna, "Actuator", static_cast<const char *>(nullptr))
+      .label("Actuator").description("Actuator to apply actions in the game engine")
+      .sdna("bActuator")
+      .refine_func("rna_Actuator_refine");
 
-  prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
-  RNA_def_property_ui_text(prop, "Name", "");
-  RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_Actuator_name_set");
-  RNA_def_struct_name_property(srna, prop);
+  srna.add_string("name")
+      .label("Name").description("")
+      .funcs(nullptr, nullptr, "rna_Actuator_name_set")
+      .name_property();
 
-  prop = RNA_def_property(srna, "type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_enum_items(prop, actuator_type_items);
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_Actuator_type_set", "rna_Actuator_type_itemf");
-  RNA_def_property_ui_text(prop, "Type", "");
+  srna.add_enum("type")
+      .animatable(false)
+      .items(actuator_type_items)
+      .funcs(nullptr, "rna_Actuator_type_set", "rna_Actuator_type_itemf")
+      .label("Type").description("");
 
-  prop = RNA_def_property(srna, "pin", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_PIN);
-  RNA_def_property_ui_text(
-      prop, "Pinned", "Display when not linked to a visible states controller");
-  RNA_def_property_ui_icon(prop, ICON_UNPINNED, 1);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("pin")
+      .sdna("flag", ACT_PIN)
+      .label("Pinned").description("Display when not linked to a visible states controller")
+      .icon(ICON_UNPINNED, 1)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_expanded", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_SHOW);
-  RNA_def_property_ui_text(prop, "Expanded", "Set actuator expanded in the user interface");
-  RNA_def_property_ui_icon(prop, ICON_TRIA_RIGHT, 1);
+  srna.add_bool("show_expanded")
+      .sdna("flag", ACT_SHOW)
+      .label("Expanded").description("Set actuator expanded in the user interface")
+      .icon(ICON_TRIA_RIGHT, 1);
 
-  prop = RNA_def_property(srna, "active", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_DEACTIVATE);
-  RNA_def_property_ui_text(prop, "Active", "Set the active state of the actuator");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("active")
+      .sdna_negative("flag", ACT_DEACTIVATE)
+      .label("Active").description("Set the active state of the actuator")
+      .update(NC_LOGIC);
 
   RNA_api_actuator(srna);
 }
 
 static void rna_def_action_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_ACTION_PLAY, "PLAY", 0, "Play", ""},
@@ -686,131 +675,112 @@ static void rna_def_action_actuator(BlenderRNA *brna)
                                                       {ACT_ACTION_ADD, "ADD", 0, "Add", ""},
                                                       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "ActionActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Action Actuator", "Actuator to control the object movement");
-  RNA_def_struct_sdna_from(srna, "bActionActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "ActionActuator", "Actuator")
+      .label("Action Actuator").description("Actuator to control the object movement")
+      .sdna_from("bActionActuator", "data");
 
-  prop = RNA_def_property(srna, "play_mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Action Type", "Action playback type");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("play_mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Action Type").description("Action playback type")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "action", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "act");
-  RNA_def_property_struct_type(prop, "Action");
-  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
-  RNA_def_property_ui_text(prop, "Action", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("action")
+      .sdna("act")
+      .struct_type("Action")
+      .editable()
+      .id_refcount()
+      .label("Action").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_continue_last_frame", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "end_reset", 1);
-  RNA_def_property_ui_text(
-      prop,
-      "Continue",
-      "Restore last frame when switching on/off, otherwise play from the start each time");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_continue_last_frame")
+      .sdna_negative("end_reset", 1)
+      .label("Continue").description("Restore last frame when switching on/off, otherwise play from the start each time")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Property", "Use this property to define the Action position");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("name")
+      .label("Property").description("Use this property to define the Action position")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "frame_start", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sta");
-  RNA_def_property_ui_range(prop, 0.0, MAXFRAME, 100, 2);
-  RNA_def_property_ui_text(prop, "Start Frame", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("frame_start")
+      .sdna("sta")
+      .soft_range(0.0, MAXFRAME).step(100).precision(2)
+      .label("Start Frame").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "frame_end", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "end");
-  RNA_def_property_ui_range(prop, 0.0, MAXFRAME, 100, 2);
-  RNA_def_property_ui_text(prop, "End Frame", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("frame_end")
+      .sdna("end")
+      .soft_range(0.0, MAXFRAME).step(100).precision(2)
+      .label("End Frame").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "frame_blend_in", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "blendin");
-  RNA_def_property_range(prop, 0, 32767);
-  RNA_def_property_ui_text(prop, "Blendin", "Number of frames of motion blending");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("frame_blend_in")
+      .sdna("blendin")
+      .range(0, 32767)
+      .label("Blendin").description("Number of frames of motion blending")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "priority", PROP_INT, PROP_NONE);
-  RNA_def_property_range(prop, 0, 100);
-  RNA_def_property_ui_text(
-      prop,
-      "Priority",
-      "Execution priority - lower numbers will override actions with higher numbers "
-      "(with 2 or more actions at once, the overriding channels must be lower in the stack)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("priority")
+      .range(0, 100)
+      .label("Priority").description("Execution priority - lower numbers will override actions with higher numbers " "(with 2 or more actions at once, the overriding channels must be lower in the stack)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "layer", PROP_INT, PROP_NONE);
-  RNA_def_property_range(
-      prop, 0, 32766); /* This should match BL_ActionManager::MAX_ACTION_LAYERS - 1 */
-  RNA_def_property_ui_text(prop, "Layer", "The animation layer to play the action on");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("layer")
+      .range(0, 32766) /* This should match BL_ActionManager::MAX_ACTION_LAYERS - 1 */
+      .label("Layer").description("The animation layer to play the action on")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "layer_weight", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(
-      prop, "Layer Weight", "How much of the previous layer to blend into this one");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("layer_weight")
+      .range(0.0, 1.0)
+      .label("Layer Weight").description("How much of the previous layer to blend into this one")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "frame_property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "frameProp");
-  RNA_def_property_ui_text(
-      prop, "Frame Property", "Assign the action's current frame number to this property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("frame_property")
+      .sdna("frameProp")
+      .label("Frame Property").description("Assign the action's current frame number to this property")
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_additive", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_IPOADD);
-  RNA_def_property_boolean_funcs(prop, nullptr, "rna_ActionActuator_add_set");
-  RNA_def_property_ui_text(
-      prop,
-      "Add",
-      "Action is added to the current loc/rot/scale in global or local coordinate according to "
-      "Local flag");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_additive")
+      .sdna("flag", ACT_IPOADD)
+      .funcs(nullptr, "rna_ActionActuator_add_set")
+      .label("Add").description("Action is added to the current loc/rot/scale in global or local coordinate according to " "Local flag")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_force", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_IPOFORCE);
-  RNA_def_property_boolean_funcs(prop, nullptr, "rna_ActionActuator_force_set");
-  RNA_def_property_ui_text(prop,
-                           "Force",
-                           "Apply Action as a global or local force depending on the local option "
-                           "(dynamic objects only)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_force")
+      .sdna("flag", ACT_IPOFORCE)
+      .funcs(nullptr, "rna_ActionActuator_force_set")
+      .label("Force").description("Apply Action as a global or local force depending on the local option " "(dynamic objects only)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_IPOLOCAL);
-  RNA_def_property_ui_text(
-      prop, "L", "Let the Action act in local coordinates, used in Force and Add mode");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local")
+      .sdna("flag", ACT_IPOLOCAL)
+      .label("L").description("Let the Action act in local coordinates, used in Force and Add mode")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "apply_to_children", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_IPOCHILD);
-  RNA_def_property_ui_text(prop, "Child", "Update Action on all children Objects as well");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("apply_to_children")
+      .sdna("flag", ACT_IPOCHILD)
+      .label("Child").description("Update Action on all children Objects as well")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "blend_mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "blend_mode");
-  RNA_def_property_enum_items(prop, prop_blend_items);
-  RNA_def_property_ui_text(prop, "Blend Mode", "How this layer is blended with previous layers");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("blend_mode")
+      .sdna("blend_mode")
+      .items(prop_blend_items)
+      .label("Blend Mode").description("How this layer is blended with previous layers")
+      .update(NC_LOGIC);
 
 #  ifdef __NLA_ACTION_BY_MOTION_ACTUATOR
-  prop = RNA_def_property(srna, "stride_length", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "stridelength");
-  RNA_def_property_range(prop, 0.0, 2500.0);
-  RNA_def_property_ui_text(prop, "Cycle", "Distance covered by a single cycle of the action");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("stride_length")
+      .sdna("stridelength")
+      .range(0.0, 2500.0)
+      .label("Cycle").description("Distance covered by a single cycle of the action")
+      .update(NC_LOGIC);
 #  endif
 }
 
 static void rna_def_object_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_OBJECT_NORMAL, "OBJECT_NORMAL", 0, "Simple Motion", ""},
@@ -818,218 +788,196 @@ static void rna_def_object_actuator(BlenderRNA *brna)
       {ACT_OBJECT_CHARACTER, "OBJECT_CHARACTER", 0, "Character Motion", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  static EnumPropertyItem prop_servo_type_items[] = {
+  static const EnumPropertyItem prop_servo_type_items[] = {
       {ACT_SERVO_LINEAR, "SERVO_LINEAR", 0, "Linear", ""},
       {ACT_SERVO_ANGULAR, "SERVO_ANGULAR", 0, "Angular", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "ObjectActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Motion Actuator", "Actuator to control the object movement");
-  RNA_def_struct_sdna_from(srna, "bObjectActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "ObjectActuator", "Actuator")
+      .label("Motion Actuator").description("Actuator to control the object movement")
+      .sdna_from("bObjectActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_ObjectActuator_type_set", nullptr);
-  RNA_def_property_ui_text(prop, "Motion Type", "Specify the motion system");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .funcs(nullptr, "rna_ObjectActuator_type_set", nullptr)
+      .label("Motion Type").description("Specify the motion system")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "servo_mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "servotype");
-  RNA_def_property_enum_items(prop, prop_servo_type_items);
-  RNA_def_property_ui_text(prop, "Servo Type", "Specify the servo control system");
+  srna.add_enum("servo_mode")
+      .sdna("servotype")
+      .items(prop_servo_type_items)
+      .label("Servo Type").description("Specify the servo control system");
 
-  prop = RNA_def_property(srna, "reference_object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "reference");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(
-      prop,
-      "Reference Object",
-      "Reference object for velocity calculation, leave empty for world reference");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("reference_object")
+      .struct_type("Object")
+      .sdna("reference")
+      .editable()
+      .label("Reference Object").description("Reference object for velocity calculation, leave empty for world reference")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "damping", PROP_INT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0, 1000, 1, 1);
-  RNA_def_property_ui_text(
-      prop, "Damping Frames", "Number of frames to reach the target velocity");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("damping")
+      .soft_range(0, 1000).step(1)
+      .label("Damping Frames").description("Number of frames to reach the target velocity")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "proportional_coefficient", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "forcerot[0]");
-  RNA_def_property_ui_range(prop, 0.0, 200.0, 10, 2);
-  RNA_def_property_ui_text(
-      prop, "Proportional Coefficient", "Typical value is 60x integral coefficient");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("proportional_coefficient")
+      .sdna("forcerot[0]")
+      .soft_range(0.0, 200.0).step(10).precision(2)
+      .label("Proportional Coefficient").description("Typical value is 60x integral coefficient")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "integral_coefficient", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "forcerot[1]");
-  RNA_def_property_ui_range(prop, 0.0, 3.0, 10, 2);
-  RNA_def_property_float_funcs(prop, nullptr, "rna_ObjectActuator_integralcoefficient_set", nullptr);
-  RNA_def_property_ui_text(
-      prop,
-      "Integral Coefficient",
-      "Low value (0.01) for slow response, high value (0.5) for fast response");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("integral_coefficient")
+      .sdna("forcerot[1]")
+      .soft_range(0.0, 3.0).step(10).precision(2)
+      .funcs(nullptr, "rna_ObjectActuator_integralcoefficient_set", nullptr)
+      .label("Integral Coefficient").description("Low value (0.01) for slow response, high value (0.5) for fast response")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "derivate_coefficient", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "forcerot[2]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 10, 2);
-  RNA_def_property_ui_text(
-      prop, "Derivate Coefficient", "Not required, high values can cause instability");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("derivate_coefficient")
+      .sdna("forcerot[2]")
+      .soft_range(-100.0, 100.0).step(10).precision(2)
+      .label("Derivate Coefficient").description("Not required, high values can cause instability")
+      .update(NC_LOGIC);
 
   /* Servo Limit */
-  prop = RNA_def_property(srna, "force_max_x", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "dloc[0]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Max", "Upper limit for X force");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("force_max_x")
+      .sdna("dloc[0]")
+      .soft_range(-100.0, 100.0).step(1).precision(2)
+      .label("Max").description("Upper limit for X force")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "force_min_x", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "drot[0]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Min", "Lower limit for X force");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("force_min_x")
+      .sdna("drot[0]")
+      .soft_range(-100.0, 100.0).step(1).precision(2)
+      .label("Min").description("Lower limit for X force")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "force_max_y", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "dloc[1]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Max", "Upper limit for Y force");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("force_max_y")
+      .sdna("dloc[1]")
+      .soft_range(-100.0, 100.0).step(1).precision(2)
+      .label("Max").description("Upper limit for Y force")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "force_min_y", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "drot[1]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Min", "Lower limit for Y force");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("force_min_y")
+      .sdna("drot[1]")
+      .soft_range(-100.0, 100.0).step(1).precision(2)
+      .label("Min").description("Lower limit for Y force")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "force_max_z", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "dloc[2]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Max", "Upper limit for Z force");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("force_max_z")
+      .sdna("dloc[2]")
+      .soft_range(-100.0, 100.0).step(1).precision(2)
+      .label("Max").description("Upper limit for Z force")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "force_min_z", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "drot[2]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Min", "Lower limit for Z force");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("force_min_z")
+      .sdna("drot[2]")
+      .soft_range(-100.0, 100.0).step(1).precision(2)
+      .label("Min").description("Lower limit for Z force")
+      .update(NC_LOGIC);
 
   /* floats 3 Arrays*/
-  prop = RNA_def_property(srna, "offset_location", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "dloc");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -10000.0, 10000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Loc", "Location");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("offset_location", 3, PROP_XYZ)
+      .sdna("dloc")
+      .soft_range(-10000.0, 10000.0).step(10).precision(2)
+      .label("Loc").description("Location")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "offset_rotation", PROP_FLOAT, PROP_EULER);
-  RNA_def_property_float_sdna(prop, nullptr, "drot");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -10000.0, 10000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Rot", "Rotation");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("offset_rotation", 3, PROP_EULER)
+      .sdna("drot")
+      .soft_range(-10000.0, 10000.0).step(10).precision(2)
+      .label("Rot").description("Rotation")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "force", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "forceloc");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -10000.0, 10000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Force", "Force");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("force", 3, PROP_XYZ)
+      .sdna("forceloc")
+      .soft_range(-10000.0, 10000.0).step(10).precision(2)
+      .label("Force").description("Force")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "torque", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "forcerot");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -10000.0, 10000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Torque", "Torque");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("torque", 3, PROP_XYZ)
+      .sdna("forcerot")
+      .soft_range(-10000.0, 10000.0).step(10).precision(2)
+      .label("Torque").description("Torque")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "linear_velocity", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "linearvelocity");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -10000.0, 10000.0, 10, 2);
-  RNA_def_property_ui_text(
-      prop,
-      "Linear Velocity",
-      "Linear velocity (in Servo mode it sets the target relative linear velocity, it will be "
-      "achieved by automatic application of force - Null velocity is a valid target)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("linear_velocity", 3, PROP_XYZ)
+      .sdna("linearvelocity")
+      .soft_range(-10000.0, 10000.0).step(10).precision(2)
+      .label("Linear Velocity").description("Linear velocity (in Servo mode it sets the target relative linear velocity, it will be " "achieved by automatic application of force - Null velocity is a valid target)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "angular_velocity", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "angularvelocity");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -10000.0, 10000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Angular Velocity", "Angular velocity");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("angular_velocity", 3, PROP_XYZ)
+      .sdna("angularvelocity")
+      .soft_range(-10000.0, 10000.0).step(10).precision(2)
+      .label("Angular Velocity").description("Angular velocity")
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_local_location", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_DLOC_LOCAL);
-  RNA_def_property_ui_text(prop, "L", "Location is defined in local coordinates");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_location")
+      .sdna("flag", ACT_DLOC_LOCAL)
+      .label("L").description("Location is defined in local coordinates")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local_rotation", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_DROT_LOCAL);
-  RNA_def_property_ui_text(prop, "L", "Rotation is defined in local coordinates");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_rotation")
+      .sdna("flag", ACT_DROT_LOCAL)
+      .label("L").description("Rotation is defined in local coordinates")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local_force", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_FORCE_LOCAL);
-  RNA_def_property_ui_text(prop, "L", "Force is defined in local coordinates");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_force")
+      .sdna("flag", ACT_FORCE_LOCAL)
+      .label("L").description("Force is defined in local coordinates")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local_torque", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_TORQUE_LOCAL);
-  RNA_def_property_ui_text(prop, "L", "Torque is defined in local coordinates");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_torque")
+      .sdna("flag", ACT_TORQUE_LOCAL)
+      .label("L").description("Torque is defined in local coordinates")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local_linear_velocity", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_LIN_VEL_LOCAL);
-  RNA_def_property_ui_text(prop, "L", "Velocity is defined in local coordinates");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_linear_velocity")
+      .sdna("flag", ACT_LIN_VEL_LOCAL)
+      .label("L").description("Velocity is defined in local coordinates")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local_angular_velocity", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_ANG_VEL_LOCAL);
-  RNA_def_property_ui_text(prop, "L", "Angular velocity is defined in local coordinates");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_angular_velocity")
+      .sdna("flag", ACT_ANG_VEL_LOCAL)
+      .label("L").description("Angular velocity is defined in local coordinates")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_add_linear_velocity", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_ADD_LIN_VEL);
-  RNA_def_property_ui_text(prop, "Add", "Toggles between ADD and SET linV");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_add_linear_velocity")
+      .sdna("flag", ACT_ADD_LIN_VEL)
+      .label("Add").description("Toggles between ADD and SET linV")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_add_character_location", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_ADD_CHAR_LOC);
-  RNA_def_property_ui_text(prop, "Add", "Toggle between ADD and SET character location");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_add_character_location")
+      .sdna("flag", ACT_ADD_CHAR_LOC)
+      .label("Add").description("Toggle between ADD and SET character location")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_servo_limit_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_SERVO_LIMIT_X);
-  RNA_def_property_ui_text(prop, "X", "Set limit to force/torque along the X axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_servo_limit_x")
+      .sdna("flag", ACT_SERVO_LIMIT_X)
+      .label("X").description("Set limit to force/torque along the X axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_servo_limit_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_SERVO_LIMIT_Y);
-  RNA_def_property_ui_text(prop, "Y", "Set limit to force/torque along the Y axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_servo_limit_y")
+      .sdna("flag", ACT_SERVO_LIMIT_Y)
+      .label("Y").description("Set limit to force/torque along the Y axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_servo_limit_z", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_SERVO_LIMIT_Z);
-  RNA_def_property_ui_text(prop, "Z", "Set limit to force/torque along the Z axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_servo_limit_z")
+      .sdna("flag", ACT_SERVO_LIMIT_Z)
+      .label("Z").description("Set limit to force/torque along the Z axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_character_jump", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CHAR_JUMP);
-  RNA_def_property_ui_text(
-      prop, "Jump", "Make the character jump using the settings in the physics properties");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_character_jump")
+      .sdna("flag", ACT_CHAR_JUMP)
+      .label("Jump").description("Make the character jump using the settings in the physics properties")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_camera_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_axis_items[] = {
       {OB_POSX, "POS_X", 0, "+X", "Camera tries to get behind the X axis"},
@@ -1038,53 +986,50 @@ static void rna_def_camera_actuator(BlenderRNA *brna)
       {OB_NEGY, "NEG_Y", 0, "-Y", "Camera tries to get behind the -Y axis"},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "CameraActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Camera Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bCameraActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "CameraActuator", "Actuator")
+      .label("Camera Actuator").description("")
+      .sdna_from("bCameraActuator", "data");
 
-  prop = RNA_def_property(srna, "object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "ob");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Camera Object", "Look at this Object");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("object")
+      .struct_type("Object")
+      .sdna("ob")
+      .editable()
+      .label("Camera Object").description("Look at this Object")
+      .update(NC_LOGIC);
 
   /* floats */
-  prop = RNA_def_property(srna, "height", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0.0, 20.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Height", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("height")
+      .soft_range(0.0, 20.0).step(1).precision(2)
+      .label("Height").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "min", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0.0, 20.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Min", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("min")
+      .soft_range(0.0, 20.0).step(1).precision(2)
+      .label("Min").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "max", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0.0, 20.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Max", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("max")
+      .soft_range(0.0, 20.0).step(1).precision(2)
+      .label("Max").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "damping", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "damping");
-  RNA_def_property_range(prop, 0, 10.0);
-  RNA_def_property_ui_range(prop, 0, 5.0, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Damping", "Strength of the constraint that drives the camera behind the target");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("damping")
+      .sdna("damping")
+      .range(0, 10.0)
+      .soft_range(0, 5.0).step(1).precision(2)
+      .label("Damping").description("Strength of the constraint that drives the camera behind the target")
+      .update(NC_LOGIC);
 
   /* +x/+y/-x/-y */
-  prop = RNA_def_property(srna, "axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "axis");
-  RNA_def_property_enum_items(prop, prop_axis_items);
-  RNA_def_property_ui_text(prop, "Axis", "Axis the Camera will try to get behind");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("axis")
+      .sdna("axis")
+      .items(prop_axis_items)
+      .label("Axis").description("Axis the Camera will try to get behind")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_sound_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_SND_PLAY_STOP_SOUND, "PLAYSTOP", 0, "Play Stop", ""},
@@ -1099,109 +1044,98 @@ static void rna_def_sound_actuator(BlenderRNA *brna)
        ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "SoundActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Sound Actuator", "Actuator to handle sound");
-  RNA_def_struct_sdna_from(srna, "bSoundActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "SoundActuator", "Actuator")
+      .label("Sound Actuator").description("Actuator to handle sound")
+      .sdna_from("bSoundActuator", "data");
 
-  prop = RNA_def_property(srna, "sound", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Sound");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_struct_ui_text(srna, "Sound", "Sound file");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("sound")
+      .struct_type("Sound")
+      .editable()
+      .label("Sound").description("Sound file")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Play Mode", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Play Mode").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "volume", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0.0, 1.0, 1, 2);
-  RNA_def_property_range(prop, 0.0, 2.0);
-  RNA_def_property_ui_text(prop, "Volume", "Initial volume of the sound");
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_SOUND);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("volume")
+      .soft_range(0.0, 1.0).step(1).precision(2)
+      .range(0.0, 2.0)
+      .label("Volume").description("Initial volume of the sound")
+      .translation_context(BLT_I18NCONTEXT_ID_SOUND)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "pitch", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_ui_range(prop, -12.0, 12.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Pitch", "Pitch of the sound");
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_SOUND);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("pitch")
+      .soft_range(-12.0, 12.0).step(1).precision(2)
+      .label("Pitch").description("Pitch of the sound")
+      .translation_context(BLT_I18NCONTEXT_ID_SOUND)
+      .update(NC_LOGIC);
 
   /* floats - 3D Parameters */
-  prop = RNA_def_property(srna, "gain_3d_min", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.min_gain");
-  RNA_def_property_ui_range(prop, 0.0, 1.0, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Minimum Gain", "The minimum gain of the sound, no matter how far it is away");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("gain_3d_min")
+      .sdna("sound3D.min_gain")
+      .soft_range(0.0, 1.0).step(1).precision(2)
+      .label("Minimum Gain").description("The minimum gain of the sound, no matter how far it is away")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "gain_3d_max", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.max_gain");
-  RNA_def_property_ui_range(prop, 0.0, 1.0, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Maximum Gain", "The maximum gain of the sound, no matter how near it is");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("gain_3d_max")
+      .sdna("sound3D.max_gain")
+      .soft_range(0.0, 1.0).step(1).precision(2)
+      .label("Maximum Gain").description("The maximum gain of the sound, no matter how near it is")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "distance_3d_reference", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.reference_distance");
-  RNA_def_property_ui_range(prop, 0.0, FLT_MAX, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Reference Distance", "The distance where the sound has a gain of 1.0");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("distance_3d_reference")
+      .sdna("sound3D.reference_distance")
+      .soft_range(0.0, FLT_MAX).step(1).precision(2)
+      .label("Reference Distance").description("The distance where the sound has a gain of 1.0")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "distance_3d_max", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.max_distance");
-  RNA_def_property_ui_range(prop, 0.0, FLT_MAX, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Maximum Distance", "The maximum distance at which you can hear the sound");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("distance_3d_max")
+      .sdna("sound3D.max_distance")
+      .soft_range(0.0, FLT_MAX).step(1).precision(2)
+      .label("Maximum Distance").description("The maximum distance at which you can hear the sound")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "rolloff_factor_3d", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.rolloff_factor");
-  RNA_def_property_ui_range(prop, 0.0, 5.0, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Rolloff", "The influence factor on volume depending on distance");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("rolloff_factor_3d")
+      .sdna("sound3D.rolloff_factor")
+      .soft_range(0.0, 5.0).step(1).precision(2)
+      .label("Rolloff").description("The influence factor on volume depending on distance")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "cone_outer_gain_3d", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.cone_outer_gain");
-  RNA_def_property_ui_range(prop, 0.0, 1.0, 1, 2);
-  RNA_def_property_ui_text(
-      prop,
-      "Cone Outer Gain",
-      "The gain outside the outer cone (the gain in the outer cone will be interpolated "
-      "between this value and the normal gain in the inner cone)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("cone_outer_gain_3d")
+      .sdna("sound3D.cone_outer_gain")
+      .soft_range(0.0, 1.0).step(1).precision(2)
+      .label("Cone Outer Gain").description("The gain outside the outer cone (the gain in the outer cone will be interpolated " "between this value and the normal gain in the inner cone)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "cone_outer_angle_3d", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.cone_outer_angle");
-  RNA_def_property_ui_range(prop, 0.0, DEG2RADF(360.0f), 1, 2);
-  RNA_def_property_ui_text(prop, "Cone Outer Angle", "The angle of the outer cone");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("cone_outer_angle_3d", PROP_ANGLE)
+      .sdna("sound3D.cone_outer_angle")
+      .soft_range(0.0, DEG2RADF(360.0f)).step(1).precision(2)
+      .label("Cone Outer Angle").description("The angle of the outer cone")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "cone_inner_angle_3d", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "sound3D.cone_inner_angle");
-  RNA_def_property_ui_range(prop, 0.0, DEG2RADF(360.0f), 1, 2);
-  RNA_def_property_ui_text(prop, "Cone Inner Angle", "The angle of the inner cone");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("cone_inner_angle_3d", PROP_ANGLE)
+      .sdna("sound3D.cone_inner_angle")
+      .soft_range(0.0, DEG2RADF(360.0f)).step(1).precision(2)
+      .label("Cone Inner Angle").description("The angle of the inner cone")
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_sound_3d", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_SND_3D_SOUND);
-  RNA_def_property_ui_text(prop, "3D Sound", "Enable/Disable 3D Sound");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_sound_3d")
+      .sdna("flag", ACT_SND_3D_SOUND)
+      .label("3D Sound").description("Enable/Disable 3D Sound")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_preload", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_SND_PRELOAD);
-  RNA_def_property_ui_text(prop, "Buffer Sound", "Preload sound. Improves playing for small/medium repetitive sounds");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_preload")
+      .sdna("flag", ACT_SND_PRELOAD)
+      .label("Buffer Sound").description("Preload sound. Improves playing for small/medium repetitive sounds")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_property_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_PROP_ASSIGN, "ASSIGN", 0, "Assign", ""},
@@ -1211,46 +1145,43 @@ static void rna_def_property_actuator(BlenderRNA *brna)
       {ACT_PROP_LEVEL, "LEVEL", 0, "Level", "For bool/int/float/timer properties only"},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "PropertyActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Property Actuator", "Actuator to handle properties");
-  RNA_def_struct_sdna_from(srna, "bPropertyActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "PropertyActuator", "Actuator")
+      .label("Property Actuator").description("Actuator to handle properties")
+      .sdna_from("bPropertyActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Mode", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Mode").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Property", "The name of the property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("name")
+      .label("Property").description("The name of the property")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "value", PROP_STRING, PROP_NONE);
-  RNA_def_property_ui_text(
-      prop, "Value", "The name of the property or the value to use (use \"\" around strings)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("value")
+      .label("Value").description("The name of the property or the value to use (use \"\" around strings)")
+      .update(NC_LOGIC);
 
   /* Copy Mode */
-  prop = RNA_def_property(srna, "object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "ob");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Object", "Copy from this Object");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("object")
+      .struct_type("Object")
+      .sdna("ob")
+      .editable()
+      .label("Object").description("Copy from this Object")
+      .update(NC_LOGIC);
 
   /*XXX add even magic'er property lookup (need to look for the property list of the target object)
    */
-  prop = RNA_def_property(srna, "object_property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "value");
-  RNA_def_property_ui_text(prop, "Property Name", "Copy this property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("object_property")
+      .sdna("value")
+      .label("Property Name").description("Copy this property")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_constraint_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_CONST_TYPE_LOC, "LOC", 0, "Location Constraint", ""},
@@ -1282,202 +1213,176 @@ static void rna_def_constraint_actuator(BlenderRNA *brna)
       {ACT_CONST_DIRPZ, "DIRPZ", 0, "Z axis", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "ConstraintActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Constraint Actuator", "Actuator to handle Constraints");
-  RNA_def_struct_sdna_from(srna, "bConstraintActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "ConstraintActuator", "Actuator")
+      .label("Constraint Actuator").description("Actuator to handle Constraints")
+      .sdna_from("bConstraintActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_ConstraintActuator_type_set", nullptr);
-  RNA_def_property_ui_text(prop, "Constraints Mode", "The type of the constraint");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .funcs(nullptr, "rna_ConstraintActuator_type_set", nullptr)
+      .label("Constraints Mode").description("The type of the constraint")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "limit", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "flag");
-  RNA_def_property_enum_items(prop, prop_limit_items);
-  RNA_def_property_ui_text(prop, "Limit", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("limit")
+      .sdna("flag")
+      .items(prop_limit_items)
+      .label("Limit").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "direction", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "mode");
-  RNA_def_property_enum_items(prop, prop_direction_items);
-  RNA_def_property_ui_text(prop, "Direction", "Direction of the ray");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("direction")
+      .sdna("mode")
+      .items(prop_direction_items)
+      .label("Direction").description("Direction of the ray")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "direction_axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "mode");
-  RNA_def_property_enum_items(prop, prop_direction_items);
-  RNA_def_property_ui_text(
-      prop, "Direction", "Select the axis to be aligned along the reference direction");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("direction_axis")
+      .sdna("mode")
+      .items(prop_direction_items)
+      .label("Direction").description("Select the axis to be aligned along the reference direction")
+      .update(NC_LOGIC);
 
   /* ACT_CONST_TYPE_LOC */
-  prop = RNA_def_property(srna, "limit_min", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_funcs(
-      prop, "rna_ConstraintActuator_limitmin_get", "rna_ConstraintActuator_limitmin_set", nullptr);
-  RNA_def_property_ui_range(prop, -2000.f, 2000.f, 1, 2);
-  RNA_def_property_ui_text(prop, "Min", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("limit_min")
+      .funcs("rna_ConstraintActuator_limitmin_get", "rna_ConstraintActuator_limitmin_set", nullptr)
+      .soft_range(-2000.f, 2000.f).step(1).precision(2)
+      .label("Min").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "limit_max", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_funcs(
-      prop, "rna_ConstraintActuator_limitmax_get", "rna_ConstraintActuator_limitmax_set", nullptr);
-  RNA_def_property_ui_range(prop, -2000.f, 2000.f, 1, 2);
-  RNA_def_property_ui_text(prop, "Max", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("limit_max")
+      .funcs("rna_ConstraintActuator_limitmax_get", "rna_ConstraintActuator_limitmax_set", nullptr)
+      .soft_range(-2000.f, 2000.f).step(1).precision(2)
+      .label("Max").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "damping", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "damp");
-  RNA_def_property_ui_range(prop, 0, 100, 1, 1);
-  RNA_def_property_ui_text(
-      prop, "Damping", "Damping factor: time constant (in frame) of low pass filter");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("damping")
+      .sdna("damp")
+      .soft_range(0, 100).step(1)
+      .label("Damping").description("Damping factor: time constant (in frame) of low pass filter")
+      .update(NC_LOGIC);
 
   /* ACT_CONST_TYPE_DIST */
-  prop = RNA_def_property(srna, "range", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_funcs(
-      prop, "rna_ConstraintActuator_range_get", "rna_ConstraintActuator_range_set", nullptr);
-  RNA_def_property_ui_range(prop, 0.f, 2000.f, 1, 2);
-  RNA_def_property_ui_text(prop, "Range", "Maximum length of ray");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("range")
+      .funcs("rna_ConstraintActuator_range_get", "rna_ConstraintActuator_range_set", nullptr)
+      .soft_range(0.f, 2000.f).step(1).precision(2)
+      .label("Range").description("Maximum length of ray")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "distance", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_funcs(
-      prop, "rna_ConstraintActuator_distance_get", "rna_ConstraintActuator_distance_set", nullptr);
-  RNA_def_property_ui_range(prop, -2000.f, 2000.f, 1, 2);
-  RNA_def_property_ui_text(prop, "Distance", "Keep this distance to target");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("distance")
+      .funcs("rna_ConstraintActuator_distance_get", "rna_ConstraintActuator_distance_set", nullptr)
+      .soft_range(-2000.f, 2000.f).step(1).precision(2)
+      .label("Distance").description("Keep this distance to target")
+      .update(NC_LOGIC);
 
   /*XXX to use a pointer or add a material lookup */
-  prop = RNA_def_property(srna, "material", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "matprop");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Material", "Ray detects only Objects with this material");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("material")
+      .sdna("matprop")
+      .editable()
+      .label("Material").description("Ray detects only Objects with this material")
+      .update(NC_LOGIC);
 
   /*XXX add magic property lookup */
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "matprop");
-  RNA_def_property_ui_text(prop, "Property", "Ray detects only Objects with this property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("matprop")
+      .label("Property").description("Ray detects only Objects with this property")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "time", PROP_INT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0, 1000, 1, 2);
-  RNA_def_property_ui_text(prop, "Time", "Maximum activation time in frame, 0 for unlimited");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("time")
+      .soft_range(0, 1000).step(1)
+      .label("Time").description("Maximum activation time in frame, 0 for unlimited")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "damping_rotation", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "rotdamp");
-  RNA_def_property_ui_range(prop, 0, 100, 1, 1);
-  RNA_def_property_ui_text(prop, "RotDamp", "Use a different damping for orientation");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("damping_rotation")
+      .sdna("rotdamp")
+      .soft_range(0, 100).step(1)
+      .label("RotDamp").description("Use a different damping for orientation")
+      .update(NC_LOGIC);
 
   /* ACT_CONST_TYPE_ORI */
-  prop = RNA_def_property(srna, "direction_axis_pos", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "mode");
-  RNA_def_property_enum_items(prop, prop_direction_pos_items);
-  RNA_def_property_ui_text(
-      prop, "Direction", "Select the axis to be aligned along the reference direction");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("direction_axis_pos")
+      .sdna("mode")
+      .items(prop_direction_pos_items)
+      .label("Direction").description("Select the axis to be aligned along the reference direction")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "rotation_max", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "maxrot");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -2000.0, 2000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Reference Direction", "Reference Direction");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("rotation_max", 3, PROP_XYZ)
+      .sdna("maxrot")
+      .soft_range(-2000.0, 2000.0).step(10).precision(2)
+      .label("Reference Direction").description("Reference Direction")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "angle_min", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "minloc[0]");
-  RNA_def_property_range(prop, 0.0f, DEG2RADF(180.0f));
-  RNA_def_property_ui_text(
-      prop,
-      "Min Angle",
-      "Minimum angle to maintain with target direction "
-      "(no correction is done if angle with target direction is between min and max)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("angle_min", PROP_ANGLE)
+      .sdna("minloc[0]")
+      .range(0.0f, DEG2RADF(180.0f))
+      .label("Min Angle").description("Minimum angle to maintain with target direction " "(no correction is done if angle with target direction is between min and max)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "angle_max", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "maxloc[0]");
-  RNA_def_property_range(prop, 0.0f, DEG2RADF(180.0f));
-  RNA_def_property_ui_text(
-      prop,
-      "Max Angle",
-      "Maximum angle allowed with target direction "
-      "(no correction is done if angle with target direction is between min and max)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("angle_max", PROP_ANGLE)
+      .sdna("maxloc[0]")
+      .range(0.0f, DEG2RADF(180.0f))
+      .label("Max Angle").description("Maximum angle allowed with target direction " "(no correction is done if angle with target direction is between min and max)")
+      .update(NC_LOGIC);
 
   /* ACT_CONST_TYPE_FH */
-  prop = RNA_def_property(srna, "fh_height", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_funcs(
-      prop, "rna_ConstraintActuator_fhheight_get", "rna_ConstraintActuator_fhheight_set", nullptr);
-  RNA_def_property_ui_range(prop, 0.01, 2000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Distance", "Height of the force field area");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("fh_height")
+      .funcs("rna_ConstraintActuator_fhheight_get", "rna_ConstraintActuator_fhheight_set", nullptr)
+      .soft_range(0.01, 2000.0).step(10).precision(2)
+      .label("Distance").description("Height of the force field area")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "fh_force", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_funcs(
-      prop, "rna_ConstraintActuator_spring_get", "rna_ConstraintActuator_spring_set", nullptr);
-  RNA_def_property_ui_range(prop, 0.0, 1.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Force", "Spring force within the force field area");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("fh_force")
+      .funcs("rna_ConstraintActuator_spring_get", "rna_ConstraintActuator_spring_set", nullptr)
+      .soft_range(0.0, 1.0).step(10).precision(2)
+      .label("Force").description("Spring force within the force field area")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "fh_damping", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "maxrot[0]");
-  RNA_def_property_ui_range(prop, 0.0, 1.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Damping", "Damping factor of the force field spring");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("fh_damping")
+      .sdna("maxrot[0]")
+      .soft_range(0.0, 1.0).step(10).precision(2)
+      .label("Damping").description("Damping factor of the force field spring")
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_force_distance", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CONST_DISTANCE);
-  RNA_def_property_ui_text(
-      prop, "Force Distance", "Force distance of object to point of impact of ray");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_force_distance")
+      .sdna("flag", ACT_CONST_DISTANCE)
+      .label("Force Distance").description("Force distance of object to point of impact of ray")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CONST_LOCAL);
-  RNA_def_property_ui_text(prop, "L", "Set ray along object's axis or global axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local")
+      .sdna("flag", ACT_CONST_LOCAL)
+      .label("L").description("Set ray along object's axis or global axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_normal", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CONST_NORMAL);
-  RNA_def_property_ui_text(
-      prop,
-      "N",
-      "Set object axis along (local axis) or parallel (global axis) to the normal at "
-      "hit position");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_normal")
+      .sdna("flag", ACT_CONST_NORMAL)
+      .label("N").description("Set object axis along (local axis) or parallel (global axis) to the normal at " "hit position")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_persistent", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CONST_PERMANENT);
-  RNA_def_property_ui_text(
-      prop, "PER", "Persistent actuator: stays active even if ray does not reach target");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_persistent")
+      .sdna("flag", ACT_CONST_PERMANENT)
+      .label("PER").description("Persistent actuator: stays active even if ray does not reach target")
+      .update(NC_LOGIC);
 
   /*XXX to use an enum instead of a flag if possible */
-  prop = RNA_def_property(srna, "use_material_detect", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CONST_MATERIAL);
-  RNA_def_property_ui_text(prop, "M/P", "Detect material instead of property");
-  RNA_def_property_boolean_funcs(prop, nullptr, "rna_Actuator_constraint_detect_material_set");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_material_detect")
+      .sdna("flag", ACT_CONST_MATERIAL)
+      .label("M/P").description("Detect material instead of property")
+      .funcs(nullptr, "rna_Actuator_constraint_detect_material_set")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_fh_paralel_axis", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CONST_DOROTFH);
-  RNA_def_property_ui_text(prop, "Rot Fh", "Keep object axis parallel to normal");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_fh_paralel_axis")
+      .sdna("flag", ACT_CONST_DOROTFH)
+      .label("Rot Fh").description("Keep object axis parallel to normal")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_fh_normal", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_CONST_NORMAL);
-  RNA_def_property_ui_text(prop, "N", "Add a horizontal spring force on slopes");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_fh_normal")
+      .sdna("flag", ACT_CONST_NORMAL)
+      .label("N").description("Add a horizontal spring force on slopes")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_edit_object_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_dyn_items[] = {
       {ACT_EDOB_RESTORE_DYN, "RESTOREDYN", 0, "Restore Dynamics", ""},
@@ -1512,148 +1417,133 @@ static void rna_def_edit_object_actuator(BlenderRNA *brna)
       {ACT_TRACK_UP_Z, "UPAXISZ", 0, "Z axis", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "EditObjectActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Edit Object Actuator", "Actuator used to edit objects");
-  RNA_def_struct_sdna_from(srna, "bEditObjectActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "EditObjectActuator", "Actuator")
+      .label("Edit Object Actuator").description("Actuator used to edit objects")
+      .sdna_from("bEditObjectActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Edit Object", "The mode of the actuator");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Edit Object").description("The mode of the actuator")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "dynamic_operation", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "dyn_operation");
-  RNA_def_property_enum_items(prop, prop_dyn_items);
-  RNA_def_property_ui_text(prop, "Dynamic Operation", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("dynamic_operation")
+      .sdna("dyn_operation")
+      .items(prop_dyn_items)
+      .label("Dynamic Operation").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "up_axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "upflag");
-  RNA_def_property_enum_items(prop, prop_up_axis_items);
-  RNA_def_property_ui_text(prop, "Up Axis", "The axis that points upward");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("up_axis")
+      .sdna("upflag")
+      .items(prop_up_axis_items)
+      .label("Up Axis").description("The axis that points upward")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "track_axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "trackflag");
-  RNA_def_property_enum_items(prop, prop_track_axis_items);
-  RNA_def_property_ui_text(prop, "Track Axis", "The axis that points to the target object");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("track_axis")
+      .sdna("trackflag")
+      .items(prop_track_axis_items)
+      .label("Track Axis").description("The axis that points to the target object")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "ob");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(
-      prop, "Object", "Add this Object and all its children (Object has to be hidden)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("object")
+      .struct_type("Object")
+      .sdna("ob")
+      .editable()
+      .label("Object").description("Add this Object and all its children (Object has to be hidden)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "track_object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "ob");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Object", "Track to this Object");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("track_object")
+      .struct_type("Object")
+      .sdna("ob")
+      .editable()
+      .label("Object").description("Track to this Object")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "mesh", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Mesh");
-  RNA_def_property_pointer_sdna(prop, nullptr, "me");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(
-      prop,
-      "Mesh",
-      "Replace the existing, when left blank 'Phys' will remake the existing physics mesh");
+  srna.add_pointer("mesh")
+      .struct_type("Mesh")
+      .sdna("me")
+      .editable()
+      .label("Mesh").description("Replace the existing, when left blank 'Phys' will remake the existing physics mesh")
   /* note: custom set function is ONLY to avoid rna setting a user for this. */
-  RNA_def_property_pointer_funcs(prop, nullptr, "rna_Actuator_editobject_mesh_set", nullptr, nullptr);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+      .funcs(nullptr, "rna_Actuator_editobject_mesh_set", nullptr, nullptr)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "time", PROP_INT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0, 2000, 1, 1);
-  RNA_def_property_ui_text(prop, "Time", "Duration the new Object lives or the track takes");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("time")
+      .soft_range(0, 2000).step(1)
+      .label("Time").description("Duration the new Object lives or the track takes")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "mass", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0, 10000, 1, 2);
-  RNA_def_property_ui_text(prop, "Mass", "The mass of the object");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("mass")
+      .soft_range(0, 10000).step(1).precision(2)
+      .label("Mass").description("The mass of the object")
+      .update(NC_LOGIC);
 
   /* floats 3 Arrays*/
-  prop = RNA_def_property(srna, "linear_velocity", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "linVelocity");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Linear Velocity", "Velocity upon creation");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("linear_velocity", 3, PROP_XYZ)
+      .sdna("linVelocity")
+      .soft_range(-100.0, 100.0).step(10).precision(2)
+      .label("Linear Velocity").description("Velocity upon creation")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "angular_velocity", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "angVelocity");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_range(prop, -10000.0, 10000.0, 10, 2);
-  RNA_def_property_ui_text(prop, "Angular Velocity", "Angular velocity upon creation");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("angular_velocity", 3, PROP_XYZ)
+      .sdna("angVelocity")
+      .soft_range(-10000.0, 10000.0).step(10).precision(2)
+      .label("Angular Velocity").description("Angular velocity upon creation")
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_object_duplicate", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_EDOB_ADD_OBJECT_DUPLI);
-  RNA_def_property_ui_text(
-      prop, "Full duplication", "Warning: works only for the selected object (not children)");
-  RNA_def_property_boolean_default(prop, false);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_object_duplicate")
+      .sdna("flag", ACT_EDOB_ADD_OBJECT_DUPLI)
+      .label("Full duplication").description("Warning: works only for the selected object (not children)")
+      .default_value(false)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "children_recursive_suspend", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(
-      prop, nullptr, "dyn_operation_flag", ACT_EDOB_SUSPEND_PHY_CHILDREN_RECURSIVE);
-  RNA_def_property_ui_text(prop, "Suspend Children Dynamics", "Apply to all children");
-  RNA_def_property_boolean_default(prop, false);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("children_recursive_suspend")
+      .sdna("dyn_operation_flag", ACT_EDOB_SUSPEND_PHY_CHILDREN_RECURSIVE)
+      .label("Suspend Children Dynamics").description("Apply to all children")
+      .default_value(false)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "free_constraints", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(
-      prop, nullptr, "dyn_operation_flag", ACT_EDOB_SUSPEND_PHY_FREE_CONSTRAINTS);
-  RNA_def_property_ui_text(prop, "Free constraints", "Free constraints");
-  RNA_def_property_boolean_default(prop, false);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("free_constraints")
+      .sdna("dyn_operation_flag", ACT_EDOB_SUSPEND_PHY_FREE_CONSTRAINTS)
+      .label("Free constraints").description("Free constraints")
+      .default_value(false)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "children_recursive_restore", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(
-      prop, nullptr, "dyn_operation_flag", ACT_EDOB_RESTORE_PHY_CHILDREN_RECURSIVE);
-  RNA_def_property_ui_text(prop, "Restore Children Dynamics", "Apply to all children");
-  RNA_def_property_boolean_default(prop, false);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("children_recursive_restore")
+      .sdna("dyn_operation_flag", ACT_EDOB_RESTORE_PHY_CHILDREN_RECURSIVE)
+      .label("Restore Children Dynamics").description("Apply to all children")
+      .default_value(false)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local_linear_velocity", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "localflag", ACT_EDOB_LOCAL_LINV);
-  RNA_def_property_ui_text(prop, "L", "Apply the transformation locally");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_linear_velocity")
+      .sdna("localflag", ACT_EDOB_LOCAL_LINV)
+      .label("L").description("Apply the transformation locally")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local_angular_velocity", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "localflag", ACT_EDOB_LOCAL_ANGV);
-  RNA_def_property_ui_text(prop, "L", "Apply the rotation locally");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local_angular_velocity")
+      .sdna("localflag", ACT_EDOB_LOCAL_ANGV)
+      .label("L").description("Apply the rotation locally")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_replace_display_mesh", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_EDOB_REPLACE_MESH_NOGFX);
-  RNA_def_property_ui_text(prop, "Gfx", "Replace the display mesh");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_replace_display_mesh")
+      .sdna_negative("flag", ACT_EDOB_REPLACE_MESH_NOGFX)
+      .label("Gfx").description("Replace the display mesh")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_replace_physics_mesh", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_EDOB_REPLACE_MESH_PHYS);
-  RNA_def_property_ui_text(
-      prop,
-      "Phys",
-      "Replace the physics mesh (triangle bounds only - compound shapes not supported)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_replace_physics_mesh")
+      .sdna("flag", ACT_EDOB_REPLACE_MESH_PHYS)
+      .label("Phys").description("Replace the physics mesh (triangle bounds only - compound shapes not supported)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_3d_tracking", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_TRACK_3D);
-  RNA_def_property_ui_text(prop, "3D", "Enable 3D tracking");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_3d_tracking")
+      .sdna("flag", ACT_TRACK_3D)
+      .label("3D").description("Enable 3D tracking")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_scene_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_SCENE_RESTART, "RESTART", 0, "Restart", ""},
@@ -1662,35 +1552,32 @@ static void rna_def_scene_actuator(BlenderRNA *brna)
       //{ACT_SCENE_REMOVE, "REMOVE", 0, "Remove Scene", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "SceneActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Scene Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bSceneActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "SceneActuator", "Actuator")
+      .label("Scene Actuator").description("")
+      .sdna_from("bSceneActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Mode", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Mode").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "camera", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_funcs(prop, nullptr, nullptr, nullptr, "rna_Camera_object_poll");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(
-      prop, "Camera Object", "Set this Camera (leave empty to refer to self object)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("camera")
+      .struct_type("Object")
+      .funcs(nullptr, nullptr, nullptr, "rna_Camera_object_poll")
+      .editable()
+      .label("Camera Object").description("Set this Camera (leave empty to refer to self object)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "scene", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Scene");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Scene", "Scene to be added/removed/paused/resumed");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("scene")
+      .struct_type("Scene")
+      .editable()
+      .label("Scene").description("Scene to be added/removed/paused/resumed")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_collection_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_COLLECTION_SUSPEND, "SUSPEND", 0, "Suspend Collection", ""},
@@ -1699,49 +1586,47 @@ static void rna_def_collection_actuator(BlenderRNA *brna)
       {ACT_COLLECTION_REMOVE_OVERLAY, "REMOVE_OVERLAY", 0, "Remove Overlay Collection", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "CollectionActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Collection Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bCollectionActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "CollectionActuator", "Actuator")
+      .label("Collection Actuator").description("")
+      .sdna_from("bCollectionActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Mode", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Mode").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "collection", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Collection");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Collection", "Collection");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("collection")
+      .struct_type("Collection")
+      .editable()
+      .label("Collection").description("Collection")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "camera", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Camera", "Camera to render Overlay Collection");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("camera")
+      .struct_type("Object")
+      .editable()
+      .label("Camera").description("Camera to render Overlay Collection")
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_logic", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_COLLECTION_SUSPEND_LOGIC);
-  RNA_def_property_ui_text(prop, "Logic", "Suspend/Resume Logic");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_logic")
+      .sdna_negative("flag", ACT_COLLECTION_SUSPEND_LOGIC)
+      .label("Logic").description("Suspend/Resume Logic")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_physics", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_COLLECTION_SUSPEND_PHYSICS);
-  RNA_def_property_ui_text(prop, "Physics", "Suspend/Resume Physics");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_physics")
+      .sdna_negative("flag", ACT_COLLECTION_SUSPEND_PHYSICS)
+      .label("Physics").description("Suspend/Resume Physics")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_render", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_COLLECTION_SUSPEND_VISIBILITY);
-  RNA_def_property_ui_text(prop, "Visibility", "Suspend/Resume Visibility");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_render")
+      .sdna_negative("flag", ACT_COLLECTION_SUSPEND_VISIBILITY)
+      .label("Visibility").description("Suspend/Resume Visibility")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_random_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_distribution_items[] = {
       {ACT_RANDOM_BOOL_CONST, "BOOL_CONSTANT", 0, "Bool Constant", ""},
@@ -1760,170 +1645,154 @@ static void rna_def_random_actuator(BlenderRNA *brna)
        ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "RandomActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Random Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bRandomActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "RandomActuator", "Actuator")
+      .label("Random Actuator").description("")
+      .sdna_from("bRandomActuator", "data");
 
-  prop = RNA_def_property(srna, "seed", PROP_INT, PROP_NONE);
-  RNA_def_property_ui_range(prop, 0, 1000, 1, 1);
-  RNA_def_property_range(prop, 0, MAXFRAME);
-  RNA_def_property_ui_text(prop,
-                           "Seed",
-                           "Initial seed of the random generator, use Python for more freedom "
-                           "(choose 0 for not random)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("seed")
+      .soft_range(0, 1000).step(1)
+      .range(0, MAXFRAME)
+      .label("Seed").description("Initial seed of the random generator, use Python for more freedom " "(choose 0 for not random)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "propname");
-  RNA_def_property_ui_text(prop, "Property", "Assign the random value to this property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("propname")
+      .label("Property").description("Assign the random value to this property")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "distribution", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, prop_distribution_items);
-  RNA_def_property_ui_text(prop, "Distribution", "Choose the type of distribution");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("distribution")
+      .items(prop_distribution_items)
+      .label("Distribution").description("Choose the type of distribution")
+      .update(NC_LOGIC);
 
   /* arguments for the distribution */
   /* int_arg_1, int_arg_2, float_arg_1, float_arg_2 */
 
   /* ACT_RANDOM_BOOL_CONST */
-  prop = RNA_def_property(srna, "use_always_true", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "int_arg_1", 1);
-  RNA_def_property_ui_text(prop, "Always True", "Always false or always true");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_always_true")
+      .sdna("int_arg_1", 1)
+      .label("Always True").description("Always false or always true")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_BOOL_UNIFORM */
   /* label => "Choose between true and false, 50% chance each" */
 
   /* ACT_RANDOM_BOOL_BERNOUILLI */
-  prop = RNA_def_property(srna, "chance", PROP_FLOAT, PROP_PERCENTAGE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_1");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(
-      prop, "Chance", "Pick a number between 0 and 1, success if it's below this value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("chance", PROP_PERCENTAGE)
+      .sdna("float_arg_1")
+      .range(0.0, 1.0)
+      .label("Chance").description("Pick a number between 0 and 1, success if it's below this value")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_INT_CONST */
-  prop = RNA_def_property(srna, "int_value", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "int_arg_1");
-  RNA_def_property_ui_range(prop, -1000, 1000, 1, 1);
-  RNA_def_property_ui_text(prop, "Value", "Always return this number");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("int_value")
+      .sdna("int_arg_1")
+      .soft_range(-1000, 1000).step(1)
+      .label("Value").description("Always return this number")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_INT_UNIFORM */
-  prop = RNA_def_property(srna, "int_min", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "int_arg_1");
-  RNA_def_property_range(prop, -1000, 1000);
-  RNA_def_property_ui_text(
-      prop, "Min", "Choose a number from a range: lower boundary of the range");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("int_min")
+      .sdna("int_arg_1")
+      .range(-1000, 1000)
+      .label("Min").description("Choose a number from a range: lower boundary of the range")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "int_max", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "int_arg_2");
-  RNA_def_property_range(prop, -1000, 1000);
-  RNA_def_property_ui_text(
-      prop, "Max", "Choose a number from a range: upper boundary of the range");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("int_max")
+      .sdna("int_arg_2")
+      .range(-1000, 1000)
+      .label("Max").description("Choose a number from a range: upper boundary of the range")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_INT_POISSON */
-  prop = RNA_def_property(srna, "int_mean", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_1");
-  RNA_def_property_range(prop, 0.01, 100.0);
-  RNA_def_property_ui_text(prop, "Mean", "Expected mean value of the distribution");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("int_mean")
+      .sdna("float_arg_1")
+      .range(0.01, 100.0)
+      .label("Mean").description("Expected mean value of the distribution")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_FLOAT_CONST */
-  prop = RNA_def_property(srna, "float_value", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_1");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(prop, "Value", "Always return this number");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("float_value")
+      .sdna("float_arg_1")
+      .range(0.0, 1.0)
+      .label("Value").description("Always return this number")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_FLOAT_UNIFORM */
-  prop = RNA_def_property(srna, "float_min", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_1");
-  RNA_def_property_range(prop, -1000.0, 1000.0);
-  RNA_def_property_ui_text(
-      prop, "Min", "Choose a number from a range: lower boundary of the range");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("float_min")
+      .sdna("float_arg_1")
+      .range(-1000.0, 1000.0)
+      .label("Min").description("Choose a number from a range: lower boundary of the range")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "float_max", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_2");
-  RNA_def_property_range(prop, -1000.0, 1000.0);
-  RNA_def_property_ui_text(
-      prop, "Max", "Choose a number from a range: upper boundary of the range");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("float_max")
+      .sdna("float_arg_2")
+      .range(-1000.0, 1000.0)
+      .label("Max").description("Choose a number from a range: upper boundary of the range")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_FLOAT_NORMAL */
-  prop = RNA_def_property(srna, "float_mean", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_1");
-  RNA_def_property_range(prop, -1000.0, 1000.0);
-  RNA_def_property_ui_text(prop, "Mean", "A normal distribution: mean of the distribution");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("float_mean")
+      .sdna("float_arg_1")
+      .range(-1000.0, 1000.0)
+      .label("Mean").description("A normal distribution: mean of the distribution")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "standard_derivation", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_2");
-  RNA_def_property_range(prop, -1000.0, 1000.0);
-  RNA_def_property_ui_text(
-      prop, "SD", "A normal distribution: standard deviation of the distribution");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("standard_derivation")
+      .sdna("float_arg_2")
+      .range(-1000.0, 1000.0)
+      .label("SD").description("A normal distribution: standard deviation of the distribution")
+      .update(NC_LOGIC);
 
   /* ACT_RANDOM_FLOAT_NEGATIVE_EXPONENTIAL */
-  prop = RNA_def_property(srna, "half_life_time", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg_1");
-  RNA_def_property_range(prop, -1000.0, 1000.0);
-  RNA_def_property_ui_text(prop, "Half-Life Time", "Negative exponential dropoff");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("half_life_time")
+      .sdna("float_arg_1")
+      .range(-1000.0, 1000.0)
+      .label("Half-Life Time").description("Negative exponential dropoff")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_message_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_body_type_items[] = {
       {ACT_MESG_MESG, "TEXT", 0, "Text", ""},
       {ACT_MESG_PROP, "PROPERTY", 0, "Property", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "MessageActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Message Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bMessageActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "MessageActuator", "Actuator")
+      .label("Message Actuator").description("")
+      .sdna_from("bMessageActuator", "data");
 
-  prop = RNA_def_property(srna, "to_property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "toPropName");
-  RNA_def_property_ui_text(
-      prop, "To", "Optional, send message to objects with this name only, or empty to broadcast");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("to_property")
+      .sdna("toPropName")
+      .label("To").description("Optional, send message to objects with this name only, or empty to broadcast")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "subject", PROP_STRING, PROP_NONE);
-  RNA_def_property_ui_text(
-      prop, "Subject", "Optional, message subject (this is what can be filtered on)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("subject")
+      .label("Subject").description("Optional, message subject (this is what can be filtered on)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "body_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "bodyType");
-  RNA_def_property_enum_items(prop, prop_body_type_items);
-  RNA_def_property_ui_text(prop, "Body", "Toggle message type: either Text or a PropertyName");
+  srna.add_enum("body_type")
+      .sdna("bodyType")
+      .items(prop_body_type_items)
+      .label("Body").description("Toggle message type: either Text or a PropertyName");
 
   /* ACT_MESG_MESG */
-  prop = RNA_def_property(srna, "body_message", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "body");
-  RNA_def_property_ui_text(prop, "Body", "Optional, message body Text");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("body_message")
+      .sdna("body")
+      .label("Body").description("Optional, message body Text")
+      .update(NC_LOGIC);
 
   /* ACT_MESG_PROP */
-  prop = RNA_def_property(srna, "body_property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "body");
-  RNA_def_property_ui_text(
-      prop, "Prop Name", "The message body will be set by the Property Value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("body_property")
+      .sdna("body")
+      .label("Prop Name").description("The message body will be set by the Property Value")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_game_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       /*		{ACT_GAME_LOAD, "LOAD", 0, "Load Game", ""}, */
@@ -1939,116 +1808,92 @@ static void rna_def_game_actuator(BlenderRNA *brna)
       {ACT_GAME_SCREENSHOT, "SCREENSHOT", 0, "Screenshot", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "GameActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Game Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bGameActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "GameActuator", "Actuator")
+      .label("Game Actuator").description("")
+      .sdna_from("bGameActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Game", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Game").description("")
+      .update(NC_LOGIC);
 
   /* ACT_GAME_LOAD */
-  prop = RNA_def_property(srna, "filename", PROP_STRING, PROP_FILEPATH);
-  RNA_def_property_ui_text(
-      prop,
-      "File",
-      "The file to use, depending on the mode (e.g. the blend file to load or a destination "
-      "for saving a screenshot) - use the \"//\" prefix for a relative path");
+  srna.add_string("filename", PROP_FILEPATH)
+      .label("File").description("The file to use, depending on the mode (e.g. the blend file to load or a destination " "for saving a screenshot) - use the \"//\" prefix for a relative path")
   /* Both modes resolve "//" against the running file (KX_ResolveGameFilePath, MakeScreenShot). */
-  RNA_def_property_flag(prop, PROP_PATH_SUPPORTS_BLEND_RELATIVE);
-  RNA_def_property_string_filepath_filter_func(prop, "rna_GameActuator_filename_filter");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+      .path_supports_blend_relative()
+      .filepath_filter_func("rna_GameActuator_filename_filter")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_vibration_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  static EnumPropertyItem prop_mode_items[] = {{ACT_VIBRATION_PLAY, "PLAY", 0, "Play", ""},
+  static const EnumPropertyItem prop_mode_items[] = {{ACT_VIBRATION_PLAY, "PLAY", 0, "Play", ""},
                                                {ACT_VIBRATION_STOP, "STOP", 0, "Stop", ""},
                                                {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "VibrationActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Vibration Actuator", "Actuator to set vibration of a joystick");
-  RNA_def_struct_sdna_from(srna, "bVibrationActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "VibrationActuator", "Actuator")
+      .label("Vibration Actuator").description("Actuator to set vibration of a joystick")
+      .sdna_from("bVibrationActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "mode");
-  RNA_def_property_enum_items(prop, prop_mode_items);
-  RNA_def_property_ui_text(prop, "Vibration Mode", "Joystick vibration mode");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("mode")
+      .items(prop_mode_items)
+      .label("Vibration Mode").description("Joystick vibration mode")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "joy_index", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "joyindex");
-  RNA_def_property_range(prop, 0, 7);
-  RNA_def_property_ui_text(prop, "Joystick Index", "Joystick index");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("joy_index")
+      .sdna("joyindex")
+      .range(0, 7)
+      .label("Joystick Index").description("Joystick index")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "joy_duration", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "duration");
-  RNA_def_property_range(prop, 0, INT_MAX);
-  RNA_def_property_ui_text(prop, "Duration", "Joystick vibration duration");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("joy_duration")
+      .sdna("duration")
+      .range(0, INT_MAX)
+      .label("Duration").description("Joystick vibration duration")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "joy_strength_left", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "strength");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(
-      prop, "Strength Low Freq", "Joystick vibration strength for low frequency motor");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("joy_strength_left")
+      .sdna("strength")
+      .range(0.0, 1.0)
+      .label("Strength Low Freq").description("Joystick vibration strength for low frequency motor")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "joy_strength_right", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "strength_right");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(
-      prop, "Strength High Freq", "Joystick vibration strength for high frequency motor");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("joy_strength_right")
+      .sdna("strength_right")
+      .range(0.0, 1.0)
+      .label("Strength High Freq").description("Joystick vibration strength for high frequency motor")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_visibility_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "VisibilityActuator", "Actuator");
-  RNA_def_struct_ui_text(
-      srna, "Visibility Actuator", "Actuator to set visibility and occlusion of the object");
-  RNA_def_struct_sdna_from(srna, "bVisibilityActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "VisibilityActuator", "Actuator")
+      .label("Visibility Actuator").description("Actuator to set visibility and occlusion of the object")
+      .sdna_from("bVisibilityActuator", "data");
 
-  prop = RNA_def_property(srna, "use_visible", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_VISIBILITY_INVISIBLE);
-  RNA_def_property_ui_text(
-      prop,
-      "Visible",
-      "Set the objects visible (initialized from the Renders checkbox, "
-      "in Object Properties > Visibility panel or from outliner's camera icon)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_visible")
+      .sdna_negative("flag", ACT_VISIBILITY_INVISIBLE)
+      .label("Visible").description("Set the objects visible (initialized from the Renders checkbox, " "in Object Properties > Visibility panel or from outliner's camera icon)")
+      .update(NC_LOGIC);
 
-  /*prop = RNA_def_property(srna, "use_occlusion", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_VISIBILITY_OCCLUSION);
-  RNA_def_property_ui_text(
-      prop,
-      "Occlusion",
-      "Set the object to occlude objects behind it (initialized from the object type in "
-      "physics button)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);*/
+  /*prop = RNA_def_property(srna, "use_occlusion", PROP_BOOLEAN, PROP_NONE)
+      .sdna("flag", ACT_VISIBILITY_OCCLUSION)
+      .label("Occlusion").description("Set the object to occlude objects behind it (initialized from the object type in " "physics button)")
+      .update(NC_LOGIC);*/
 
-  prop = RNA_def_property(srna, "apply_to_children", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_VISIBILITY_RECURSIVE);
-  RNA_def_property_ui_text(
-      prop,
-      "Children",
-      "Set all the children of this object to the same visibility/occlusion recursively");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("apply_to_children")
+      .sdna("flag", ACT_VISIBILITY_RECURSIVE)
+      .label("Children").description("Set all the children of this object to the same visibility/occlusion recursively")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_twodfilter_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_2DFILTER_ENABLED, "ENABLE", 0, "Enable Filter", ""},
@@ -2069,88 +1914,81 @@ static void rna_def_twodfilter_actuator(BlenderRNA *brna)
       /*		{ACT_2DFILTER_NUMBER_OF_FILTERS, "", 0, "Do not use it. Sentinel", ""}, */
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "Filter2DActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Filter 2D Actuator", "Actuator to apply screen graphic effects");
-  RNA_def_struct_sdna_from(srna, "bTwoDFilterActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "Filter2DActuator", "Actuator")
+      .label("Filter 2D Actuator").description("Actuator to apply screen graphic effects")
+      .sdna_from("bTwoDFilterActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Filter 2D Type", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Filter 2D Type").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "glsl_shader", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "text");
-  RNA_def_property_struct_type(prop, "Text");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Script", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("glsl_shader")
+      .sdna("text")
+      .struct_type("Text")
+      .editable()
+      .label("Script").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "filter_pass", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "int_arg");
-  RNA_def_property_ui_text(prop, "Pass Number", "Set filter order");
-  RNA_def_property_range(prop, 0, 99); /*MAX_RENDER_PASS-1 */
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("filter_pass")
+      .sdna("int_arg")
+      .label("Pass Number").description("Set filter order")
+      .range(0, 99) /*MAX_RENDER_PASS-1 */
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "motion_blur_factor", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "float_arg");
-  RNA_def_property_ui_text(prop, "Value", "Motion blur factor");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("motion_blur_factor")
+      .sdna("float_arg")
+      .label("Value").description("Motion blur factor")
+      .range(0.0, 1.0)
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_motion_blur", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", 1);
-  RNA_def_property_ui_text(prop, "Enable", "Enable/Disable Motion Blur");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_motion_blur")
+      .sdna_negative("flag", 1)
+      .label("Enable").description("Enable/Disable Motion Blur")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_parent_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_PARENT_SET, "SETPARENT", 0, "Set Parent", ""},
       {ACT_PARENT_REMOVE, "REMOVEPARENT", 0, "Remove Parent", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "ParentActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Parent Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bParentActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "ParentActuator", "Actuator")
+      .label("Parent Actuator").description("")
+      .sdna_from("bParentActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Scene", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Scene").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "ob");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Parent Object", "Set this object as parent");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("object")
+      .struct_type("Object")
+      .sdna("ob")
+      .editable()
+      .label("Parent Object").description("Set this object as parent")
+      .update(NC_LOGIC);
 
   /* booleans */
-  prop = RNA_def_property(srna, "use_compound", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_PARENT_COMPOUND);
-  RNA_def_property_ui_text(prop,
-                           "Compound",
-                           "Add this object shape to the parent shape "
-                           "(only if the parent shape is already compound)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_compound")
+      .sdna_negative("flag", ACT_PARENT_COMPOUND)
+      .label("Compound").description("Add this object shape to the parent shape " "(only if the parent shape is already compound)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_ghost", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", ACT_PARENT_GHOST);
-  RNA_def_property_ui_text(prop, "Ghost", "Make this object ghost while parented");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_ghost")
+      .sdna_negative("flag", ACT_PARENT_GHOST)
+      .label("Ghost").description("Make this object ghost while parented")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_state_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_STATE_SET, "SET", 0, "Set State", ""},
@@ -2159,26 +1997,24 @@ static void rna_def_state_actuator(BlenderRNA *brna)
       {ACT_STATE_CHANGE, "CHANGE", 0, "Change State", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "StateActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "State Actuator", "Actuator to handle states");
-  RNA_def_struct_sdna_from(srna, "bStateActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "StateActuator", "Actuator")
+      .label("State Actuator").description("Actuator to handle states")
+      .sdna_from("bStateActuator", "data");
 
-  prop = RNA_def_property(srna, "operation", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Operation", "Select the bit operation on object state mask");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("operation")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Operation").description("Select the bit operation on object state mask")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "states", PROP_BOOLEAN, PROP_LAYER_MEMBER);
-  RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "mask", 1 << 0, OB_MAX_STATES);
-  RNA_def_property_ui_text(prop, "State", "");
-  RNA_def_property_boolean_funcs(prop, nullptr, "rna_StateActuator_state_set");
+  srna.add_bool_array("states", OB_MAX_STATES, PROP_LAYER_MEMBER)
+      .sdna_bitset("mask", 1 << 0)
+      .label("State").description("")
+      .funcs(nullptr, "rna_StateActuator_state_set");
 }
 
 static void rna_def_armature_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_ARM_RUN, "RUN", 0, "Run Armature", ""},
@@ -2189,59 +2025,54 @@ static void rna_def_armature_actuator(BlenderRNA *brna)
       {ACT_ARM_SETINFLUENCE, "SETINFLUENCE", 0, "Set Influence", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "ArmatureActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Armature Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bArmatureActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "ArmatureActuator", "Actuator")
+      .label("Armature Actuator").description("")
+      .sdna_from("bArmatureActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Constraint Type", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Constraint Type").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "bone", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "posechannel");
-  RNA_def_property_ui_text(prop, "Bone", "Bone on which the constraint is defined");
-  RNA_def_property_update(prop, NC_LOGIC, "rna_Actuator_Armature_update");
+  srna.add_string("bone")
+      .sdna("posechannel")
+      .label("Bone").description("Bone on which the constraint is defined")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "constraint", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "constraint");
-  RNA_def_property_ui_text(prop, "Constraint", "Name of the constraint to control");
-  RNA_def_property_update(prop, NC_LOGIC, "rna_Actuator_Armature_update");
+  srna.add_string("constraint")
+      .sdna("constraint")
+      .label("Constraint").description("Name of the constraint to control")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "target", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Target", "Set this object as the target of the constraint");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("target")
+      .struct_type("Object")
+      .editable()
+      .label("Target").description("Set this object as the target of the constraint")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "secondary_target", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "subtarget");
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop,
-                           "Secondary Target",
-                           "Set this object as the secondary target of the constraint "
-                           "(only IK polar target at the moment)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("secondary_target")
+      .sdna("subtarget")
+      .struct_type("Object")
+      .editable()
+      .label("Secondary Target").description("Set this object as the secondary target of the constraint " "(only IK polar target at the moment)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "weight", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "weight");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(prop, "Weight", "Weight of this constraint");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("weight")
+      .sdna("weight")
+      .range(0.0, 1.0)
+      .label("Weight").description("Weight of this constraint")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "influence", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "influence");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(prop, "Influence", "Influence of this constraint");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("influence")
+      .sdna("influence")
+      .range(0.0, 1.0)
+      .label("Influence").description("Influence of this constraint")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_steering_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_STEERING_SEEK, "SEEK", 0, "Seek", ""},
@@ -2257,106 +2088,101 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
                                                       {6, "NEG_Z", 0, "-Z", ""},
                                                       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "SteeringActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Steering Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bSteeringActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "SteeringActuator", "Actuator")
+      .label("Steering Actuator").description("")
+      .sdna_from("bSteeringActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Behavior", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Behavior").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "velocity", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "velocity");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(prop, "Velocity", "Velocity magnitude");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("velocity")
+      .sdna("velocity")
+      .range(0.0, 1000.0)
+      .label("Velocity").description("Velocity magnitude")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "acceleration", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "acceleration");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(prop, "Acceleration", "Max acceleration");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("acceleration")
+      .sdna("acceleration")
+      .range(0.0, 1000.0)
+      .label("Acceleration").description("Max acceleration")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "turn_speed", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "turnspeed");
-  RNA_def_property_range(prop, 0.0, 720.0);
-  RNA_def_property_ui_text(prop, "Turn Speed", "Max turn speed");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("turn_speed")
+      .sdna("turnspeed")
+      .range(0.0, 720.0)
+      .label("Turn Speed").description("Max turn speed")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "distance", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "dist");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(prop, "Dist", "Relax distance");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("distance")
+      .sdna("dist")
+      .range(0.0, 1000.0)
+      .label("Dist").description("Relax distance")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "target", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "target");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Target Object", "Target object");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("target")
+      .struct_type("Object")
+      .sdna("target")
+      .editable()
+      .label("Target Object").description("Target object")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "self_terminated", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_STEERING_SELFTERMINATED);
-  RNA_def_property_ui_text(prop, "Self Terminated", "Terminate when target is reached");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("self_terminated")
+      .sdna("flag", ACT_STEERING_SELFTERMINATED)
+      .label("Self Terminated").description("Terminate when target is reached")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_visualization", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_STEERING_ENABLEVISUALIZATION);
-  RNA_def_property_ui_text(prop, "Visualize", "Enable debug visualization for 'Path following'");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("show_visualization")
+      .sdna("flag", ACT_STEERING_ENABLEVISUALIZATION)
+      .label("Visualize").description("Enable debug visualization for 'Path following'")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "update_period", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "updateTime");
-  RNA_def_property_ui_range(prop, -1, 100000, 1, 1);
-  RNA_def_property_ui_text(prop, "Update period", "Path update period");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("update_period")
+      .sdna("updateTime")
+      .soft_range(-1, 100000).step(1)
+      .label("Update period").description("Path update period")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "navmesh", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_pointer_sdna(prop, nullptr, "navmesh");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Navigation Mesh Object", "Navigation mesh");
-  RNA_def_property_pointer_funcs(prop, nullptr, "rna_SteeringActuator_navmesh_set", nullptr, nullptr);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_pointer("navmesh")
+      .struct_type("Object")
+      .sdna("navmesh")
+      .editable()
+      .label("Navigation Mesh Object").description("Navigation mesh")
+      .funcs(nullptr, "rna_SteeringActuator_navmesh_set", nullptr, nullptr)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "facing", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_STEERING_AUTOMATICFACING);
-  RNA_def_property_ui_text(prop, "Facing", "Enable automatic facing");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("facing")
+      .sdna("flag", ACT_STEERING_AUTOMATICFACING)
+      .label("Facing").description("Enable automatic facing")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "facing_axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "facingaxis");
-  RNA_def_property_enum_items(prop, facingaxis_items);
-  RNA_def_property_ui_text(prop, "Axis", "Axis for automatic facing");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("facing_axis")
+      .sdna("facingaxis")
+      .items(facingaxis_items)
+      .label("Axis").description("Axis for automatic facing")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "normal_up", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_STEERING_NORMALUP);
-  RNA_def_property_ui_text(prop, "N", "Use normal of the navmesh to set \"UP\" vector");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("normal_up")
+      .sdna("flag", ACT_STEERING_NORMALUP)
+      .label("N").description("Use normal of the navmesh to set \"UP\" vector")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "lock_z_velocity", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_STEERING_LOCKZVEL);
-  RNA_def_property_ui_text(
-      prop, "Lock Z velocity", "Disable simulation of linear motion along Z axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("lock_z_velocity")
+      .sdna("flag", ACT_STEERING_LOCKZVEL)
+      .label("Lock Z velocity").description("Disable simulation of linear motion along Z axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "path_lerp_factor", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_float_sdna(prop, NULL, "pathlerpfactor");
-  RNA_def_property_range(prop, 0.0f, 2.0f);
-  RNA_def_property_ui_text(prop, "Path Lerp",
-                           "Interpolation to smooth steering when changing paths"
-                           "or between different directions of the same path.");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("path_lerp_factor", PROP_FACTOR)
+      .sdna("pathlerpfactor")
+      .range(0.0f, 2.0f)
+      .label("Path Lerp").description("Interpolation to smooth steering when changing paths" "or between different directions of the same path.")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_mouse_actuator(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_MOUSE_VISIBILITY, "VISIBILITY", 0, "Visibility", ""},
@@ -2369,126 +2195,112 @@ static void rna_def_mouse_actuator(BlenderRNA *brna)
       {ACT_MOUSE_OBJECT_AXIS_Z, "OBJECT_AXIS_Z", 0, "Z Axis", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "MouseActuator", "Actuator");
-  RNA_def_struct_ui_text(srna, "Mouse Actuator", "");
-  RNA_def_struct_sdna_from(srna, "bMouseActuator", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "MouseActuator", "Actuator")
+      .label("Mouse Actuator").description("")
+      .sdna_from("bMouseActuator", "data");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Mode", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mode")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Mode").description("")
+      .update(NC_LOGIC);
 
   /* Visibility */
-  prop = RNA_def_property(srna, "visible", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_MOUSE_VISIBLE);
-  RNA_def_property_ui_text(prop, "Visible", "Make mouse cursor visible");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("visible")
+      .sdna("flag", ACT_MOUSE_VISIBLE)
+      .label("Visible").description("Make mouse cursor visible")
+      .update(NC_LOGIC);
 
   /* Mouse Look */
-  prop = RNA_def_property(srna, "use_axis_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_MOUSE_USE_AXIS_X);
-  RNA_def_property_ui_text(prop, "Use X Axis", "Calculate mouse movement on the X axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_axis_x")
+      .sdna("flag", ACT_MOUSE_USE_AXIS_X)
+      .label("Use X Axis").description("Calculate mouse movement on the X axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_axis_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_MOUSE_USE_AXIS_Y);
-  RNA_def_property_ui_text(prop, "Use Y Axis", "Calculate mouse movement on the Y axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_axis_y")
+      .sdna("flag", ACT_MOUSE_USE_AXIS_Y)
+      .label("Use Y Axis").description("Calculate mouse movement on the Y axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "reset_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_MOUSE_RESET_X);
-  RNA_def_property_ui_text(
-      prop,
-      "Reset",
-      "Reset the cursor's X position to the center of the screen space after calculating");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("reset_x")
+      .sdna("flag", ACT_MOUSE_RESET_X)
+      .label("Reset").description("Reset the cursor's X position to the center of the screen space after calculating")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "reset_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_MOUSE_RESET_Y);
-  RNA_def_property_ui_text(
-      prop,
-      "Reset",
-      "Reset the cursor's Y position to the center of the screen space after calculating");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("reset_y")
+      .sdna("flag", ACT_MOUSE_RESET_Y)
+      .label("Reset").description("Reset the cursor's Y position to the center of the screen space after calculating")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "local_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_MOUSE_LOCAL_X);
-  RNA_def_property_ui_text(prop, "Local", "Apply rotation locally");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("local_x")
+      .sdna("flag", ACT_MOUSE_LOCAL_X)
+      .label("Local").description("Apply rotation locally")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "local_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ACT_MOUSE_LOCAL_Y);
-  RNA_def_property_ui_text(prop, "Local", "Apply rotation locally");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("local_y")
+      .sdna("flag", ACT_MOUSE_LOCAL_Y)
+      .label("Local").description("Apply rotation locally")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "threshold_x", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "threshold[0]");
-  RNA_def_property_ui_range(prop, 0, 0.5, 1, 3);
-  RNA_def_property_ui_text(
-      prop, "Threshold", "Amount of X motion before mouse movement will register");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("threshold_x")
+      .sdna("threshold[0]")
+      .soft_range(0, 0.5).step(1).precision(3)
+      .label("Threshold").description("Amount of X motion before mouse movement will register")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "threshold_y", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "threshold[1]");
-  RNA_def_property_ui_range(prop, 0, 0.5, 1, 3);
-  RNA_def_property_ui_text(
-      prop, "Threshold", "Amount of Y motion before mouse movement will register");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("threshold_y")
+      .sdna("threshold[1]")
+      .soft_range(0, 0.5).step(1).precision(3)
+      .label("Threshold").description("Amount of Y motion before mouse movement will register")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "object_axis_x", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "object_axis[0]");
-  RNA_def_property_enum_items(prop, prop_object_axis_items);
-  RNA_def_property_ui_text(
-      prop, "Object Axis", "Local object axis mouse movement in the X direction will apply to");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("object_axis_x")
+      .sdna("object_axis[0]")
+      .items(prop_object_axis_items)
+      .label("Object Axis").description("Local object axis mouse movement in the X direction will apply to")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "object_axis_y", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "object_axis[1]");
-  RNA_def_property_enum_items(prop, prop_object_axis_items);
-  RNA_def_property_ui_text(
-      prop, "Object Axis", "Local object axis mouse movement in the Y direction will apply to");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("object_axis_y")
+      .sdna("object_axis[1]")
+      .items(prop_object_axis_items)
+      .label("Object Axis").description("Local object axis mouse movement in the Y direction will apply to")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "sensitivity_x", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sensitivity[0]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 0.2, 3);
-  RNA_def_property_ui_text(prop, "Sensitivity", "Sensitivity of the X axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("sensitivity_x")
+      .sdna("sensitivity[0]")
+      .soft_range(-100.0, 100.0).step(0.2).precision(3)
+      .label("Sensitivity").description("Sensitivity of the X axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "sensitivity_y", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "sensitivity[1]");
-  RNA_def_property_ui_range(prop, -100.0, 100.0, 0.2, 3);
-  RNA_def_property_ui_text(prop, "Sensitivity", "Sensitivity of the Y axis");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("sensitivity_y")
+      .sdna("sensitivity[1]")
+      .soft_range(-100.0, 100.0).step(0.2).precision(3)
+      .label("Sensitivity").description("Sensitivity of the Y axis")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "min_x", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "limit_x[0]");
-  RNA_def_property_ui_range(prop, DEG2RADF(-3600.0f), 0.0, 9, 3);
-  RNA_def_property_ui_text(
-      prop, "Min", "Maximum negative rotation allowed by X mouse movement (0 for infinite)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("min_x", PROP_ANGLE)
+      .sdna("limit_x[0]")
+      .soft_range(DEG2RADF(-3600.0f), 0.0).step(9).precision(3)
+      .label("Min").description("Maximum negative rotation allowed by X mouse movement (0 for infinite)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "max_x", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "limit_x[1]");
-  RNA_def_property_ui_range(prop, 0.0, DEG2RADF(3600.0f), 9, 3);
-  RNA_def_property_ui_text(
-      prop, "Max", "Maximum positive rotation allowed by X mouse movement (0 for infinite)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("max_x", PROP_ANGLE)
+      .sdna("limit_x[1]")
+      .soft_range(0.0, DEG2RADF(3600.0f)).step(9).precision(3)
+      .label("Max").description("Maximum positive rotation allowed by X mouse movement (0 for infinite)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "min_y", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "limit_y[0]");
-  RNA_def_property_ui_range(prop, DEG2RADF(-3600.0f), 0.0, 9, 3);
-  RNA_def_property_ui_text(
-      prop, "Min", "Maximum negative rotation allowed by Y mouse movement (0 for infinite)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("min_y", PROP_ANGLE)
+      .sdna("limit_y[0]")
+      .soft_range(DEG2RADF(-3600.0f), 0.0).step(9).precision(3)
+      .label("Min").description("Maximum negative rotation allowed by Y mouse movement (0 for infinite)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "max_y", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "limit_y[1]");
-  RNA_def_property_ui_range(prop, 0.0, DEG2RADF(3600.0f), 9, 3);
-  RNA_def_property_ui_text(
-      prop, "Max", "Maximum positive rotation allowed by Y mouse movement (0 for infinite)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("max_y", PROP_ANGLE)
+      .sdna("limit_y[1]")
+      .soft_range(0.0, DEG2RADF(3600.0f)).step(9).precision(3)
+      .label("Max").description("Maximum positive rotation allowed by Y mouse movement (0 for infinite)")
+      .update(NC_LOGIC);
 }
 
 void RNA_def_actuator(BlenderRNA *brna)

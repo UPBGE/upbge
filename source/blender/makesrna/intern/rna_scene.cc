@@ -6344,8 +6344,10 @@ void rna_def_freestyle_settings(BlenderRNA *brna)
 
 static void rna_def_scene_game_recast_data(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
+  rna::StructBuilder srna = rna::add_struct(brna, "SceneGameRecastData")
+      .sdna("RecastData")
+      .nested(brna, "Scene")
+      .label("Recast Data").description("Recast data for a Game data-block");
 
   static const EnumPropertyItem rna_enum_partitioning_items[] = {
       {RC_PARTITION_WATERSHED,
@@ -6365,98 +6367,90 @@ static void rna_def_scene_game_recast_data(BlenderRNA *brna)
        "Reasonably fast method that produces better triangles than monotone partitioning"},
       {0, NULL, 0, NULL, NULL}};
 
-  srna = RNA_def_struct(brna, "SceneGameRecastData", NULL);
-  RNA_def_struct_sdna(srna, "RecastData");
-  RNA_def_struct_nested(brna, srna, "Scene");
-  RNA_def_struct_ui_text(srna, "Recast Data", "Recast data for a Game data-block");
 
-  prop = RNA_def_property(srna, "cell_size", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "cellsize");
-  RNA_def_property_ui_range(prop, 0.1, 1, 1, 2);
-  RNA_def_property_ui_text(prop, "Cell Size", "Rasterized cell size");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("cell_size")
+      .sdna("cellsize")
+      .soft_range(0.1f, 1.0f).step(1).precision(2)
+      .label("Cell Size").description("Rasterized cell size")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "cell_height", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "cellheight");
-  RNA_def_property_ui_range(prop, 0.1, 1, 1, 2);
-  RNA_def_property_ui_text(prop, "Cell Height", "Rasterized cell height");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("cell_height")
+      .sdna("cellheight")
+      .soft_range(0.1f, 1.0f).step(1).precision(2)
+      .label("Cell Height").description("Rasterized cell height")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "agent_height", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "agentheight");
-  RNA_def_property_ui_range(prop, 0.1, 5, 1, 2);
-  RNA_def_property_ui_text(prop, "Agent Height", "Minimum height where the agent can still walk");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("agent_height")
+      .sdna("agentheight")
+      .soft_range(0.1f, 5.0f).step(1).precision(2)
+      .label("Agent Height").description("Minimum height where the agent can still walk")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "agent_radius", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "agentradius");
-  RNA_def_property_ui_range(prop, 0.1, 5, 1, 2);
-  RNA_def_property_ui_text(prop, "Agent Radius", "Radius of the agent");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("agent_radius")
+      .sdna("agentradius")
+      .soft_range(0.1f, 5.0f).step(1).precision(2)
+      .label("Agent Radius").description("Radius of the agent")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "climb_max", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "agentmaxclimb");
-  RNA_def_property_ui_range(prop, 0.1, 5, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Max Climb", "Maximum height between grid cells the agent can climb");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("climb_max")
+      .sdna("agentmaxclimb")
+      .soft_range(0.1f, 5.0f).step(1).precision(2)
+      .label("Max Climb").description("Maximum height between grid cells the agent can climb")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "slope_max", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "agentmaxslope");
-  RNA_def_property_range(prop, 0, M_PI_2);
-  RNA_def_property_ui_text(prop, "Max Slope", "Maximum walkable slope angle");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("slope_max", PROP_ANGLE)
+      .sdna("agentmaxslope")
+      .range(0.0f, M_PI_2)
+      .label("Max Slope").description("Maximum walkable slope angle")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "region_min_size", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "regionminsize");
-  RNA_def_property_ui_range(prop, 0, 150, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Min Region Size", "Minimum regions size (smaller regions will be deleted)");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("region_min_size")
+      .sdna("regionminsize")
+      .soft_range(0.0f, 150.0f).step(1).precision(2)
+      .label("Min Region Size").description("Minimum regions size (smaller regions will be deleted)")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "region_merge_size", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "regionmergesize");
-  RNA_def_property_ui_range(prop, 0, 150, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Merged Region Size", "Minimum regions size (smaller regions will be merged)");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("region_merge_size")
+      .sdna("regionmergesize")
+      .soft_range(0.0f, 150.0f).step(1).precision(2)
+      .label("Merged Region Size").description("Minimum regions size (smaller regions will be merged)")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "partitioning", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_bitflag_sdna(prop, NULL, "partitioning");
-  RNA_def_property_enum_items(prop, rna_enum_partitioning_items);
-  RNA_def_property_ui_text(prop, "Partitioning", "Choose partitioning method");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_enum("partitioning")
+      .sdna_bitflag("partitioning")
+      .items(rna_enum_partitioning_items)
+      .label("Partitioning").description("Choose partitioning method")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "edge_max_len", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "edgemaxlen");
-  RNA_def_property_ui_range(prop, 0, 50, 1, 2);
-  RNA_def_property_ui_text(prop, "Max Edge Length", "Maximum contour edge length");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("edge_max_len")
+      .sdna("edgemaxlen")
+      .soft_range(0.0f, 50.0f).step(1).precision(2)
+      .label("Max Edge Length").description("Maximum contour edge length")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "edge_max_error", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "edgemaxerror");
-  RNA_def_property_ui_range(prop, 0.1, 3.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Max Edge Error", "Maximum distance error from contour to cells");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("edge_max_error")
+      .sdna("edgemaxerror")
+      .soft_range(0.1f, 3.0f).step(1).precision(2)
+      .label("Max Edge Error").description("Maximum distance error from contour to cells")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "verts_per_poly", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "vertsperpoly");
-  RNA_def_property_ui_range(prop, 3, 12, 1, -1);
-  RNA_def_property_ui_text(prop, "Verts Per Poly", "Max number of vertices per polygon");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("verts_per_poly")
+      .sdna("vertsperpoly")
+      .soft_range(3, 12).step(1)
+      .label("Verts Per Poly").description("Max number of vertices per polygon")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "sample_dist", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "detailsampledist");
-  RNA_def_property_ui_range(prop, 0.0, 16.0, 1, 2);
-  RNA_def_property_ui_text(prop, "Sample Distance", "Detail mesh sample spacing");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("sample_dist")
+      .sdna("detailsampledist")
+      .soft_range(0.0f, 16.0f).step(1).precision(2)
+      .label("Sample Distance").description("Detail mesh sample spacing")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "sample_max_error", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "detailsamplemaxerror");
-  RNA_def_property_ui_range(prop, 0.0, 16.0, 1, 2);
-  RNA_def_property_ui_text(
-      prop, "Max Sample Error", "Detail mesh simplification max sample error");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("sample_max_error")
+      .sdna("detailsamplemaxerror")
+      .soft_range(0.0f, 16.0f).step(1).precision(2)
+      .label("Max Sample Error").description("Detail mesh simplification max sample error")
+      .update(NC_SCENE);
 }
 
 static void rna_def_bake_data(BlenderRNA *brna)
@@ -6704,8 +6698,10 @@ static void rna_def_bake_data(BlenderRNA *brna)
 
 static void rna_def_scene_game_data(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
+  rna::StructBuilder srna = rna::add_struct(brna, "SceneGameData")
+      .sdna("GameData")
+      .nested(brna, "Scene")
+      .label("Game Data").description("Game data for a Scene data-block");
 
   static const EnumPropertyItem aasamples_items[] = {{0, "SAMPLES_0", 0, "Off", ""},
                                                      {2, "SAMPLES_2", 0, "2x", ""},
@@ -6714,7 +6710,7 @@ static void rna_def_scene_game_data(BlenderRNA *brna)
                                                      {16, "SAMPLES_16", 0, "16x", ""},
                                                      {0, NULL, 0, NULL, NULL}};
 
-  static EnumPropertyItem solver_items[] = {
+  static const EnumPropertyItem solver_items[] = {
       {GAME_SOLVER_SEQUENTIAL,
        "SOLVER_SEQUENTIAL",
        0,
@@ -6789,436 +6785,305 @@ static void rna_def_scene_game_data(BlenderRNA *brna)
       {GAME_PROFILE_SIZE_BIGGER, "BIGGER", 0, "Bigger Size", "Bigger Profile Size"},
       {0, NULL, 0, NULL, NULL}};
 
-  srna = RNA_def_struct(brna, "SceneGameData", NULL);
-  RNA_def_struct_sdna(srna, "GameData");
-  RNA_def_struct_nested(brna, srna, "Scene");
-  RNA_def_struct_ui_text(srna, "Game Data", "Game data for a Scene data-block");
 
-  prop = RNA_def_property(srna, "resolution_x", PROP_INT, PROP_PIXEL);
-  RNA_def_property_int_sdna(prop, NULL, "xplay");
-  RNA_def_property_range(prop, 4, 10000);
-  RNA_def_property_ui_text(prop, "Resolution X", "Number of horizontal pixels in the screen");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("resolution_x")
+      .sdna("xplay")
+      .range(4, 10000)
+      .label("Resolution X").description("Number of horizontal pixels in the screen")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "resolution_y", PROP_INT, PROP_PIXEL);
-  RNA_def_property_int_sdna(prop, NULL, "yplay");
-  RNA_def_property_range(prop, 4, 10000);
-  RNA_def_property_ui_text(prop, "Resolution Y", "Number of vertical pixels in the screen");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("resolution_y")
+      .sdna("yplay")
+      .range(4, 10000)
+      .label("Resolution Y").description("Number of vertical pixels in the screen")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "samp_per_frame", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "samples_per_frame");
-  RNA_def_property_range(prop, 1, 10000);
-  RNA_def_property_ui_text(prop,
-                           "Samples per frame",
-                           "Number of eevee passes rendered in 1 frame "
-                           "(clamped between 1 and Viewport samples)");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("samp_per_frame")
+      .sdna("samples_per_frame")
+      .range(1, 10000)
+      .label("Samples per frame")
+      .description("Number of eevee passes rendered in 1 frame (clamped between 1 and Viewport samples)")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "vsync", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "vsync");
-  RNA_def_property_enum_items(prop, vsync_items);
-  RNA_def_property_ui_text(prop, "Vsync", "Change vsync settings");
+  srna.add_enum("vsync")
+      .sdna("vsync")
+      .items(vsync_items)
+      .label("Vsync").description("Change vsync settings");
+  srna.add_enum("samples")
+      .sdna("aasamples")
+      .items(aasamples_items)
+      .label("AA Samples").description("The number of AA Samples to use for MSAA");
+  srna.add_int("depth")
+      .sdna("depth")
+      .range(8, 32)
+      .label("Bits").description("Display bit depth of full screen display")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "samples", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "aasamples");
-  RNA_def_property_enum_items(prop, aasamples_items);
-  RNA_def_property_ui_text(prop, "AA Samples", "The number of AA Samples to use for MSAA");
+  srna.add_enum("exit_key")
+      .sdna("exitkey")
+      .items(rna_enum_event_type_items)
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .funcs(nullptr, "rna_GameSettings_exit_key_set")
+      .label("Exit Key").description("The key that exits the Game Engine")
+      .update(NC_SCENE);
+  srna.add_enum("log_level")
+      .sdna("logLevel")
+      .items(log_levels)
+      .label("Log Level").description("Log level for the root logger");
 
-  prop = RNA_def_property(srna, "depth", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, NULL, "depth");
-  RNA_def_property_range(prop, 8, 32);
-  RNA_def_property_ui_text(prop, "Bits", "Display bit depth of full screen display");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "exit_key", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "exitkey");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_enum_funcs(prop, NULL, "rna_GameSettings_exit_key_set", NULL);
-  RNA_def_property_ui_text(prop, "Exit Key", "The key that exits the Game Engine");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "log_level", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "logLevel");
-  RNA_def_property_enum_items(prop, log_levels);
-  RNA_def_property_ui_text(prop, "Log Level", "Log level for the root logger");
-
-  prop = RNA_def_property(srna, "profile_size", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "profileSize");
-  RNA_def_property_enum_items(prop, profile_sizes);
-  RNA_def_property_ui_text(prop, "Profile Size", "Set profile size according to your monitor resolution and size");
+  srna.add_enum("profile_size")
+      .sdna("profileSize")
+      .items(profile_sizes)
+      .label("Profile Size").description("Set profile size according to your monitor resolution and size");
 
   /* Do we need it here ? (since we already have it in World */
-  prop = RNA_def_property(srna, "frequency", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "freqplay");
-  RNA_def_property_range(prop, 4, 2000);
-  RNA_def_property_ui_text(prop, "Freq", "Display clock frequency of fullscreen display");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("frequency")
+      .sdna("freqplay")
+      .range(4, 2000)
+      .label("Freq").description("Display clock frequency of fullscreen display")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "show_fullscreen", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "playerflag", GAME_PLAYER_FULLSCREEN);
-  RNA_def_property_ui_text(prop, "Fullscreen", "Start player in a new fullscreen display");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "use_desktop", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "playerflag", GAME_PLAYER_DESKTOP_RESOLUTION);
-  RNA_def_property_ui_text(
-      prop, "Desktop", "Use the current desktop resolution in fullscreen mode");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
+  srna.add_bool("show_fullscreen")
+      .sdna("playerflag", GAME_PLAYER_FULLSCREEN)
+      .label("Fullscreen").description("Start player in a new fullscreen display")
+      .update(NC_SCENE);
+  srna.add_bool("use_desktop")
+      .sdna("playerflag", GAME_PLAYER_DESKTOP_RESOLUTION)
+      .label("Desktop").description("Use the current desktop resolution in fullscreen mode")
+      .update(NC_SCENE);
   /* Framing */
-  prop = RNA_def_property(srna, "frame_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "framing.type");
-  RNA_def_property_enum_items(prop, framing_types_items);
-  RNA_def_property_ui_text(prop, "Framing Types", "Select the type of Framing you want");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "frame_color", PROP_FLOAT, PROP_COLOR);
-  RNA_def_property_float_sdna(prop, NULL, "framing.col");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_text(prop, "Framing Color", "Set color of the bars");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_enum("frame_type")
+      .sdna("framing.type")
+      .items(framing_types_items)
+      .label("Framing Types").description("Select the type of Framing you want")
+      .update(NC_SCENE);
+  srna.add_float_array("frame_color", 3, PROP_COLOR)
+      .sdna("framing.col")
+      .range(0.0f, 1.0f)
+      .label("Framing Color").description("Set color of the bars")
+      .update(NC_SCENE);
 
   /* Stereo */
-  prop = RNA_def_property(srna, "stereo", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "stereoflag");
-  RNA_def_property_enum_items(prop, stereo_items);
-  RNA_def_property_ui_text(prop, "Stereo Options", "");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "stereo_mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "stereomode");
-  RNA_def_property_enum_items(prop, stereo_modes_items);
-  RNA_def_property_ui_text(prop, "Stereo Mode", "Stereographic techniques");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "stereo_eye_separation", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "eyeseparation");
-  RNA_def_property_range(prop, 0.01, 5.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Eye Separation",
-      "Set the distance between the eyes - the camera focal distance/30 should be fine");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
+  srna.add_enum("stereo")
+      .sdna("stereoflag")
+      .items(stereo_items)
+      .label("Stereo Options").description("")
+      .update(NC_SCENE);
+  srna.add_enum("stereo_mode")
+      .sdna("stereomode")
+      .items(stereo_modes_items)
+      .label("Stereo Mode").description("Stereographic techniques")
+      .update(NC_SCENE);
+  srna.add_float("stereo_eye_separation")
+      .sdna("eyeseparation")
+      .range(0.01f, 5.0f)
+      .label("Eye Separation").description("Set the distance between the eyes - the camera focal distance/30 should be fine")
+      .update(NC_SCENE);
   /* physics */
-  prop = RNA_def_property(srna, "physics_engine", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "physicsEngine");
-  RNA_def_property_enum_items(prop, physics_engine_items);
-  RNA_def_property_ui_text(
-      prop, "Physics Engine", "Physics engine used for physics simulation in the game engine");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_enum("physics_engine")
+      .sdna("physicsEngine")
+      .items(physics_engine_items)
+      .label("Physics Engine").description("Physics engine used for physics simulation in the game engine")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "physics_gravity", PROP_FLOAT, PROP_ACCELERATION);
-  RNA_def_property_float_sdna(prop, NULL, "gravity");
-  RNA_def_property_ui_range(prop, 0.0, 25.0, 1, 2);
-  RNA_def_property_range(prop, 0.0, 10000.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Physics Gravity",
-      "Gravitational constant used for physics simulation in the game engine");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("physics_gravity")
+      .sdna("gravity")
+      .soft_range(0.0f, 25.0f).step(1).precision(2)
+      .range(0.0f, 10000.0f)
+      .label("Physics Gravity").description("Gravitational constant used for physics simulation in the game engine")
+      .update(NC_SCENE);
+  srna.add_enum("physics_solver")
+      .sdna("solverType")
+      .items(solver_items)
+      .label("Physics Solver").description("Physics constraint solver")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "physics_solver", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "solverType");
-  RNA_def_property_enum_items(prop, solver_items);
-  RNA_def_property_ui_text(prop, "Physics Solver", "Physics constraint solver");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("occlusion_culling_resolution", PROP_PIXEL)
+      .sdna("occlusionRes")
+      .range(128, 1024)
+      .label("Occlusion Resolution").description("Size of the occlusion buffer, use higher value for better precision (slower)")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "occlusion_culling_resolution", PROP_INT, PROP_PIXEL);
-  RNA_def_property_int_sdna(prop, NULL, "occlusionRes");
-  RNA_def_property_range(prop, 128.0, 1024.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Occlusion Resolution",
-      "Size of the occlusion buffer, use higher value for better precision (slower)");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("fps")
+      .sdna("ticrate")
+      .soft_range(1, 60).step(1)
+      .range(1, 10000)
+      .label("Frames Per Second")
+      .description("Nominal number of game frames per second (physics fixed timestep = 1/fps, independently of actual frame rate)")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "fps", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "ticrate");
-  RNA_def_property_ui_range(prop, 1, 60, 1, 1);
-  RNA_def_property_range(prop, 1, 10000);
-  RNA_def_property_ui_text(prop,
-                           "Frames Per Second",
-                           "Nominal number of game frames per second "
-                           "(physics fixed timestep = 1/fps, independently of actual frame rate)");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_int("logic_step_max")
+      .sdna("maxlogicstep")
+      .range(1, 10000)
+      .soft_range(1, 50).step(1)
+      .label("Max Logic Steps").description("Maximum number of logic frame per game frame if graphics slows down the game, higher value allows better synchronization with physics")
+      .update(NC_SCENE);
+  srna.add_int("physics_step_max")
+      .sdna("maxphystep")
+      .range(1, 10000)
+      .soft_range(1, 50).step(1)
+      .label("Max Physics Steps").description("Maximum number of physics step per game frame if graphics slows down the game, higher value allows physics to keep up with realtime")
+      .update(NC_SCENE);
+  srna.add_int("physics_step_sub")
+      .sdna("physubstep")
+      .range(1, 50)
+      .soft_range(1, 5).step(1)
+      .label("Physics Sub Steps").description("Number of simulation substep per physic timestep, higher value give better physics precision")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "logic_step_max", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "maxlogicstep");
-  RNA_def_property_range(prop, 1, 10000);
-  RNA_def_property_ui_range(prop, 1, 50, 1, 1);
-  RNA_def_property_ui_text(
-      prop,
-      "Max Logic Steps",
-      "Maximum number of logic frame per game frame if graphics slows down the game, "
-      "higher value allows better synchronization with physics");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("time_scale")
+      .sdna("timeScale")
+      .soft_range(0.001f, 10000.0f).step(2).precision(3)
+      .range(0.001f, 10000.0f)
+      .label("Time Scale").description("Time scale to slow down or speed up animations and physics in game")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "physics_step_max", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "maxphystep");
-  RNA_def_property_range(prop, 1, 10000);
-  RNA_def_property_ui_range(prop, 1, 50, 1, 1);
-  RNA_def_property_ui_text(
-      prop,
-      "Max Physics Steps",
-      "Maximum number of physics step per game frame if graphics slows down the game, "
-      "higher value allows physics to keep up with realtime");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "physics_step_sub", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "physubstep");
-  RNA_def_property_range(prop, 1, 50);
-  RNA_def_property_ui_range(prop, 1, 5, 1, 1);
-  RNA_def_property_ui_text(prop,
-                           "Physics Sub Steps",
-                           "Number of simulation substep per physic timestep, "
-                           "higher value give better physics precision");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "time_scale", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "timeScale");
-  RNA_def_property_ui_range(prop, 0.001, 10000.0, 2, 3);
-  RNA_def_property_range(prop, 0.001, 10000.0);
-  RNA_def_property_ui_text(
-      prop, "Time Scale", "Time scale to slow down or speed up animations and physics in game");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "deactivation_linear_threshold", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "lineardeactthreshold");
-  RNA_def_property_ui_range(prop, 0.001, 10000.0, 2, 3);
-  RNA_def_property_range(prop, 0.001, 10000.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Deactivation Linear Threshold",
-      "Linear velocity that an object must be below before the deactivation timer can start");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "deactivation_angular_threshold", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "angulardeactthreshold");
-  RNA_def_property_ui_range(prop, 0.001, 10000.0, 2, 3);
-  RNA_def_property_range(prop, 0.001, 10000.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Deactivation Angular Threshold",
-      "Angular velocity that an object must be below before the deactivation timer can start");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "deactivation_time", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "deactivationtime");
-  RNA_def_property_ui_range(prop, 0.0, 60.0, 1, 1);
-  RNA_def_property_range(prop, 0.0, 60.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Deactivation Time",
-      "Amount of time (in seconds) after which objects with a velocity less than the given "
-      "threshold will deactivate (0.0 means no deactivation)");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "erp_parameter", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "erp");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Error Reduction Parameter (ERP) for non-contact constraints",
-      "The Error Reduction Parameter (ERP) specifies what proportion of the joint error "
-      "will be fixed during the next simulation step. If ERP = 0 then no correcting force "
-      "is applied and the bodies will eventually drift apart as the simulation proceeds. "
-      "If ERP = 1 then the simulation will attempt to fix all joint error during the next time "
-      "step. "
-      "However, setting ERP = 1 is not recommended, as the joint error will not be completely "
-      "fixed due "
-      "to various internal approximations. A value of ERP = 0.1 to 0.8 is recommended");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "erp2_parameter", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "erp2");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Error Reduction Parameter (ERP) for contact constraints",
-      "The Error Reduction Parameter (ERP) specifies what proportion of the joint error "
-      "will be fixed during the next simulation step. If ERP = 0 then no correcting force "
-      "is applied and the bodies will eventually drift apart as the simulation proceeds. "
-      "If ERP = 1 then the simulation will attempt to fix all joint error during the next time "
-      "step. "
-      "However, setting ERP = 1 is not recommended, as the joint error will not be completely "
-      "fixed due "
-      "to various internal approximations. A value of ERP = 0.1 to 0.8 is recommended");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "cfm_parameter", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "cfm");
-  RNA_def_property_ui_range(prop, 0.0, 100.0, 2, 3);
-  RNA_def_property_range(prop, 0.0, 10000.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Constraint Force Mixing (CFM)",
-      "If the Constraint Force Mixing (CFM) is set to zero, the constraint will be hard. "
-      "If CFM is set to a positive value, it will be possible to violate the constraint by "
-      "pushing on it "
-      "(for example, for contact constraints by forcing the two contacting objects together). "
-      "In other words the constraint will be soft, and the softness will increase as CFM "
-      "increases");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
+  srna.add_float("deactivation_linear_threshold")
+      .sdna("lineardeactthreshold")
+      .soft_range(0.001f, 10000.0f).step(2).precision(3)
+      .range(0.001, 10000.0)
+      .label("Deactivation Linear Threshold").description("Linear velocity that an object must be below before the deactivation timer can start")
+      .update(NC_SCENE);
+  srna.add_float("deactivation_angular_threshold")
+      .sdna("angulardeactthreshold")
+      .soft_range(0.001f, 10000.0f).step(2).precision(3)
+      .range(0.001, 10000.0)
+      .label("Deactivation Angular Threshold").description("Angular velocity that an object must be below before the deactivation timer can start")
+      .update(NC_SCENE);
+  srna.add_float("deactivation_time")
+      .sdna("deactivationtime")
+      .soft_range(0.0f, 60.0f).step(1).precision(1)
+      .range(0.0, 60.0)
+      .label("Deactivation Time").description("Amount of time (in seconds) after which objects with a velocity less than the given threshold will deactivate (0.0 means no deactivation)")
+      .update(NC_SCENE);
+  srna.add_float("erp_parameter")
+      .sdna("erp")
+      .range(0.0, 1.0)
+      .label("Error Reduction Parameter (ERP) for non-contact constraints").description("The Error Reduction Parameter (ERP) specifies what proportion of the joint error will be fixed during the next simulation step. If ERP = 0 then no correcting force is applied and the bodies will eventually drift apart as the simulation proceeds. If ERP = 1 then the simulation will attempt to fix all joint error during the next time step. However, setting ERP = 1 is not recommended, as the joint error will not be completely fixed due to various internal approximations. A value of ERP = 0.1 to 0.8 is recommended")
+      .update(NC_SCENE);
+  srna.add_float("erp2_parameter")
+      .sdna("erp2")
+      .range(0.0, 1.0)
+      .label("Error Reduction Parameter (ERP) for contact constraints").description("The Error Reduction Parameter (ERP) specifies what proportion of the joint error will be fixed during the next simulation step. If ERP = 0 then no correcting force is applied and the bodies will eventually drift apart as the simulation proceeds. If ERP = 1 then the simulation will attempt to fix all joint error during the next time step. However, setting ERP = 1 is not recommended, as the joint error will not be completely fixed due to various internal approximations. A value of ERP = 0.1 to 0.8 is recommended")
+      .update(NC_SCENE);
+  srna.add_float("cfm_parameter")
+      .sdna("cfm")
+      .soft_range(0.0f, 100.0f).step(2).precision(3)
+      .range(0.0f, 10000.0f)
+      .label("Constraint Force Mixing (CFM)").description("If the Constraint Force Mixing (CFM) is set to zero, the constraint will be hard. If CFM is set to a positive value, it will be possible to violate the constraint by pushing on it (for example, for contact constraints by forcing the two contacting objects together). In other words the constraint will be soft, and the softness will increase as CFM increases")
+      .update(NC_SCENE);
   /* booleans */
-  prop = RNA_def_property(srna, "use_viewport_render", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_USE_VIEWPORT_RENDER);
-  RNA_def_property_ui_text(
-      prop, "Use Viewport Render", "Use Blender Render Loop to render the scene");
+  srna.add_bool("use_viewport_render")
+      .sdna("flag", GAME_USE_VIEWPORT_RENDER)
+      .label("Use Viewport Render").description("Use Blender Render Loop to render the scene");
+  srna.add_bool("use_undo")
+      .sdna("flag", GAME_USE_UNDO)
+      .label("Undo at Exit").description("Undo bpy changes at game engine exit");
+  srna.add_bool("use_activity_culling")
+      .sdna("mode", WO_ACTIVITY_CULLING)
+      .label("Activity Culling").description("Enable object activity culling in this scene");
+  srna.add_bool("show_debug_properties")
+      .sdna("flag", GAME_SHOW_DEBUG_PROPS)
+      .label("Show Debug Properties").description("Show properties marked for debugging while the game runs");
+  srna.add_bool("show_framerate_profile")
+      .sdna("flag", GAME_SHOW_FRAMERATE)
+      .label("Show Framerate and Profile").description("Show framerate and profiling information while the game runs");
+  srna.add_bool("show_physics_visualization")
+      .sdna("flag", GAME_SHOW_PHYSICS)
+      .label("Show Physics Visualization").description("Show a visualization of physics bounds and interactions");
+  srna.add_bool("show_mouse")
+      .sdna("flag", GAME_SHOW_MOUSE)
+      .label("Show Mouse").description("Start player with a visible mouse cursor");
+  srna.add_bool("use_frame_rate")
+      .sdna_negative("flag", GAME_ENABLE_ALL_FRAMES)
+      .label("Limit to Game Physics FPS").description("Respect the frame rate set in the Scene tab from the Game Physics panel rather than rendering as many frames as possible");
+  srna.add_bool("use_deprecation_warnings")
+      .sdna_negative("flag", GAME_IGNORE_DEPRECATION_WARNINGS)
+      .label("Deprecation Warnings").description("Print warnings when using deprecated features in the python API");
+  srna.add_bool("use_animation_record")
+      .sdna("flag", GAME_ENABLE_ANIMATION_RECORD)
+      .label("Record Animation").description("Record animation to F-Curves");
+  srna.add_bool("use_auto_start")
+      .funcs("rna_GameSettings_auto_start_get", "rna_GameSettings_auto_start_set")
+      .label("Auto Start").description("Automatically start game at load time");
 
-  prop = RNA_def_property(srna, "use_undo", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_USE_UNDO);
-  RNA_def_property_ui_text(prop, "Undo at Exit", "Undo bpy changes at game engine exit");
-
-  prop = RNA_def_property(srna, "use_activity_culling", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "mode", WO_ACTIVITY_CULLING);
-  RNA_def_property_ui_text(
-      prop, "Activity Culling", "Enable object activity culling in this scene");
-
-  prop = RNA_def_property(srna, "show_debug_properties", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_SHOW_DEBUG_PROPS);
-  RNA_def_property_ui_text(
-      prop, "Show Debug Properties", "Show properties marked for debugging while the game runs");
-
-  prop = RNA_def_property(srna, "show_framerate_profile", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_SHOW_FRAMERATE);
-  RNA_def_property_ui_text(prop,
-                           "Show Framerate and Profile",
-                           "Show framerate and profiling information while the game runs");
-
-  prop = RNA_def_property(srna, "show_physics_visualization", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_SHOW_PHYSICS);
-  RNA_def_property_ui_text(prop,
-                           "Show Physics Visualization",
-                           "Show a visualization of physics bounds and interactions");
-
-  prop = RNA_def_property(srna, "show_mouse", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_SHOW_MOUSE);
-  RNA_def_property_ui_text(prop, "Show Mouse", "Start player with a visible mouse cursor");
-
-  prop = RNA_def_property(srna, "use_frame_rate", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, NULL, "flag", GAME_ENABLE_ALL_FRAMES);
-  RNA_def_property_ui_text(prop,
-                           "Limit to Game Physics FPS",
-                           "Respect the frame rate set in the Scene tab from the Game Physics panel "
-                           "rather than rendering as many frames as possible");
-
-  prop = RNA_def_property(srna, "use_deprecation_warnings", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, NULL, "flag", GAME_IGNORE_DEPRECATION_WARNINGS);
-  RNA_def_property_ui_text(prop,
-                           "Deprecation Warnings",
-                           "Print warnings when using deprecated features in the python API");
-
-  prop = RNA_def_property(srna, "use_animation_record", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_ENABLE_ANIMATION_RECORD);
-  RNA_def_property_ui_text(prop, "Record Animation", "Record animation to F-Curves");
-
-  prop = RNA_def_property(srna, "use_auto_start", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_funcs(
-      prop, "rna_GameSettings_auto_start_get", "rna_GameSettings_auto_start_set");
-  RNA_def_property_ui_text(prop, "Auto Start", "Automatically start game at load time");
-
-  prop = RNA_def_property(srna, "use_restrict_animation_updates", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_RESTRICT_ANIM_UPDATES);
-  RNA_def_property_ui_text(
-      prop,
-      "Restrict Animation Updates",
-      "Restrict the number of animation updates to the animation FPS (this is "
-      "better for performance, but can cause issues with smooth playback)");
+  srna.add_bool("use_restrict_animation_updates")
+      .sdna("flag", GAME_RESTRICT_ANIM_UPDATES)
+      .label("Restrict Animation Updates")
+      .description("Restrict the number of animation updates to the animation FPS (this is better for performance, but can cause issues with smooth playback)");
 
   /* game python console */
-  prop = RNA_def_property(srna, "use_python_console", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_PYTHON_CONSOLE);
-  RNA_def_property_ui_text(prop, "Python Console", "Create a python interpreter console in game");
-
-  prop = RNA_def_property(srna, "python_console_key1", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "pythonkeys[0]");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_enum_funcs(prop, NULL, "rna_GameSettings_python_key1_set", NULL);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_ui_text(prop, "Python Console Key", "First python console shortcut key");
-
-  prop = RNA_def_property(srna, "python_console_key2", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "pythonkeys[1]");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_enum_funcs(prop, NULL, "rna_GameSettings_python_key2_set", NULL);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_ui_text(prop, "Python Console Key", "Second python console shortcut key");
-
-  prop = RNA_def_property(srna, "python_console_key3", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "pythonkeys[2]");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_enum_funcs(prop, NULL, "rna_GameSettings_python_key3_set", NULL);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_ui_text(prop, "Python Console Key", "Third python console shortcut key");
-
-  prop = RNA_def_property(srna, "python_console_key4", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "pythonkeys[3]");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_enum_funcs(prop, NULL, "rna_GameSettings_python_key4_set", NULL);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_ui_text(prop, "Python Console Key", "Fourth python console shortcut key");
-
+  srna.add_bool("use_python_console")
+      .sdna("flag", GAME_PYTHON_CONSOLE)
+      .label("Python Console").description("Create a python interpreter console in game");
+  srna.add_enum("python_console_key1")
+      .sdna("pythonkeys[0]")
+      .items(rna_enum_event_type_items)
+      .funcs(nullptr, "rna_GameSettings_python_key1_set")
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .label("Python Console Key").description("First python console shortcut key");
+  srna.add_enum("python_console_key2")
+      .sdna("pythonkeys[1]")
+      .items(rna_enum_event_type_items)
+      .funcs(nullptr, "rna_GameSettings_python_key2_set")
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .label("Python Console Key").description("Second python console shortcut key");
+  srna.add_enum("python_console_key3")
+      .sdna("pythonkeys[2]")
+      .items(rna_enum_event_type_items)
+      .funcs(nullptr, "rna_GameSettings_python_key3_set")
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .label("Python Console Key").description("Third python console shortcut key");
+  srna.add_enum("python_console_key4")
+      .sdna("pythonkeys[3]")
+      .items(rna_enum_event_type_items)
+      .funcs(nullptr, "rna_GameSettings_python_key4_set")
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .label("Python Console Key").description("Fourth python console shortcut key");
   /* game blender physics simulation during runtime */
-  prop = RNA_def_property(srna, "use_interactive_dynapaint", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_USE_INTERACTIVE_DYNAPAINT);
-  RNA_def_property_ui_text(prop, "Use Interactive Dynamic Paint", "Blender Dynamic paint at bge runtime");
-
-  prop = RNA_def_property(srna, "use_interactive_rigidbody", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_USE_INTERACTIVE_RIGIDBODY);
-  RNA_def_property_ui_text(
-      prop, "Use Interactive Rigidbody Sim", "Blender Rigidbody sim at bge runtime (experimental)");
-
+  srna.add_bool("use_interactive_dynapaint")
+      .sdna("flag", GAME_USE_INTERACTIVE_DYNAPAINT)
+      .label("Use Interactive Dynamic Paint").description("Blender Dynamic paint at bge runtime");
+  srna.add_bool("use_interactive_rigidbody")
+      .sdna("flag", GAME_USE_INTERACTIVE_RIGIDBODY)
+      .label("Use Interactive Rigidbody Sim").description("Blender Rigidbody sim at bge runtime (experimental)");
   /* obstacle simulation */
-  prop = RNA_def_property(srna, "obstacle_simulation", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "obstacleSimulation");
-  RNA_def_property_enum_items(prop, obstacle_simulation_items);
-  RNA_def_property_ui_text(
-      prop, "Obstacle simulation", "Simulation used for obstacle avoidance in the game engine");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_enum("obstacle_simulation")
+      .sdna("obstacleSimulation")
+      .items(obstacle_simulation_items)
+      .label("Obstacle simulation").description("Simulation used for obstacle avoidance in the game engine")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "level_height", PROP_FLOAT, PROP_ACCELERATION);
-  RNA_def_property_float_sdna(prop, NULL, "levelHeight");
-  RNA_def_property_range(prop, 0.0f, 200.0f);
-  RNA_def_property_ui_text(
-      prop, "Level height", "Max difference in heights of obstacles to enable their interaction");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
+  srna.add_float("level_height", PROP_ACCELERATION)
+      .sdna("levelHeight")
+      .range(0.0f, 200.0f)
+      .label("Level height").description("Max difference in heights of obstacles to enable their interaction")
+      .update(NC_SCENE);
 
-  prop = RNA_def_property(srna, "show_obstacle_simulation", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", GAME_SHOW_OBSTACLE_SIMULATION);
-  RNA_def_property_ui_text(
-      prop, "Visualization", "Enable debug visualization for obstacle simulation");
-
+  srna.add_bool("show_obstacle_simulation")
+      .sdna("flag", GAME_SHOW_OBSTACLE_SIMULATION)
+      .label("Visualization").description("Enable debug visualization for obstacle simulation");
   /* Recast Settings */
-  prop = RNA_def_property(srna, "recast_data", PROP_POINTER, PROP_NONE);
-  RNA_def_property_flag(prop, PROP_NEVER_NULL);
-  RNA_def_property_pointer_sdna(prop, NULL, "recastData");
-  RNA_def_property_struct_type(prop, "SceneGameRecastData");
-  RNA_def_property_ui_text(prop, "Recast Data", "");
+  srna.add_pointer("recast_data")
+      .sdna("recastData")
+      .struct_type("SceneGameRecastData")
+      .never_null()
+      .label("Recast Data").description("");
 
   /* Nestled Data  */
   rna_def_scene_game_recast_data(brna);
 
   /* LoD */
-  prop = RNA_def_property(srna, "use_scene_hysteresis", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "lodflag", SCE_LOD_USE_HYST);
-  RNA_def_property_ui_text(prop, "Hysteresis", "Use LoD Hysteresis setting for the scene");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-
-  prop = RNA_def_property(srna, "scene_hysteresis_percentage", PROP_INT, PROP_PERCENTAGE);
-  RNA_def_property_int_sdna(prop, NULL, "scehysteresis");
-  RNA_def_property_range(prop, 0, 100);
-  RNA_def_property_ui_range(prop, 0, 100, 10, 1);
-  RNA_def_property_ui_text(
-      prop,
-      "Hysteresis %",
-      "Minimum distance change required to transition to the previous level of detail");
-  RNA_def_property_update(prop, NC_SCENE, NULL);
-}
+  srna.add_bool("use_scene_hysteresis")
+      .sdna("lodflag", SCE_LOD_USE_HYST)
+      .label("Hysteresis").description("Use LoD Hysteresis setting for the scene")
+      .update(NC_SCENE);
+  srna.add_int("scene_hysteresis_percentage")
+      .sdna("scehysteresis")
+      .range(0, 100)
+      .soft_range(0, 100).step(10)
+      .label("Hysteresis %").description("Minimum distance change required to transition to the previous level of detail")
+      .update(NC_SCENE);}
 
 static void rna_def_view_layers(BlenderRNA *brna, rna::CollectionPropertyBuilder cprop)
 {
@@ -9858,36 +9723,19 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       .update("rna_SceneEEVEE_shadow_resolution_update");
 
 /* Shadow PCF options. (upbge)*/
-  prop = RNA_def_property(srna, "shadow_use_pcf", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "shadow_use_pcf", 1);
-  RNA_def_property_ui_text(prop,
-                           "Shadow Pcf",
-                           "Use stable 3x3 Percentage Closer Filtering instead of jittered "
-                           "ray-tracing for non-jittered lights (no TAA required)");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "shadow_pcf_offset", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_float_sdna(prop, nullptr, "shadow_pcf_offset");
-  RNA_def_property_range(prop, 0.0f, 10.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 0.1f, 2);
-  RNA_def_property_ui_text(prop,
-                           "Pcf Offset",
-                           "Scale of the Pcf center offset to reduce self-shadowing artifacts");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "shadow_pcf_grain", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_float_sdna(prop, nullptr, "shadow_pcf_grain");
-  RNA_def_property_range(prop, 0.01f, 10.0f);
-  RNA_def_property_ui_range(prop, 0.1f, 3.0f, 0.1f, 2);
-  RNA_def_property_ui_text(prop,
-                           "Pcf Grain Size",
-                           "Scale factor for the Pcf kernel tap spacing (larger values spread "
-                           "the filter wider, softening shadows)");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
+  srna.add_bool("shadow_use_pcf")
+      .sdna("shadow_use_pcf", 1)
+      .label("Shadow Pcf").description("Use stable 3x3 Percentage Closer Filtering instead of jittered ray-tracing for non-jittered lights (no TAA required)");
+  srna.add_float("shadow_pcf_offset", PROP_FACTOR)
+      .sdna("shadow_pcf_offset")
+      .range(0.0f, 10.0f)
+      .soft_range(0.0f, 2.0f).step(0.1f).precision(2)
+      .label("Pcf Offset").description("Scale of the Pcf center offset to reduce self-shadowing artifacts");
+  srna.add_float("shadow_pcf_grain", PROP_FACTOR)
+      .sdna("shadow_pcf_grain")
+      .range(0.01f, 10.0f)
+      .soft_range(0.1f, 3.0f).step(0.1f).precision(2)
+      .label("Pcf Grain Size").description("Scale factor for the Pcf kernel tap spacing (larger values spread the filter wider, softening shadows)");
   /* EEVEE-Game (upbge only). */
   static const EnumPropertyItem eevee_game_aa_method_items[] = {
       {SCE_EEVEE_GAME_AA_NONE, "NONE", 0, "None", "No anti-aliasing"},
@@ -9954,50 +9802,31 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       {0, nullptr, 0, nullptr, nullptr},
   };
 
-  prop = RNA_def_property(srna, "game_batch_cell_mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_batch_cell_mode_items);
-  RNA_def_property_ui_text(
-      prop, "Batch Cells", "How the cell size of the static batches is chosen");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  srna.add_enum("game_batch_cell_mode")
+      .items(eevee_game_batch_cell_mode_items)
+      .label("Batch Cells").description("How the cell size of the static batches is chosen")
+      .overridable_library();
 
-  prop = RNA_def_property(srna, "game_batch_cell_size", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_range(prop, 0.0f, FLT_MAX);
-  RNA_def_property_ui_range(prop, 0.0f, 1000.0f, 100, 1);
-  RNA_def_property_ui_text(prop,
-                           "Batch Cell Size",
-                           "Static batches are split by a world grid of this size so they can "
-                           "still be culled, 0 for one batch per material set");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  srna.add_float("game_batch_cell_size", PROP_DISTANCE)
+      .range(0.0f, FLT_MAX)
+      .soft_range(0.0f, 1000.0f).step(100).precision(1)
+      .label("Batch Cell Size").description("Static batches are split by a world grid of this size so they can still be culled, 0 for one batch per material set");
+  srna.add_bool("use_game_gi")
+      .sdna_negative("game_flag", SCE_EEVEE_GAME_GI_DISABLED)
+      .label("Global Illumination").description("Diffuse indirect light of the EEVEE-Game renderer; off, none at all (not even the world's): only the lights and the emission");
+  srna.add_bool("use_game_reflections")
+      .sdna_negative("game_flag", SCE_EEVEE_GAME_REFLECTIONS_DISABLED)
+      .label("Reflections")
+      .description("Specular indirect light of the EEVEE-Game renderer (sphere probes, world, screen space reflections, and their refraction); off, none: only the highlights of the lights")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "use_game_gi", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_GI_DISABLED);
-  RNA_def_property_ui_text(prop,
-                           "Global Illumination",
-                           "Diffuse indirect light of the EEVEE-Game renderer; off, none at all "
-                           "(not even the world's): only the lights and the emission");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "use_game_reflections", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(
-      prop, nullptr, "game_flag", SCE_EEVEE_GAME_REFLECTIONS_DISABLED);
-  RNA_def_property_ui_text(prop,
-                           "Reflections",
-                           "Specular indirect light of the EEVEE-Game renderer (sphere probes, "
-                           "world, screen space reflections, and their refraction); off, none: "
-                           "only the highlights of the lights");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "use_game_ssgi", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(
-      prop, nullptr, "game_flag", SCE_EEVEE_GAME_SSGI_DISABLED);
-  RNA_def_property_ui_text(prop,
-                           "SSGI",
-                           "Screen space global illumination on top of the method: a diffuse "
-                           "bounce of the light of the previous frame");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_bool("use_game_ssgi")
+      .sdna_negative("game_flag", SCE_EEVEE_GAME_SSGI_DISABLED)
+      .label("SSGI")
+      .description("Screen space global illumination on top of the method: a diffuse bounce of the light of the previous frame")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
   static const EnumPropertyItem eevee_game_gi_mode_items[] = {
       {SCE_EEVEE_GAME_GI_PROBES * 2,
@@ -10034,16 +9863,13 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "Radiosity, and the screen space bounce on top"},
       {0, nullptr, 0, nullptr, nullptr},
   };
-  prop = RNA_def_property(srna, "game_gi_mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_gi_mode_items);
-  RNA_def_property_enum_funcs(
-      prop, "rna_SceneEEVEE_game_gi_mode_get", "rna_SceneEEVEE_game_gi_mode_set", nullptr);
-  RNA_def_property_ui_text(prop,
-                           "Method",
-                           "Diffuse indirect light of the EEVEE-Game renderer, and whether the "
-                           "screen space bounce goes on top");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_enum("game_gi_mode")
+      .items(eevee_game_gi_mode_items)
+      .funcs("rna_SceneEEVEE_game_gi_mode_get", "rna_SceneEEVEE_game_gi_mode_set")
+      .label("Method")
+      .description("Diffuse indirect light of the EEVEE-Game renderer, and whether the screen space bounce goes on top")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
   static const EnumPropertyItem eevee_game_gi_method_items[] = {
       {SCE_EEVEE_GAME_GI_PROBES,
@@ -10073,102 +9899,45 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       {0, nullptr, 0, nullptr, nullptr},
   };
 
-  prop = RNA_def_property(srna, "game_gi_method", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_gi_method_items);
-  RNA_def_property_ui_text(prop,
-                           "Method",
-                           "Diffuse indirect light of the EEVEE-Game renderer beyond what the "
-                           "screen space global illumination sees");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_enum("game_gi_method")
+      .items(eevee_game_gi_method_items)
+      .label("Method").description("Diffuse indirect light of the EEVEE-Game renderer beyond what the screen space global illumination sees");
+  srna.add_float("game_gi_distance", PROP_DISTANCE)
+      .range(1.0f, 10000.0f)
+      .soft_range(4.0f, 256.0f).step(100).precision(2)
+      .label("Distance").description("Half width of the volume around the camera the dynamic global illumination covers, half of it vertically");
+  srna.add_int("game_gi_ray_count")
+      .range(32, 256)
+      .label("Rays").description("Rays traced from a probe each time it is updated: less noise, more cost")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_gi_distance", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_range(prop, 1.0f, 10000.0f);
-  RNA_def_property_ui_range(prop, 4.0f, 256.0f, 100, 1);
-  RNA_def_property_ui_text(prop,
-                           "Distance",
-                           "Half width of the volume around the camera the dynamic global "
-                           "illumination covers, half of it vertically");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_gi_ray_count", PROP_INT, PROP_NONE);
-  RNA_def_property_range(prop, 32, 256);
-  RNA_def_property_ui_text(
-      prop, "Rays", "Rays traced from a probe each time it is updated: less noise, more cost");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_gi_patch_size", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_range(prop, 0.05f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.25f, 8.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Patch Size",
-                           "Edge length of the surface patches of the radiosity bake: smaller "
-                           "patches follow the light more closely, cost more to bake and solve");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_gi_probe_spacing", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_range(prop, 0.1f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.5f, 8.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Probe Spacing",
-                           "Distance between the probes of the radiosity bake, which light the "
-                           "dynamic objects and what the patches do not cover");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_gi_update_rate", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, 0.0f, 240.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 120.0f, 100, 0);
-  RNA_def_property_ui_text(prop,
-                           "Update Rate",
-                           "Radiosity solver steps per second while the lighting changes; the "
-                           "bounced light follows the lights a little later, at a fraction of "
-                           "the CPU cost. 0 updates it every frame");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_gi_probe_refresh", PROP_FLOAT, PROP_TIME_ABSOLUTE);
-  RNA_def_property_range(prop, 0.0f, 10.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Probe Refresh",
-                           "Time to update every probe of the radiosity volume once while the "
-                           "lighting changes (dynamic objects and transparent surfaces): longer "
-                           "costs less. 0 updates all of them at every step");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_gi_resolution", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_gi_resolution_items);
-  RNA_def_property_ui_text(prop,
-                           "Resolution",
-                           "Voxels of the scene the rays are traced in; the probes are four "
-                           "voxels apart");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "use_game_ao", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "game_flag", SCE_EEVEE_GAME_AO_DISABLED);
-  RNA_def_property_ui_text(prop,
-                           "Ambient Occlusion",
-                           "Screen space ambient occlusion of the EEVEE-Game renderer (GTAO, "
-                           "ground truth ambient occlusion)");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "game_ao_radius", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_range(prop, 0.01f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.05f, 10.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Radius",
-                           "Distance up to which the surroundings occlude (GTAO): larger darkens "
-                           "wider areas, at the same cost but with more noise");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
+  srna.add_float("game_gi_patch_size", PROP_DISTANCE)
+      .range(0.05f, 100.0f)
+      .soft_range(0.25f, 8.0f).step(10).precision(2)
+      .label("Patch Size").description("Edge length of the surface patches of the radiosity bake: smaller patches follow the light more closely, cost more to bake and solve");
+  srna.add_float("game_gi_probe_spacing", PROP_DISTANCE)
+      .range(0.1f, 100.0f)
+      .soft_range(0.5f, 8.0f).step(10).precision(2)
+      .label("Probe Spacing").description("Distance between the probes of the radiosity bake, which light the dynamic objects and what the patches do not cover");
+  srna.add_float("game_gi_update_rate")
+      .range(0.0f, 240.0f)
+      .soft_range(0.0f, 120.0f).step(100).precision(2)
+      .label("Update Rate").description("Radiosity solver steps per second while the lighting changes; the bounced light follows the lights a little later, at a fraction of the CPU cost. 0 updates it every frame");
+  srna.add_float("game_gi_probe_refresh", PROP_TIME_ABSOLUTE)
+      .range(0.0f, 10.0f)
+      .soft_range(0.0f, 2.0f).step(10).precision(2)
+      .label("Probe Refresh").description("Time to update every probe of the radiosity volume once while the lighting changes (dynamic objects and transparent surfaces): longer costs less. 0 updates all of them at every step");
+  srna.add_enum("game_gi_resolution")
+      .items(eevee_game_gi_resolution_items)
+      .label("Resolution").description("Voxels of the scene the rays are traced in; the probes are four voxels apart");
+  srna.add_bool("use_game_ao")
+      .sdna_negative("game_flag", SCE_EEVEE_GAME_AO_DISABLED)
+      .label("Ambient Occlusion").description("Screen space ambient occlusion of the EEVEE-Game renderer (GTAO, ground truth ambient occlusion)");
+  srna.add_float("game_ao_radius", PROP_DISTANCE)
+      .range(0.01f, 100.0f)
+      .soft_range(0.05f, 10.0f).step(10).precision(2)
+      .label("Radius").description("Distance up to which the surroundings occlude (GTAO): larger darkens wider areas, at the same cost but with more noise");
   static const EnumPropertyItem eevee_game_shadow_filter_size_items[] = {
       {SCE_EEVEE_GAME_SHADOW_FILTER_3, "3", 0, "3x3", "9 taps, the sharpest and cheapest"},
       {SCE_EEVEE_GAME_SHADOW_FILTER_5, "5", 0, "5x5", "25 taps"},
@@ -10176,16 +9945,9 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       {SCE_EEVEE_GAME_SHADOW_FILTER_9, "9", 0, "9x9", "81 taps, the softest and most expensive"},
       {0, nullptr, 0, nullptr, nullptr},
   };
-  prop = RNA_def_property(srna, "game_shadow_filter_size", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_shadow_filter_size_items);
-  RNA_def_property_ui_text(prop,
-                           "Filter Size",
-                           "Kernel of the fixed shadow filter, one texel between taps: the lights "
-                           "with the Hard (PCF) filter, and every light on transparent surfaces. "
-                           "Every shadowed light pays its taps at every pixel it lights");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
+  srna.add_enum("game_shadow_filter_size")
+      .items(eevee_game_shadow_filter_size_items)
+      .label("Filter Size").description("Kernel of the fixed shadow filter, one texel between taps: the lights with the Hard (PCF) filter, and every light on transparent surfaces. Every shadowed light pays its taps at every pixel it lights");
   static const EnumPropertyItem eevee_game_shadow_variance_size_items[] = {
       {SCE_EEVEE_GAME_SHADOW_VARIANCE_1024,
        "1024",
@@ -10200,15 +9962,9 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "As fine as the shadow maps: keeps thin occluders, four times the memory of 2048"},
       {0, nullptr, 0, nullptr, nullptr},
   };
-  prop = RNA_def_property(srna, "game_shadow_variance_size", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_shadow_variance_size_items);
-  RNA_def_property_ui_text(prop,
-                           "Variance Size",
-                           "Resolution of the variance maps of the point, spot and area lights "
-                           "with the Variance (EVSM) filter");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
+  srna.add_enum("game_shadow_variance_size")
+      .items(eevee_game_shadow_variance_size_items)
+      .label("Variance Size").description("Resolution of the variance maps of the point, spot and area lights with the Variance (EVSM) filter");
   static const EnumPropertyItem eevee_game_exposure_mode_items[] = {
       {SCE_EEVEE_GAME_EXPOSURE_MANUAL,
        "MANUAL",
@@ -10223,148 +9979,108 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "exposure set below is added as compensation"},
       {0, nullptr, 0, nullptr, nullptr},
   };
-  prop = RNA_def_property(srna, "game_exposure_mode", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_exposure_mode_items);
-  RNA_def_property_ui_text(prop, "Exposure Mode", "How the EEVEE-Game renderer exposes the image");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_enum("game_exposure_mode")
+      .items(eevee_game_exposure_mode_items)
+      .label("Exposure Mode").description("How the EEVEE-Game renderer exposes the image")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_exposure_min", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, -32.0f, 32.0f);
-  RNA_def_property_ui_range(prop, -16.0f, 16.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Minimum",
-                           "Lowest automatic exposure, in stops: keeps very bright scenes from "
-                           "being darkened further");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("game_exposure_min")
+      .range(-32.0f, 32.0f)
+      .soft_range(-16.0f, 16.0f).step(10).precision(2)
+      .label("Minimum").description("Lowest automatic exposure, in stops: keeps very bright scenes from being darkened further");
+  srna.add_float("game_exposure_max")
+      .range(-32.0f, 32.0f)
+      .soft_range(-16.0f, 16.0f).step(10).precision(2)
+      .label("Maximum").description("Highest automatic exposure, in stops: keeps dark scenes (night) from being brightened as if they were lit");
+  srna.add_float("game_exposure_speed_up")
+      .range(0.0f, 100.0f)
+      .soft_range(0.0f, 10.0f).step(10).precision(2)
+      .label("Speed Up").description("How fast the exposure adapts when the image gets brighter (stepping out of a tunnel), in stops per second; the last stop settles smoothly. 0 adapts at once");
+  srna.add_float("game_exposure_speed_down")
+      .range(0.0f, 100.0f)
+      .soft_range(0.0f, 10.0f).step(10).precision(2)
+      .label("Speed Down").description("How fast the exposure adapts when the image gets darker, in stops per second; the last stop settles smoothly. 0 adapts at once");
+  srna.add_bool("use_game_contact_shadows")
+      .sdna_negative("game_flag", SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED)
+      .label("Contact Shadows")
+      .description("Short screen space rays toward every shadowed light, for the small and close shadows the shadow map misses")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_exposure_max", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, -32.0f, 32.0f);
-  RNA_def_property_ui_range(prop, -16.0f, 16.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Maximum",
-                           "Highest automatic exposure, in stops: keeps dark scenes (night) from "
-                           "being brightened as if they were lit");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("game_shadow_contact_distance", PROP_DISTANCE)
+      .range(0.0f, 100.0f)
+      .soft_range(0.0f, 2.0f).step(1).precision(3)
+      .label("Distance").description("Length of the contact shadow rays toward the light")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_exposure_speed_up", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, 0.0f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Speed Up",
-                           "How fast the exposure adapts when the image gets brighter (stepping "
-                           "out of a tunnel), in stops per second; the last stop settles "
-                           "smoothly. 0 adapts at once");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("game_shadow_contact_thickness", PROP_DISTANCE)
+      .range(0.0f, 100.0f)
+      .soft_range(0.0f, 2.0f).step(1).precision(2)
+      .label("Thickness").description("Depth assumed behind each surface of the depth buffer: thicker catches more occluders, but also shadows behind thin objects");
+  srna.add_enum("game_aa_method")
+      .items(eevee_game_aa_method_items)
+      .label("Anti-Aliasing").description("Anti-aliasing and upscaling method of the EEVEE-Game renderer")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_exposure_speed_down", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, 0.0f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Speed Down",
-                           "How fast the exposure adapts when the image gets darker, in stops per "
-                           "second; the last stop settles smoothly. 0 adapts at once");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_enum("game_upscale_quality")
+      .items(eevee_game_upscale_quality_items)
+      .label("Upscale Quality").description("Render resolution of the temporal anti-aliasing methods")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "use_game_contact_shadows", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(
-      prop, nullptr, "game_flag", SCE_EEVEE_GAME_CONTACT_SHADOWS_DISABLED);
-  RNA_def_property_ui_text(prop,
-                           "Contact Shadows",
-                           "Short screen space rays toward every shadowed light, for the small "
-                           "and close shadows the shadow map misses");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("game_upscale_sharpness", PROP_FACTOR)
+      .range(0.0f, 1.0f)
+      .label("Sharpness").description("Strength of the sharpening pass after temporal upscaling, 0 disables it")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_shadow_contact_distance", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_range(prop, 0.0f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 1, 3);
-  RNA_def_property_ui_text(
-      prop, "Distance", "Length of the contact shadow rays toward the light");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_bool("use_bloom")
+      .sdna("flag", SCE_EEVEE_BLOOM_ENABLED)
+      .label("Bloom").description("High brightness pixels generate a glowing effect")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_shadow_contact_thickness", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_range(prop, 0.0f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 2.0f, 1, 3);
-  RNA_def_property_ui_text(prop,
-                           "Thickness",
-                           "Depth assumed behind each surface of the depth buffer: thicker "
-                           "catches more occluders, but also shadows behind thin objects");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("bloom_threshold", PROP_FACTOR)
+      .range(0.0f, 100000.0f)
+      .soft_range(0.0f, 10.0f).step(1).precision(3)
+      .label("Threshold").description("Filters out pixels under this level of brightness")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_aa_method", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_aa_method_items);
-  RNA_def_property_ui_text(
-      prop, "Anti-Aliasing", "Anti-aliasing and upscaling method of the EEVEE-Game renderer");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float_array("bloom_color", 3, PROP_COLOR)
+      .label("Color").description("Color applied to the bloom effect")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_upscale_quality", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, eevee_game_upscale_quality_items);
-  RNA_def_property_ui_text(
-      prop, "Upscale Quality", "Render resolution of the temporal anti-aliasing methods");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("bloom_knee", PROP_FACTOR)
+      .range(0.0f, 1.0f)
+      .label("Knee").description("Makes transition between under/over-threshold gradual")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "game_upscale_sharpness", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(
-      prop, "Sharpness", "Strength of the sharpening pass after temporal upscaling, 0 disables it");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("bloom_radius", PROP_FACTOR)
+      .range(0.0f, 100.0f)
+      .soft_range(0.0f, 10.0f).step(1).precision(3)
+      .label("Radius").description("Bloom spread distance")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "use_bloom", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SCE_EEVEE_BLOOM_ENABLED);
-  RNA_def_property_ui_text(prop, "Bloom", "High brightness pixels generate a glowing effect");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("bloom_clamp", PROP_FACTOR)
+      .range(0.0f, 100000.0f)
+      .soft_range(0.0f, 10.0f).step(1).precision(3)
+      .label("Clamp").description("Maximum intensity a bloom pixel can have (0 to disable)")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 
-  prop = RNA_def_property(srna, "bloom_threshold", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 100000.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 1, 3);
-  RNA_def_property_ui_text(prop, "Threshold", "Filters out pixels under this level of brightness");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "bloom_color", PROP_FLOAT, PROP_COLOR);
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_text(prop, "Color", "Color applied to the bloom effect");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "bloom_knee", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Knee", "Makes transition between under/over-threshold gradual");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "bloom_radius", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 100.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 1, 3);
-  RNA_def_property_ui_text(prop, "Radius", "Bloom spread distance");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "bloom_clamp", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 100000.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 1, 3);
-  RNA_def_property_ui_text(
-      prop, "Clamp", "Maximum intensity a bloom pixel can have (0 to disable)");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
-
-  prop = RNA_def_property(srna, "bloom_intensity", PROP_FLOAT, PROP_UNSIGNED);
-  RNA_def_property_range(prop, 0.0f, 10000.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 0.1f, 1, 3);
-  RNA_def_property_ui_text(prop, "Intensity", "Blend factor");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+  srna.add_float("bloom_intensity", PROP_UNSIGNED)
+      .range(0.0f, 10000.0f)
+      .soft_range(0.0f, 0.1f).step(1).precision(3)
+      .label("Intensity").description("Blend factor")
+      .overridable_library()
+      .update(NC_SCENE | ND_RENDER_OPTIONS);
 }
 
 static void rna_def_scene_gpencil(BlenderRNA *brna)
@@ -11123,11 +10839,11 @@ void RNA_def_scene(BlenderRNA *brna)
       .update(NC_GPENCIL | ND_DATA | NA_EDITED);
 
   /* Game Settings */
-  prop = RNA_def_property(srna, "game_settings", PROP_POINTER, PROP_NONE);
-  RNA_def_property_flag(prop, PROP_NEVER_NULL);
-  RNA_def_property_pointer_sdna(prop, NULL, "gm");
-  RNA_def_property_struct_type(prop, "SceneGameData");
-  RNA_def_property_ui_text(prop, "Game Data", "");
+  srna.add_pointer("game_settings")
+      .sdna("gm")
+      .struct_type("SceneGameData")
+      .never_null()
+      .label("Game Data").description("");
 
   /* active MovieClip */
   srna.add_pointer("active_clip")

@@ -366,13 +366,15 @@ static void rna_def_light_shadow(rna::StructBuilder srna, bool sun)
       .description("Shadow map clip start, below which objects will not generate shadows")
       .update("rna_Light_draw_update");
 
-  prop = RNA_def_property(srna, "shadow_buffer_bias", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "bias");
-  RNA_def_property_range(prop, 0.0f, FLT_MAX);
-  RNA_def_property_ui_range(prop, 0.001f, 5.0f, 1.0, 3);
-  RNA_def_property_ui_text(
-      prop, "Shadow Bias", "Bias to avoid self shadowing (EEVEE-Game), 0.05 m per unit");
-  RNA_def_property_update(prop, 0, "rna_Light_draw_update");
+  srna.add_float("shadow_buffer_bias")
+      .sdna("bias")
+      .range(0.0f, FLT_MAX)
+      .soft_range(0.001f, 5.0f)
+      .step(1.0f)
+      .precision(3)
+      .label("Shadow Bias")
+      .description("Bias to avoid self shadowing (EEVEE-Game), 0.05 m per unit")
+      .update("rna_Light_draw_update");
 
   /* EEVEE-Game shadow filter, as the world sun's (rna_world.cc). */
   static const EnumPropertyItem game_shadow_filter_items[] = {
@@ -400,8 +402,46 @@ static void rna_def_light_shadow(rna::StructBuilder srna, bool sun)
        "Raytraced (PCSS + Raytrace)",
        "PCSS, then rays toward the emitter where it finds a penumbra, against the meshes "
        "(software, no ray tracing hardware), then denoised: exact contacts and thin occluders"},
+       {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  static const EnumPropertyItem game_shadow_quality_items[] = {
+      {LA_GAME_SHADOW_LOW, "LOW", 0, "Low", "Fewest taps and rays: grainier penumbrae, cheapest"},
+      {LA_GAME_SHADOW_MEDIUM, "MEDIUM", 0, "Medium", "Balanced"},
+      {LA_GAME_SHADOW_HIGH,
+       "HIGH",
+       0,
+       "High",
+       "Twice the filter taps and rays: smoother wide penumbrae"},
       {0, nullptr, 0, nullptr, nullptr},
   };
+
+  srna.add_enum("game_shadow_filter")
+      .sdna("game_shadow_filter")
+      .items(game_shadow_filter_items)
+      .label("Filter")
+      .description("How EEVEE-Game filters the shadow of this light")
+      .update("rna_Light_draw_update");
+
+  srna.add_enum("game_shadow_quality")
+      .sdna("game_shadow_quality")
+      .items(game_shadow_quality_items)
+      .label("Quality")
+      .description(
+          "Blocker search and filter taps, and rays, of the soft shadow (EEVEE-Game)")
+      .update("rna_Light_draw_update");
+
+  srna.add_float("game_shadow_softness", PROP_FACTOR)
+      .sdna("game_shadow_softness")
+      .range(0.0f, 10.0f)
+      .soft_range(0.0f, 4.0f)
+      .step(10.0f)
+      .precision(2)
+      .label("Softness")
+      .description(
+          "Scale of the soft shadow's penumbra relative to the light's radius, size or angle "
+          "(EEVEE-Game)")
+      .update("rna_Light_draw_update");
 
   srna.add_float("shadow_soft_size", PROP_DISTANCE)
       .sdna("radius")

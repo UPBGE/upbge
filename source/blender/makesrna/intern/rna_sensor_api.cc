@@ -64,22 +64,25 @@ static void rna_Sensor_unlink(bSensor *sens, bController *cont)
 
 namespace blender {
 
-void RNA_api_sensor(StructRNA *srna)
+void RNA_api_sensor(rna::StructBuilder srna)
 {
-  FunctionRNA *func;
-  PropertyRNA *parm;
+  rna::FunctionBuilder func = srna.add_function("link", "rna_Sensor_link");
+  func.description("Link the sensor to a controller");
+  func.add_pointer("controller")
+      .struct_type("Controller")
+      .label("")
+      .description("Controller to link to")
+      .required()
+      .update(NC_LOGIC);
 
-  func = RNA_def_function(srna, "link", "rna_Sensor_link");
-  RNA_def_function_ui_description(func, "Link the sensor to a controller");
-  parm = RNA_def_pointer(func, "controller", "Controller", "", "Controller to link to");
-  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
-  RNA_def_property_update(parm, NC_LOGIC, nullptr);
-
-  func = RNA_def_function(srna, "unlink", "rna_Sensor_unlink");
-  RNA_def_function_ui_description(func, "Unlink the sensor from a controller");
-  parm = RNA_def_pointer(func, "controller", "Controller", "", "Controller to unlink from");
-  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
-  RNA_def_property_update(parm, NC_LOGIC, nullptr);
+  func = srna.add_function("unlink", "rna_Sensor_unlink");
+  func.description("Unlink the sensor from a controller");
+  func.add_pointer("controller")
+      .struct_type("Controller")
+      .label("")
+      .description("Controller to unlink from")
+      .required()
+      .update(NC_LOGIC);
 }
 
 }  // namespace blender

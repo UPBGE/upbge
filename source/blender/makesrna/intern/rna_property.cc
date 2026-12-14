@@ -34,6 +34,7 @@
 
 #include "BLT_translation.hh"
 
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 
@@ -44,14 +45,17 @@
 using namespace blender;
 
 namespace blender {
-const EnumPropertyItem rna_enum_gameproperty_type_items[] = {
+static const EnumPropertyItem rna_enum_gameproperty_type_items_data[] = {
     {GPROP_BOOL, "BOOL", 0, "Boolean", "Boolean Property"},
     {GPROP_INT, "INT", 0, "Integer", "Integer Property"},
     {GPROP_FLOAT, "FLOAT", 0, "Float", "Floating-Point Property"},
     {GPROP_STRING, "STRING", 0, "String", "String Property"},
     {GPROP_TIME, "TIMER", 0, "Timer", "Timer Property"},
     {0, nullptr, 0, nullptr, nullptr}};
+const Span<EnumPropertyItem> rna_enum_gameproperty_type_items =
+    Span<EnumPropertyItem>(rna_enum_gameproperty_type_items_data).drop_back(1);
 }  // namespace blender
+
 
 #ifdef RNA_RUNTIME
 
@@ -156,99 +160,86 @@ namespace blender {
 
 void RNA_def_gameproperty(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   /* Base Struct for GameProperty */
-  srna = RNA_def_struct(brna, "GameProperty", nullptr);
-  RNA_def_struct_ui_text(srna, "Game Property", "Game engine user defined object property");
-  RNA_def_struct_sdna(srna, "bProperty");
-  RNA_def_struct_refine_func(srna, "rna_GameProperty_refine");
+  rna::StructBuilder srna = rna::add_struct(brna, "GameProperty", static_cast<const char *>(nullptr))
+      .label("Game Property").description("Game engine user defined object property")
+      .sdna("bProperty")
+      .refine_func("rna_GameProperty_refine");
 
-  prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
-  RNA_def_property_ui_text(
-      prop, "Name", "Available as GameObject attributes in the game engine's python API");
-  RNA_def_struct_name_property(srna, prop);
-  RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_GameProperty_name_set");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("name")
+      .label("Name").description("Available as GameObject attributes in the game engine's python API")
+      .name_property()
+      .funcs(nullptr, nullptr, "rna_GameProperty_name_set")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, rna_enum_gameproperty_type_items);
-  RNA_def_property_ui_text(prop, "Type", "");
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_GameProperty_type_set", nullptr);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("type")
+      .items(rna_enum_gameproperty_type_items)
+      .label("Type").description("")
+      .funcs(nullptr, "rna_GameProperty_type_set", nullptr)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_debug", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PROP_DEBUG);
-  RNA_def_property_ui_text(prop, "Debug", "Print debug information for this property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("show_debug")
+      .sdna("flag", PROP_DEBUG)
+      .label("Debug").description("Print debug information for this property")
+      .update(NC_LOGIC);
 
   /* GameBooleanProperty */
-  srna = RNA_def_struct(brna, "GameBooleanProperty", "GameProperty");
-  RNA_def_struct_ui_text(
-      srna, "Game Boolean Property", "Game engine user defined Boolean property");
-  RNA_def_struct_sdna(srna, "bProperty");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna = rna::add_struct(brna, "GameBooleanProperty", "GameProperty")
+      .label("Game Boolean Property").description("Game engine user defined Boolean property")
+      .sdna("bProperty");
 
-  prop = RNA_def_property(srna, "value", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "data", 1);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("value")
+      .sdna("data", 1)
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* GameIntProperty */
-  srna = RNA_def_struct(brna, "GameIntProperty", "GameProperty");
-  RNA_def_struct_ui_text(
-      srna, "Game Integer Property", "Game engine user defined integer number property");
-  RNA_def_struct_sdna(srna, "bProperty");
+  srna = rna::add_struct(brna, "GameIntProperty", "GameProperty")
+      .label("Game Integer Property").description("Game engine user defined integer number property")
+      .sdna("bProperty");
 
-  prop = RNA_def_property(srna, "value", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "data");
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_range(prop, -INT_MAX, INT_MAX);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("value")
+      .sdna("data")
+      .label("Value").description("Property value")
+      .range(-INT_MAX, INT_MAX)
+      .update(NC_LOGIC);
 
   /* GameFloatProperty */
-  srna = RNA_def_struct(brna, "GameFloatProperty", "GameProperty");
-  RNA_def_struct_ui_text(
-      srna, "Game Float Property", "Game engine user defined floating point number property");
-  RNA_def_struct_sdna(srna, "bProperty");
+  srna = rna::add_struct(brna, "GameFloatProperty", "GameProperty")
+      .label("Game Float Property").description("Game engine user defined floating point number property")
+      .sdna("bProperty");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_NONE);
-  /* RNA_def_property_float_sdna(prop, nullptr, "data"); */
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_range(prop, -FLT_MAX, FLT_MAX);
-  RNA_def_property_float_funcs(
-      prop, "rna_GameFloatProperty_value_get", "rna_GameFloatProperty_value_set", nullptr);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("value")
+  /* .sdna("data"); */
+      .label("Value").description("Property value")
+      .range(-FLT_MAX, FLT_MAX)
+      .funcs("rna_GameFloatProperty_value_get", "rna_GameFloatProperty_value_set", nullptr)
+      .update(NC_LOGIC);
 
   /* GameTimerProperty */
-  srna = RNA_def_struct(brna, "GameTimerProperty", "GameProperty");
-  RNA_def_struct_ui_text(srna, "Game Timer Property", "Game engine user defined timer property");
-  RNA_def_struct_sdna(srna, "bProperty");
+  srna = rna::add_struct(brna, "GameTimerProperty", "GameProperty")
+      .label("Game Timer Property").description("Game engine user defined timer property")
+      .sdna("bProperty");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_NONE);
-  /* RNA_def_property_float_sdna(prop, nullptr, "data"); */
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_range(prop, -FLT_MAX, FLT_MAX);
-  RNA_def_property_float_funcs(
-      prop, "rna_GameFloatProperty_value_get", "rna_GameFloatProperty_value_set", nullptr);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("value")
+  /* .sdna("data"); */
+      .label("Value").description("Property value")
+      .range(-FLT_MAX, FLT_MAX)
+      .funcs("rna_GameFloatProperty_value_get", "rna_GameFloatProperty_value_set", nullptr)
+      .update(NC_LOGIC);
 
   /* GameStringProperty */
-  srna = RNA_def_struct(brna, "GameStringProperty", "GameProperty");
-  RNA_def_struct_ui_text(
-      srna, "Game String Property", "Game engine user defined text string property");
-  RNA_def_struct_sdna(srna, "bProperty");
+  srna = rna::add_struct(brna, "GameStringProperty", "GameProperty")
+      .label("Game String Property").description("Game engine user defined text string property")
+      .sdna("bProperty");
 
-  prop = RNA_def_property(srna, "value", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "poin");
-  RNA_def_property_string_maxlength(prop, MAX_PROPSTRING);
-  RNA_def_property_string_funcs(prop,
-                                "rna_GameStringProperty_value_get",
-                                "rna_GameStringProperty_value_length",
-                                "rna_GameStringProperty_value_set");
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("value")
+      .sdna("poin")
+      .maxlength(MAX_PROPSTRING)
+      .funcs("rna_GameStringProperty_value_get", "rna_GameStringProperty_value_length", "rna_GameStringProperty_value_set")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 }
 
 }  // namespace blender

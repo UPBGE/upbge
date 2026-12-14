@@ -264,9 +264,9 @@ void RNA_def_gameproperty(BlenderRNA *brna);
 void RNA_def_py_proxy(BlenderRNA *brna);
 void RNA_def_sensor(BlenderRNA *brna);
 
-void RNA_api_actuator(StructRNA *srna);
-void RNA_api_controller(StructRNA *srna);
-void RNA_api_sensor(StructRNA *srna);
+void RNA_api_actuator(rna::StructBuilder srna);
+void RNA_api_controller(rna::StructBuilder srna);
+void RNA_api_sensor(rna::StructBuilder srna);
 /*********/
 
 /* Common Define functions */

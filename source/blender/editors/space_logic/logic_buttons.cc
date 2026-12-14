@@ -38,6 +38,7 @@
 #include "ED_undo.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_prototypes.hh"
 
@@ -165,11 +166,19 @@ void LOGIC_OT_links_cut(wmOperatorType *ot)
   ot->flag = 0;
 
   /* properties */
-  PropertyRNA *prop;
-  prop = RNA_def_collection_runtime(ot->srna, "path", RNA_OperatorMousePath, "Path", "");
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_collection("path")
+      .struct_type(RNA_OperatorMousePath)
+      .label("Path")
+      .description("")
+      .hidden()
+      .skip_save();
   /* internal */
-  RNA_def_int(ot->srna, "cursor", WM_CURSOR_KNIFE, 0, INT_MAX, "Cursor", "", 0, INT_MAX);
+  srna.add_int("cursor")
+      .default_value(WM_CURSOR_KNIFE)
+      .range(0, INT_MAX)
+      .label("Cursor")
+      .description("");
 }
 
 }  // namespace blender

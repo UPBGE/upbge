@@ -803,35 +803,28 @@ static void rna_Object_empty_display_type_set(PointerRNA *ptr, int value)
   BKE_object_empty_draw_type_set(ob, value);
 }
 
-static const EnumPropertyItem *rna_Object_collision_bounds_itemf(bContext */*C*/,
-                                                                 PointerRNA *ptr,
-                                                                 PropertyRNA */*prop*/,
-                                                                 bool *r_free)
+static Span<EnumPropertyItem> rna_Object_collision_bounds_itemf(
+    bContext */*C*/, PointerRNA *ptr, PropertyRNA */*prop*/, Vector<EnumPropertyItem> &r_items)
 {
   Object *ob = (Object *)ptr->data;
-  EnumPropertyItem *item = nullptr;
-  int totitem = 0;
 
   if (ob->body_type != OB_BODY_TYPE_CHARACTER) {
-    RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_TRIANGLE_MESH);
+    RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_TRIANGLE_MESH);
   }
 
   if (ob->body_type != OB_BODY_TYPE_SOFT) {
-    RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_CONVEX_HULL);
-    RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_CONE);
-    RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_CYLINDER);
-    RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_SPHERE);
-    RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_BOX);
-    RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_CAPSULE);
+    RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_CONVEX_HULL);
+    RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_CONE);
+    RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_CYLINDER);
+    RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_SPHERE);
+    RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_BOX);
+    RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_CAPSULE);
     if (ob->body_type != OB_BODY_TYPE_CHARACTER) {
-      RNA_enum_items_add_value(&item, &totitem, collision_bounds_items, OB_BOUND_EMPTY);
+      RNA_enum_items_add_value(r_items, collision_bounds_items, OB_BOUND_EMPTY);
     }
   }
 
-  RNA_enum_item_end(&item, &totitem);
-  *r_free = true;
-
-  return item;
+  return r_items;
 }
 
 static void rna_Object_parent_bone_set(PointerRNA *ptr, const char *value)
@@ -2887,43 +2880,37 @@ static void rna_def_material_slot(BlenderRNA *brna)
 
 static void rna_def_game_object_activity_culling(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
+  rna::StructBuilder srna = rna::add_struct(brna, "ObjectActivityCulling")
+      .sdna("ObjectActivityCulling")
+      .nested(brna, "Object")
+      .label("Object Activity Culling").description("Object activity culling info");
 
-  srna = RNA_def_struct(brna, "ObjectActivityCulling", nullptr);
-  RNA_def_struct_sdna(srna, "ObjectActivityCulling");
-  RNA_def_struct_nested(brna, srna, "Object");
-  RNA_def_struct_ui_text(srna, "Object Activity Culling", "Object activity culling info");
+  srna.add_float("physics_radius", PROP_DISTANCE)
+      .sdna("physicsRadius")
+      .range(0.0f, FLT_MAX)
+      .label("Physics Radius").description("Distance to begin suspend physics of this object");
 
-  prop = RNA_def_property(srna, "physics_radius", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, nullptr, "physicsRadius");
-  RNA_def_property_range(prop, 0.0, FLT_MAX);
-  RNA_def_property_ui_text(
-      prop, "Physics Radius", "Distance to begin suspend physics of this object");
+  srna.add_float("logic_radius", PROP_DISTANCE)
+      .sdna("logicRadius")
+      .range(0.0f, FLT_MAX)
+      .label("Logic Radius").description("Distance to begin suspend logic and animation of this object");
 
-  prop = RNA_def_property(srna, "logic_radius", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, nullptr, "logicRadius");
-  RNA_def_property_range(prop, 0.0, FLT_MAX);
-  RNA_def_property_ui_text(
-      prop, "Logic Radius", "Distance to begin suspend logic and animation of this object");
+  srna.add_bool("use_physics")
+      .sdna("flags", OB_ACTIVITY_PHYSICS)
+      .label("Cull Physics").description("Suspend physics of this object by its distance to nearest camera");
 
-  prop = RNA_def_property(srna, "use_physics", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flags", OB_ACTIVITY_PHYSICS);
-  RNA_def_property_ui_text(
-      prop, "Cull Physics", "Suspend physics of this object by its distance to nearest camera");
-
-  prop = RNA_def_property(srna, "use_logic", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flags", OB_ACTIVITY_LOGIC);
-  RNA_def_property_ui_text(
-      prop,
-      "Cull Logic",
-      "Suspend logic and animation of this object by its distance to nearest camera");
+  srna.add_bool("use_logic")
+      .sdna("flags", OB_ACTIVITY_LOGIC)
+      .label("Cull Logic").description("Suspend logic and animation of this object by its distance to nearest camera");
 }
 
 static void rna_def_object_game_settings(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
+  rna::StructBuilder srna = rna::add_struct(brna, "GameObjectSettings")
+      .sdna("Object")
+      .nested(brna, "Object")
+      .label("Game Object Settings").description("Game engine related settings for the object")
+      .icon(ICON_ACTION);  // CHOOSE BETTER ICON
 
   static const EnumPropertyItem body_type_items[] = {
       {OB_BODY_TYPE_NO_COLLISION,
@@ -2954,433 +2941,346 @@ static void rna_def_object_game_settings(BlenderRNA *brna)
        "Simple kinematic physics appropriate for game characters"},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "GameObjectSettings", nullptr);
-  RNA_def_struct_sdna(srna, "Object");
-  RNA_def_struct_nested(brna, srna, "Object");
-  RNA_def_struct_ui_text(
-      srna, "Game Object Settings", "Game engine related settings for the object");
-  RNA_def_struct_ui_icon(srna, ICON_ACTION);  // CHOOSE BETTER ICON
 
   /* logic */
 
-  prop = RNA_def_property(srna, "sensors", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Sensor");
-  RNA_def_property_ui_text(prop, "Sensors", "Game engine sensor to detect events");
+  srna.add_collection("sensors")
+      .struct_type("Sensor")
+      .label("Sensors").description("Game engine sensor to detect events");
 
-  prop = RNA_def_property(srna, "controllers", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Controller");
-  RNA_def_property_ui_text(
-      prop,
-      "Controllers",
-      "Game engine controllers to process events, connecting sensors to actuators");
+  srna.add_collection("controllers")
+      .struct_type("Controller")
+      .label("Controllers")
+      .description("Game engine controllers to process events, connecting sensors to actuators");
 
-  prop = RNA_def_property(srna, "actuators", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_struct_type(prop, "Actuator");
-  RNA_def_property_ui_text(prop, "Actuators", "Game engine actuators to act on events");
+  srna.add_collection("actuators")
+      .struct_type("Actuator")
+      .label("Actuators").description("Game engine actuators to act on events");
 
-  prop = RNA_def_property(srna, "properties", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "prop", nullptr);
-  RNA_def_property_struct_type(prop, "GameProperty"); /* rna_property.c */
-  RNA_def_property_ui_text(prop, "Properties", "Game engine properties");
+  srna.add_collection("properties")
+      .sdna("prop")
+      .struct_type("GameProperty")
+      .label("Properties").description("Game engine properties");
 
-  prop = RNA_def_property(srna, "custom_object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_struct_type(prop, "PythonProxy");
-  RNA_def_property_pointer_funcs(prop, nullptr, nullptr, nullptr, nullptr);
-  RNA_def_property_ui_text(
-      prop, "Custom Game Object", "Custom game object component for the object");
+  srna.add_pointer("custom_object")
+      .struct_type("PythonProxy")
+      .funcs(nullptr, nullptr, nullptr, nullptr)
+      .label("Custom Game Object").description("Custom game object component for the object");
 
-  prop = RNA_def_property(srna, "components", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "components", nullptr);
-  RNA_def_property_struct_type(prop, "PythonProxy"); /* rna_python_proxy.c */
-  RNA_def_property_ui_text(prop, "Components", "Game engine components");
-  RNA_def_property_override_flag(
-      prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY | PROPOVERRIDE_LIBRARY_INSERTION);
-  RNA_def_property_override_funcs(
-      prop, nullptr, nullptr, "rna_GameObjectSettings_components_override_apply");
+  srna.add_collection("components")
+      .sdna("components")
+      .struct_type("PythonProxy")
+      .label("Components").description("Game engine components")
+      .overridable_library().override_library_insertion()
+      .override_funcs(nullptr, nullptr, "rna_GameObjectSettings_components_override_apply");
 
-  prop = RNA_def_property(srna, "show_sensors", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "scaflag", OB_SHOWSENS);
-  RNA_def_property_ui_text(
-      prop, "Show Sensors", "Shows sensors for this object in the user interface");
+  srna.add_bool("show_sensors")
+      .sdna("scaflag", OB_SHOWSENS)
+      .label("Show Sensors").description("Shows sensors for this object in the user interface");
 
-  prop = RNA_def_property(srna, "show_controllers", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "scaflag", OB_SHOWCONT);
-  RNA_def_property_ui_text(
-      prop, "Show Controllers", "Shows controllers for this object in the user interface");
+  srna.add_bool("show_controllers")
+      .sdna("scaflag", OB_SHOWCONT)
+      .label("Show Controllers").description("Shows controllers for this object in the user interface");
 
-  prop = RNA_def_property(srna, "show_actuators", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "scaflag", OB_SHOWACT);
-  RNA_def_property_ui_text(
-      prop, "Show Actuators", "Shows actuators for this object in the user interface");
+  srna.add_bool("show_actuators")
+      .sdna("scaflag", OB_SHOWACT)
+      .label("Show Actuators").description("Shows actuators for this object in the user interface");
 
   /* physics */
 
-  prop = RNA_def_property(srna, "physics_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "body_type");
-  RNA_def_property_enum_items(prop, body_type_items);
-  RNA_def_property_enum_default(prop, OB_BODY_TYPE_STATIC);
-  RNA_def_property_enum_funcs(prop,
-                              "rna_GameObjectSettings_physics_type_get",
-                              "rna_GameObjectSettings_physics_type_set",
-                              nullptr);
-  RNA_def_property_ui_text(prop, "Physics Type", "Select the type of physical representation");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("physics_type")
+      .sdna("body_type")
+      .items(body_type_items)
+      .default_value(OB_BODY_TYPE_STATIC)
+      .funcs("rna_GameObjectSettings_physics_type_get", "rna_GameObjectSettings_physics_type_set")
+      .label("Physics Type").description("Select the type of physical representation")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_record_animation", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_RECORD_ANIMATION);
-  RNA_def_property_ui_text(prop, "Record Animation", "Record animation objects without physics");
+  srna.add_bool("use_record_animation")
+      .sdna("gameflag", OB_RECORD_ANIMATION)
+      .label("Record Animation").description("Record animation objects without physics");
 
-  prop = RNA_def_property(srna, "use_actor", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_ACTOR);
-  RNA_def_property_ui_text(prop, "Actor", "Object is detected by the Near and Radar sensor");
+  srna.add_bool("use_actor")
+      .sdna("gameflag", OB_ACTOR)
+      .label("Actor").description("Object is detected by the Near and Radar sensor");
 
-  prop = RNA_def_property(srna, "use_ghost", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_GHOST);
-  RNA_def_property_ui_text(prop, "Ghost", "Object does not react to collisions, like a ghost");
+  srna.add_bool("use_ghost")
+      .sdna("gameflag", OB_GHOST)
+      .label("Ghost").description("Object does not react to collisions, like a ghost");
 
-  prop = RNA_def_property(srna, "mass", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, 0.01, 1000000.0);
-  RNA_def_property_ui_text(prop, "Mass", "Mass of the object");
+  srna.add_float("mass")
+      .range(0.01f, 1000000.0f)
+      .label("Mass").description("Mass of the object");
 
-  prop = RNA_def_property(srna, "radius", PROP_FLOAT, PROP_NONE | PROP_UNIT_LENGTH);
-  RNA_def_property_float_sdna(prop, nullptr, "inertia");
-  RNA_def_property_range(prop, 0.01f, FLT_MAX);
-  RNA_def_property_ui_range(prop, 0.01f, 10.0f, 1, 3);
-  RNA_def_property_ui_text(prop, "Radius", "Radius of bounding sphere and material physics");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_float("radius")
+      .sdna("inertia")
+      .range(0.01f, FLT_MAX)
+      .soft_range(0.01f, 10.0f).step(1).precision(3)
+      .label("Radius").description("Radius of bounding sphere and material physics")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "use_sleep", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_COLLISION_RESPONSE);
-  RNA_def_property_ui_text(
-      prop, "No Sleeping", "Disable auto (de)activation in physics simulation");
+  srna.add_bool("use_sleep")
+      .sdna("gameflag", OB_COLLISION_RESPONSE)
+      .label("No Sleeping").description("Disable auto (de)activation in physics simulation");
 
-  prop = RNA_def_property(srna, "damping", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "damping");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(prop, "Damping", "General movement damping");
+  srna.add_float("damping")
+      .sdna("damping")
+      .range(0.0f, 1.0f)
+      .label("Damping").description("General movement damping");
 
-  prop = RNA_def_property(srna, "rotation_damping", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "rdamping");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(prop, "Rotation Damping", "General rotation damping");
+  srna.add_float("rotation_damping")
+      .sdna("rdamping")
+      .range(0.0f, 1.0f)
+      .label("Rotation Damping").description("General rotation damping");
 
-  prop = RNA_def_property(srna, "velocity_min", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, nullptr, "min_vel");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(prop,
-                           "Velocity Min",
-                           "Clamp velocity to this minimum speed (except when totally still), "
-                           "in distance per second");
+  srna.add_float("velocity_min", PROP_DISTANCE)
+      .sdna("min_vel")
+      .range(0.0f, 1000.0f)
+      .label("Velocity Min").description("Clamp velocity to this minimum speed (except when totally still), in distance per second");
 
-  prop = RNA_def_property(srna, "velocity_max", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, nullptr, "max_vel");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(prop,
-                           "Velocity Max",
-                           "Clamp velocity to this maximum speed, "
-                           "in distance per second");
+  srna.add_float("velocity_max", PROP_DISTANCE)
+      .sdna("max_vel")
+      .range(0.0f, 1000.0f)
+      .label("Velocity Max").description("Clamp velocity to this maximum speed, in distance per second");
 
-  prop = RNA_def_property(srna, "angular_velocity_min", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "min_angvel");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Angular Velocity Min",
-      "Clamp angular velocity to this minimum speed (except when totally still), "
-      "in angle per second");
+  srna.add_float("angular_velocity_min", PROP_ANGLE)
+      .sdna("min_angvel")
+      .range(0.0f, 1000.0f)
+      .label("Angular Velocity Min").description("Clamp angular velocity to this minimum speed (except when totally still), in angle per second");
 
-  prop = RNA_def_property(srna, "angular_velocity_max", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "max_angvel");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(prop,
-                           "Angular Velocity Max",
-                           "Clamp angular velocity to this maximum speed, "
-                           "in angle per second");
+  srna.add_float("angular_velocity_max", PROP_ANGLE)
+      .sdna("max_angvel")
+      .range(0.0f, 1000.0f)
+      .label("Angular Velocity Max").description("Clamp angular velocity to this maximum speed, in angle per second");
 
   /* Character physics */
-  prop = RNA_def_property(srna, "step_height", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "step_height");
-  RNA_def_property_range(prop, 0.01, 1.0);
-  RNA_def_property_ui_text(
-      prop, "Step Height", "Maximum height of steps the character can run over");
+  srna.add_float("step_height")
+      .sdna("step_height")
+      .range(0.01f, 1.0f)
+      .label("Step Height").description("Maximum height of steps the character can run over");
 
-  prop = RNA_def_property(srna, "jump_speed", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "jump_speed");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(
-      prop, "Jump Force", "Upward velocity applied to the character when jumping");
+  srna.add_float("jump_speed")
+      .sdna("jump_speed")
+      .range(0.0f, 1000.0f)
+      .label("Jump Force").description("Upward velocity applied to the character when jumping");
 
-  prop = RNA_def_property(srna, "fall_speed", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "fall_speed");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(
-      prop, "Fall Speed Max", "Maximum speed at which the character will fall");
+  srna.add_float("fall_speed")
+      .sdna("fall_speed")
+      .range(0.0f, 1000.0f)
+      .label("Fall Speed Max").description("Maximum speed at which the character will fall");
 
-  prop = RNA_def_property(srna, "max_slope", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, nullptr, "max_slope");
-  RNA_def_property_range(prop, 0.0, M_PI_2);
-  RNA_def_property_ui_text(
-      prop, "Max Slope", "Maximum slope angle which the character will climb");
+  srna.add_float("max_slope", PROP_ANGLE)
+      .sdna("max_slope")
+      .range(0.0f, M_PI_2)
+      .label("Max Slope").description("Maximum slope angle which the character will climb");
 
-  prop = RNA_def_property(srna, "jump_max", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "max_jumps");
-  RNA_def_property_range(prop, 1, CHAR_MAX);
-  RNA_def_property_ui_range(prop, 1, 10, 1, 1);
-  RNA_def_property_ui_text(
-      prop,
-      "Max Jumps",
-      "The maximum number of jumps the character can make before it hits the ground");
+  srna.add_int("jump_max")
+      .sdna("max_jumps")
+      .range(1, CHAR_MAX)
+      .soft_range(1, 10).step(1)
+      .label("Max Jumps").description("The maximum number of jumps the character can make before it hits the ground");
 
   /* Collision Masks */
-  prop = RNA_def_property(srna, "collision_group", PROP_BOOLEAN, PROP_LAYER_MEMBER);
-  RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "col_group", 1 << 0, OB_MAX_COL_MASKS);
-  RNA_def_property_ui_text(prop, "Collision Group", "The collision group of the object");
-  RNA_def_property_boolean_funcs(
-      prop, "rna_GameObjectSettings_col_group_get", "rna_GameObjectSettings_col_group_set");
+  srna.add_bool_array("collision_group", OB_MAX_COL_MASKS, PROP_LAYER_MEMBER)
+      .sdna_bitset("col_group", 1 << 0)
+      .funcs("rna_GameObjectSettings_col_group_get", "rna_GameObjectSettings_col_group_set")
+      .label("Collision Group").description("The collision group of the object");
 
-  prop = RNA_def_property(srna, "collision_mask", PROP_BOOLEAN, PROP_LAYER_MEMBER);
-  RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "col_mask", 1 << 0, OB_MAX_COL_MASKS);
-  RNA_def_property_ui_text(prop, "Collision Mask", "The groups this object can collide with");
-  RNA_def_property_boolean_funcs(
-      prop, "rna_GameObjectSettings_col_mask_get", "rna_GameObjectSettings_col_mask_set");
+  srna.add_bool_array("collision_mask", OB_MAX_COL_MASKS, PROP_LAYER_MEMBER)
+      .sdna_bitset("col_mask", 1 << 0)
+      .funcs("rna_GameObjectSettings_col_mask_get", "rna_GameObjectSettings_col_mask_set")
+      .label("Collision Mask").description("The groups this object can collide with");
 
   /* lock position */
-  prop = RNA_def_property(srna, "lock_location_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_LOCK_RIGID_BODY_X_AXIS);
-  RNA_def_property_ui_text(
-      prop, "Lock X Axis", "Disable simulation of linear motion along the X axis");
+  srna.add_bool("lock_location_x")
+      .sdna("gameflag2", OB_LOCK_RIGID_BODY_X_AXIS)
+      .label("Lock X Axis").description("Disable simulation of linear motion along the X axis");
 
-  prop = RNA_def_property(srna, "lock_location_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_LOCK_RIGID_BODY_Y_AXIS);
-  RNA_def_property_ui_text(
-      prop, "Lock Y Axis", "Disable simulation of linear motion along the Y axis");
+  srna.add_bool("lock_location_y")
+      .sdna("gameflag2", OB_LOCK_RIGID_BODY_Y_AXIS)
+      .label("Lock Y Axis").description("Disable simulation of linear motion along the Y axis");
 
-  prop = RNA_def_property(srna, "lock_location_z", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_LOCK_RIGID_BODY_Z_AXIS);
-  RNA_def_property_ui_text(
-      prop, "Lock Z Axis", "Disable simulation of linear motion along the Z axis");
+  srna.add_bool("lock_location_z")
+      .sdna("gameflag2", OB_LOCK_RIGID_BODY_Z_AXIS)
+      .label("Lock Z Axis").description("Disable simulation of linear motion along the Z axis");
 
   /* lock rotation */
-  prop = RNA_def_property(srna, "lock_rotation_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_LOCK_RIGID_BODY_X_ROT_AXIS);
-  RNA_def_property_ui_text(
-      prop, "Lock X Rotation Axis", "Disable simulation of angular motion along the X axis");
+  srna.add_bool("lock_rotation_x")
+      .sdna("gameflag2", OB_LOCK_RIGID_BODY_X_ROT_AXIS)
+      .label("Lock X Rotation Axis").description("Disable simulation of angular motion along the X axis");
 
-  prop = RNA_def_property(srna, "lock_rotation_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_LOCK_RIGID_BODY_Y_ROT_AXIS);
-  RNA_def_property_ui_text(
-      prop, "Lock Y Rotation Axis", "Disable simulation of angular motion along the Y axis");
+  srna.add_bool("lock_rotation_y")
+      .sdna("gameflag2", OB_LOCK_RIGID_BODY_Y_ROT_AXIS)
+      .label("Lock Y Rotation Axis").description("Disable simulation of angular motion along the Y axis");
 
-  prop = RNA_def_property(srna, "lock_rotation_z", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_LOCK_RIGID_BODY_Z_ROT_AXIS);
-  RNA_def_property_ui_text(
-      prop, "Lock Z Rotation Axis", "Disable simulation of angular motion along the Z axis");
+  srna.add_bool("lock_rotation_z")
+      .sdna("gameflag2", OB_LOCK_RIGID_BODY_Z_ROT_AXIS)
+      .label("Lock Z Rotation Axis").description("Disable simulation of angular motion along the Z axis");
 
-  prop = RNA_def_property(srna, "use_static_batch", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_STATIC_BATCH);
-  RNA_def_property_ui_text(prop,
-                           "Static Batch",
-                           "Merge with the other static batch objects of the same materials at "
-                           "game start: drawn as one object, transform and visibility no longer "
-                           "followed. Objects with levels of detail, or used as one, are not merged");
+  srna.add_bool("use_static_batch")
+      .sdna("gameflag2", OB_STATIC_BATCH)
+      .label("Static Batch")
+      .description("Merge with the other static batch objects of the same materials at game start: drawn as one object, transform and visibility no longer followed. Objects with levels of detail, or used as one, are not merged");
 
   /* is this used anywhere ? */
-  prop = RNA_def_property(srna, "use_activity_culling", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "gameflag2", OB_NEVER_DO_ACTIVITY_CULLING);
-  RNA_def_property_ui_text(
-      prop, "Lock Z Rotation Axis", "Disable simulation of angular motion along the Z axis");
+  srna.add_bool("use_activity_culling")
+      .sdna_negative("gameflag2", OB_NEVER_DO_ACTIVITY_CULLING)
+      .label("Lock Z Rotation Axis").description("Disable simulation of angular motion along the Z axis");
 
-  prop = RNA_def_property(srna, "use_physics_fh", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_DO_FH);
-  RNA_def_property_ui_text(prop, "Use Force Field", "React to force field physics settings");
+  srna.add_bool("use_physics_fh")
+      .sdna("gameflag", OB_DO_FH)
+      .label("Use Force Field").description("React to force field physics settings");
 
-  prop = RNA_def_property(srna, "use_rotate_from_normal", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_ROT_FH);
-  RNA_def_property_ui_text(
-      prop,
-      "Rotate From Normal",
-      "Use face normal to rotate object, so that it points away from the surface");
+  srna.add_bool("use_rotate_from_normal")
+      .sdna("gameflag", OB_ROT_FH)
+      .label("Rotate From Normal").description("Use face normal to rotate object, so that it points away from the surface");
 
-  prop = RNA_def_property(srna, "form_factor", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "formfactor");
-  RNA_def_property_range(prop, 0.0, 100.0);
-  RNA_def_property_ui_text(prop, "Form Factor", "Form factor scales the inertia tensor");
+  srna.add_float("form_factor")
+      .sdna("formfactor")
+      .range(0.0f, 100.0f)
+      .label("Form Factor").description("Form factor scales the inertia tensor");
 
-  prop = RNA_def_property(srna, "use_anisotropic_friction", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_ANISOTROPIC_FRICTION);
-  RNA_def_property_ui_text(prop, "Anisotropic Friction", "Enable anisotropic friction");
+  srna.add_bool("use_anisotropic_friction")
+      .sdna("gameflag", OB_ANISOTROPIC_FRICTION)
+      .label("Anisotropic Friction").description("Enable anisotropic friction");
 
-  prop = RNA_def_property(srna, "friction_coefficients", PROP_FLOAT, PROP_XYZ);
-  RNA_def_property_float_sdna(prop, nullptr, "anisotropicFriction");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(prop,
-                           "Friction Coefficients",
-                           "Relative friction coefficients in the in the X, Y and Z directions, "
-                           "when anisotropic friction is enabled");
+  srna.add_float_array("friction_coefficients", 3, PROP_XYZ)
+      .sdna("anisotropicFriction")
+      .range(0.0f, 1.0f)
+      .label("Friction Coefficients").description("Relative friction coefficients in the X, Y and Z directions, when anisotropic friction is enabled");
 
-  prop = RNA_def_property(srna, "use_collision_bounds", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_BOUNDS);
-  RNA_def_property_ui_text(
-      prop, "Use Collision Bounds", "Specify a collision bounds type other than the default");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_bool("use_collision_bounds")
+      .sdna("gameflag", OB_BOUNDS)
+      .label("Use Collision Bounds").description("Specify a collision bounds type other than the default")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "collision_bounds_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "collision_boundtype");
-  RNA_def_property_enum_items(prop, collision_bounds_items);
-  RNA_def_property_enum_funcs(prop, nullptr, nullptr, "rna_Object_collision_bounds_itemf");
-  RNA_def_property_ui_text(
-      prop, "Collision Shape", "Select the collision shape that better fits the object");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_enum("collision_bounds_type")
+      .sdna("collision_boundtype")
+      .items(collision_bounds_items)
+      .funcs(nullptr, nullptr, "rna_Object_collision_bounds_itemf")
+      .label("Collision Shape").description("Select the collision shape that better fits the object")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "use_collision_compound", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_CHILD);
-  RNA_def_property_ui_text(
-      prop, "Collision Compound", "Add children to form a compound collision object");
+  srna.add_bool("use_collision_compound")
+      .sdna("gameflag", OB_CHILD)
+      .label("Collision Compound").description("Add children to form a compound collision object");
 
-  prop = RNA_def_property(srna, "collision_margin", PROP_FLOAT, PROP_NONE | PROP_UNIT_LENGTH);
-  RNA_def_property_float_sdna(prop, nullptr, "margin");
-  RNA_def_property_range(prop, 0.0, 1.0);
-  RNA_def_property_ui_text(
-      prop,
-      "Collision Margin",
-      "Extra margin around object for collision detection, small amount required "
-      "for stability");
+  srna.add_float("collision_margin")
+      .sdna("margin")
+      .range(0.0f, 1.0f)
+      .label("Collision Margin").description("Extra margin around object for collision detection, small amount required for stability");
 
-  prop = RNA_def_property(srna, "soft_body", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "bsoft");
-  RNA_def_property_ui_text(prop, "Soft Body Settings", "Settings for Bullet soft body simulation");
+  srna.add_pointer("soft_body")
+      .sdna("bsoft")
+      .label("Soft Body Settings").description("Settings for Bullet soft body simulation");
 
-  prop = RNA_def_property(srna, "use_obstacle_create", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_HASOBSTACLE);
-  RNA_def_property_ui_text(
-      prop, "Create obstacle", "Create representation for obstacle simulation");
+  srna.add_bool("use_obstacle_create")
+      .sdna("gameflag", OB_HASOBSTACLE)
+      .label("Create obstacle").description("Create representation for obstacle simulation");
 
-  prop = RNA_def_property(srna, "obstacle_radius", PROP_FLOAT, PROP_NONE | PROP_UNIT_LENGTH);
-  RNA_def_property_float_sdna(prop, nullptr, "obstacleRad");
-  RNA_def_property_range(prop, 0.0, 1000.0);
-  RNA_def_property_ui_text(
-      prop, "Obstacle Radius", "Radius of object representation in obstacle simulation");
+  srna.add_float("obstacle_radius")
+      .sdna("obstacleRad")
+      .range(0.0f, 1000.0f)
+      .label("Obstacle Radius").description("Radius of object representation in obstacle simulation");
 
-  prop = RNA_def_property(srna, "friction", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "friction");
-  RNA_def_property_range(prop, 0, 100);
-  RNA_def_property_ui_text(
-      prop, "Friction", "Coulomb friction coefficient, when inside the physics distance area");
+  srna.add_float("friction")
+      .sdna("friction")
+      .range(0.0f, 100.0f)
+      .label("Friction").description("Coulomb friction coefficient, when inside the physics distance area");
 
-  prop = RNA_def_property(srna, "rolling_friction", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "rolling_friction");
-  RNA_def_property_range(prop, 0, 100);
-  RNA_def_property_ui_text(
-      prop, "Rolling Friction", "Coulomb friction coefficient of rounded shapes");
+  srna.add_float("rolling_friction")
+      .sdna("rolling_friction")
+      .range(0.0f, 100.0f)
+      .label("Rolling Friction").description("Coulomb friction coefficient of rounded shapes");
 
-  prop = RNA_def_property(srna, "elasticity", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "reflect");
-  RNA_def_property_range(prop, 0.0f, FLT_MAX);
-  RNA_def_property_ui_range(prop, 0.0f, 1.0f, 1, 3);
-  RNA_def_property_float_default(prop, 0.0f);
-  RNA_def_property_ui_text(prop, "Elasticity", "Elasticity of collisions/Bounciness/Restitution");
+  srna.add_float("elasticity")
+      .sdna("reflect")
+      .range(0.0f, FLT_MAX)
+      .soft_range(0.0f, 1.0f).step(1).precision(3)
+      .default_value(0.0f)
+      .label("Elasticity").description("Elasticity of collisions/Bounciness/Restitution");
 
   /* FH/Force Field Settings */
-  prop = RNA_def_property(srna, "use_fh_normal", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "dynamode", OB_FH_NOR);
-  RNA_def_property_ui_text(prop,
-                           "Align to Normal",
-                           "Align dynamic game objects along the surface normal, "
-                           "when inside the physics distance area. Physics Bounds "
-                           "must be set to Triangle Mesh");
+  srna.add_bool("use_fh_normal")
+      .sdna("dynamode", OB_FH_NOR)
+      .label("Align to Normal").description("Align dynamic game objects along the surface normal, when inside the physics distance area. Physics Bounds must be set to Triangle Mesh");
 
-  prop = RNA_def_property(srna, "fh_force", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "fh");
-  RNA_def_property_range(prop, 0, 1);
-  RNA_def_property_ui_range(prop, 0.0, 1.0, 10, 2);
-  RNA_def_property_ui_text(
-      prop, "Force", "Upward spring force, when inside the physics distance area");
+  srna.add_float("fh_force")
+      .sdna("fh")
+      .range(0.0f, 1.0f)
+      .soft_range(0.0f, 1.0f).step(10).precision(2)
+      .label("Force").description("Upward spring force, when inside the physics distance area");
 
-  prop = RNA_def_property(srna, "fh_distance", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "fhdist");
-  RNA_def_property_range(prop, 0, 20);
-  RNA_def_property_ui_text(prop, "Distance", "Distance of the physics area");
+  srna.add_float("fh_distance")
+      .sdna("fhdist")
+      .range(0.0f, 20.0f)
+      .label("Distance").description("Distance of the physics area");
 
-  prop = RNA_def_property(srna, "fh_damping", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "xyfrict");
-  RNA_def_property_range(prop, 0, 1);
-  RNA_def_property_ui_text(
-      prop, "Damping", "Damping of the spring force, when inside the physics distance area");
+  srna.add_float("fh_damping")
+      .sdna("xyfrict")
+      .range(0.0f, 1.0f)
+      .label("Damping").description("Damping of the spring force, when inside the physics distance area");
 
   /* state */
 
-  prop = RNA_def_property(srna, "states_visible", PROP_BOOLEAN, PROP_LAYER_MEMBER);
-  RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "state", 1 << 0, OB_MAX_STATES);
-  RNA_def_property_ui_text(prop, "State", "State determining which controllers are displayed");
-  RNA_def_property_boolean_funcs(
-      prop, "rna_GameObjectSettings_state_get", "rna_GameObjectSettings_state_set");
+  srna.add_bool_array("states_visible", OB_MAX_STATES, PROP_LAYER_MEMBER)
+      .sdna_bitset("state", 1 << 0)
+      .funcs("rna_GameObjectSettings_state_get", "rna_GameObjectSettings_state_set")
+      .label("State").description("State determining which controllers are displayed");
 
-  prop = RNA_def_property(srna, "used_states", PROP_BOOLEAN, PROP_LAYER_MEMBER);
-  RNA_def_property_array(prop, OB_MAX_STATES);
-  RNA_def_property_ui_text(prop, "Used State", "States which are being used by controllers");
-  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
-  RNA_def_property_boolean_funcs(prop, "rna_GameObjectSettings_used_state_get", nullptr);
+  srna.add_bool_array("used_states", OB_MAX_STATES, PROP_LAYER_MEMBER)
+      .funcs("rna_GameObjectSettings_used_state_get")
+      .editable(false)
+      .label("Used State").description("States which are being used by controllers");
 
-  prop = RNA_def_property(srna, "states_initial", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "init_state", 1 << 0, OB_MAX_STATES);
-  RNA_def_property_ui_text(prop, "Initial State", "Initial state when the game starts");
+  srna.add_bool_array("states_initial", OB_MAX_STATES)
+      .sdna_bitset("init_state", 1 << 0)
+      .label("Initial State").description("Initial state when the game starts");
 
-  prop = RNA_def_property(srna, "show_debug_state", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "scaflag", OB_DEBUGSTATE);
-  RNA_def_property_ui_text(prop, "Debug State", "Print state debug info in the game engine");
-  RNA_def_property_ui_icon(prop, ICON_INFO, 0);
+  srna.add_bool("show_debug_state")
+      .sdna("scaflag", OB_DEBUGSTATE)
+      .label("Debug State").description("Print state debug info in the game engine")
+      .icon(ICON_INFO, 0);
 
-  prop = RNA_def_property(srna, "use_all_states", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "scaflag", OB_ALLSTATE);
-  RNA_def_property_ui_text(prop, "All", "Set all state bits");
+  srna.add_bool("use_all_states")
+      .sdna("scaflag", OB_ALLSTATE)
+      .label("All").description("Set all state bits");
 
-  prop = RNA_def_property(srna, "show_state_panel", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "scaflag", OB_SHOWSTATE);
-  RNA_def_property_ui_text(prop, "States", "Show state panel");
-  RNA_def_property_ui_icon(prop, ICON_DISCLOSURE_TRI_RIGHT, 1);
+  srna.add_bool("show_state_panel")
+      .sdna("scaflag", OB_SHOWSTATE)
+      .label("States").description("Show state panel")
+      .icon(ICON_DISCLOSURE_TRI_RIGHT, 1);
 
   /* activity culling */
-  prop = RNA_def_property(srna, "activity_culling", PROP_POINTER, PROP_NONE);
-  RNA_def_property_flag(prop, PROP_NEVER_NULL);
-  RNA_def_property_pointer_sdna(prop, nullptr, "activityCulling");
-  RNA_def_property_struct_type(prop, "ObjectActivityCulling");
-  RNA_def_property_ui_text(prop, "Object Activity Culling", "");
+  srna.add_pointer("activity_culling")
+      .sdna("activityCulling")
+      .struct_type("ObjectActivityCulling")
+      .never_null()
+      .label("Object Activity Culling").description("");
 
   rna_def_game_object_activity_culling(brna);
 
   /* rigid body ccd settings */
-  prop = RNA_def_property(srna, "use_ccd_rigid_body", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag2", OB_CCD_RIGID_BODY);
-  RNA_def_property_ui_text(prop,
-                           "Continuous Collision Detection",
-                           "Enable Continuous Collision Detection for the rigid body");
+  srna.add_bool("use_ccd_rigid_body")
+      .sdna("gameflag2", OB_CCD_RIGID_BODY)
+      .label("Continuous Collision Detection").description("Enable Continuous Collision Detection for the rigid body");
 
-  prop = RNA_def_property(srna, "ccd_motion_threshold", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "ccd_motion_threshold");
-  RNA_def_property_range(prop, 0, 100);
-  RNA_def_property_ui_range(prop, 0.0, 100.0, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Motion threshold",
-                           "Sets the delta of movement that has to happen in one"
-                           " physics tick to trigger the continuous motion detection");
+  srna.add_float("ccd_motion_threshold")
+      .sdna("ccd_motion_threshold")
+      .range(0.0f, 100.0f)
+      .soft_range(0.0f, 100.0f).step(10).precision(2)
+      .label("Motion threshold").description("Sets the delta of movement that has to happen in one physics tick to trigger the continuous motion detection");
 
-  prop = RNA_def_property(srna, "ccd_swept_sphere_radius", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "ccd_swept_sphere_radius");
-  RNA_def_property_range(prop, 0, 100);
-  RNA_def_property_ui_range(prop, 0.0, 10.0, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Swept Sphere Radius",
-                           "The radius of the sphere that is used to check for "
-                           "possible collisions when ccd is actived");
+  srna.add_float("ccd_swept_sphere_radius")
+      .sdna("ccd_swept_sphere_radius")
+      .range(0.0f, 100.0f)
+      .soft_range(0.0f, 10.0f).step(10).precision(2)
+      .label("Swept Sphere Radius").description("The radius of the sphere that is used to check for possible collisions when ccd is actived");
 
-  prop = RNA_def_property(srna, "use_upbge_dupli_base", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_DUPLI_UPBGE);
-  RNA_def_property_ui_text(
-      prop,
-      "UPBGE Dupli Base",
-      "Mark this object as a base for runtime dupli creation in BGE. "
-      "It will not be transformed by the depsgraph, but passed directly to the rendering system.");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_bool("use_upbge_dupli_base")
+      .sdna("gameflag", OB_DUPLI_UPBGE)
+      .label("UPBGE Dupli Base").description("Mark this object as a base for runtime dupli creation in BGE. It will not be transformed by the depsgraph, but passed directly to the rendering system.")
+      .update(NC_OBJECT | ND_DRAW);
 }
 
 static void rna_def_object_constraints(BlenderRNA *brna, rna::CollectionPropertyBuilder cprop)
@@ -3803,54 +3703,45 @@ static void rna_def_object_lineart(BlenderRNA *brna)
 
 static void rna_def_object_lodlevel(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
+  rna::StructBuilder srna = rna::add_struct(brna, "LodLevel")
+      .sdna("LodLevel");
 
-  srna = RNA_def_struct(brna, "LodLevel", nullptr);
-  RNA_def_struct_sdna(srna, "LodLevel");
+  srna.add_float("distance", PROP_DISTANCE)
+      .sdna("distance")
+      .range(0.0f, FLT_MAX)
+      .label("Distance").description("Distance to begin using this level of detail")
+      .update(NC_OBJECT | ND_LOD, "rna_Object_lod_distance_update");
 
-  prop = RNA_def_property(srna, "distance", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, nullptr, "distance");
-  RNA_def_property_range(prop, 0.0, FLT_MAX);
-  RNA_def_property_ui_text(prop, "Distance", "Distance to begin using this level of detail");
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, "rna_Object_lod_distance_update");
+  srna.add_int("object_hysteresis_percentage", PROP_PERCENTAGE)
+      .sdna("obhysteresis")
+      .range(0, 100)
+      .soft_range(0, 100).step(10)
+      .label("Hysteresis %").description("Minimum distance change required to transition to the previous level of detail")
+      .update(NC_OBJECT | ND_LOD);
 
-  prop = RNA_def_property(srna, "object_hysteresis_percentage", PROP_INT, PROP_PERCENTAGE);
-  RNA_def_property_int_sdna(prop, nullptr, "obhysteresis");
-  RNA_def_property_range(prop, 0, 100);
-  RNA_def_property_ui_range(prop, 0, 100, 10, 1);
-  RNA_def_property_ui_text(
-      prop,
-      "Hysteresis %",
-      "Minimum distance change required to transition to the previous level of detail");
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, nullptr);
+  srna.add_pointer("object")
+      .sdna("source")
+      .struct_type("Object")
+      .editable()
+      .label("Object").description("Object to use for this level of detail")
+      .update(NC_OBJECT | ND_LOD);
 
-  prop = RNA_def_property(srna, "object", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "source");
-  RNA_def_property_struct_type(prop, "Object");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_ui_text(prop, "Object", "Object to use for this level of detail");
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, nullptr);
+  srna.add_bool("use_mesh")
+      .sdna("flags", OB_LOD_USE_MESH)
+      .label("Use Mesh").description("Use the mesh from this object at this level of detail")
+      .icon(ICON_MESH_DATA, 0)
+      .update(NC_OBJECT | ND_LOD);
 
-  prop = RNA_def_property(srna, "use_mesh", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flags", OB_LOD_USE_MESH);
-  RNA_def_property_ui_text(
-      prop, "Use Mesh", "Use the mesh from this object at this level of detail");
-  RNA_def_property_ui_icon(prop, ICON_MESH_DATA, 0);
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, nullptr);
+  srna.add_bool("use_material")
+      .sdna("flags", OB_LOD_USE_MAT)
+      .label("Use Material").description("Use the material from this object at this level of detail")
+      .icon(ICON_MATERIAL, 0)
+      .update(NC_OBJECT | ND_LOD);
 
-  prop = RNA_def_property(srna, "use_material", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flags", OB_LOD_USE_MAT);
-  RNA_def_property_ui_text(
-      prop, "Use Material", "Use the material from this object at this level of detail");
-  RNA_def_property_ui_icon(prop, ICON_MATERIAL, 0);
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, nullptr);
-
-  prop = RNA_def_property(srna, "use_object_hysteresis", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flags", OB_LOD_USE_HYST);
-  RNA_def_property_ui_text(
-      prop, "Hysteresis Override", "Override LoD Hysteresis scene setting for this LoD level");
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, nullptr);
+  srna.add_bool("use_object_hysteresis")
+      .sdna("flags", OB_LOD_USE_HYST)
+      .label("Hysteresis Override").description("Override LoD Hysteresis scene setting for this LoD level")
+      .update(NC_OBJECT | ND_LOD);
 }
 
 static void rna_def_object_visibility(rna::StructBuilder srna)
@@ -4118,20 +4009,17 @@ static void rna_def_object(BlenderRNA *brna)
 
   /* slow parenting  UPBGE */
   /* XXX: evil old crap (still used in ge :p)*/
-  prop = RNA_def_property(srna, "use_slow_parent", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "partype", PARSLOW);
-  RNA_def_property_ui_text(
-      prop,
-      "Slow Parent",
-      "Create a delay in the parent relationship (beware: this isn't renderfarm "
-      "safe and may be invalid after jumping around the timeline)");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Object_internal_update");
+  srna.add_bool("use_slow_parent")
+      .sdna("partype", PARSLOW)
+      .label("Slow Parent")
+      .description("Create a delay in the parent relationship (beware: this isn't renderfarm safe and may be invalid after jumping around the timeline)")
+      .update(NC_OBJECT | ND_DRAW, "rna_Object_internal_update");
 
-  prop = RNA_def_property(srna, "slow_parent_offset", PROP_FLOAT, PROP_NONE | PROP_UNIT_TIME);
-  RNA_def_property_float_sdna(prop, nullptr, "sf");
-  RNA_def_property_range(prop, MINAFRAMEF, MAXFRAMEF);
-  RNA_def_property_ui_text(prop, "Slow Parent Offset", "Delay in the parent relationship");
-  RNA_def_property_update(prop, NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
+  srna.add_float("slow_parent_offset")
+      .sdna("sf")
+      .range(MINAFRAMEF, MAXFRAMEF)
+      .label("Slow Parent Offset").description("Delay in the parent relationship")
+      .update(NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
   /*************************/
 
   /* Track and Up flags */
@@ -4396,11 +4284,9 @@ static void rna_def_object(BlenderRNA *brna)
       .update(NC_OBJECT | ND_TRANSFORM, "rna_Object_internal_update");
 
   /* UPBGE - Transform priority */
-  prop = RNA_def_property(srna, "override_game_transform_priority", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "transflag", OB_TRANSFLAG_OVERRIDE_GAME_PRIORITY);
-  RNA_def_property_ui_text(prop,
-                           "Override game transform priority",
-                           "Override logic transform with depsgraph autotransform");
+  srna.add_bool("override_game_transform_priority")
+      .sdna("transflag", OB_TRANSFLAG_OVERRIDE_GAME_PRIORITY)
+      .label("Override game transform priority").description("Override logic transform with depsgraph autotransform");
   /* End of UPBGE */
 
   /* Parent_inverse. */
@@ -4450,11 +4336,11 @@ static void rna_def_object(BlenderRNA *brna)
   rna_def_object_constraints(brna, prop);
 
   /* game engine */
-  prop = RNA_def_property(srna, "game", PROP_POINTER, PROP_NONE);
-  RNA_def_property_flag(prop, PROP_NEVER_NULL);
-  RNA_def_property_struct_type(prop, "GameObjectSettings");
-  RNA_def_property_pointer_funcs(prop, "rna_Object_game_settings_get", nullptr, nullptr, nullptr);
-  RNA_def_property_ui_text(prop, "Game Settings", "Game engine related settings for the object");
+  srna.add_pointer("game")
+      .struct_type("GameObjectSettings")
+      .funcs("rna_Object_game_settings_get")
+      .never_null()
+      .label("Game Settings").description("Game engine related settings for the object");
 
   /* vertex groups */
   prop = srna.add_collection("vertex_groups")
@@ -4775,25 +4661,21 @@ static void rna_def_object(BlenderRNA *brna)
       .description(nullptr);
 
   /* Levels of Detail UPBGE */
-  prop = RNA_def_property(srna, "lod_levels", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "lodlevels", nullptr);
-  RNA_def_property_struct_type(prop, "LodLevel");
-  RNA_def_property_ui_text(prop,
-                           "Level of Detail Levels",
-                           "A collection of detail levels to automatically switch between");
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, nullptr);
+  srna.add_collection("lod_levels")
+      .sdna("lodlevels")
+      .struct_type("LodLevel")
+      .label("Level of Detail Levels").description("A collection of detail levels to automatically switch between")
+      .update(NC_OBJECT | ND_LOD);
 
-  prop = RNA_def_property(srna, "lod_factor", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "lodfactor");
-  RNA_def_property_range(prop, 0.0f, FLT_MAX);
-  RNA_def_property_ui_text(
-      prop, "Level of Detail Distance Factor", "The factor applied to distance computed in Lod");
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, nullptr);
+  srna.add_float("lod_factor")
+      .sdna("lodfactor")
+      .range(0.0f, FLT_MAX)
+      .label("Level of Detail Distance Factor").description("The factor applied to distance computed in Lod")
+      .update(NC_OBJECT | ND_LOD);
 
-  prop = RNA_def_property(srna, "use_lod_physics", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "gameflag", OB_LOD_UPDATE_PHYSICS);
-  RNA_def_property_ui_text(
-      prop, "LOD physics update", "Update LOD physics shape in the same time than render shape");
+  srna.add_bool("use_lod_physics")
+      .sdna("gameflag", OB_LOD_UPDATE_PHYSICS)
+      .label("LOD physics update").description("Update LOD physics shape in the same time than render shape");
 
   /* Base Settings */
   srna.add_bool("is_from_instancer")
@@ -4906,56 +4788,45 @@ static void rna_def_object(BlenderRNA *brna)
       .update(NC_OBJECT | ND_DRAW);
 
   /* EEVEE-Game decal. */
-  prop = RNA_def_property(srna, "game_decal", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL);
-  RNA_def_property_ui_text(prop,
-                           "Decal",
-                           "Project the first material onto the opaque surfaces inside the "
-                           "bounds, along the local -Z axis, instead of drawing the mesh "
-                           "(EEVEE-Game)");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_bool("game_decal")
+      .sdna("game_decal_flag", OB_GAME_DECAL)
+      .label("Decal").description("Project the first material onto the opaque surfaces inside the bounds, along the local -Z axis, instead of drawing the mesh (EEVEE-Game)")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "game_decal_opacity", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Opacity", "Multiplies the alpha of the decal material");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_float("game_decal_opacity", PROP_FACTOR)
+      .range(0.0f, 1.0f)
+      .label("Opacity").description("Multiplies the alpha of the decal material")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "game_decal_angle", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_range(prop, 0.0f, DEG2RADF(90.0f));
-  RNA_def_property_ui_text(prop,
-                           "Max Angle",
-                           "Surfaces turned further than this from the projection axis get no "
-                           "decal, with a short fade before it");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_float("game_decal_angle", PROP_ANGLE)
+      .range(0.0f, DEG2RADF(90.0f))
+      .label("Max Angle").description("Surfaces turned further than this from the projection axis get no decal, with a short fade before it")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "game_decal_fade", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop,
-                           "Depth Fade",
-                           "Part of the depth of the bounds, from its top and bottom faces, over "
-                           "which the decal fades in");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_float("game_decal_fade", PROP_FACTOR)
+      .range(0.0f, 1.0f)
+      .label("Depth Fade").description("Part of the depth of the bounds, from its top and bottom faces, over which the decal fades in")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "game_decal_affect_color", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_COLOR);
-  RNA_def_property_ui_text(prop, "Color", "The decal changes the diffuse and specular colors");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_bool("game_decal_affect_color")
+      .sdna("game_decal_flag", OB_GAME_DECAL_AFFECT_COLOR)
+      .label("Color").description("The decal changes the diffuse and specular colors")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "game_decal_affect_normal", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_NORMAL);
-  RNA_def_property_ui_text(prop, "Normal", "The decal changes the shading normal");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_bool("game_decal_affect_normal")
+      .sdna("game_decal_flag", OB_GAME_DECAL_AFFECT_NORMAL)
+      .label("Normal").description("The decal changes the shading normal")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "game_decal_affect_roughness", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(
-      prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_ROUGHNESS);
-  RNA_def_property_ui_text(prop, "Roughness", "The decal changes the roughness");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_bool("game_decal_affect_roughness")
+      .sdna("game_decal_flag", OB_GAME_DECAL_AFFECT_ROUGHNESS)
+      .label("Roughness").description("The decal changes the roughness")
+      .update(NC_OBJECT | ND_DRAW);
 
-  prop = RNA_def_property(srna, "game_decal_affect_emission", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "game_decal_flag", OB_GAME_DECAL_AFFECT_EMISSION);
-  RNA_def_property_ui_text(prop, "Emission", "The decal adds its emission");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, nullptr);
+  srna.add_bool("game_decal_affect_emission")
+      .sdna("game_decal_flag", OB_GAME_DECAL_AFFECT_EMISSION)
+      .label("Emission").description("The decal adds its emission")
+      .update(NC_OBJECT | ND_DRAW);
 
   RNA_define_lib_overridable(false);
 

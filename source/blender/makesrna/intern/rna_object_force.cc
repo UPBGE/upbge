@@ -1964,181 +1964,165 @@ static void rna_def_field(BlenderRNA *brna)
 
 static void rna_def_game_softbody(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
-
-  srna = RNA_def_struct(brna, "GameSoftBodySettings", NULL);
-  RNA_def_struct_sdna(srna, "BulletSoftBody");
-  RNA_def_struct_ui_text(srna,
-                         "Game Soft Body Settings",
-                         "Soft body simulation settings for an object in the game engine");
-
-  RNA_def_struct_path_func(srna, "rna_game_soft_body_settings_path");
+  rna::StructBuilder srna = rna::add_struct(brna, "GameSoftBodySettings");
+  srna.sdna("BulletSoftBody").label("Game Soft Body Settings").description("Soft body simulation settings for an object in the game engine");
+  srna.path_func("rna_game_soft_body_settings_path");
 
   /* Floats */
 
-  prop = RNA_def_property(srna, "linear_stiffness", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "linStiff");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Linear Stiffness", "Linear stiffness of the soft body links");
+  srna.add_float("linear_stiffness")
+      .sdna("linStiff")
+      .range(0.0f, 1.0f)
+      .label("Linear Stiffness").description("Linear stiffness of the soft body links");
 
-  prop = RNA_def_property(srna, "dynamic_friction", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kDF");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Friction", "Dynamic Friction");
+  srna.add_float("dynamic_friction")
+      .sdna("kDF")
+      .range(0.0f, 1.0f)
+      .label("Friction").description("Dynamic Friction");
 
-  prop = RNA_def_property(srna, "shape_threshold", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kMT");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Threshold", "Shape matching threshold");
+  srna.add_float("shape_threshold")
+      .sdna("kMT")
+      .range(0.0f, 1.0f)
+      .label("Threshold").description("Shape matching threshold");
 
-  prop = RNA_def_property(srna, "collision_margin", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "margin");
-  RNA_def_property_range(prop, 0.01f, 1.0f);
-  RNA_def_property_ui_text(
-      prop, "Margin", "Collision margin for soft body. Small value makes the algorithm unstable");
+  srna.add_float("collision_margin")
+      .sdna("margin")
+      .range(0.01f, 1.0f)
+      .label("Margin").description("Collision margin for soft body. Small value makes the algorithm unstable");
 
-  prop = RNA_def_property(srna, "weld_threshold", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, NULL, "welding");
-  RNA_def_property_range(prop, 0.0f, 0.01f);
-  RNA_def_property_ui_text(
-      prop,
-      "Welding",
-      "Welding threshold: distance between nearby vertices to be considered equal "
-      "=> set to 0.0 to disable welding test and speed up scene loading "
-      "(ok if the mesh has no duplicates)");
+  srna.add_float("weld_threshold", PROP_DISTANCE)
+      .sdna("welding")
+      .range(0.0f, 0.01f)
+      .label("Welding").description("Welding threshold: distance between nearby vertices to be considered equal => set to 0.0 to disable welding test and speed up scene loading (ok if the mesh has no duplicates)");
 
-  prop = RNA_def_property(srna, "ksrhr_cl", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kSRHR_CL");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Soft vs Rigid Hardness", "Soft vs rigid hardness");
+  srna.add_float("ksrhr_cl")
+      .sdna("kSRHR_CL")
+      .range(0.0f, 1.0f)
+      .label("Soft vs Rigid Hardness").description("Soft vs rigid hardness");
 
-  prop = RNA_def_property(srna, "kskhr_cl", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kSKHR_CL");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Soft vs Kinetic Hardness", "Soft vs kinetic hardness");
+  srna.add_float("kskhr_cl")
+      .sdna("kSKHR_CL")
+      .range(0.0f, 1.0f)
+      .label("Soft vs Kinetic Hardness").description("Soft vs kinetic hardness");
 
-  prop = RNA_def_property(srna, "ksshr_cl", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kSSHR_CL");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Soft vs Soft Hardness", "Soft vs soft hardness");
+  srna.add_float("ksshr_cl")
+      .sdna("kSSHR_CL")
+      .range(0.0f, 1.0f)
+      .label("Soft vs Soft Hardness").description("Soft vs soft hardness");
 
-  prop = RNA_def_property(srna, "ksr_split_cl", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kSR_SPLT_CL");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Rigid Impulse Split", "Rigid impulse split");
+  srna.add_float("ksr_split_cl")
+      .sdna("kSR_SPLT_CL")
+      .range(0.0f, 1.0f)
+      .label("Rigid Impulse Split").description("Rigid impulse split");
 
-  prop = RNA_def_property(srna, "ksk_split_cl", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kSK_SPLT_CL");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Kinetic Impulse Split", "Kinetic impulse split");
+  srna.add_float("ksk_split_cl")
+      .sdna("kSK_SPLT_CL")
+      .range(0.0f, 1.0f)
+      .label("Kinetic Impulse Split").description("Kinetic impulse split");
 
-  prop = RNA_def_property(srna, "kss_split_cl", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kSS_SPLT_CL");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Soft Impulse Split", "Soft impulse split");
+  srna.add_float("kss_split_cl")
+      .sdna("kSS_SPLT_CL")
+      .range(0.0f, 1.0f)
+      .label("Soft Impulse Split").description("Soft impulse split");
 
-  prop = RNA_def_property(srna, "kvcf", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kVCF");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Velocity Correction Factor", "Velocity correction factor");
+  srna.add_float("kvcf")
+      .sdna("kVCF")
+      .range(0.0f, 1.0f)
+      .label("Velocity Correction Factor").description("Velocity correction factor");
 
-  prop = RNA_def_property(srna, "kdp", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kDP");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Damping Coefficient", "Damping coefficient");
+  srna.add_float("kdp")
+      .sdna("kDP")
+      .range(0.0f, 1.0f)
+      .label("Damping Coefficient").description("Damping coefficient");
 
-  prop = RNA_def_property(srna, "kdg", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kDG");
-  RNA_def_property_range(prop, 0.0f, 1000.0f);
-  RNA_def_property_ui_text(prop, "Drag Coeffient", "Drag coeffient");
+  srna.add_float("kdg")
+      .sdna("kDG")
+      .range(0.0f, 1000.0f)
+      .label("Drag Coeffient").description("Drag coeffient");
 
-  prop = RNA_def_property(srna, "klf", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kLF");
-  RNA_def_property_range(prop, 0.0f, 1000.0f);
-  RNA_def_property_ui_text(prop, "Lift Coefficient", "Lift coefficient");
+  srna.add_float("klf")
+      .sdna("kLF")
+      .range(0.0f, 1000.0f)
+      .label("Lift Coefficient").description("Lift coefficient");
 
-  prop = RNA_def_property(srna, "kpr", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kPR");
-  RNA_def_property_range(prop, -1000.0f, 1000.0f);
-  RNA_def_property_ui_text(prop, "Pressure Coefficient", "Pressure coefficient");
+  srna.add_float("kpr")
+      .sdna("kPR")
+      .range(-1000.0f, 1000.0f)
+      .label("Pressure Coefficient").description("Pressure coefficient");
 
-  prop = RNA_def_property(srna, "kvc", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kVC");
-  RNA_def_property_range(prop, 0.0f, 1000.0f);
-  RNA_def_property_ui_text(
-      prop, "Volume Conservation Coefficient", "Volume conservation coefficient");
+  srna.add_float("kvc")
+      .sdna("kVC")
+      .range(0.0f, 1000.0f)
+      .label("Volume Conservation Coefficient").description("Volume conservation coefficient");
 
-  prop = RNA_def_property(srna, "kchr", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kCHR");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Rigid Contacts Hardness", "Rigid contacts hardness");
+  srna.add_float("kchr")
+      .sdna("kCHR")
+      .range(0.0f, 1.0f)
+      .label("Rigid Contacts Hardness").description("Rigid contacts hardness");
 
-  prop = RNA_def_property(srna, "kkhr", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kKHR");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Kinetic Contacts Hardness", "Kinetic contacts hardness");
+  srna.add_float("kkhr")
+      .sdna("kKHR")
+      .range(0.0f, 1.0f)
+      .label("Kinetic Contacts Hardness").description("Kinetic contacts hardness");
 
-  prop = RNA_def_property(srna, "kshr", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kSHR");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Soft Contacts Hardness", "Soft contacts hardness");
+  srna.add_float("kshr")
+      .sdna("kSHR")
+      .range(0.0f, 1.0f)
+      .label("Soft Contacts Hardness").description("Soft contacts hardness");
 
-  prop = RNA_def_property(srna, "kahr", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "kAHR");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Anchors Hardness", "Anchors hardness");
+  srna.add_float("kahr")
+      .sdna("kAHR")
+      .range(0.0f, 1.0f)
+      .label("Anchors Hardness").description("Anchors hardness");
   /* Integers */
 
-  prop = RNA_def_property(srna, "position_solver_iterations", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "piterations");
-  RNA_def_property_range(prop, 1, 1000);
-  RNA_def_property_ui_text(prop, "Position Solver Iterations", "Position solver iterations");
+  srna.add_int("position_solver_iterations")
+      .sdna("piterations")
+      .range(1, 1000)
+      .label("Position Solver Iterations").description("Position solver iterations");
 
-  prop = RNA_def_property(srna, "velocity_solver_iterations", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "viterations");
-  RNA_def_property_range(prop, 0, 1000);
-  RNA_def_property_ui_text(prop, "Velocity Solver Iterations", "Position solver iterations");
+  srna.add_int("velocity_solver_iterations")
+      .sdna("viterations")
+      .range(0, 1000)
+      .label("Velocity Solver Iterations").description("Position solver iterations");
 
-  prop = RNA_def_property(srna, "drift_solver_iterations", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "diterations");
-  RNA_def_property_range(prop, 0, 1000);
-  RNA_def_property_ui_text(prop, "Drift Solver Iterations", "Drift solver iterations");
+  srna.add_int("drift_solver_iterations")
+      .sdna("diterations")
+      .range(0, 1000)
+      .label("Drift Solver Iterations").description("Drift solver iterations");
 
-  prop = RNA_def_property(srna, "cluster_solver_iterations", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "citerations");
-  RNA_def_property_range(prop, 1, 1000);
-  RNA_def_property_ui_text(prop, "Cluster Solver Iterations", "Cluster solver iterations");
+  srna.add_int("cluster_solver_iterations")
+      .sdna("citerations")
+      .range(1, 1000)
+      .label("Cluster Solver Iterations").description("Cluster solver iterations");
 
-  prop = RNA_def_property(srna, "cluster_iterations", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "numclusteriterations");
-  RNA_def_property_range(prop, 1, 1000);
-  RNA_def_property_ui_text(prop, "Cluster Iterations", "Number of cluster iterations");
+  srna.add_int("cluster_iterations")
+      .sdna("numclusteriterations")
+      .range(1, 1000)
+      .label("Cluster Iterations").description("Number of cluster iterations");
 
-  prop = RNA_def_property(srna, "bending_distance", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, NULL, "bending_dist");
-  RNA_def_property_range(prop, 1, 1000);
-  RNA_def_property_ui_text(prop, "Bending Distance", "Bending Constraint Distance");
+  srna.add_int("bending_distance")
+      .sdna("bending_dist")
+      .range(1, 1000)
+      .label("Bending Distance").description("Bending Constraint Distance");
 
   /* Booleans */
 
-  prop = RNA_def_property(srna, "use_shape_match", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", OB_BSB_SHAPE_MATCHING);
-  RNA_def_property_ui_text(prop, "Shape Match", "Enable soft body shape matching goal");
+  srna.add_bool("use_shape_match")
+      .sdna("flag", OB_BSB_SHAPE_MATCHING)
+      .label("Shape Match").description("Enable soft body shape matching goal");
 
-  prop = RNA_def_property(srna, "use_bending_constraints", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", OB_BSB_BENDING_CONSTRAINTS);
-  RNA_def_property_ui_text(prop, "Bending Const", "Enable bending constraints");
+  srna.add_bool("use_bending_constraints")
+      .sdna("flag", OB_BSB_BENDING_CONSTRAINTS)
+      .label("Bending Const").description("Enable bending constraints");
 
-  prop = RNA_def_property(srna, "use_cluster_rigid_to_softbody", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "collisionflags", OB_BSB_COL_CL_RS);
-  RNA_def_property_ui_text(
-      prop, "Rigid to Soft Body", "Enable cluster collision between soft and rigid body");
+  srna.add_bool("use_cluster_rigid_to_softbody")
+      .sdna("collisionflags", OB_BSB_COL_CL_RS)
+      .label("Rigid to Soft Body").description("Enable cluster collision between soft and rigid body");
 
-  prop = RNA_def_property(srna, "use_cluster_soft_to_softbody", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "collisionflags", OB_BSB_COL_CL_SS);
-  RNA_def_property_ui_text(
-      prop, "Soft to Soft Body", "Enable cluster collision between soft and soft body");
+  srna.add_bool("use_cluster_soft_to_softbody")
+      .sdna("collisionflags", OB_BSB_COL_CL_SS)
+      .label("Soft to Soft Body").description("Enable cluster collision between soft and soft body");
 }
 
 static void rna_def_softbody(BlenderRNA *brna)

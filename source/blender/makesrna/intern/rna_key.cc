@@ -1093,11 +1093,11 @@ static void rna_def_key(BlenderRNA *brna)
       .description("Shape keys data-block containing different shapes of geometric data-blocks")
       .icon(ICON_SHAPEKEY_DATA);
 
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", KEY_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(
-      prop, "Deform Method", "Choose whether shape keys are evaluated on CPU or GPU");
-  RNA_def_property_update(prop, 0, "rna_Key_update_data");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", KEY_DEFORM_METHOD_CPU)
+      .label("Deform Method")
+      .description("Choose whether shape keys are evaluated on CPU or GPU")
+      .update(0, "rna_Key_update_data");
 
   srna.add_pointer("reference_key")
       .never_null()

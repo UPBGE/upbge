@@ -65,25 +65,33 @@ static void rna_Controller_unlink(bController *cont, bSensor *sens, bActuator *a
 
 namespace blender {
 
-void RNA_api_controller(StructRNA *srna)
+void RNA_api_controller(rna::StructBuilder srna)
 {
-  FunctionRNA *func;
-  PropertyRNA *parm;
+  rna::FunctionBuilder func = srna.add_function("link", "rna_Controller_link");
+  func.description("Link the controller with a sensor/actuator");
+  func.add_pointer("sensor")
+      .struct_type("Sensor")
+      .label("")
+      .description("Sensor to link the controller to")
+      .update(NC_LOGIC);
+  func.add_pointer("actuator")
+      .struct_type("Actuator")
+      .label("")
+      .description("Actuator to link the controller to")
+      .update(NC_LOGIC);
 
-  func = RNA_def_function(srna, "link", "rna_Controller_link");
-  RNA_def_function_ui_description(func, "Link the controller with a sensor/actuator");
-  parm = RNA_def_pointer(func, "sensor", "Sensor", "", "Sensor to link the controller to");
-  RNA_def_property_update(parm, NC_LOGIC, nullptr);
-  parm = RNA_def_pointer(func, "actuator", "Actuator", "", "Actuator to link the controller to");
-  RNA_def_property_update(parm, NC_LOGIC, nullptr);
-
-  func = RNA_def_function(srna, "unlink", "rna_Controller_unlink");
-  RNA_def_function_ui_description(func, "Unlink the controller from a sensor/actuator");
-  parm = RNA_def_pointer(func, "sensor", "Sensor", "", "Sensor to unlink the controller from");
-  RNA_def_property_update(parm, NC_LOGIC, nullptr);
-  parm = RNA_def_pointer(
-      func, "actuator", "Actuator", "", "Actuator to unlink the controller from");
-  RNA_def_property_update(parm, NC_LOGIC, nullptr);
+  func = srna.add_function("unlink", "rna_Controller_unlink");
+  func.description("Unlink the controller from a sensor/actuator");
+  func.add_pointer("sensor")
+      .struct_type("Sensor")
+      .label("")
+      .description("Sensor to unlink the controller from")
+      .update(NC_LOGIC);
+  func.add_pointer("actuator")
+      .struct_type("Actuator")
+      .label("")
+      .description("Actuator to unlink the controller from")
+      .update(NC_LOGIC);
 }
 
 }  // namespace blender

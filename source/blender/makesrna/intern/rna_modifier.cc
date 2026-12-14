@@ -2954,11 +2954,11 @@ static void rna_def_modifier_warp(BlenderRNA *brna)
       .icon(ICON_MOD_WARP);
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", WAR_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(
-      prop, "Enable GPU Deform", "Deform mesh vertices using the GPU instead of the CPU");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", WAR_DEFORM_METHOD_CPU)
+      .label("Enable GPU Deform")
+      .description("Deform mesh vertices using the GPU instead of the CPU")
+      .update(0, "rna_Modifier_update");
 
   RNA_define_lib_overridable(true);
 
@@ -3146,12 +3146,11 @@ static void rna_def_modifier_lattice(BlenderRNA *brna)
       .update("rna_Modifier_update");
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", LAT_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(prop,
-                           "Enable GPU Deform",
-                           "Deform mesh vertices using the GPU instead of the CPU");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", LAT_DEFORM_METHOD_CPU)
+      .label("Enable GPU Deform")
+      .description("Deform mesh vertices using the GPU instead of the CPU")
+      .update(0, "rna_Modifier_update");
 
   srna.add_bool("invert_vertex_group")
       .sdna("flag", MOD_LATTICE_INVERT_VGROUP)
@@ -3532,11 +3531,11 @@ static void rna_def_modifier_wave(BlenderRNA *brna)
       .icon(ICON_MOD_WAVE);
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", WAV_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(
-      prop, "Enable GPU Deform", "Deform mesh vertices using the GPU instead of the CPU");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", WAV_DEFORM_METHOD_CPU)
+      .label("Enable GPU Deform")
+      .description("Deform mesh vertices using the GPU instead of the CPU")
+      .update(0, "rna_Modifier_update");
 
   RNA_define_lib_overridable(true);
 
@@ -3753,18 +3752,18 @@ static void rna_def_modifier_armature(BlenderRNA *brna)
       .update("rna_Modifier_update");
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", ARM_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(prop,
-                           "Enable GPU Skinning (Experimental)",
-                           "Deform mesh vertices using the GPU instead of the CPU.\n"
-                           "Limitations:\n"
-                           "- Using with other modifiers can cause issues.\n"
-                           "- The Armature must have a single child mesh.\n"
-                           "- Only position and normal vertex buffers are updated.\n"
-                           "- GPU skinning is highly simplified compared to the CPU pipeline and "
-                           "may produce incorrect deformations.");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", ARM_DEFORM_METHOD_CPU)
+      .label("Enable GPU Skinning (Experimental)")
+      .description(
+          "Deform mesh vertices using the GPU instead of the CPU.\n"
+          "Limitations:\n"
+          "- Using with other modifiers can cause issues.\n"
+          "- The Armature must have a single child mesh.\n"
+          "- Only position and normal vertex buffers are updated.\n"
+          "- GPU skinning is highly simplified compared to the CPU pipeline and may produce "
+          "incorrect deformations.")
+      .update(0, "rna_Modifier_update");
 
   RNA_define_lib_overridable(false);
 }
@@ -3778,11 +3777,11 @@ static void rna_def_modifier_hook(BlenderRNA *brna)
       .icon(ICON_HOOK);
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", HOO_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(
-      prop, "Enable GPU Deform", "Deform mesh vertices using the GPU instead of the CPU");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", HOO_DEFORM_METHOD_CPU)
+      .label("Enable GPU Deform")
+      .description("Deform mesh vertices using the GPU instead of the CPU")
+      .update(0, "rna_Modifier_update");
 
   RNA_define_lib_overridable(true);
 
@@ -4311,11 +4310,11 @@ static void rna_def_modifier_displace(BlenderRNA *brna)
       .icon(ICON_MOD_DISPLACE);
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", DIS_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(
-      prop, "Enable GPU Deform", "Deform mesh vertices using the GPU instead of the CPU");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", DIS_DEFORM_METHOD_CPU)
+      .label("Enable GPU Deform")
+      .description("Deform mesh vertices using the GPU instead of the CPU")
+      .update(0, "rna_Modifier_update");
 
   RNA_define_lib_overridable(true);
 
@@ -5751,11 +5750,11 @@ static void rna_def_modifier_simpledeform(BlenderRNA *brna)
       .update("rna_Modifier_update");
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_gpu_deform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "deform_method", SIM_DEFORM_METHOD_CPU);
-  RNA_def_property_ui_text(
-      prop, "Enable GPU Deform", "Deform mesh vertices using the GPU instead of the CPU");
-  RNA_def_property_update(prop, 0, "rna_Modifier_update");
+  srna.add_bool("use_gpu_deform")
+      .sdna("deform_method", SIM_DEFORM_METHOD_CPU)
+      .label("Enable GPU Deform")
+      .description("Deform mesh vertices using the GPU instead of the CPU")
+      .update(0, "rna_Modifier_update");
 
   srna.add_string("vertex_group")
       .sdna("vgroup_name")

@@ -9173,82 +9173,86 @@ static void rna_def_space_clip(BlenderRNA *brna)
 
 static void rna_def_space_logic(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
-
-  srna = RNA_def_struct(brna, "SpaceLogicEditor", "Space");
-  RNA_def_struct_sdna(srna, "SpaceLogic");
-  RNA_def_struct_ui_text(srna, "Space Logic Editor", "Logic editor space data");
+  rna::StructBuilder srna = rna::add_struct(brna, "SpaceLogicEditor", "Space");
+  srna.sdna("SpaceLogic")
+      .label("Space Logic Editor")
+      .description("Logic editor space data");
 
   /* Properties */
-  prop = RNA_def_property(srna, "import_string", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, NULL, "import_string");
-  RNA_def_property_ui_text(prop,
-                           "Import String",
-                           "Import string used to find the component when adding a new component");
+  srna.add_string("import_string")
+      .sdna("import_string")
+      .label("Import String")
+      .description(
+          "Import string used to find the component when adding a new component");
 
   /* sensors */
-  prop = RNA_def_property(srna, "show_sensors_selected_objects", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_SENS_SEL);
-  RNA_def_property_ui_text(prop, "Show Selected Object", "Show sensors of all selected objects");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_sensors_selected_objects")
+      .sdna("scaflag", BUTS_SENS_SEL)
+      .label("Show Selected Object")
+      .description("Show sensors of all selected objects")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_sensors_active_object", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_SENS_ACT);
-  RNA_def_property_ui_text(prop, "Show Active Object", "Show sensors of active object");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_sensors_active_object")
+      .sdna("scaflag", BUTS_SENS_ACT)
+      .label("Show Active Object")
+      .description("Show sensors of active object")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_sensors_linked_controller", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_SENS_LINK);
-  RNA_def_property_ui_text(
-      prop, "Show Linked to Controller", "Show linked objects to the controller");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_sensors_linked_controller")
+      .sdna("scaflag", BUTS_SENS_LINK)
+      .label("Show Linked to Controller")
+      .description("Show linked objects to the controller")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_sensors_active_states", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_SENS_STATE);
-  RNA_def_property_ui_text(
-      prop, "Show Active States", "Show only sensors connected to active states");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_sensors_active_states")
+      .sdna("scaflag", BUTS_SENS_STATE)
+      .label("Show Active States")
+      .description("Show only sensors connected to active states")
+      .update(NC_LOGIC);
 
   /* controllers */
-  prop = RNA_def_property(srna, "show_controllers_selected_objects", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_CONT_SEL);
-  RNA_def_property_ui_text(
-      prop, "Show Selected Object", "Show controllers of all selected objects");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_controllers_selected_objects")
+      .sdna("scaflag", BUTS_CONT_SEL)
+      .label("Show Selected Object")
+      .description("Show controllers of all selected objects")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_controllers_active_object", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_CONT_ACT);
-  RNA_def_property_ui_text(prop, "Show Active Object", "Show controllers of active object");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_controllers_active_object")
+      .sdna("scaflag", BUTS_CONT_ACT)
+      .label("Show Active Object")
+      .description("Show controllers of active object")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_controllers_linked_controller", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_CONT_LINK);
-  RNA_def_property_ui_text(
-      prop, "Show Linked to Controller", "Show linked objects to sensor/actuator");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_controllers_linked_controller")
+      .sdna("scaflag", BUTS_CONT_LINK)
+      .label("Show Linked to Controller")
+      .description("Show linked objects to sensor/actuator")
+      .update(NC_LOGIC);
 
   /* actuators */
-  prop = RNA_def_property(srna, "show_actuators_selected_objects", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_ACT_SEL);
-  RNA_def_property_ui_text(prop, "Show Selected Object", "Show actuators of all selected objects");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_actuators_selected_objects")
+      .sdna("scaflag", BUTS_ACT_SEL)
+      .label("Show Selected Object")
+      .description("Show actuators of all selected objects")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_actuators_active_object", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_ACT_ACT);
-  RNA_def_property_ui_text(prop, "Show Active Object", "Show actuators of active object");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_actuators_active_object")
+      .sdna("scaflag", BUTS_ACT_ACT)
+      .label("Show Active Object")
+      .description("Show actuators of active object")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_actuators_linked_controller", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_ACT_LINK);
-  RNA_def_property_ui_text(prop, "Show Linked to Actuator", "Show linked objects to the actuator");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_actuators_linked_controller")
+      .sdna("scaflag", BUTS_ACT_LINK)
+      .label("Show Linked to Actuator")
+      .description("Show linked objects to the actuator")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_actuators_active_states", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "scaflag", BUTS_ACT_STATE);
-  RNA_def_property_ui_text(
-      prop, "Show Active States", "Show only actuators connected to active states");
-  RNA_def_property_update(prop, NC_LOGIC, NULL);
+  srna.add_bool("show_actuators_active_states")
+      .sdna("scaflag", BUTS_ACT_STATE)
+      .label("Show Active States")
+      .description("Show only actuators connected to active states")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_spreadsheet_column_id(BlenderRNA *brna)

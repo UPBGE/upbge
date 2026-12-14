@@ -356,31 +356,35 @@ void RNA_def_world(BlenderRNA *brna)
       {0, nullptr, 0, nullptr, nullptr},
   };
 
-  prop = RNA_def_property(srna, "game_sun_shadow_filter", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, game_shadow_filter_items);
-  RNA_def_property_ui_text(
-      prop, "Shadow Filter", "How EEVEE-Game filters the shadow of the world sun");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, 0, "rna_World_draw_update");
+  srna.add_enum("game_sun_shadow_filter")
+      .sdna("game_sun_shadow_filter")
+      .items(game_shadow_filter_items)
+      .label("Shadow Filter")
+      .description("How EEVEE-Game filters the shadow of the world sun")
+      .overridable_library()
+      .update("rna_World_draw_update");
 
-  prop = RNA_def_property(srna, "game_sun_shadow_quality", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, game_shadow_quality_items);
-  RNA_def_property_ui_text(prop,
-                           "Shadow Quality",
-                           "Blocker search and filter taps, and rays, of the world sun's soft "
-                           "shadow (EEVEE-Game)");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, 0, "rna_World_draw_update");
+  srna.add_enum("game_sun_shadow_quality")
+      .sdna("game_sun_shadow_quality")
+      .items(game_shadow_quality_items)
+      .label("Shadow Quality")
+      .description(
+          "Blocker search and filter taps, and rays, of the world sun's soft shadow "
+          "(EEVEE-Game)")
+      .overridable_library()
+      .update("rna_World_draw_update");
 
-  prop = RNA_def_property(srna, "game_sun_shadow_softness", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 10.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 10, 2);
-  RNA_def_property_ui_text(prop,
-                           "Shadow Softness",
-                           "Scale of the world sun's penumbra relative to its angle "
-                           "(EEVEE-Game)");
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_update(prop, 0, "rna_World_draw_update");
+  srna.add_float("game_sun_shadow_softness", PROP_FACTOR)
+      .sdna("game_sun_shadow_softness")
+      .range(0.0f, 10.0f)
+      .soft_range(0.0f, 4.0f)
+      .step(10.0f)
+      .precision(2)
+      .label("Shadow Softness")
+      .description(
+          "Scale of the world sun's penumbra relative to its angle (EEVEE-Game)")
+      .overridable_library()
+      .update("rna_World_draw_update");
 
   srna.add_float("sun_shadow_maximum_resolution", PROP_DISTANCE)
       .range(0.0f, FLT_MAX)

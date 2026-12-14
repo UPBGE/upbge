@@ -3616,15 +3616,13 @@ static void rna_def_userdef_theme_space_node(BlenderRNA *brna)
 
 static void rna_def_userdef_theme_space_logic(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  //	PropertyRNA *prop;
-
   /* space_logic */
 
-  srna = RNA_def_struct(brna, "ThemeLogicEditor", NULL);
-  RNA_def_struct_sdna(srna, "ThemeSpace");
-  RNA_def_struct_clear_flag(srna, STRUCT_UNDO);
-  RNA_def_struct_ui_text(srna, "Theme Logic Editor", "Theme settings for the Logic Editor");
+  rna::StructBuilder srna = rna::add_struct(brna, "ThemeLogicEditor");
+  srna.sdna("ThemeSpace")
+      .undo(false)
+      .label("Theme Logic Editor")
+      .description("Theme settings for the Logic Editor");
 
   rna_def_userdef_theme_spaces_main(srna);
 }
@@ -4333,11 +4331,12 @@ static void rna_def_userdef_themes(BlenderRNA *brna)
       .struct_type("ThemeNodeEditor")
       .label("Node Editor");
 
-  prop = RNA_def_property(srna, "logic_editor", PROP_POINTER, PROP_NONE);
-  RNA_def_property_flag(prop, PROP_NEVER_NULL);
-  RNA_def_property_pointer_sdna(prop, NULL, "tlogic");
-  RNA_def_property_struct_type(prop, "ThemeLogicEditor");
-  RNA_def_property_ui_text(prop, "Logic Bricks Editor", "");
+  srna.add_pointer("logic_editor")
+      .never_null()
+      .sdna("tlogic")
+      .struct_type("ThemeLogicEditor")
+      .label("Logic Bricks Editor")
+      .description("");
 
   srna.add_pointer("outliner")
       .never_null()

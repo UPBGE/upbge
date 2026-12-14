@@ -1770,12 +1770,12 @@ void VIEW3D_OT_game_player_running(wmOperatorType *ot)
 
   ot->flag = OPTYPE_INTERNAL;
 
-  RNA_def_boolean(ot->srna,
-                  "running",
-                  false,
-                  "Running",
-                  "True before blocking on the player, false once it exits (drops the input "
-                  "received meanwhile)");
+  rna::StructBuilder(ot->srna)
+      .add_bool("running")
+      .default_value(false)
+      .label("Running")
+      .description("True before blocking on the player, false once it exits (drops the input "
+                   "received meanwhile)");
 }
 
 /** \} */

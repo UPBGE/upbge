@@ -66,14 +66,14 @@ Span<EnumPropertyItem> rna_TransformOrientation_itemf(bContext *C,
                                                       PropertyRNA *prop,
                                                       Vector<EnumPropertyItem> &r_items);
 
-const EnumPropertyItem *rna_Sensor_type_itemf(struct bContext *C,
-                                              struct PointerRNA *ptr,
-                                              struct PropertyRNA *prop,
-                                              bool *r_free);
-const EnumPropertyItem *rna_Actuator_type_itemf(struct bContext *C,
-                                                struct PointerRNA *ptr,
-                                                struct PropertyRNA *prop,
-                                                bool *r_free);
+Span<EnumPropertyItem> rna_Sensor_type_itemf(bContext *C,
+                                              PointerRNA *ptr,
+                                              PropertyRNA *prop,
+                                              Vector<EnumPropertyItem> &r_items);
+Span<EnumPropertyItem> rna_Actuator_type_itemf(bContext *C,
+                                                PointerRNA *ptr,
+                                                PropertyRNA *prop,
+                                                Vector<EnumPropertyItem> &r_items);
 
 /**
  * Generic functions, return an enum from library data, index is the position

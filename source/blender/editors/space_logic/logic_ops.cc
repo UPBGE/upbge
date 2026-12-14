@@ -54,6 +54,7 @@
 #include "ED_undo.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
@@ -98,9 +99,15 @@ static bool edit_actuator_poll(bContext *C)
 
 static void edit_sensor_properties(wmOperatorType *ot)
 {
-  RNA_def_string(ot->srna, "sensor", nullptr, MAX_NAME, "Sensor", "Name of the sensor to edit");
-  RNA_def_string(
-      ot->srna, "object", nullptr, MAX_NAME, "Object", "Name of the object the sensor belongs to");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_string("sensor")
+      .maxlength(MAX_NAME)
+      .label("Sensor")
+      .description("Name of the sensor to edit");
+  srna.add_string("object")
+      .maxlength(MAX_NAME)
+      .label("Object")
+      .description("Name of the object the sensor belongs to");
 }
 
 static int edit_sensor_invoke_properties(bContext *C, wmOperator *op)
@@ -157,14 +164,15 @@ static bSensor *edit_sensor_property_get(bContext *C, wmOperator *op, Object **o
 
 static void edit_controller_properties(wmOperatorType *ot)
 {
-  RNA_def_string(
-      ot->srna, "controller", nullptr, MAX_NAME, "Controller", "Name of the controller to edit");
-  RNA_def_string(ot->srna,
-                 "object",
-                 nullptr,
-                 MAX_NAME,
-                 "Object",
-                 "Name of the object the controller belongs to");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_string("controller")
+      .maxlength(MAX_NAME)
+      .label("Controller")
+      .description("Name of the controller to edit");
+  srna.add_string("object")
+      .maxlength(MAX_NAME)
+      .label("Object")
+      .description("Name of the object the controller belongs to");
 }
 
 static int edit_controller_invoke_properties(bContext *C, wmOperator *op)
@@ -204,9 +212,15 @@ static bController *edit_controller_property_get(bContext *C, wmOperator *op, Ob
 
 static void edit_actuator_properties(wmOperatorType *ot)
 {
-  RNA_def_string(ot->srna, "actuator", nullptr, MAX_NAME, "Actuator", "Name of the actuator to edit");
-  RNA_def_string(
-      ot->srna, "object", nullptr, MAX_NAME, "Object", "Name of the object the actuator belongs to");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_string("actuator")
+      .maxlength(MAX_NAME)
+      .label("Actuator")
+      .description("Name of the actuator to edit");
+  srna.add_string("object")
+      .maxlength(MAX_NAME)
+      .label("Object")
+      .description("Name of the object the actuator belongs to");
 }
 
 static int edit_actuator_invoke_properties(bContext *C, wmOperator *op)
@@ -358,8 +372,6 @@ static wmOperatorStatus sensor_add_exec(bContext *C, wmOperator *op)
 
 static void LOGIC_OT_sensor_add(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Add Sensor";
   ot->description = "Add a sensor to the active object";
@@ -374,14 +386,23 @@ static void LOGIC_OT_sensor_add(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_INTERNAL;
 
   /* properties */
-  ot->prop = prop = RNA_def_enum(
-      ot->srna, "type", rna_enum_dummy_NULL_items, SENS_ALWAYS, "Type", "Type of sensor to add");
-  RNA_def_enum_funcs(prop, rna_Sensor_type_itemf);
-  prop = RNA_def_string(ot->srna, "name", nullptr, MAX_NAME, "Name", "Name of the Sensor to add");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_string(
-      ot->srna, "object", nullptr, MAX_NAME, "Object", "Name of the Object to add the Sensor to");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .items(rna_enum_dummy_NULL_items)
+                 .default_value(SENS_ALWAYS)
+                 .label("Type")
+                 .description("Type of sensor to add")
+                 .items_func(rna_Sensor_type_itemf);
+  srna.add_string("name")
+      .maxlength(MAX_NAME)
+      .label("Name")
+      .description("Name of the Sensor to add")
+      .skip_save();
+  srna.add_string("object")
+      .maxlength(MAX_NAME)
+      .label("Object")
+      .description("Name of the Object to add the Sensor to")
+      .skip_save();
 }
 
 /* ************* Add/Remove Controller Operator ************* */
@@ -489,8 +510,6 @@ static wmOperatorStatus controller_add_exec(bContext *C, wmOperator *op)
 
 static void LOGIC_OT_controller_add(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Add Controller";
   ot->description = "Add a controller to the active object";
@@ -505,17 +524,22 @@ static void LOGIC_OT_controller_add(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_INTERNAL;
 
   /* properties */
-  ot->prop = RNA_def_enum(ot->srna,
-                          "type",
-                          rna_enum_controller_type_items,
-                          CONT_LOGIC_AND,
-                          "Type",
-                          "Type of controller to add");
-  prop = RNA_def_string(ot->srna, "name", nullptr, MAX_NAME, "Name", "Name of the Controller to add");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_string(
-      ot->srna, "object", nullptr, MAX_NAME, "Object", "Name of the Object to add the Controller to");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .items(rna_enum_controller_type_items)
+                 .default_value(CONT_LOGIC_AND)
+                 .label("Type")
+                 .description("Type of controller to add");
+  srna.add_string("name")
+      .maxlength(MAX_NAME)
+      .label("Name")
+      .description("Name of the Controller to add")
+      .skip_save();
+  srna.add_string("object")
+      .maxlength(MAX_NAME)
+      .label("Object")
+      .description("Name of the Object to add the Controller to")
+      .skip_save();
 }
 
 /* ************* Add/Remove Actuator Operator ************* */
@@ -604,8 +628,6 @@ static wmOperatorStatus actuator_add_exec(bContext *C, wmOperator *op)
 
 static void LOGIC_OT_actuator_add(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Add Actuator";
   ot->description = "Add an actuator to the active object";
@@ -620,18 +642,23 @@ static void LOGIC_OT_actuator_add(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_INTERNAL;
 
   /* properties */
-  ot->prop = prop = RNA_def_enum(ot->srna,
-                                 "type",
-                                 rna_enum_dummy_NULL_items,
-                                 CONT_LOGIC_AND,
-                                 "Type",
-                                 "Type of actuator to add");
-  RNA_def_enum_funcs(prop, rna_Actuator_type_itemf);
-  prop = RNA_def_string(ot->srna, "name", nullptr, MAX_NAME, "Name", "Name of the Actuator to add");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_string(
-      ot->srna, "object", nullptr, MAX_NAME, "Object", "Name of the Object to add the Actuator to");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type")
+                 .items(rna_enum_dummy_NULL_items)
+                 .default_value(CONT_LOGIC_AND)
+                 .label("Type")
+                 .description("Type of actuator to add")
+                 .items_func(rna_Actuator_type_itemf);
+  srna.add_string("name")
+      .maxlength(MAX_NAME)
+      .label("Name")
+      .description("Name of the Actuator to add")
+      .skip_save();
+  srna.add_string("object")
+      .maxlength(MAX_NAME)
+      .label("Object")
+      .description("Name of the Object to add the Actuator to")
+      .skip_save();
 }
 
 /* ************* Move Logic Bricks Operator ************* */
@@ -681,8 +708,12 @@ static void LOGIC_OT_sensor_move(wmOperatorType *ot)
 
   /* properties */
   edit_sensor_properties(ot);
-  RNA_def_enum(
-      ot->srna, "direction", logicbricks_move_direction, 1, "Direction", "Move Up or Down");
+  rna::StructBuilder(ot->srna)
+      .add_enum("direction")
+      .items(logicbricks_move_direction)
+      .default_value(1)
+      .label("Direction")
+      .description("Move Up or Down");
 }
 
 static wmOperatorStatus controller_move_exec(bContext *C, wmOperator *op)
@@ -728,8 +759,12 @@ static void LOGIC_OT_controller_move(wmOperatorType *ot)
 
   /* properties */
   edit_controller_properties(ot);
-  RNA_def_enum(
-      ot->srna, "direction", logicbricks_move_direction, 1, "Direction", "Move Up or Down");
+  rna::StructBuilder(ot->srna)
+      .add_enum("direction")
+      .items(logicbricks_move_direction)
+      .default_value(1)
+      .label("Direction")
+      .description("Move Up or Down");
 }
 
 static wmOperatorStatus actuator_move_exec(bContext *C, wmOperator *op)
@@ -775,8 +810,12 @@ static void LOGIC_OT_actuator_move(wmOperatorType *ot)
 
   /* properties */
   edit_actuator_properties(ot);
-  RNA_def_enum(
-      ot->srna, "direction", logicbricks_move_direction, 1, "Direction", "Move Up or Down");
+  rna::StructBuilder(ot->srna)
+      .add_enum("direction")
+      .items(logicbricks_move_direction)
+      .default_value(1)
+      .label("Direction")
+      .description("Move Up or Down");
 }
 
 /* ************************ view ********************* */
@@ -929,14 +968,13 @@ static void LOGIC_OT_custom_object_register(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *parm;
-  parm = RNA_def_string(ot->srna,
-                        "class_name",
-                        "module.MyObject",
-                        64,
-                        "MyObject",
-                        "The class name with module (module.ClassName)");
-  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  rna::StructBuilder(ot->srna)
+      .add_string("class_name")
+      .default_value("module.MyObject")
+      .maxlength(64)
+      .label("MyObject")
+      .description("The class name with module (module.ClassName)")
+      .required();
 }
 
 static void LOGIC_OT_custom_object_create(wmOperatorType *ot)
@@ -953,14 +991,13 @@ static void LOGIC_OT_custom_object_create(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *parm;
-  parm = RNA_def_string(ot->srna,
-                        "class_name",
-                        "module.MyObject",
-                        64,
-                        "MyObject",
-                        "The class name with module (module.ClassName)");
-  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  rna::StructBuilder(ot->srna)
+      .add_string("class_name")
+      .default_value("module.MyObject")
+      .maxlength(64)
+      .label("MyObject")
+      .description("The class name with module (module.ClassName)")
+      .required();
 }
 
 static wmOperatorStatus custom_object_remove_exec(bContext *C, wmOperator */*op*/)
@@ -1107,14 +1144,13 @@ static void LOGIC_OT_python_component_register(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *parm;
-  parm = RNA_def_string(ot->srna,
-                        "component_name",
-                        "module.Component",
-                        64,
-                        "Component",
-                        "The component class name with module (module.ComponentName)");
-  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  rna::StructBuilder(ot->srna)
+      .add_string("component_name")
+      .default_value("module.Component")
+      .maxlength(64)
+      .label("Component")
+      .description("The component class name with module (module.ComponentName)")
+      .required();
 }
 
 static void LOGIC_OT_python_component_create(wmOperatorType *ot)
@@ -1131,14 +1167,13 @@ static void LOGIC_OT_python_component_create(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *parm;
-  parm = RNA_def_string(ot->srna,
-                        "component_name",
-                        "module.Component",
-                        64,
-                        "Component",
-                        "The component class name with module (module.ComponentName)");
-  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  rna::StructBuilder(ot->srna)
+      .add_string("component_name")
+      .default_value("module.Component")
+      .maxlength(64)
+      .label("Component")
+      .description("The component class name with module (module.ComponentName)")
+      .required();
 }
 
 static wmOperatorStatus component_remove_exec(bContext *C, wmOperator *op)
@@ -1182,7 +1217,12 @@ static void LOGIC_OT_python_component_remove(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER;
 
   /* properties */
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "Component index to remove", 0, INT_MAX);
+  rna::StructBuilder(ot->srna)
+      .add_int("index")
+      .default_value(0)
+      .range(0, INT_MAX)
+      .label("Index")
+      .description("Component index to remove");
 }
 
 static wmOperatorStatus component_move_up_exec(bContext *C, wmOperator *op)
@@ -1252,7 +1292,12 @@ static void LOGIC_OT_python_component_move_up(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER;
 
   /* properties */
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "Component index to move", 0, INT_MAX);
+  rna::StructBuilder(ot->srna)
+      .add_int("index")
+      .default_value(0)
+      .range(0, INT_MAX)
+      .label("Index")
+      .description("Component index to move");
 }
 
 static bool component_move_down_poll(bContext *C)
@@ -1329,7 +1374,12 @@ static void LOGIC_OT_python_component_move_down(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER;
 
   /* properties */
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "Component index to move", 0, INT_MAX);
+  rna::StructBuilder(ot->srna)
+      .add_int("index")
+      .default_value(0)
+      .range(0, INT_MAX)
+      .label("Index")
+      .description("Component index to move");
 }
 
 static wmOperatorStatus component_reload_exec(bContext *C, wmOperator *op)
@@ -1378,7 +1428,12 @@ static void LOGIC_OT_python_component_reload(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER;
 
   /* properties */
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "Component index to reload", 0, INT_MAX);
+  rna::StructBuilder(ot->srna)
+      .add_int("index")
+      .default_value(0)
+      .range(0, INT_MAX)
+      .label("Index")
+      .description("Component index to reload");
 }
 
 /* ************************* */

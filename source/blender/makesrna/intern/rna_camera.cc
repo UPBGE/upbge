@@ -870,34 +870,36 @@ void RNA_def_camera(BlenderRNA *brna)
       .update(NC_OBJECT | ND_DRAW, "rna_Camera_update");
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_object_activity_culling", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "gameflag", GAME_CAM_OBJECT_ACTIVITY_CULLING);
-  RNA_def_property_ui_text(
-      prop, "Activity Culling", "Enable object activity culling with this camera");
+  srna.add_bool("use_object_activity_culling")
+      .sdna("gameflag", GAME_CAM_OBJECT_ACTIVITY_CULLING)
+      .label("Activity Culling")
+      .description("Enable object activity culling with this camera");
 
-  prop = RNA_def_property(srna, "lod_factor", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "lodfactor");
-  RNA_def_property_range(prop, 0.0f, FLT_MAX);
-  RNA_def_property_ui_text(
-      prop, "Level of Detail Distance Factor", "The factor applied to distance computed in Lod");
-  RNA_def_property_update(prop, NC_OBJECT | ND_LOD, NULL);
+  srna.add_float("lod_factor")
+      .sdna("lodfactor")
+      .range(0.0f, FLT_MAX)
+      .label("Level of Detail Distance Factor")
+      .description("The factor applied to distance computed in Lod")
+      .update(NC_OBJECT | ND_LOD);
 
   /*prop = RNA_def_property(srna, "overlay_disable_bloom", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, NULL, "gameflag", GAME_CAM_OVERLAY_DISABLE_BLOOM);
   RNA_def_property_ui_text(prop, "Disable Bloom", "Disable Bloom in Overlay Pass");*/// not in eevee-next
 
-  prop = RNA_def_property(srna, "overlay_disable_ao", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "gameflag", GAME_CAM_OVERLAY_DISABLE_AO);
-  RNA_def_property_ui_text(prop, "Disable AO", "Disable AO in Overlay Pass");
+  srna.add_bool("overlay_disable_ao")
+      .sdna("gameflag", GAME_CAM_OVERLAY_DISABLE_AO)
+      .label("Disable AO")
+      .description("Disable AO in Overlay Pass");
 
-  prop = RNA_def_property(srna, "overlay_disable_ssr", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "gameflag", GAME_CAM_OVERLAY_DISABLE_SSR);
-  RNA_def_property_ui_text(prop, "Disable SSR", "Disable SSR in Overlay Pass");
+  srna.add_bool("overlay_disable_ssr")
+      .sdna("gameflag", GAME_CAM_OVERLAY_DISABLE_SSR)
+      .label("Disable SSR")
+      .description("Disable SSR in Overlay Pass");
 
-  prop = RNA_def_property(srna, "overlay_disable_world_volumes", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "gameflag", GAME_CAM_OVERLAY_DISABLE_WORLD_VOLUMES);
-  RNA_def_property_ui_text(
-      prop, "Disable World Volumetrics", "Disable World Volumes in Overlay Pass");
+  srna.add_bool("overlay_disable_world_volumes")
+      .sdna("gameflag", GAME_CAM_OVERLAY_DISABLE_WORLD_VOLUMES)
+      .label("Disable World Volumetrics")
+      .description("Disable World Volumes in Overlay Pass");
   /*********/
 
   /* Stereo Settings */
@@ -963,13 +965,13 @@ void RNA_def_camera(BlenderRNA *brna)
       .description("Unit to edit lens in for the user interface");
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_overlay_mouse_control", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "gameflag", GAME_CAM_OVERLAY_MOUSE_CONTROL);
-  RNA_def_property_ui_text(prop,
-                           "Game Overlay Mouse Control",
-                           "If enabled and if the cam is an overlay cam,"
-                           " mouse events will be handled in this camera space");
-  RNA_def_property_update(prop, NC_CAMERA | ND_DRAW_RENDER_VIEWPORT, NULL);
+  srna.add_bool("use_overlay_mouse_control")
+      .sdna("gameflag", GAME_CAM_OVERLAY_MOUSE_CONTROL)
+      .label("Game Overlay Mouse Control")
+      .description(
+          "If enabled and if the cam is an overlay cam,"
+          " mouse events will be handled in this camera space")
+      .update(NC_CAMERA | ND_DRAW_RENDER_VIEWPORT);
 
   /* Composition Guides */
   srna.add_float_array("composition_guide_color", 4, PROP_COLOR)

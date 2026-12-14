@@ -2323,10 +2323,13 @@ static void rna_def_constraint_stretch_to(BlenderRNA *brna)
 
 static void rna_def_constraint_rigid_body_joint(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
+  rna::StructBuilder srna = rna::add_struct(brna, "RigidBodyJointConstraint", "Constraint");
+  srna.label("Rigid Body Joint Constraint")
+      .description("For use with the Game Engine")
+      .sdna_from("bRigidBodyJointConstraint", "data")
+      .icon(ICON_CON_KINEMATIC);
 
-  static EnumPropertyItem pivot_items[] = {
+  static const EnumPropertyItem pivot_items[] = {
       {CONSTRAINT_RB_BALL, "BALL", 0, "Ball", "Allow rotations around all axes"},
       {CONSTRAINT_RB_HINGE,
        "HINGE",
@@ -2345,172 +2348,168 @@ static void rna_def_constraint_rigid_body_joint(BlenderRNA *brna)
        "No constraints by default, limits can be set individually"},
       {0, NULL, 0, NULL, NULL}};
 
-  srna = RNA_def_struct(brna, "RigidBodyJointConstraint", "Constraint");
-  RNA_def_struct_ui_text(srna, "Rigid Body Joint Constraint", "For use with the Game Engine");
-  RNA_def_struct_sdna_from(srna, "bRigidBodyJointConstraint", "data");
-  RNA_def_struct_ui_icon(srna, ICON_CON_KINEMATIC);
 
-  prop = RNA_def_property(srna, "target", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, NULL, "tar");
-  RNA_def_property_ui_text(prop, "Target", "Target Object");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_dependency_update");
+  srna.add_pointer("target")
+      .sdna("tar")
+      .label("Target").description("Target Object")
+      .editable()
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_dependency_update");
 
-  prop = RNA_def_property(srna, "child", PROP_POINTER, PROP_NONE);
-  RNA_def_property_ui_text(prop, "Child Object", "Child object");
-  RNA_def_property_flag(prop, PROP_EDITABLE);
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_dependency_update");
+  srna.add_pointer("child")
+      .label("Child Object").description("Child object")
+      .editable()
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_dependency_update");
 
-  prop = RNA_def_property(srna, "pivot_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, NULL, "type");
-  RNA_def_property_enum_items(prop, pivot_items);
-  RNA_def_property_ui_text(prop, "Pivot Type", "");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_enum("pivot_type")
+      .sdna("type")
+      .items(pivot_items)
+      .label("Pivot Type").description("")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "pivot_x", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, NULL, "pivX");
-  RNA_def_property_range(prop, -1000.0, 1000.f);
-  RNA_def_property_ui_text(prop, "Pivot X", "Offset pivot on X");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_float("pivot_x", PROP_DISTANCE)
+      .sdna("pivX")
+      .range(-1000.0f, 1000.0f)
+      .label("Pivot X").description("Offset pivot on X")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "pivot_y", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, NULL, "pivY");
-  RNA_def_property_range(prop, -1000.0, 1000.f);
-  RNA_def_property_ui_text(prop, "Pivot Y", "Offset pivot on Y");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_float("pivot_y", PROP_DISTANCE)
+      .sdna("pivY")
+      .range(-1000.0f, 1000.0f)
+      .label("Pivot Y").description("Offset pivot on Y")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "pivot_z", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, NULL, "pivZ");
-  RNA_def_property_range(prop, -1000.0, 1000.f);
-  RNA_def_property_ui_text(prop, "Pivot Z", "Offset pivot on Z");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_float("pivot_z", PROP_DISTANCE)
+      .sdna("pivZ")
+      .range(-1000.0f, 1000.0f)
+      .label("Pivot Z").description("Offset pivot on Z")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "axis_x", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "axX");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Axis X", "Rotate pivot on X axis");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_float("axis_x", PROP_ANGLE)
+      .sdna("axX")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Axis X").description("Rotate pivot on X axis")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "axis_y", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "axY");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Axis Y", "Rotate pivot on Y axis");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_float("axis_y", PROP_ANGLE)
+      .sdna("axY")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Axis Y").description("Rotate pivot on Y axis")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "axis_z", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "axZ");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Axis Z", "Rotate pivot on Z axis");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_float("axis_z", PROP_ANGLE)
+      .sdna("axZ")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Axis Z").description("Rotate pivot on Z axis")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "use_linked_collision", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", CONSTRAINT_DISABLE_LINKED_COLLISION);
-  RNA_def_property_ui_text(
-      prop, "Disable Linked Collision", "Disable collision between linked bodies");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("use_linked_collision")
+      .sdna("flag", CONSTRAINT_DISABLE_LINKED_COLLISION)
+      .label("Disable Linked Collision")
+      .description("Disable collision between linked bodies")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "show_pivot", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", CONSTRAINT_DRAW_PIVOT);
-  RNA_def_property_ui_text(prop, "Draw Pivot", "Display the pivot point and rotation in 3D view");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("show_pivot")
+      .sdna("flag", CONSTRAINT_DRAW_PIVOT)
+      .label("Draw Pivot").description("Display the pivot point and rotation in 3D view")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
   /* Limits */
   /* Limit Min/Max */
-  prop = RNA_def_property(srna, "limit_min_x", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "minLimit[0]");
-  RNA_def_property_ui_text(prop, "Minimum Limit X", "");
+  srna.add_float("limit_min_x")
+      .sdna("minLimit[0]")
+      .label("Minimum Limit X").description("");
 
-  prop = RNA_def_property(srna, "limit_min_y", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "minLimit[1]");
-  RNA_def_property_ui_text(prop, "Minimum Limit Y", "");
+  srna.add_float("limit_min_y")
+      .sdna("minLimit[1]")
+      .label("Minimum Limit Y").description("");
 
-  prop = RNA_def_property(srna, "limit_min_z", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "minLimit[2]");
-  RNA_def_property_ui_text(prop, "Minimum Limit Z", "");
+  srna.add_float("limit_min_z")
+      .sdna("minLimit[2]")
+      .label("Minimum Limit Z").description("");
 
-  prop = RNA_def_property(srna, "limit_max_x", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "maxLimit[0]");
-  RNA_def_property_ui_text(prop, "Maximum Limit X", "");
+  srna.add_float("limit_max_x")
+      .sdna("maxLimit[0]")
+      .label("Maximum Limit X").description("");
 
-  prop = RNA_def_property(srna, "limit_max_y", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "maxLimit[1]");
-  RNA_def_property_ui_text(prop, "Maximum Limit Y", "");
+  srna.add_float("limit_max_y")
+      .sdna("maxLimit[1]")
+      .label("Maximum Limit Y").description("");
 
-  prop = RNA_def_property(srna, "limit_max_z", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "maxLimit[2]");
-  RNA_def_property_ui_text(prop, "Maximum Limit Z", "");
+  srna.add_float("limit_max_z")
+      .sdna("maxLimit[2]")
+      .label("Maximum Limit Z").description("");
 
   /* Limit Min/Max for angle */
-  prop = RNA_def_property(srna, "limit_angle_min_x", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "minLimit[3]");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Minimum Angular Limit X", "");
+  srna.add_float("limit_angle_min_x", PROP_ANGLE)
+      .sdna("minLimit[3]")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Minimum Angular Limit X").description("");
 
-  prop = RNA_def_property(srna, "limit_angle_min_y", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "minLimit[4]");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Minimum Angular Limit Y", "");
+  srna.add_float("limit_angle_min_y", PROP_ANGLE)
+      .sdna("minLimit[4]")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Minimum Angular Limit Y").description("");
 
-  prop = RNA_def_property(srna, "limit_angle_min_z", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "minLimit[5]");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Minimum Angular Limit Z", "");
+  srna.add_float("limit_angle_min_z", PROP_ANGLE)
+      .sdna("minLimit[5]")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Minimum Angular Limit Z").description("");
 
-  prop = RNA_def_property(srna, "limit_angle_max_x", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "maxLimit[3]");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Maximum Angular Limit X", "");
+  srna.add_float("limit_angle_max_x", PROP_ANGLE)
+      .sdna("maxLimit[3]")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Maximum Angular Limit X").description("");
 
-  prop = RNA_def_property(srna, "limit_angle_max_y", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "maxLimit[4]");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Maximum Angular Limit Y", "");
+  srna.add_float("limit_angle_max_y", PROP_ANGLE)
+      .sdna("maxLimit[4]")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Maximum Angular Limit Y").description("");
 
-  prop = RNA_def_property(srna, "limit_angle_max_z", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_float_sdna(prop, NULL, "maxLimit[5]");
-  RNA_def_property_range(prop, -M_PI * 2, M_PI * 2);
-  RNA_def_property_ui_text(prop, "Maximum Angular Limit Z", "");
+  srna.add_float("limit_angle_max_z", PROP_ANGLE)
+      .sdna("maxLimit[5]")
+      .range(-M_PI * 2.0f, M_PI * 2.0f)
+      .label("Maximum Angular Limit Z").description("");
 
   /* Limit Booleans */
-  prop = RNA_def_property(srna, "use_limit_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", 1);
-  RNA_def_property_ui_text(prop, "Limit X", "Use minimum/maximum X limit");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("use_limit_x")
+      .sdna("flag", 1)
+      .label("Limit X").description("Use minimum/maximum X limit")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "use_limit_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", 2);
-  RNA_def_property_ui_text(prop, "Limit Y", "Use minimum/maximum y limit");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("use_limit_y")
+      .sdna("flag", 2)
+      .label("Limit Y").description("Use minimum/maximum y limit")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "use_limit_z", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", 4);
-  RNA_def_property_ui_text(prop, "Limit Z", "Use minimum/maximum z limit");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("use_limit_z")
+      .sdna("flag", 4)
+      .label("Limit Z").description("Use minimum/maximum z limit")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "use_angular_limit_x", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", 8);
-  RNA_def_property_ui_text(prop, "Angular X Limit", "Use minimum/maximum X angular limit");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("use_angular_limit_x")
+      .sdna("flag", 8)
+      .label("Angular X Limit").description("Use minimum/maximum X angular limit")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "use_angular_limit_y", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", 16);
-  RNA_def_property_ui_text(prop, "Angular Y Limit", "Use minimum/maximum Y angular limit");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("use_angular_limit_y")
+      .sdna("flag", 16)
+      .label("Angular Y Limit").description("Use minimum/maximum Y angular limit")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "use_angular_limit_z", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", 32);
-  RNA_def_property_ui_text(prop, "Angular Z Limit", "Use minimum/maximum Z angular limit");
-  RNA_def_property_update(prop, NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
+  srna.add_bool("use_angular_limit_z")
+      .sdna("flag", 32)
+      .label("Angular Z Limit").description("Use minimum/maximum Z angular limit")
+      .update(NC_OBJECT | ND_CONSTRAINT, "rna_Constraint_update");
 
-  prop = RNA_def_property(srna, "use_breaking", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, NULL, "flag", CONSTRAINT_USE_BREAKING);
-  RNA_def_property_ui_text(prop, "Use Breaking", "Allow breaking on high impulse");
+  srna.add_bool("use_breaking")
+      .sdna("flag", CONSTRAINT_USE_BREAKING)
+      .label("Use Breaking").description("Allow breaking on high impulse");
 
-  prop = RNA_def_property(srna, "breaking_threshold", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, NULL, "breaking");
-  RNA_def_property_range(prop, 0.0f, FLT_MAX);
-  RNA_def_property_ui_text(
-      prop, "Breaking Impulse Threshold", "Break on impulse greater than threshold");
+  srna.add_float("breaking_threshold")
+      .sdna("breaking")
+      .range(0.0f, FLT_MAX)
+      .label("Breaking Impulse Threshold")
+      .description("Break on impulse greater than threshold");
 }
 
 static void rna_def_constraint_clamp_to(BlenderRNA *brna)

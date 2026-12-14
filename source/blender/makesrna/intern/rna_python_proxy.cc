@@ -22,6 +22,7 @@
 
 #include <stdlib.h>
 
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "DNA_property_types.h"
@@ -81,14 +82,13 @@ static void rna_ProxySetProperty_set(struct PointerRNA *ptr, int value)
   pprop->itemval = value;
 }
 
-static const EnumPropertyItem *rna_ProxySetProperty_itemf(bContext * /*C*/,
-                                                          PointerRNA *ptr,
-                                                          PropertyRNA * /*prop*/,
-                                                          bool *r_free)
+static Span<EnumPropertyItem> rna_ProxySetProperty_itemf(
+    bContext * /*C*/,
+    PointerRNA *ptr,
+    PropertyRNA * /*prop*/,
+    Vector<EnumPropertyItem> &r_items)
 {
   PythonProxyProperty *pprop = (PythonProxyProperty *)(ptr->data);
-  EnumPropertyItem *items = nullptr;
-  int totitem = 0;
   int j = 0;
 
   for (LinkData *link = pprop->enumval.first(); link; link = link->next, ++j) {
@@ -98,13 +98,10 @@ static const EnumPropertyItem *rna_ProxySetProperty_itemf(bContext * /*C*/,
     item.icon = 0;
     item.name = (const char *)link->data;
     item.description = "";
-    RNA_enum_item_add(&items, &totitem, &item);
+    r_items.append(item);
   }
 
-  RNA_enum_item_end(&items, &totitem);
-  *r_free = true;
-
-  return items;
+  return r_items;
 }
 #else
 
@@ -112,197 +109,175 @@ namespace blender {
 
 static void rna_def_py_proxy(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   /* Python Proxy */
-  srna = RNA_def_struct(brna, "PythonProxy", nullptr);
-  RNA_def_struct_sdna(srna, "PythonProxy");
-  RNA_def_struct_ui_text(srna, "Python Proxy", "");
+  rna::StructBuilder srna = rna::add_struct(brna, "PythonProxy", static_cast<const char *>(nullptr))
+      .sdna("PythonProxy")
+      .label("Python Proxy").description("");
 
-  prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Name", "");
-  RNA_def_struct_name_property(srna, prop);
-  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("name")
+      .sdna("name")
+      .label("Name").description("")
+      .name_property()
+      .editable(false)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "module", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "module");
-  RNA_def_property_ui_text(prop, "Module", "");
-  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("module")
+      .sdna("module")
+      .label("Module").description("")
+      .editable(false)
+      .update(NC_LOGIC);
 
   RNA_define_lib_overridable(true);
 
-  prop = RNA_def_property(srna, "show_expanded", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", COMPONENT_SHOW);
-  RNA_def_property_ui_text(prop, "Expanded", "Set sensor expanded in the user interface");
-  RNA_def_property_ui_icon(prop, ICON_TRIA_RIGHT, 1);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("show_expanded")
+      .sdna("flag", COMPONENT_SHOW)
+      .label("Expanded").description("Set sensor expanded in the user interface")
+      .icon(ICON_TRIA_RIGHT, 1)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "properties", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "properties", nullptr);
-  RNA_def_property_struct_type(prop, "PythonProxyProperty");
-  RNA_def_property_ui_text(prop, "Properties", "Proxy properties");
+  srna.add_collection("properties")
+      .sdna("properties")
+      .struct_type("PythonProxyProperty")
+      .label("Properties").description("Proxy properties");
 
   RNA_define_lib_overridable(false);
 }
 
 static void rna_def_py_proxy_property(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  static EnumPropertyItem empty_items[] = {{0, "EMPTY", 0, "Empty", ""}, {0, nullptr, 0, nullptr, nullptr}};
+  static const EnumPropertyItem empty_items[] = {{0, "EMPTY", 0, "Empty", ""}, {0, nullptr, 0, nullptr, nullptr}};
 
   RNA_define_lib_overridable(true);
 
   /* Base Python Proxy Property */
-  srna = RNA_def_struct(brna, "PythonProxyProperty", nullptr);
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(srna, "Python Proxy Property", "A property of a Python Proxy");
-  RNA_def_struct_refine_func(srna, "rna_PythonProxyProperty_refine");
+  rna::StructBuilder srna = rna::add_struct(brna, "PythonProxyProperty", static_cast<const char *>(nullptr))
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Property").description("A property of a Python Proxy")
+      .refine_func("rna_PythonProxyProperty_refine");
 
-  prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Name", "");
-  RNA_def_struct_name_property(srna, prop);
-  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("name")
+      .sdna("name")
+      .label("Name").description("")
+      .name_property()
+      .editable(false)
+      .update(NC_LOGIC);
 
   /* Boolean */
-  srna = RNA_def_struct(brna, "ProxyBooleanProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Boolean Property", "A boolean property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyBooleanProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Boolean Property").description("A boolean property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "boolval", 1);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("value")
+      .sdna("boolval", 1)
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Int */
-  srna = RNA_def_struct(brna, "ProxyIntProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Integer Property", "An integer property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyIntProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Integer Property").description("An integer property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "intval");
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("value")
+      .sdna("intval")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Float */
-  srna = RNA_def_struct(brna, "ProxyFloatProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Float Property", "A float property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyFloatProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Float Property").description("A float property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "floatval");
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("value")
+      .sdna("floatval")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* String */
-  srna = RNA_def_struct(brna, "ProxyStringProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy String Property", "A string property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyStringProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy String Property").description("A string property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "strval");
-  RNA_def_property_string_maxlength(prop, MAX_PROPSTRING);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("value")
+      .sdna("strval")
+      .maxlength(MAX_PROPSTRING)
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Set */
-  srna = RNA_def_struct(brna, "ProxySetProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(srna, "Python Proxy Set Property", "A set property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxySetProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Set Property").description("A set property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, empty_items);
-  RNA_def_property_enum_funcs(prop,
-                              "rna_ProxySetProperty_get",
-                              "rna_ProxySetProperty_set",
-                              "rna_ProxySetProperty_itemf");
-  RNA_def_property_enum_default(prop, 0);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("value")
+      .items(empty_items)
+      .funcs("rna_ProxySetProperty_get", "rna_ProxySetProperty_set", "rna_ProxySetProperty_itemf")
+      .default_value(0)
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Vector 2D */
-  srna = RNA_def_struct(brna, "ProxyVector2DProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Vector 2D Property", "A 2D vector property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyVector2DProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Vector 2D Property").description("A 2D vector property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_COORDS);
-  RNA_def_property_float_sdna(prop, nullptr, "vec");
-  RNA_def_property_array(prop, 2);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("value", 2, PROP_COORDS)
+      .sdna("vec")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Vector 3D */
-  srna = RNA_def_struct(brna, "ProxyVector3DProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Vector 3D Property", "A 3D vector property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyVector3DProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Vector 3D Property").description("A 3D vector property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_COORDS);
-  RNA_def_property_float_sdna(prop, nullptr, "vec");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("value", 3, PROP_COORDS)
+      .sdna("vec")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Vector 4D */
-  srna = RNA_def_struct(brna, "ProxyVector4DProperty", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Vector 4D Property", "A 4D vector property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyVector4DProperty", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Vector 4D Property").description("A 4D vector property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_COORDS);
-  RNA_def_property_float_sdna(prop, nullptr, "vec");
-  RNA_def_property_array(prop, 4);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("value", 4, PROP_COORDS)
+      .sdna("vec")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Color 3 */
-  srna = RNA_def_struct(brna, "ProxyColor3Property", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Color 3 Property", "A 3 channels color property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyColor3Property", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Color 3 Property").description("A 3 channels color property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_COLOR);
-  RNA_def_property_float_sdna(prop, nullptr, "vec");
-  RNA_def_property_array(prop, 3);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("value", 3, PROP_COLOR)
+      .sdna("vec")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
   /* Color 4 */
-  srna = RNA_def_struct(brna, "ProxyColor4Property", "PythonProxyProperty");
-  RNA_def_struct_sdna(srna, "PythonProxyProperty");
-  RNA_def_struct_ui_text(
-      srna, "Python Proxy Color 4 Property", "A 4 channels color property of a Python Proxy");
+  srna = rna::add_struct(brna, "ProxyColor4Property", "PythonProxyProperty")
+      .sdna("PythonProxyProperty")
+      .label("Python Proxy Color 4 Property").description("A 4 channels color property of a Python Proxy");
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_COLOR);
-  RNA_def_property_float_sdna(prop, nullptr, "vec");
-  RNA_def_property_array(prop, 4);
-  RNA_def_property_ui_text(prop, "Value", "Property value");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float_array("value", 4, PROP_COLOR)
+      .sdna("vec")
+      .label("Value").description("Property value")
+      .update(NC_LOGIC);
 
 #  define PT_DEF(name, lower, upper) \
-    srna = RNA_def_struct(brna, STRINGIFY(Proxy##name##Property), "PythonProxyProperty"); \
-    RNA_def_struct_sdna(srna, "PythonProxyProperty"); \
-    RNA_def_struct_ui_text(srna, \
-                           STRINGIFY(Python Proxy##name##Property), \
-                           STRINGIFY(name##property of a Python Proxy)); \
-    prop = RNA_def_property(srna, "value", PROP_POINTER, PROP_NONE); \
-    RNA_def_property_pointer_sdna(prop, nullptr, STRINGIFY(lower)); \
-    RNA_def_property_struct_type(prop, STRINGIFY(name)); \
-    RNA_def_property_ui_text(prop, "Value", "Property value"); \
-    RNA_def_property_flag(prop, PROP_EDITABLE); \
-    RNA_def_property_update(prop, NC_LOGIC, nullptr);
+    rna::add_struct(brna, STRINGIFY(Proxy##name##Property), "PythonProxyProperty") \
+      .sdna("PythonProxyProperty") \
+      .label("Python Proxy" STRINGIFY(name) " Property") \
+      .description(STRINGIFY(name) " property of a Python Proxy") \
+      .add_pointer("value") \
+        .sdna(STRINGIFY(lower)) \
+        .struct_type(STRINGIFY(name)) \
+        .label("Value").description("Property value") \
+        .editable() \
+        .update(NC_LOGIC);
 
   POINTER_TYPES
 #  undef PT_DEF

@@ -1001,10 +1001,11 @@ void RNA_def_collections(BlenderRNA *brna)
       .update(NC_OBJECT | ND_DRAW, "rna_Collection_instance_offset_update");
 
   /* UPBGE */
-  prop = RNA_def_property(srna, "use_collection_spawn", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", COLLECTION_IS_SPAWNED);
-  RNA_def_property_ui_text(prop, "Instance Spawn", "Spawn behaviour when instanced");
-  RNA_def_property_update(prop, NC_OBJECT | ND_DRAW, "rna_Collection_flag_update");
+  srna.add_bool("use_collection_spawn")
+      .sdna("flag", COLLECTION_IS_SPAWNED)
+      .label("Instance Spawn")
+      .description("Spawn behaviour when instanced")
+      .update(NC_OBJECT | ND_DRAW, "rna_Collection_flag_update");
   /*********/
 
   prop = srna.add_collection("objects")

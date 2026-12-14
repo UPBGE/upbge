@@ -37,6 +37,7 @@
 #include "WM_types.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "ED_object.hh"
@@ -112,7 +113,11 @@ void OBJECT_OT_lod_remove(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  ot->prop = RNA_def_int(ot->srna, "index", 1, 1, INT_MAX, "Index", "", 1, INT_MAX);
+  ot->prop = rna::StructBuilder(ot->srna)
+                 .add_int("index")
+                 .default_value(1)
+                 .range(1, INT_MAX)
+                 .label("Index");
 }
 
 }  // namespace blender::ed::object

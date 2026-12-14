@@ -2783,9 +2783,15 @@ rna::EnumPropertyBuilder &rna::EnumPropertyBuilder::native_type(const char *nati
   return *this;
 }
 
-rna::EnumPropertyBuilder &rna::EnumPropertyBuilder::items(const Span<EnumPropertyItem> items)
+rna::EnumPropertyBuilder &rna::EnumPropertyBuilder::items(
+    const Span<EnumPropertyItem> input_items)
 {
   int i, defaultfound = 0, defaultflag = 0;
+  Span<EnumPropertyItem> items = input_items;
+  if (!items.is_empty() && items[items.size() - 1].identifier == nullptr) {
+    /* Legacy enum item arrays use a null-identifier terminator; spans do not. */
+    items = items.take_front(items.size() - 1);
+  }
 
 #ifndef RNA_RUNTIME
   StructRNA *srna = DefRNA.laststruct;

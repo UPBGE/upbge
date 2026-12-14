@@ -37,6 +37,7 @@
 #include "BLT_translation.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 
@@ -146,14 +147,12 @@ static int rna_Sensor_controllers_length(PointerRNA *ptr)
   return (int)sens->totlinks;
 }
 
-const EnumPropertyItem *rna_Sensor_type_itemf(bContext *C,
+Span<EnumPropertyItem> rna_Sensor_type_itemf(bContext *C,
                                               PointerRNA *ptr,
                                               PropertyRNA */*prop*/,
-                                              bool *r_free)
+                                              Vector<EnumPropertyItem> &r_items)
 {
-  EnumPropertyItem *item = nullptr;
   Object *ob = nullptr;
-  int totitem = 0;
 
   if (ptr->type == RNA_Sensor || RNA_struct_is_a(ptr->type, RNA_Sensor)) {
     ob = (Object *)ptr->owner_id;
@@ -164,32 +163,29 @@ const EnumPropertyItem *rna_Sensor_type_itemf(bContext *C,
   }
 
   /* Keep the RNA items in alphabetic order */
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_ACTUATOR);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_ALWAYS);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_ACTUATOR);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_ALWAYS);
 
   if (ob != nullptr) {
     if (ob->type == OB_ARMATURE) {
-      RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_ARMATURE);
+      RNA_enum_items_add_value(r_items, sensor_type_items, SENS_ARMATURE);
     }
   }
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_COLLISION);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_DELAY);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_JOYSTICK);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_KEYBOARD);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_MESSAGE);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_MOUSE);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_MOVEMENT);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_NEAR);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_PROPERTY);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_RADAR);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_RANDOM);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_RAY);
-  RNA_enum_items_add_value(&item, &totitem, sensor_type_items, SENS_TOUCH);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_COLLISION);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_DELAY);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_JOYSTICK);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_KEYBOARD);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_MESSAGE);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_MOUSE);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_MOVEMENT);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_NEAR);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_PROPERTY);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_RADAR);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_RANDOM);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_RAY);
+  RNA_enum_items_add_value(r_items, sensor_type_items, SENS_TOUCH);
 
-  RNA_enum_item_end(&item, &totitem);
-  *r_free = true;
-
-  return item;
+  return r_items;
 }
 
 static void rna_Sensor_keyboard_key_set(struct PointerRNA *ptr, int value)
@@ -285,145 +281,118 @@ namespace blender {
 
 static void rna_def_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "Sensor", nullptr);
-  RNA_def_struct_ui_text(srna, "Sensor", "Game engine logic brick to detect events");
-  RNA_def_struct_sdna(srna, "bSensor");
-  RNA_def_struct_refine_func(srna, "rna_Sensor_refine");
+  rna::StructBuilder srna = rna::add_struct(brna, "Sensor", static_cast<const char *>(nullptr))
+      .label("Sensor").description("Game engine logic brick to detect events")
+      .sdna("bSensor")
+      .refine_func("rna_Sensor_refine");
 
-  prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
-  RNA_def_property_ui_text(prop, "Name", "Sensor name");
-  RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_Sensor_name_set");
-  RNA_def_struct_name_property(srna, prop);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("name")
+      .label("Name").description("Sensor name")
+      .funcs(nullptr, nullptr, "rna_Sensor_name_set")
+      .name_property()
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_enum_items(prop, sensor_type_items);
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_Sensor_type_set", "rna_Sensor_type_itemf");
-  RNA_def_property_ui_text(prop, "Type", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("type")
+      .animatable(false)
+      .items(sensor_type_items)
+      .funcs(nullptr, "rna_Sensor_type_set", "rna_Sensor_type_itemf")
+      .label("Type").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "pin", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SENS_PIN);
-  RNA_def_property_ui_text(
-      prop, "Pinned", "Display when not linked to a visible states controller");
-  RNA_def_property_ui_icon(prop, ICON_UNPINNED, 1);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("pin")
+      .sdna("flag", SENS_PIN)
+      .label("Pinned").description("Display when not linked to a visible states controller")
+      .icon(ICON_UNPINNED, 1)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "active", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", SENS_DEACTIVATE);
-  RNA_def_property_ui_text(prop, "Active", "Set active state of the sensor");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("active")
+      .sdna_negative("flag", SENS_DEACTIVATE)
+      .label("Active").description("Set active state of the sensor")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "show_expanded", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SENS_SHOW);
-  RNA_def_property_ui_text(prop, "Expanded", "Set sensor expanded in the user interface");
-  RNA_def_property_ui_icon(prop, ICON_TRIA_RIGHT, 1);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("show_expanded")
+      .sdna("flag", SENS_SHOW)
+      .label("Expanded").description("Set sensor expanded in the user interface")
+      .icon(ICON_TRIA_RIGHT, 1)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "invert", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_ui_text(prop, "Invert Output", "Invert the level(output) of this sensor");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("invert")
+      .label("Invert Output").description("Invert the level(output) of this sensor")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_level", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "level", 1);
-  RNA_def_property_ui_text(prop,
-                           "Level",
-                           "Level detector, trigger controllers of new states "
-                           "(only applicable upon logic state transition)");
-  RNA_def_property_boolean_funcs(prop, nullptr, "rna_Sensor_level_set");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_level")
+      .sdna("level", 1)
+      .label("Level").description("Level detector, trigger controllers of new states "
+                           "(only applicable upon logic state transition)")
+      .funcs(nullptr, "rna_Sensor_level_set")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_pulse_true_level", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "pulse", SENS_PULSE_REPEAT);
-  RNA_def_property_ui_text(
-      prop, "Pulse True Level", "Activate TRUE level triggering (pulse mode)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_pulse_true_level")
+      .sdna("pulse", SENS_PULSE_REPEAT)
+      .label("Pulse True Level").description("Activate TRUE level triggering (pulse mode)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_pulse_false_level", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "pulse", SENS_NEG_PULSE_MODE);
-  RNA_def_property_ui_text(
-      prop, "Pulse False Level", "Activate FALSE level triggering (pulse mode)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_pulse_false_level")
+      .sdna("pulse", SENS_NEG_PULSE_MODE)
+      .label("Pulse False Level").description("Activate FALSE level triggering (pulse mode)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "tick_skip", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "freq");
-  RNA_def_property_ui_text(
-      prop,
-      "Skip",
-      "Number of logic ticks skipped between 2 active pulses "
-      "(0 = pulse every logic tick, 1 = skip 1 logic tick between pulses, etc.)");
-  RNA_def_property_range(prop, 0, 10000);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("tick_skip")
+      .sdna("freq")
+      .label("Skip").description("Number of logic ticks skipped between 2 active pulses "
+      "(0 = pulse every logic tick, 1 = skip 1 logic tick between pulses, etc.)")
+      .range(0, 10000)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_tap", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "tap", 1);
-  RNA_def_property_boolean_funcs(prop, nullptr, "rna_Sensor_tap_set");
-  RNA_def_property_ui_text(
-      prop, "Tap", "Trigger controllers only for an instant, even while the sensor remains true");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_tap")
+      .sdna("tap", 1)
+      .funcs(nullptr, "rna_Sensor_tap_set")
+      .label("Tap").description("Trigger controllers only for an instant, even while the sensor remains true")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "controllers", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "links", nullptr);
-  RNA_def_property_struct_type(prop, "Controller");
-  RNA_def_property_ui_text(
-      prop, "Controllers", "The list containing the controllers connected to the sensor");
-  RNA_def_property_collection_funcs(prop,
-                                    "rna_Sensor_controllers_begin",
-                                    "rna_iterator_array_next",
-                                    "rna_iterator_array_end",
-                                    "rna_iterator_array_dereference_get",
-                                    "rna_Sensor_controllers_length",
-                                    nullptr,
-                                    nullptr,
-                                    nullptr);
+  srna.add_collection("controllers")
+      .sdna("links")
+      .struct_type("Controller")
+      .label("Controllers").description("The list containing the controllers connected to the sensor")
+      .funcs("rna_Sensor_controllers_begin", "rna_iterator_array_next", "rna_iterator_array_end", "rna_iterator_array_dereference_get", "rna_Sensor_controllers_length", nullptr, nullptr, nullptr);
 
   RNA_api_sensor(srna);
 }
 
 static void rna_def_always_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  srna = RNA_def_struct(brna, "AlwaysSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Always Sensor", "Sensor to generate continuous pulses");
+  rna::StructBuilder srna = rna::add_struct(brna, "AlwaysSensor", "Sensor")
+      .label("Always Sensor").description("Sensor to generate continuous pulses");
 }
 
 static void rna_def_near_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "NearSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Near Sensor", "Sensor to detect nearby objects");
-  RNA_def_struct_sdna_from(srna, "bNearSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "NearSensor", "Sensor")
+      .label("Near Sensor").description("Sensor to detect nearby objects")
+      .sdna_from("bNearSensor", "data");
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(
-      prop, "Property", "Only look for objects with this property (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("name")
+      .label("Property").description("Only look for objects with this property (blank = all objects)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "distance", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "dist");
-  RNA_def_property_ui_text(prop, "Distance", "Trigger distance");
-  RNA_def_property_range(prop, 0.0f, 10000.0f);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("distance")
+      .sdna("dist")
+      .label("Distance").description("Trigger distance")
+      .range(0.0f, 10000.0f)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "reset_distance", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "resetdist");
-  RNA_def_property_ui_text(
-      prop, "Reset Distance", "The distance where the sensor forgets the actor");
-  RNA_def_property_range(prop, 0.0f, 10000.0f);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("reset_distance")
+      .sdna("resetdist")
+      .label("Reset Distance").description("The distance where the sensor forgets the actor")
+      .range(0.0f, 10000.0f)
+      .update(NC_LOGIC);
 }
 
 static void rna_def_mouse_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem mouse_event_items[] = {
       {BL_SENS_MOUSE_LEFT_BUTTON, "LEFTCLICK", 0, "Left Button", ""},
@@ -453,109 +422,98 @@ static void rna_def_mouse_sensor(BlenderRNA *brna)
        "Use a material for ray intersections"},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "MouseSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Mouse Sensor", "Sensor to detect mouse events");
-  RNA_def_struct_sdna_from(srna, "bMouseSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "MouseSensor", "Sensor")
+      .label("Mouse Sensor").description("Sensor to detect mouse events")
+      .sdna_from("bMouseSensor", "data");
 
-  prop = RNA_def_property(srna, "mouse_event", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, mouse_event_items);
-  RNA_def_property_ui_text(
-      prop, "Mouse Event", "Type of event this mouse sensor should trigger on");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("mouse_event")
+      .sdna("type")
+      .items(mouse_event_items)
+      .label("Mouse Event").description("Type of event this mouse sensor should trigger on")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_pulse", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SENS_MOUSE_FOCUS_PULSE);
-  RNA_def_property_ui_text(
-      prop, "Pulse", "Moving the mouse over a different object generates a pulse");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_pulse")
+      .sdna("flag", SENS_MOUSE_FOCUS_PULSE)
+      .label("Pulse").description("Moving the mouse over a different object generates a pulse")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_material", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_bitflag_sdna(prop, nullptr, "mode");
-  RNA_def_property_enum_items(prop, prop_mouse_type_items);
-  RNA_def_property_ui_text(prop, "M/P", "Toggle collision on material or property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("use_material")
+      .sdna_bitflag("mode")
+      .items(prop_mouse_type_items)
+      .label("M/P").description("Toggle collision on material or property")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "propname");
-  RNA_def_property_ui_text(
-      prop, "Property", "Only look for objects with this property (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("propname")
+      .label("Property").description("Only look for objects with this property (blank = all objects)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "material", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "matname");
-  RNA_def_property_ui_text(
-      prop, "Material", "Only look for objects with this material (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("material")
+      .sdna("matname")
+      .label("Material").description("Only look for objects with this material (blank = all objects)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_x_ray", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SENS_RAY_XRAY);
-  RNA_def_property_ui_text(
-      prop, "X-Ray", "Toggle X-Ray option (see through objects that don't have the property)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_x_ray")
+      .sdna("flag", SENS_RAY_XRAY)
+      .label("X-Ray").description("Toggle X-Ray option (see through objects that don't have the property)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "mask", PROP_BOOLEAN, PROP_LAYER_MEMBER);
-  RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "mask", 1 << 0, OB_MAX_COL_MASKS);
-  RNA_def_property_ui_text(prop, "Mask", "Mask filter compared with object's collision group");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool_array("mask", OB_MAX_COL_MASKS, PROP_LAYER_MEMBER)
+      .sdna_bitset("mask", 1 << 0)
+      .label("Mask").description("Mask filter compared with object's collision group")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_keyboard_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "KeyboardSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Keyboard Sensor", "Sensor to detect keyboard events");
-  RNA_def_struct_sdna_from(srna, "bKeyboardSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "KeyboardSensor", "Sensor")
+      .label("Keyboard Sensor").description("Sensor to detect keyboard events")
+      .sdna_from("bKeyboardSensor", "data");
 
-  prop = RNA_def_property(srna, "key", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "key");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_Sensor_keyboard_key_set", nullptr);
-  RNA_def_property_ui_text(prop, "Key", "");
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_WINDOWMANAGER);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("key")
+      .sdna("key")
+      .items(rna_enum_event_type_items)
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .funcs(nullptr, "rna_Sensor_keyboard_key_set", nullptr)
+      .label("Key").description("")
+      .translation_context(BLT_I18NCONTEXT_ID_WINDOWMANAGER)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "modifier_key_1", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "qual");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_Sensor_keyboard_modifier_set", nullptr);
-  RNA_def_property_ui_text(prop, "Modifier Key", "Modifier key code");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("modifier_key_1")
+      .sdna("qual")
+      .items(rna_enum_event_type_items)
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .funcs(nullptr, "rna_Sensor_keyboard_modifier_set", nullptr)
+      .label("Modifier Key").description("Modifier key code")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "modifier_key_2", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "qual2");
-  RNA_def_property_enum_items(prop, rna_enum_event_type_items);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_enum_funcs(prop, nullptr, "rna_Sensor_keyboard_modifier2_set", nullptr);
-  RNA_def_property_ui_text(prop, "Second Modifier Key", "Modifier key code");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("modifier_key_2")
+      .sdna("qual2")
+      .items(rna_enum_event_type_items)
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .funcs(nullptr, "rna_Sensor_keyboard_modifier2_set", nullptr)
+      .label("Second Modifier Key").description("Modifier key code")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "target", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "targetName");
-  RNA_def_property_ui_text(
-      prop, "Target", "Property that receives the keystrokes in case a string is logged");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("target")
+      .sdna("targetName")
+      .label("Target").description("Property that receives the keystrokes in case a string is logged")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "log", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "toggleName");
-  RNA_def_property_ui_text(
-      prop, "Log Toggle", "Property that indicates whether to log keystrokes as a string");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("log")
+      .sdna("toggleName")
+      .label("Log Toggle").description("Property that indicates whether to log keystrokes as a string")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_all_keys", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "type", 1);
-  RNA_def_property_ui_text(prop, "All Keys", "Trigger this sensor on any keystroke");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_all_keys")
+      .sdna("type", 1)
+      .label("All Keys").description("Trigger this sensor on any keystroke")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_property_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
   static const EnumPropertyItem prop_type_items[] = {
       {SENS_PROP_EQUAL, "PROPEQUAL", 0, "Equal", ""},
       {SENS_PROP_NEQUAL, "PROPNEQUAL", 0, "Not Equal", ""},
@@ -566,45 +524,39 @@ static void rna_def_property_sensor(BlenderRNA *brna)
       {SENS_PROP_GREATERTHAN, "PROPGREATERTHAN", 0, "Greater Than", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "PropertySensor", "Sensor");
-  RNA_def_struct_ui_text(
-      srna, "Property Sensor", "Sensor to detect values and changes in values of properties");
-  RNA_def_struct_sdna_from(srna, "bPropertySensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "PropertySensor", "Sensor")
+      .label("Property Sensor").description("Sensor to detect values and changes in values of properties")
+      .sdna_from("bPropertySensor", "data");
 
-  prop = RNA_def_property(srna, "evaluation_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Evaluation Type", "Type of property evaluation");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("evaluation_type")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Evaluation Type").description("Type of property evaluation")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Property", "");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("name")
+      .label("Property").description("")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "value", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "value");
-  RNA_def_property_ui_text(
-      prop,
-      "Value",
-      "Check for this value in types in Equal, Not Equal, Less Than and Greater Than types");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("value")
+      .sdna("value")
+      .label("Value").description("Check for this value in types in Equal, Not Equal, Less Than and Greater Than types")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "value_min", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "value");
-  RNA_def_property_ui_text(prop, "Minimum Value", "Minimum value in Interval type");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("value_min")
+      .sdna("value")
+      .label("Minimum Value").description("Minimum value in Interval type")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "value_max", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "maxvalue");
-  RNA_def_property_ui_text(prop, "Maximum Value", "Maximum value in Interval type");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("value_max")
+      .sdna("maxvalue")
+      .label("Maximum Value").description("Maximum value in Interval type")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_armature_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
   static const EnumPropertyItem prop_type_items[] = {
       {SENS_ARM_STATE_CHANGED, "STATECHG", 0, "State Changed", ""},
       {SENS_ARM_LIN_ERROR_BELOW, "LINERRORBELOW", 0, "Lin error below", ""},
@@ -613,142 +565,114 @@ static void rna_def_armature_sensor(BlenderRNA *brna)
       {SENS_ARM_ROT_ERROR_ABOVE, "ROTERRORABOVE", 0, "Rot error above", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "ArmatureSensor", "Sensor");
-  RNA_def_struct_ui_text(
-      srna, "Armature Sensor", "Sensor to detect values and changes in values of IK solver");
-  RNA_def_struct_sdna_from(srna, "bArmatureSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "ArmatureSensor", "Sensor")
+      .label("Armature Sensor").description("Sensor to detect values and changes in values of IK solver")
+      .sdna_from("bArmatureSensor", "data");
 
-  prop = RNA_def_property(srna, "test_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, prop_type_items);
-  RNA_def_property_ui_text(prop, "Test", "Type of value and test");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("test_type")
+      .sdna("type")
+      .items(prop_type_items)
+      .label("Test").description("Type of value and test")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "bone", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "posechannel");
-  RNA_def_property_ui_text(prop, "Bone Name", "Identify the bone to check value from");
-  RNA_def_property_update(prop, NC_LOGIC, "rna_Sensor_Armature_update");
+  srna.add_string("bone")
+      .sdna("posechannel")
+      .label("Bone Name").description("Identify the bone to check value from")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "constraint", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "constraint");
-  RNA_def_property_ui_text(
-      prop, "Constraint Name", "Identify the bone constraint to check value from");
-  RNA_def_property_update(prop, NC_LOGIC, "rna_Sensor_Armature_update");
+  srna.add_string("constraint")
+      .sdna("constraint")
+      .label("Constraint Name").description("Identify the bone constraint to check value from")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "value", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "value");
-  RNA_def_property_ui_text(prop, "Compare Value", "Value to be used in comparison");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("value")
+      .sdna("value")
+      .label("Compare Value").description("Value to be used in comparison")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_actuator_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "ActuatorSensor", "Sensor");
-  RNA_def_struct_ui_text(
-      srna, "Actuator Sensor", "Sensor to detect state modifications of actuators");
-  RNA_def_struct_sdna_from(srna, "bActuatorSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "ActuatorSensor", "Sensor")
+      .label("Actuator Sensor").description("Sensor to detect state modifications of actuators")
+      .sdna_from("bActuatorSensor", "data");
 
   /* XXX if eventually have Logics using RNA 100%, we could use the actuator data-block isntead of
    * its name */
-  prop = RNA_def_property(srna, "actuator", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(
-      prop, "Actuator", "Actuator name, actuator active state modifications will be detected");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("actuator")
+      .sdna("name")
+      .label("Actuator").description("Actuator name, actuator active state modifications will be detected")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_delay_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "DelaySensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Delay Sensor", "Sensor to send delayed events");
-  RNA_def_struct_sdna_from(srna, "bDelaySensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "DelaySensor", "Sensor")
+      .label("Delay Sensor").description("Sensor to send delayed events")
+      .sdna_from("bDelaySensor", "data");
 
-  prop = RNA_def_property(srna, "delay", PROP_INT, PROP_NONE);
-  RNA_def_property_ui_text(
-      prop,
-      "Delay",
-      "Delay in number of logic tics before the positive trigger (default 60 per second)");
-  RNA_def_property_range(prop, 0, 5000);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("delay")
+      .label("Delay").description("Delay in number of logic tics before the positive trigger (default 60 per second)")
+      .range(0, 5000)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "duration", PROP_INT, PROP_NONE);
-  RNA_def_property_ui_text(
-      prop,
-      "Duration",
-      "If >0, delay in number of logic tics before the negative trigger following "
-      "the positive trigger");
-  RNA_def_property_range(prop, 0, 5000);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("duration")
+      .label("Duration").description("If >0, delay in number of logic tics before the negative trigger following "
+      "the positive trigger")
+      .range(0, 5000)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_repeat", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SENS_DELAY_REPEAT);
-  RNA_def_property_ui_text(
-      prop,
-      "Repeat",
-      "Toggle repeat option (if selected, the sensor restarts after Delay+Duration "
-      "logic tics)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_repeat")
+      .sdna("flag", SENS_DELAY_REPEAT)
+      .label("Repeat").description("Toggle repeat option (if selected, the sensor restarts after Delay+Duration "
+      "logic tics)")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_collision_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "CollisionSensor", "Sensor");
-  RNA_def_struct_ui_text(
-      srna,
-      "Collision Sensor",
-      "Sensor to detect objects colliding with the current object, with more settings than "
-      "the Touch sensor");
-  RNA_def_struct_sdna_from(srna, "bCollisionSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "CollisionSensor", "Sensor")
+      .label("Collision Sensor").description("Sensor to detect objects colliding with the current object, with more settings than " "the Touch sensor")
+      .sdna_from("bCollisionSensor", "data");
 
-  prop = RNA_def_property(srna, "use_pulse", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "mode", SENS_COLLISION_PULSE);
-  RNA_def_property_ui_text(
-      prop, "Pulse", "Change to the set of colliding objects generates pulse");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_pulse")
+      .sdna("mode", SENS_COLLISION_PULSE)
+      .label("Pulse").description("Change to the set of colliding objects generates pulse")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_material", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "mode", SENS_COLLISION_MATERIAL);
-  RNA_def_property_ui_text(prop, "M/P", "Toggle collision on material or property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_material")
+      .sdna("mode", SENS_COLLISION_MATERIAL)
+      .label("M/P").description("Toggle collision on material or property")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(
-      prop, "Property", "Only look for objects with this property (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("name")
+      .label("Property").description("Only look for objects with this property (blank = all objects)")
+      .update(NC_LOGIC);
 
   /*XXX to make a setFunction to create a lookup with all materials in Blend File (not only this
    * object mat.) */
-  prop = RNA_def_property(srna, "material", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "materialName");
-  RNA_def_property_ui_text(
-      prop, "Material", "Only look for objects with this material (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("material")
+      .sdna("materialName")
+      .label("Material").description("Only look for objects with this material (blank = all objects)")
+      .update(NC_LOGIC);
 
 #  if 0
 	/* XXX either use a data-block look up to store the string name (material)
 	 * or to do a doversion and use a material pointer. */
-	prop = RNA_def_property(srna, "material", PROP_POINTER, PROP_NONE);
-	RNA_def_property_struct_type(prop, "Material");
-	RNA_def_property_flag(prop, PROP_EDITABLE);
-	RNA_def_property_pointer_sdna(prop, nullptr, "ma");
-	RNA_def_property_ui_text(prop, "Material", "Only look for objects with this material (blank = all objects)");
+  srna.add_pointer("material")
+      .struct_type("Material")
+      .editable()
+      .sdna("ma")
+      .label("Material").description("Only look for objects with this material (blank = all objects)");
 #  endif
 }
 
 static void rna_def_radar_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
   static const EnumPropertyItem axis_items[] = {
       {SENS_RADAR_X_AXIS, "XAXIS", 0, "+X axis", ""},
       {SENS_RADAR_Y_AXIS, "YAXIS", 0, "+Y axis", ""},
@@ -758,56 +682,47 @@ static void rna_def_radar_sensor(BlenderRNA *brna)
       {SENS_RADAR_NEG_Z_AXIS, "NEGZAXIS", 0, "-Z axis", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "RadarSensor", "Sensor");
-  RNA_def_struct_ui_text(
-      srna,
-      "Radar Sensor",
-      "Sensor to detect objects in a cone shaped radar emanating from the current object");
-  RNA_def_struct_sdna_from(srna, "bRadarSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "RadarSensor", "Sensor")
+      .label("Radar Sensor").description("Sensor to detect objects in a cone shaped radar emanating from the current object")
+      .sdna_from("bRadarSensor", "data");
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(
-      prop, "Property", "Only look for objects with this property (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("name")
+      .label("Property").description("Only look for objects with this property (blank = all objects)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_items(prop, axis_items);
-  RNA_def_property_ui_text(prop, "Axis", "Along which axis the radar cone is cast");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("axis")
+      .items(axis_items)
+      .label("Axis").description("Along which axis the radar cone is cast")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "angle", PROP_FLOAT, PROP_ANGLE);
-  RNA_def_property_range(prop, 0.0, DEG2RADF(179.9f));
-  RNA_def_property_ui_text(prop, "Angle", "Opening angle of the radar cone");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("angle", PROP_ANGLE)
+      .range(0.0, DEG2RADF(179.9f))
+      .label("Angle").description("Opening angle of the radar cone")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "distance", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "range");
-  RNA_def_property_range(prop, 0.0, 10000.0);
-  RNA_def_property_ui_text(prop, "Distance", "Depth of the radar cone");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("distance")
+      .sdna("range")
+      .range(0.0, 10000.0)
+      .label("Distance").description("Depth of the radar cone")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_random_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "RandomSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Random Sensor", "Sensor to send random events");
-  RNA_def_struct_sdna_from(srna, "bRandomSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "RandomSensor", "Sensor")
+      .label("Random Sensor").description("Sensor to send random events")
+      .sdna_from("bRandomSensor", "data");
 
-  prop = RNA_def_property(srna, "seed", PROP_INT, PROP_NONE);
-  RNA_def_property_range(prop, 0, 1000);
-  RNA_def_property_ui_text(
-      prop, "Seed", "Initial seed of the generator (choose 0 for not random)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("seed")
+      .range(0, 1000)
+      .label("Seed").description("Initial seed of the generator (choose 0 for not random)")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_ray_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
   static const EnumPropertyItem axis_items[] = {
       {SENS_RAY_X_AXIS, "XAXIS", 0, "+X axis", ""},
       {SENS_RAY_Y_AXIS, "YAXIS", 0, "+Y axis", ""},
@@ -829,71 +744,61 @@ static void rna_def_ray_sensor(BlenderRNA *brna)
                                                           "Use a material for ray intersections"},
                                                          {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "RaySensor", "Sensor");
-  RNA_def_struct_ui_text(
-      srna,
-      "Ray Sensor",
-      "Sensor to detect intersections with a ray emanating from the current object");
-  RNA_def_struct_sdna_from(srna, "bRaySensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "RaySensor", "Sensor")
+      .label("Ray Sensor").description("Sensor to detect intersections with a ray emanating from the current object")
+      .sdna_from("bRaySensor", "data");
 
-  prop = RNA_def_property(srna, "ray_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_bitflag_sdna(prop, nullptr, "mode");
-  RNA_def_property_enum_items(prop, prop_ray_type_items);
-  RNA_def_property_ui_text(prop, "Ray Type", "Toggle collision on material or property");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("ray_type")
+      .sdna_bitflag("mode")
+      .items(prop_ray_type_items)
+      .label("Ray Type").description("Toggle collision on material or property")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "property", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "propname");
-  RNA_def_property_ui_text(
-      prop, "Property", "Only look for objects with this property (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("property")
+      .sdna("propname")
+      .label("Property").description("Only look for objects with this property (blank = all objects)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "material", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "matname");
-  RNA_def_property_ui_text(
-      prop, "Material", "Only look for objects with this material (blank = all objects)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("material")
+      .sdna("matname")
+      .label("Material").description("Only look for objects with this material (blank = all objects)")
+      .update(NC_LOGIC);
 
 #  if 0
 	/* XXX either use a data-block look up to store the string name (material)
 	 * or to do a doversion and use a material pointer. */
-	prop = RNA_def_property(srna, "material", PROP_POINTER, PROP_NONE);
-	RNA_def_property_struct_type(prop, "Material");
-	RNA_def_property_flag(prop, PROP_EDITABLE);
-	RNA_def_property_pointer_sdna(prop, nullptr, "ma");
-	RNA_def_property_ui_text(prop, "Material", "Only look for objects with this material (blank = all objects)");
+  srna.add_pointer("material")
+      .struct_type("Material")
+      .editable()
+      .sdna("ma")
+      .label("Material").description("Only look for objects with this material (blank = all objects)");
 #  endif
 
-  prop = RNA_def_property(srna, "use_x_ray", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "mode", SENS_RAY_XRAY);
-  RNA_def_property_ui_text(
-      prop,
-      "X-Ray Mode",
-      "Toggle X-Ray option (see through objects that don't have the property)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_x_ray")
+      .sdna("mode", SENS_RAY_XRAY)
+      .label("X-Ray Mode").description("Toggle X-Ray option (see through objects that don't have the property)")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "range", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_range(prop, 0.01, 10000.0);
-  RNA_def_property_ui_text(prop, "Range", "Sense objects no farther than this distance");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("range")
+      .range(0.01, 10000.0)
+      .label("Range").description("Sense objects no farther than this distance")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "axisflag");
-  RNA_def_property_enum_items(prop, axis_items);
-  RNA_def_property_ui_text(prop, "Axis", "Along which axis the ray is cast");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("axis")
+      .sdna("axisflag")
+      .items(axis_items)
+      .label("Axis").description("Along which axis the ray is cast")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "mask", PROP_BOOLEAN, PROP_LAYER_MEMBER);
-  RNA_def_property_boolean_bitset_array_sdna(prop, nullptr, "mask", 1 << 0, OB_MAX_COL_MASKS);
-  RNA_def_property_ui_text(prop, "Mask", "Mask filter compared with object's collision group");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool_array("mask", OB_MAX_COL_MASKS, PROP_LAYER_MEMBER)
+      .sdna_bitset("mask", 1 << 0)
+      .label("Mask").description("Mask filter compared with object's collision group")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_movement_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
-  static EnumPropertyItem axis_items[] = {{SENS_MOVEMENT_X_AXIS, "XAXIS", 0, "+X axis", ""},
+  static const EnumPropertyItem axis_items[] = {{SENS_MOVEMENT_X_AXIS, "XAXIS", 0, "+X axis", ""},
                                           {SENS_MOVEMENT_Y_AXIS, "YAXIS", 0, "+Y axis", ""},
                                           {SENS_MOVEMENT_Z_AXIS, "ZAXIS", 0, "+Z axis", ""},
                                           {SENS_MOVEMENT_NEG_X_AXIS, "NEGXAXIS", 0, "-X axis", ""},
@@ -902,51 +807,45 @@ static void rna_def_movement_sensor(BlenderRNA *brna)
                                           {SENS_MOVEMENT_ALL_AXIS, "ALLAXIS", 0, "All axis", ""},
                                           {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "MovementSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Movement Sensor", "Sensor to detect if the owner has moved");
-  RNA_def_struct_sdna_from(srna, "bMovementSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "MovementSensor", "Sensor")
+      .label("Movement Sensor").description("Sensor to detect if the owner has moved")
+      .sdna_from("bMovementSensor", "data");
 
-  prop = RNA_def_property(srna, "axis", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "axisflag");
-  RNA_def_property_enum_items(prop, axis_items);
-  RNA_def_property_ui_text(prop, "Axis", "Along which axis movement has to be detected");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("axis")
+      .sdna("axisflag")
+      .items(axis_items)
+      .label("Axis").description("Along which axis movement has to be detected")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_local", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "localflag", SENS_MOVEMENT_LOCAL);
-  RNA_def_property_ui_text(prop, "Local", "Toggle beetween local/global coordinates");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_local")
+      .sdna("localflag", SENS_MOVEMENT_LOCAL)
+      .label("Local").description("Toggle beetween local/global coordinates")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "threshold", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "threshold");
-  RNA_def_property_float_default(prop, 0.01f);
-  RNA_def_property_ui_text(prop, "Threshold", "Set Threshold");
-  RNA_def_property_range(prop, 0.001f, 10000.0f);
-  RNA_def_property_ui_range(prop, 0.001, 10000.0, 0.1, 3);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_float("threshold")
+      .sdna("threshold")
+      .default_value(0.01f)
+      .label("Threshold").description("Set Threshold")
+      .range(0.001f, 10000.0f)
+      .soft_range(0.001, 10000.0).step(0.1).precision(3)
+      .update(NC_LOGIC);
 }
 
 static void rna_def_message_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
-  srna = RNA_def_struct(brna, "MessageSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Message Sensor", "Sensor to detect incoming messages");
-  RNA_def_struct_sdna_from(srna, "bMessageSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "MessageSensor", "Sensor")
+      .label("Message Sensor").description("Sensor to detect incoming messages")
+      .sdna_from("bMessageSensor", "data");
 
-  prop = RNA_def_property(srna, "subject", PROP_STRING, PROP_NONE);
-  RNA_def_property_ui_text(prop,
-                           "Subject",
-                           "Optional subject filter: only accept messages with this subject, "
-                           "or empty to accept all");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_string("subject")
+      .label("Subject").description("Optional subject filter: only accept messages with this subject, "
+                           "or empty to accept all")
+      .update(NC_LOGIC);
 }
 
 static void rna_def_joystick_sensor(BlenderRNA *brna)
 {
-  StructRNA *srna;
-  PropertyRNA *prop;
 
   static const EnumPropertyItem event_type_joystick_items[] = {
       {SENS_JOY_AXIS, "STICK_DIRECTIONS", 0, "Stick Directions", ""},
@@ -955,7 +854,7 @@ static void rna_def_joystick_sensor(BlenderRNA *brna)
       {SENS_JOY_BUTTON, "BUTTONS", 0, "Buttons", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  static EnumPropertyItem axis_items[] = {
+  static const EnumPropertyItem axis_items[] = {
       {SENS_JOY_LEFT_STICK, "LEFT_STICK", 0, "Left Stick", ""},
       {SENS_JOY_RIGHT_STICK, "RIGHT_STICK", 0, "Right Stick", ""},
       {0, nullptr, 0, nullptr, nullptr}};
@@ -972,14 +871,14 @@ static void rna_def_joystick_sensor(BlenderRNA *brna)
       {SENS_JOY_RIGHT_SHOULDER_TRIGGER, "RIGHT_SHOULDER_TRIGGER", 0, "Right Shoulder Trigger", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  static EnumPropertyItem axis_single_items[] = {
+  static const EnumPropertyItem axis_single_items[] = {
       {SENS_JOY_LEFT_STICK_HORIZONTAL, "LEFT_STICK_HORIZONTAL", 0, "Left Stick Horizontal", ""},
       {SENS_JOY_LEFT_STICK_VERTICAL, "LEFT_STICK_VERTICAL", 0, "Left Stick Vertical", ""},
       {SENS_JOY_RIGHT_STICK_HORIZONTAL, "RIGHT_STICK_HORIZONTAL", 0, "Right Stick Horizontal", ""},
       {SENS_JOY_RIGHT_STICK_VERTICAL, "RIGHT_STICK_VERTICAL", 0, "Right Stick Vertical", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  static EnumPropertyItem button_items[] = {
+  static const EnumPropertyItem button_items[] = {
       {SENS_JOY_BUTTON_A, "BUTTON_A", 0, "A", ""},
       {SENS_JOY_BUTTON_B, "BUTTON_B", 0, "B", ""},
       {SENS_JOY_BUTTON_X, "BUTTON_X", 0, "X", ""},
@@ -997,71 +896,68 @@ static void rna_def_joystick_sensor(BlenderRNA *brna)
       {SENS_JOY_BUTTON_DPAD_RIGHT, "BUTTON_DPAD_RIGHT", 0, "Dpad Right", ""},
       {0, nullptr, 0, nullptr, nullptr}};
 
-  srna = RNA_def_struct(brna, "JoystickSensor", "Sensor");
-  RNA_def_struct_ui_text(srna, "Joystick Sensor", "Sensor to detect joystick events");
-  RNA_def_struct_sdna_from(srna, "bJoystickSensor", "data");
+  rna::StructBuilder srna = rna::add_struct(brna, "JoystickSensor", "Sensor")
+      .label("Joystick Sensor").description("Sensor to detect joystick events")
+      .sdna_from("bJoystickSensor", "data");
 
-  prop = RNA_def_property(srna, "joystick_index", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "joyindex");
-  RNA_def_property_ui_text(prop, "Joystick Index", "Which joystick to use");
-  RNA_def_property_range(prop, 0, SENS_JOY_MAXINDEX - 1);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("joystick_index")
+      .sdna("joyindex")
+      .label("Joystick Index").description("Which joystick to use")
+      .range(0, SENS_JOY_MAXINDEX - 1)
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "event_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
-  RNA_def_property_enum_items(prop, event_type_joystick_items);
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_UI_EVENTS);
-  RNA_def_property_ui_text(
-      prop, "Event Type", "The type of event this joystick sensor is triggered on");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("event_type")
+      .sdna("type")
+      .items(event_type_joystick_items)
+      .translation_context(BLT_I18NCONTEXT_UI_EVENTS)
+      .label("Event Type").description("The type of event this joystick sensor is triggered on")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "use_all_events", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SENS_JOY_ANY_EVENT);
-  RNA_def_property_ui_text(
-      prop, "All Events", "Triggered by all events on this joystick's current type (axis/button)");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_bool("use_all_events")
+      .sdna("flag", SENS_JOY_ANY_EVENT)
+      .label("All Events").description("Triggered by all events on this joystick's current type (axis/button)")
+      .update(NC_LOGIC);
 
   /* Button */
-  prop = RNA_def_property(srna, "button_number", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "button");
-  RNA_def_property_enum_items(prop, button_items);
-  RNA_def_property_ui_text(prop, "Button", "Which button to use");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("button_number")
+      .sdna("button")
+      .items(button_items)
+      .label("Button").description("Which button to use")
+      .update(NC_LOGIC);
 
   /* Axis */
-  prop = RNA_def_property(srna, "axis_number", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "axis");
-  RNA_def_property_enum_items(prop, axis_items);
-  RNA_def_property_ui_text(prop, "Stick", "Which Stick to use");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("axis_number")
+      .sdna("axis")
+      .items(axis_items)
+      .label("Stick").description("Which Stick to use")
+      .update(NC_LOGIC);
 
-  prop = RNA_def_property(srna, "axis_direction", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "axisf");
-  RNA_def_property_enum_items(prop, axis_direction_items);
-  RNA_def_property_ui_text(prop, "Stick Direction", "The direction of the stick");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("axis_direction")
+      .sdna("axisf")
+      .items(axis_direction_items)
+      .label("Stick Direction").description("The direction of the stick")
+      .update(NC_LOGIC);
 
   /* Triggers */
-  prop = RNA_def_property(srna, "axis_trigger_number", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "axis_single");
-  RNA_def_property_enum_items(prop, axis_trigger_items);
-  RNA_def_property_ui_text(prop, "Triggers", "Which trigger to detect");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("axis_trigger_number")
+      .sdna("axis_single")
+      .items(axis_trigger_items)
+      .label("Triggers").description("Which trigger to detect")
+      .update(NC_LOGIC);
 
   /* Single Axis */
-  prop = RNA_def_property(srna, "single_axis_number", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "axis_single");
-  RNA_def_property_enum_items(prop, axis_single_items);
-  RNA_def_property_ui_text(
-      prop, "Stick Axis", "Which stick single axis (vertical/horizontal/other) to detect");
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_enum("single_axis_number")
+      .sdna("axis_single")
+      .items(axis_single_items)
+      .label("Stick Axis").description("Which stick single axis (vertical/horizontal/other) to detect")
+      .update(NC_LOGIC);
 
   /* Common */
-  prop = RNA_def_property(srna, "axis_threshold", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "precision");
-  RNA_def_property_ui_text(prop, "Threshold", "Threshold minimum to detect the stick/trigger");
-  RNA_def_property_range(prop, 0, 32768);
-  RNA_def_property_update(prop, NC_LOGIC, nullptr);
+  srna.add_int("axis_threshold")
+      .sdna("precision")
+      .label("Threshold").description("Threshold minimum to detect the stick/trigger")
+      .range(0, 32768)
+      .update(NC_LOGIC);
 }
 
 void RNA_def_sensor(BlenderRNA *brna)
