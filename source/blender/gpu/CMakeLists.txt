@@ -22,10 +22,8 @@ set(INC
   ../draw/engines/eevee-game/shaders/infos
   ../draw/engines/gpencil
   ../draw/engines/gpencil/shaders/infos
-  ../draw/engines/image/shaders/infos
   ../draw/engines/overlay/shaders/infos
   ../draw/engines/select
-  ../draw/engines/select/shaders/infos
   ../draw/engines/workbench
   ../draw/engines/workbench/shaders/infos
   ../draw/intern
@@ -128,6 +126,7 @@ set(SRC
   shader_tool/intermediate.cc
   shader_tool/metadata.cc
   shader_tool/namespace.cc
+  shader_tool/preprocessor.cc
   shader_tool/processor.cc
   shader_tool/resource_table.cc
   shader_tool/string.cc
@@ -395,7 +394,6 @@ set(VULKAN_SRC
   vulkan/render_graph/nodes/vk_pipeline_data.hh
   vulkan/render_graph/nodes/vk_reset_query_pool_node.hh
   vulkan/render_graph/nodes/vk_synchronization_node.hh
-  vulkan/render_graph/nodes/vk_synchronize_host_write_node.hh
   vulkan/render_graph/nodes/vk_synchronize_readback_node.hh
   vulkan/render_graph/nodes/vk_update_buffer_node.hh
   vulkan/render_graph/nodes/vk_update_mipmaps_node.hh
@@ -567,7 +565,7 @@ set(GLSL_SRC
   shaders/gpu_shader_sequencer_widget.bsl.hh
   shaders/gpu_shader_sequencer_zebra.bsl.hh
 
-  shaders/gpu_shader_codegen_lib.glsl
+  shaders/gpu_shader_codegen_lib.bsl.hh
 
   shaders/python/gpu_shader_python_base.glsl
   shaders/python/gpu_shader_python_colorspace_lib.glsl
@@ -588,7 +586,7 @@ set(GLSL_SRC
   shaders/common/gpu_shader_fullscreen.bsl.hh
   shaders/common/gpu_shader_index_load_lib.glsl
   shaders/common/gpu_shader_index_load.bsl.hh
-  shaders/common/gpu_shader_index_range_lib.glsl
+  shaders/common/gpu_shader_index_range_lib.bsl.hh
   shaders/common/gpu_shader_math_angle.bsl.hh
   shaders/common/gpu_shader_math_axis_angle.bsl.hh
   shaders/common/gpu_shader_math_base.bsl.hh

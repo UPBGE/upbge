@@ -7,19 +7,26 @@
  */
 
 #include <fmt/format.h>
+#include <utility>
 #include <variant>
+
+#include "CLG_log.h"
 
 #include "BKE_compute_context_cache.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_node.hh"
+#include "BKE_node_tree_update.hh"
 #include "BKE_node_tree_zones.hh"
 #include "BKE_type_conversions.hh"
 
+#include "BLI_hash.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_stack.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 
+#include "NOD_builtin_closure_trees.hh"
 #include "NOD_menu_value.hh"
 #include "NOD_multi_function.hh"
 #include "NOD_node_declaration.hh"
@@ -27,6 +34,8 @@
 #include "NOD_shader_nodes_inline.hh"
 #include "NOD_shader_nodes_multi_function.hh"
 #include "NOD_socket.hh"
+
+static CLG_LogRef LOG = {"nodes.shader_inline"};
 
 namespace blender::nodes {
 namespace {
@@ -103,6 +112,19 @@ struct ClosureZoneValue {
   const ComputeContext *closure_creation_context = nullptr;
 };
 
+struct ColorRampClosureValue {
+  const ColorBand *color_ramp = nullptr;
+};
+
+struct CurveMappingClosureValue {
+  const CurveMapping *curve_mapping = nullptr;
+  ClosureSocketValueType type = ClosureSocketValueType::None;
+};
+
+struct ClosureValue {
+  std::variant<ClosureZoneValue, ColorRampClosureValue, CurveMappingClosureValue> value;
+};
+
 struct MultiInputValue {
   Vector<SocketValue, 0> values;
 };
@@ -118,7 +140,7 @@ struct SocketValue {
                LinkedSocketValue,
                InputSocketValue,
                PrimitiveSocketValue,
-               ClosureZoneValue,
+               ClosureValue,
                BundleSocketValuePtr,
                MultiInputValue>
       value;
@@ -179,6 +201,42 @@ struct SocketValue {
     }
     return std::nullopt;
   }
+
+  std::optional<ClosureValue> to_closure() const
+  {
+    if (const auto *closure_value = std::get_if<ClosureValue>(&this->value)) {
+      return *closure_value;
+    }
+    if (const auto *input_socket_value = std::get_if<InputSocketValue>(&this->value)) {
+      const bNodeSocket &socket = *input_socket_value->socket;
+      if (socket.type != SOCK_CLOSURE) {
+        return std::nullopt;
+      }
+      const auto &closure_socket_value = *socket.default_value_typed<bNodeSocketValueClosure>();
+      switch (closure_socket_value.type) {
+        case ClosureSocketValueType::None: {
+          return std::nullopt;
+        }
+        case ClosureSocketValueType::FloatCurve:
+        case ClosureSocketValueType::VectorCurves:
+        case ClosureSocketValueType::RGBCurves: {
+          if (!closure_socket_value.curve_mapping) {
+            return std::nullopt;
+          }
+          return ClosureValue{
+              CurveMappingClosureValue{closure_socket_value.curve_mapping,
+                                       ClosureSocketValueType(closure_socket_value.type)}};
+        }
+        case ClosureSocketValueType::ColorRamp: {
+          if (!closure_socket_value.color_ramp) {
+            return std::nullopt;
+          }
+          return ClosureValue{ColorRampClosureValue{closure_socket_value.color_ramp}};
+        }
+      }
+    }
+    return std::nullopt;
+  }
 };
 
 struct BundleSocketValue {
@@ -194,6 +252,20 @@ struct BundleSocketValue {
 struct PreservedZone {
   bNode *input_node = nullptr;
   bNode *output_node = nullptr;
+};
+
+/** Source feeding a linked input socket, used for node deduplication. */
+struct CanonicalSource {
+  /** Upstream node, resolved to its merge representative if it is scheduled for merging. */
+  const bNode *node = nullptr;
+  int output_socket_index = 0;
+
+  uint64_t hash() const
+  {
+    return get_default_hash(this->node, this->output_socket_index);
+  }
+
+  bool operator==(const CanonicalSource &other) const = default;
 };
 
 /**
@@ -284,6 +356,14 @@ class ShaderNodesInliner {
   };
   Vector<PendingError> pending_errors_;
 
+  /**
+   * Built-in closures for curve mappings and color ramps are implemented by temporarily building
+   * a fake closure that contains the corresponding node. This allows using the already existing
+   * code to constant-fold the closure or to flatten it.
+   */
+  Map<const ColorBand *, const bke::bNodeTreeZone *> color_ramp_closure_zones_;
+  Map<const CurveMapping *, const bke::bNodeTreeZone *> curve_mapping_closure_zones_;
+
  public:
   ShaderNodesInliner(const bNodeTree &src_tree,
                      bNodeTree &dst_tree,
@@ -357,6 +437,7 @@ class ShaderNodesInliner {
     }
 
     this->restore_zones_in_output_tree();
+    this->deduplicate_nodes();
     this->position_nodes_in_output_tree();
     this->flush_pending_errors();
     return true;
@@ -1012,7 +1093,7 @@ class ShaderNodesInliner {
       return;
     }
     /* Just store a reference to the closure. */
-    this->store_socket_value(socket, {ClosureZoneValue{zone, socket.context}});
+    this->store_socket_value(socket, {ClosureValue{ClosureZoneValue{zone, socket.context}}});
   }
 
   void handle_output_socket__evaluate_closure(const SocketInContext &socket)
@@ -1026,9 +1107,8 @@ class ShaderNodesInliner {
       this->schedule_socket(closure_input_socket);
       return;
     }
-    const ClosureZoneValue *closure_zone_value = std::get_if<ClosureZoneValue>(
-        &closure_input_value->value);
-    if (!closure_zone_value) {
+    const std::optional<ClosureValue> closure_value = closure_input_value->to_closure();
+    if (!closure_value.has_value()) {
       /* If the closure is null, the node behaves as if it is muted. */
       if (!this->handle_output_socket__internal_links(socket)) {
         this->store_socket_value_fallback(socket);
@@ -1043,9 +1123,37 @@ class ShaderNodesInliner {
       return;
     }
 
+    std::visit(
+        [&]<typename T>(const T &closure) {
+          if constexpr (std::is_same_v<T, ClosureZoneValue>) {
+            this->handle_output_socket__evaluate_closure__closure_zone(socket, closure);
+          }
+          else if constexpr (std::is_same_v<T, ColorRampClosureValue>) {
+            const bke::bNodeTreeZone &zone = this->get_color_ramp_closure_zone(
+                *closure.color_ramp);
+            this->handle_output_socket__evaluate_closure__closure_zone(
+                socket, ClosureZoneValue{&zone, nullptr});
+          }
+          else if constexpr (std::is_same_v<T, CurveMappingClosureValue>) {
+            const bke::bNodeTreeZone &zone = this->get_curve_mapping_closure_zone(
+                *closure.curve_mapping, closure.type);
+            this->handle_output_socket__evaluate_closure__closure_zone(
+                socket, ClosureZoneValue{&zone, nullptr});
+          }
+          else {
+            BLI_assert_unreachable_static_t(T);
+          }
+        },
+        closure_value->value);
+  }
+
+  void handle_output_socket__evaluate_closure__closure_zone(const SocketInContext &socket,
+                                                            const ClosureZoneValue &closure)
+  {
+    const NodeInContext evaluate_closure_node = socket.owner_node();
     const auto *evaluate_closure_storage = static_cast<const NodeEvaluateClosure *>(
         evaluate_closure_node->storage);
-    const bNode &closure_output_node = *closure_zone_value->zone->output_node();
+    const bNode &closure_output_node = *closure.zone->output_node();
     const auto &closure_storage = *static_cast<const NodeClosureOutput *>(
         closure_output_node.storage);
     const StringRef key = evaluate_closure_storage->output_items.items[socket->index()].name;
@@ -1054,18 +1162,16 @@ class ShaderNodesInliner {
     const ClosureSourceLocation closure_source_location{
         &closure_tree,
         closure_output_node.identifier,
-        closure_zone_value->closure_creation_context ?
-            closure_zone_value->closure_creation_context->hash() :
-            ComputeContextHash{},
-        closure_zone_value->closure_creation_context};
+        closure.closure_creation_context ? closure.closure_creation_context->hash() :
+                                           ComputeContextHash{},
+        closure.closure_creation_context};
     const bke::EvaluateClosureComputeContext &closure_eval_context =
         compute_context_cache_.for_evaluate_closure(socket.context,
                                                     evaluate_closure_node->identifier,
                                                     &socket->owner_tree(),
                                                     closure_source_location);
-    parent_zone_contexts_.add(&closure_eval_context, closure_zone_value->closure_creation_context);
-    this->schedule_side_effect_nodes_in_context(
-        closure_tree, closure_zone_value->zone, &closure_eval_context);
+    parent_zone_contexts_.add(&closure_eval_context, closure.closure_creation_context);
+    this->schedule_side_effect_nodes_in_context(closure_tree, closure.zone, &closure_eval_context);
 
     for (const int i : IndexRange(closure_storage.output_items.items_num)) {
       const NodeClosureOutputItem &item = closure_storage.output_items.items[i];
@@ -1079,6 +1185,27 @@ class ShaderNodesInliner {
       return;
     }
     this->store_socket_value_fallback(socket);
+  }
+
+  const bke::bNodeTreeZone &get_color_ramp_closure_zone(const ColorBand &color_ramp)
+  {
+    return *color_ramp_closure_zones_.lookup_or_add_cb(&color_ramp, [&]() {
+      const BuiltinClosureTree closure_tree = build_color_ramp_closure_tree(color_ramp,
+                                                                            NTREE_SHADER);
+      scope_.add_destruct_call([tree = closure_tree.tree]() { BKE_id_free(nullptr, &tree->id); });
+      return closure_tree.zone;
+    });
+  }
+
+  const bke::bNodeTreeZone &get_curve_mapping_closure_zone(const CurveMapping &curve_mapping,
+                                                           const ClosureSocketValueType type)
+  {
+    return *curve_mapping_closure_zones_.lookup_or_add_cb(&curve_mapping, [&]() {
+      const BuiltinClosureTree closure_tree = build_curve_mapping_closure_tree(
+          curve_mapping, type, NTREE_SHADER);
+      scope_.add_destruct_call([tree = closure_tree.tree]() { BKE_id_free(nullptr, &tree->id); });
+      return closure_tree.zone;
+    });
   }
 
   void handle_output_socket__closure_input(const SocketInContext &socket)
@@ -2316,7 +2443,7 @@ class ShaderNodesInliner {
       BLI_assert_unreachable();
       return;
     }
-    if (std::get_if<ClosureZoneValue>(&value.value)) {
+    if (std::get_if<ClosureValue>(&value.value)) {
       /* This type can't be assigned to a socket. One has to evaluate a closure. */
       BLI_assert_unreachable();
       return;
@@ -2447,6 +2574,241 @@ class ShaderNodesInliner {
       int &output_id = zone_type->get_corresponding_output_id(*copied_zone.input_node);
       output_id = copied_zone.output_node->identifier;
     }
+  }
+
+  /* Collects the canonical sources feeding an input. Sources are mapped through `replacements`
+   * because links are only rewired at the end of the pass. An upstream node may already be
+   * scheduled for merging but still be the `fromnode` of a link. Using its canonical
+   * representative lets inputs from merged-but-equivalent nodes compare equal. */
+  void collect_input_sources(const Map<bNode *, bNode *> &replacements,
+                             const bNodeSocket &input,
+                             Vector<CanonicalSource> &r_sources)
+  {
+    for (const bNodeLink *link : input.directly_linked_links()) {
+      if (!link->is_used() || link->fromnode == nullptr) {
+        continue;
+      }
+      r_sources.append(
+          {replacements.lookup_default(link->fromnode, link->fromnode), link->fromsock->index()});
+    }
+  }
+
+  bool nodes_can_be_merged(const Map<bNode *, bNode *> &replacements,
+                           const bNode &node_a,
+                           const bNode &node_b)
+  {
+    if (node_a.typeinfo != node_b.typeinfo) {
+      return false;
+    }
+    if (!node_a.typeinfo->deduplicate_equal(node_a, node_b)) {
+      return false;
+    }
+
+    /* Compare input sockets. Either both need to be linked to the same source(s), or both need
+     * to be unlinked with the same constant value. */
+    const Span<const bNodeSocket *> a_inputs = node_a.input_sockets();
+    const Span<const bNodeSocket *> b_inputs = node_b.input_sockets();
+    if (a_inputs.size() != b_inputs.size()) {
+      return false;
+    }
+    Vector<CanonicalSource> sources_a;
+    Vector<CanonicalSource> sources_b;
+    for (const int i : a_inputs.index_range()) {
+      const bNodeSocket &sa = *a_inputs[i];
+      const bNodeSocket &sb = *b_inputs[i];
+      sources_a.clear();
+      sources_b.clear();
+      const bool is_ignored = this->socket_is_ignored(sa);
+      if (sa.typeinfo != sb.typeinfo || is_ignored != this->socket_is_ignored(sb)) {
+        return false;
+      }
+      if (is_ignored) {
+        continue;
+      }
+      this->collect_input_sources(replacements, sa, sources_a);
+      this->collect_input_sources(replacements, sb, sources_b);
+      if (sources_a.size() != sources_b.size()) {
+        return false;
+      }
+      if (sources_a.is_empty()) {
+        if (!sa.typeinfo->default_value_equal || !sa.typeinfo->default_value_equal(sa, sb)) {
+          return false;
+        }
+      }
+      else if (sources_a.as_span() != sources_b.as_span()) {
+        return false;
+      }
+    }
+
+    /* Compare output socket values. Some nodes (e.g. Value/RGB input nodes) store their
+     * constant on the output socket rather than an input. */
+    const Span<const bNodeSocket *> a_outputs = node_a.output_sockets();
+    const Span<const bNodeSocket *> b_outputs = node_b.output_sockets();
+    if (a_outputs.size() != b_outputs.size()) {
+      return false;
+    }
+    for (const int i : a_outputs.index_range()) {
+      const bNodeSocket &sa = *a_outputs[i];
+      const bNodeSocket &sb = *b_outputs[i];
+      const bool is_ignored = this->socket_is_ignored(sa);
+      if (sa.typeinfo != sb.typeinfo || is_ignored != this->socket_is_ignored(sb)) {
+        return false;
+      }
+      if (is_ignored) {
+        continue;
+      }
+      if (!sa.typeinfo->default_value_equal || !sa.typeinfo->default_value_equal(sa, sb)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  uint64_t node_deduplication_hash(const Map<bNode *, bNode *> &replacements, const bNode &node)
+  {
+    uint64_t hash = get_default_hash(node.typeinfo,
+                                     node.typeinfo->deduplicate_hash(node),
+                                     node.input_sockets().size(),
+                                     node.output_sockets().size());
+    Vector<CanonicalSource> sources;
+    for (const bNodeSocket *input : node.input_sockets()) {
+      const bool is_ignored = this->socket_is_ignored(*input);
+      hash = get_default_hash(hash, is_ignored);
+      if (is_ignored) {
+        continue;
+      }
+      sources.clear();
+      this->collect_input_sources(replacements, *input, sources);
+      hash = get_default_hash(hash, sources.size());
+      if (sources.is_empty()) {
+        hash = get_default_hash(hash,
+                                input->typeinfo->default_value_hash,
+                                input->typeinfo->default_value_hash(*input));
+      }
+      else {
+        for (const CanonicalSource &source : sources) {
+          hash = get_default_hash(hash, source);
+        }
+      }
+    }
+    for (const bNodeSocket *output : node.output_sockets()) {
+      const bool is_ignored = this->socket_is_ignored(*output);
+      hash = get_default_hash(hash, is_ignored);
+      if (!is_ignored) {
+        hash = get_default_hash(hash,
+                                output->typeinfo->default_value_hash,
+                                output->typeinfo->default_value_hash(*output));
+      }
+    }
+    return hash;
+  }
+
+  void deduplicate_nodes()
+  {
+    dst_tree_.ensure_topology_cache();
+
+    /* Nodes that are part of a preserved zone must not be merged, because their identity is
+     * referenced elsewhere (e.g., the zone input node stores the output node identifier). */
+    Set<const bNode *> excluded_nodes;
+    for (const PreservedZone &zone : copied_zone_by_zone_output_node_.values()) {
+      if (zone.input_node) {
+        excluded_nodes.add(zone.input_node);
+      }
+      if (zone.output_node) {
+        excluded_nodes.add(zone.output_node);
+      }
+    }
+
+    /* Maps a merged node to the equivalent node it was merged into. */
+    Map<bNode *, bNode *> replacements;
+    /* Candidate nodes that other nodes may still be merged into, grouped by node hash. */
+    Map<uint64_t, Vector<bNode *>> candidates_by_hash;
+
+    for (bNode *node : dst_tree_.toposort_left_to_right()) {
+      if (excluded_nodes.contains(node) || node->is_muted()) {
+        continue;
+      }
+      if (!node->typeinfo->deduplicate_equal || !node->typeinfo->deduplicate_hash) {
+        continue;
+      }
+      bool has_uncomparable_socket = false;
+      for (const bNodeSocket *socket : node->input_sockets()) {
+        if (this->socket_is_ignored(*socket)) {
+          continue;
+        }
+        if (!socket->typeinfo->default_value_equal || !socket->typeinfo->default_value_hash) {
+          has_uncomparable_socket = true;
+          break;
+        }
+      }
+      if (!has_uncomparable_socket) {
+        for (const bNodeSocket *socket : node->output_sockets()) {
+          if (this->socket_is_ignored(*socket)) {
+            continue;
+          }
+          if (!socket->typeinfo->default_value_equal || !socket->typeinfo->default_value_hash) {
+            has_uncomparable_socket = true;
+            break;
+          }
+        }
+      }
+      if (has_uncomparable_socket) {
+        continue;
+      }
+      /* Only deduplicate nodes that are actually used, so that, e.g., multiple output nodes are
+       * not merged together. */
+      bool has_output_links = false;
+      for (const bNodeSocket *output_socket : node->output_sockets()) {
+        if (!output_socket->directly_linked_links().is_empty()) {
+          has_output_links = true;
+          break;
+        }
+      }
+      if (!has_output_links) {
+        continue;
+      }
+
+      const uint64_t hash = this->node_deduplication_hash(replacements, *node);
+      Vector<bNode *> &candidates = candidates_by_hash.lookup_or_add_default(hash);
+      bNode *merge_candidate = nullptr;
+      for (bNode *other : candidates) {
+        if (nodes_can_be_merged(replacements, *node, *other)) {
+          merge_candidate = other;
+          break;
+        }
+      }
+      if (merge_candidate) {
+        replacements.add_new(node, merge_candidate);
+      }
+      else {
+        candidates.append(node);
+      }
+    }
+
+    if (replacements.is_empty()) {
+      return;
+    }
+    CLOG_INFO(&LOG, "Deduplicated %d nodes", int(replacements.size()));
+
+    /* Move links from merged nodes to the equivalent output of their canonical node. */
+    for (bNodeLink &link : dst_tree_.links) {
+      bNode *const *canonical = replacements.lookup_ptr(link.fromnode);
+      if (!canonical) {
+        continue;
+      }
+      link.fromsock = &(*canonical)->output_socket(link.fromsock->index());
+      link.fromnode = *canonical;
+    }
+    BKE_ntree_update_tag_link_changed(&dst_tree_);
+
+    /* Finally remove the merged nodes and their remaining (input) links. */
+    const bool do_id_user = !(dst_tree_.id.tag & ID_TAG_NO_MAIN);
+    Vector<bNode *> merged_nodes;
+    merged_nodes.reserve(replacements.size());
+    for (bNode *merged_node : replacements.keys()) {
+      merged_nodes.append(merged_node);
+    }
+    bke::nodes_remove(dst_tree_, merged_nodes, do_id_user);
   }
 
   void position_nodes_in_output_tree()

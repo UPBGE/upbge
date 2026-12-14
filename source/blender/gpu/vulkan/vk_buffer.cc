@@ -159,13 +159,11 @@ void VKBuffer::update_sub_immediately(size_t start_offset,
 {
   BLI_assert_msg(is_mapped(), "Cannot update a non-mapped buffer.");
   memcpy(static_cast<uint8_t *>(mapped_memory_) + start_offset, data, data_size);
-  VKContext *context = VKContext::get();
-  /* VKDevice::dummy_buffer is created before any context is initialized. */
-  if (context != nullptr) {
-    render_graph::VKSynchronizeHostWriteNode::CreateInfo synchronize_host_write = {};
-    synchronize_host_write.buffer = resource_;
-    context->render_graph().add_node(synchronize_host_write);
-  }
+}
+
+void VKBuffer::tag_host_written() const
+{
+  VKBackend::get().device.resources.increase_buffer_stamp(resource_.resource_handle);
 }
 
 void VKBuffer::update_render_graph(VKContext &context, void *data) const
@@ -178,11 +176,11 @@ void VKBuffer::update_render_graph(VKContext &context, void *data) const
   context.render_graph().add_node(update_buffer);
 }
 
-void VKBuffer::flush() const
+bool VKBuffer::flush() const
 {
   const VKDevice &device = VKBackend::get().device;
   VmaAllocator allocator = device.mem_allocator_get();
-  vmaFlushAllocation(allocator, allocation_, 0, max_ulul(size_in_bytes(), 1));
+  return vmaFlushAllocation(allocator, allocation_, 0, max_ulul(size_in_bytes(), 1)) == VK_SUCCESS;
 }
 
 void VKBuffer::invalidate_mapped_range(size_t offset, size_t size) const
@@ -222,18 +220,21 @@ void VKBuffer::read_async(VKContext &context, void *data)
   memcpy(data, mapped_memory_, size_in_bytes_);
 }
 
-void VKBuffer::read(VKContext &context, void *data) const
+bool VKBuffer::read(VKContext &context, void *data) const
 {
-
-  BLI_assert_msg(is_mapped(), "Cannot read a non-mapped buffer.");
-  BLI_assert(async_timeline_ == 0);
+  if (data == nullptr || !is_allocated() || !is_mapped() || async_timeline_ != 0) {
+    return false;
+  }
   context.rendering_end();
   context.render_graph().add_node(render_graph::VKSynchronizeReadbackNode::CreateInfo{resource()});
-  context.flush_render_graph(RenderGraphFlushFlags::SUBMIT |
-                             RenderGraphFlushFlags::WAIT_FOR_COMPLETION |
-                             RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
-  invalidate_mapped_memory();
+  const TimelineValue timeline = context.flush_render_graph(
+      RenderGraphFlushFlags::SUBMIT | RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
+  VKDevice &device = VKBackend::get().device;
+  if (!device.wait_for_timeline(timeline) || !invalidate_mapped_memory()) {
+    return false;
+  }
   memcpy(data, mapped_memory_, size_in_bytes_);
+  return true;
 }
 
 bool VKBuffer::map()
@@ -279,11 +280,11 @@ void VKBuffer::flush_mapped_memory()
   vmaFlushAllocation(allocator, allocation_, 0, size_in_bytes_);
 }
 
-void VKBuffer::invalidate_mapped_memory() const
+bool VKBuffer::invalidate_mapped_memory() const
 {
   const VKDevice &device = VKBackend::get().device;
   VmaAllocator allocator = device.mem_allocator_get();
-  vmaInvalidateAllocation(allocator, allocation_, 0, size_in_bytes_);
+  return vmaInvalidateAllocation(allocator, allocation_, 0, size_in_bytes_) == VK_SUCCESS;
 }
 
 bool VKBuffer::free()

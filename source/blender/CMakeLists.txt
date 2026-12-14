@@ -129,6 +129,7 @@ add_subdirectory(draw/intern/shaders)
 add_subdirectory(draw/engines/eevee/shaders)
 add_subdirectory(draw/engines/eevee-game/shaders) # UPBGE
 add_subdirectory(draw/engines/gpencil/shaders)
+add_subdirectory(draw/engines/image/shaders)
 add_subdirectory(draw/engines/overlay/shaders)
 add_subdirectory(draw/engines/workbench/shaders)
 add_subdirectory(draw/engines/select/shaders)

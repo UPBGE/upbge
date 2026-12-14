@@ -432,12 +432,10 @@ set(SHADER_SRC_DRAW
   intern/shaders/draw_curves_interpolation.bsl.hh
   intern/shaders/draw_curves_length_intercept.bsl.hh
   intern/shaders/draw_curves.bsl.hh
-  intern/shaders/draw_curves_lib.glsl
   intern/shaders/draw_curves_topology.bsl.hh
   intern/shaders/draw_shape.bsl.hh
   intern/shaders/draw_command_generate.bsl.hh
   intern/shaders/draw_debug_draw_display.bsl.hh
-  intern/shaders/draw_grease_pencil_lib.glsl
   intern/shaders/draw_grease_pencil.bsl.hh
   intern/shaders/draw_gsplat.bsl.hh
   intern/shaders/draw_gsplat_lib.bsl.hh
@@ -445,16 +443,11 @@ set(SHADER_SRC_DRAW
   intern/shaders/draw_math_geom.bsl.hh
   intern/shaders/draw_mesh_to_corner.bsl.hh
   intern/shaders/draw_mesh_compress.bsl.hh
-  intern/shaders/draw_model_lib.glsl
   intern/shaders/draw_model.bsl.hh
-  intern/shaders/draw_object_infos_lib.glsl
-  intern/shaders/draw_pointcloud_lib.glsl
   intern/shaders/draw_pointcloud.bsl.hh
   intern/shaders/draw_resource_finalize.bsl.hh
   intern/shaders/draw_transparency_lib.bsl.hh
-  intern/shaders/draw_view_clipping_lib.glsl
   intern/shaders/draw_view_finalize.bsl.hh
-  intern/shaders/draw_view_lib.glsl
   intern/shaders/draw_view.bsl.hh
   intern/shaders/draw_viewlayer.bsl.hh
   intern/shaders/draw_visibility.bsl.hh
@@ -633,7 +626,6 @@ set(SHADER_SRC_OVERLAY
   engines/overlay/shaders/overlay_antialiasing.bsl.hh
   engines/overlay/shaders/overlay_armature.bsl.hh
   engines/overlay/shaders/overlay_background.bsl.hh
-  engines/overlay/shaders/overlay_common_lib.glsl
   engines/overlay/shaders/overlay_common.bsl.hh
   engines/overlay/shaders/overlay_depth_only.bsl.hh
   engines/overlay/shaders/overlay_edit_curve.bsl.hh
@@ -674,15 +666,7 @@ set(SHADER_SRC_OVERLAY
 )
 
 set(SHADER_SRC_IMAGE
-  engines/image/shaders/infos/engine_image_infos.hh
-
-  engines/image/shaders/image_engine_color_frag.glsl
-  engines/image/shaders/image_engine_color_vert.glsl
-  engines/image/shaders/image_engine_depth_frag.glsl
-  engines/image/shaders/image_engine_depth_vert.glsl
-  engines/image/shaders/image_engine_image_frag.glsl
-  engines/image/shaders/image_engine_image_tiled_frag.glsl
-  engines/image/shaders/image_engine_lib.glsl
+  engines/image/shaders/image_engine.bsl.hh
 
   engines/image/image_shader_shared.hh
 )
@@ -690,8 +674,7 @@ set(SHADER_SRC_IMAGE
 set(SHADER_SRC_GPENCIL
   engines/gpencil/shaders/infos/gpencil_infos.hh
 
-  engines/gpencil/shaders/gpencil_frag.glsl
-  engines/gpencil/shaders/gpencil_vert.glsl
+  engines/gpencil/shaders/gpencil_geometry.bsl.hh
   engines/gpencil/shaders/gpencil_antialiasing.bsl.hh
   engines/gpencil/shaders/gpencil_antialiasing_frag.glsl
   engines/gpencil/shaders/gpencil_antialiasing_vert.glsl
@@ -705,13 +688,8 @@ set(SHADER_SRC_GPENCIL
 )
 
 set(SHADER_SRC_SELECT_ID
-  engines/select/shaders/infos/select_id_infos.hh
-
-  engines/select/shaders/select_id_vert.glsl
-  engines/select/shaders/select_id_frag.glsl
-  engines/select/shaders/select_lib.glsl
+  engines/select/shaders/select_id.bsl.hh
   engines/select/shaders/select_lib.bsl.hh
-  engines/select/shaders/select_debug_frag.glsl
 
   engines/select/select_defines.hh
   engines/select/select_shader_shared.hh
@@ -862,10 +840,8 @@ set(GLSL_INC
   engines/overlay/shaders/infos
   engines/select
   engines/select/shaders
-  engines/select/shaders/infos
   engines/image
   engines/image/shaders
-  engines/image/shaders/infos
 
   intern
   intern/shaders
