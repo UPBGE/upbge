@@ -67,7 +67,9 @@ Texture::Texture():
       m_pixelBuffers{},
       m_pixelBufferIndex(0),
       m_pixelBufferSize(0),
-      m_gpuFrameSerial(0)
+      m_gpuFrameSerial(0),
+      m_playlistIndex(0),
+      m_playlistLoop(false)
 {
   textures.push_back(this);
 }
@@ -76,6 +78,7 @@ Texture::~Texture()
 {
   // release renderer
   Py_XDECREF(m_source);
+  clearPlaylist();
   // close texture
   Close();
 }
@@ -444,36 +447,24 @@ EXP_PYMETHODDEF_DOC(Texture, refresh, "Refresh texture from source")
       // if source is available
       bool newImage = false;
       if (m_source != nullptr) {
-        VideoBase *video = m_isVideo ? static_cast<VideoBase *>(m_source->m_imageBase) : nullptr;
-        short gpuSize[2];
-        const bool gpuFrames = video && m_imgTexture && video->usesGPUFrames(gpuSize);
-        if (gpuFrames) {
-          // decoded on the GPU, converted straight into the texture
-          ensureGPUTexture(gpuSize);
-          const unsigned int previousSerial = m_gpuFrameSerial;
-          if (video->updateGPUFrame(ts, m_modifiedGPUTexture, m_gpuFrameSerial)) {
-            newImage = (m_gpuFrameSerial != previousSerial);
-            m_gpuColorTexInUse = m_modifiedGPUTexture;
-            BKE_image_set_gpu_texture_override(m_imgTexture, m_modifiedGPUTexture);
+        newImage = updateFromSource(ts);
+#ifdef WITH_FFMPEG
+        if (PyObject_TypeCheck(&m_source->ob_base, &VideoFFmpegType)) {
+          PyImage *source = m_source;
+          VideoFFmpeg *video = getFFmpeg(source);
+          const bool advanced = advancePlaylist();
+          /* The callbacks may change the source of the texture. */
+          Py_INCREF(source);
+          video->dispatchEvents(reinterpret_cast<PyObject *>(source));
+          Py_DECREF(source);
+          /* The next video shows its first picture in this same frame. */
+          if (advanced && m_source != nullptr) {
+            newImage = updateFromSource(ts) || newImage;
           }
         }
-        // get texture
-        unsigned int *texture = gpuFrames ? nullptr : m_source->m_imageBase->getImage(0, ts);
-        // if texture is available
-        if (texture != nullptr) {
-          newImage = true;
-          // get texture size
-          short *orgSize = m_source->m_imageBase->getSize();
-          // calc scaled sizes
-          short size[2] = {orgSize[0], orgSize[1]};
-          // load texture for rendering
-          loadTexture(texture,
-              size,
-              m_mipmap,
-              m_source->m_imageBase->GetInternalFormat());
-        }
+#endif
         // refresh texture source, if required
-        if (refreshSource) {
+        if (refreshSource && m_source != nullptr) {
           m_source->m_imageBase->refresh();
         }
       }
@@ -500,6 +491,154 @@ EXP_PYMETHODDEF_DOC(Texture, refresh, "Refresh texture from source")
     CATCH_EXCP;
   }
   Py_RETURN_NONE;
+}
+
+bool Texture::updateFromSource(double ts)
+{
+  bool newImage = false;
+  VideoBase *video = m_isVideo ? static_cast<VideoBase *>(m_source->m_imageBase) : nullptr;
+  short gpuSize[2];
+  const bool gpuFrames = video && m_imgTexture && video->usesGPUFrames(gpuSize);
+  if (gpuFrames) {
+    // decoded on the GPU, converted straight into the texture
+    ensureGPUTexture(gpuSize);
+    const unsigned int previousSerial = m_gpuFrameSerial;
+    if (video->updateGPUFrame(ts, m_modifiedGPUTexture, m_gpuFrameSerial)) {
+      newImage = (m_gpuFrameSerial != previousSerial);
+      m_gpuColorTexInUse = m_modifiedGPUTexture;
+      BKE_image_set_gpu_texture_override(m_imgTexture, m_modifiedGPUTexture);
+    }
+  }
+  // get texture
+  unsigned int *texture = gpuFrames ? nullptr : m_source->m_imageBase->getImage(0, ts);
+  // if texture is available
+  if (texture != nullptr) {
+    newImage = true;
+    // get texture size
+    short *orgSize = m_source->m_imageBase->getSize();
+    // calc scaled sizes
+    short size[2] = {orgSize[0], orgSize[1]};
+    // load texture for rendering
+    loadTexture(texture, size, m_mipmap, m_source->m_imageBase->GetInternalFormat());
+  }
+  return newImage;
+}
+
+void Texture::clearPlaylist()
+{
+  for (PyImage *video : m_playlist) {
+    Py_DECREF(video);
+  }
+  m_playlist.clear();
+  m_playlistIndex = 0;
+}
+
+bool Texture::advancePlaylist()
+{
+#ifdef WITH_FFMPEG
+  /* A source set by the script stops the playlist. */
+  if (m_playlist.empty() || m_source != m_playlist[m_playlistIndex]) {
+    return false;
+  }
+  VideoFFmpeg *video = getFFmpeg(m_source);
+  size_t next = m_playlistIndex + 1;
+  if (next == m_playlist.size()) {
+    if (!m_playlistLoop) {
+      return false;
+    }
+    next = 0;
+  }
+  VideoFFmpeg *following = getFFmpeg(m_playlist[next]);
+  if (following != video && !video->hasEnded()) {
+    if (video->getStatus() == SourcePlaying) {
+      /* Have the first pictures of the next one decoded before they are needed. */
+      following->preroll();
+    }
+    return false;
+  }
+  if (!video->hasEnded()) {
+    return false;
+  }
+  if (!following->preroll()) {
+    if (following->getStatus() == SourceError) {
+      /* Skip a video that cannot be opened. */
+      m_playlistIndex = next;
+      Py_INCREF(m_playlist[next]);
+      Py_XDECREF(m_source);
+      m_source = m_playlist[next];
+    }
+    /* Keep the last picture until the next one is there. */
+    return false;
+  }
+  following->playPrerolled();
+  m_playlistIndex = next;
+  SetSource(m_playlist[next]);
+  return true;
+#else
+  return false;
+#endif
+}
+
+PyObject *Texture::pyattr_get_playlist(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  Texture *self = static_cast<Texture *>(self_v);
+  PyObject *list = PyList_New(self->m_playlist.size());
+  for (size_t i = 0; i < self->m_playlist.size(); i++) {
+    Py_INCREF(self->m_playlist[i]);
+    PyList_SET_ITEM(list, i, reinterpret_cast<PyObject *>(self->m_playlist[i]));
+  }
+  return list;
+}
+
+int Texture::pyattr_set_playlist(EXP_PyObjectPlus *self_v,
+                                 const EXP_PYATTRIBUTE_DEF *attrdef,
+                                 PyObject *value)
+{
+#ifdef WITH_FFMPEG
+  Texture *self = static_cast<Texture *>(self_v);
+  PyObject *videos = value ? PySequence_Tuple(value) : nullptr;
+  bool valid = videos != nullptr;
+  for (Py_ssize_t i = 0; valid && i < PyTuple_GET_SIZE(videos); i++) {
+    valid = PyObject_TypeCheck(PyTuple_GET_ITEM(videos, i), &VideoFFmpegType);
+  }
+  if (!valid) {
+    Py_XDECREF(videos);
+    PyErr_SetString(PyExc_TypeError, "The value must be a list of VideoFFmpeg");
+    return -1;
+  }
+  self->clearPlaylist();
+  for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(videos); i++) {
+    PyObject *video = PyTuple_GET_ITEM(videos, i);
+    Py_INCREF(video);
+    self->m_playlist.push_back(reinterpret_cast<PyImage *>(video));
+  }
+  Py_DECREF(videos);
+  if (!self->m_playlist.empty()) {
+    self->SetSource(self->m_playlist[0]);
+  }
+  return 0;
+#else
+  PyErr_SetString(PyExc_RuntimeError, "Built without FFmpeg");
+  return -1;
+#endif
+}
+
+PyObject *Texture::pyattr_get_playlist_loop(EXP_PyObjectPlus *self_v,
+                                            const EXP_PYATTRIBUTE_DEF *attrdef)
+{
+  return PyBool_FromLong(static_cast<Texture *>(self_v)->m_playlistLoop);
+}
+
+int Texture::pyattr_set_playlist_loop(EXP_PyObjectPlus *self_v,
+                                      const EXP_PYATTRIBUTE_DEF *attrdef,
+                                      PyObject *value)
+{
+  if (value == nullptr || !PyBool_Check(value)) {
+    PyErr_SetString(PyExc_TypeError, "The value must be a bool");
+    return -1;
+  }
+  static_cast<Texture *>(self_v)->m_playlistLoop = value == Py_True;
+  return 0;
 }
 
 // get gputexture
@@ -601,6 +740,9 @@ PyMethodDef Texture::Methods[] = {
 PyAttributeDef Texture::Attributes[] = {
     EXP_PYATTRIBUTE_RW_FUNCTION("mipmap", Texture, pyattr_get_mipmap, pyattr_set_mipmap),
     EXP_PYATTRIBUTE_RW_FUNCTION("source", Texture, pyattr_get_source, pyattr_set_source),
+    EXP_PYATTRIBUTE_RW_FUNCTION("playlist", Texture, pyattr_get_playlist, pyattr_set_playlist),
+    EXP_PYATTRIBUTE_RW_FUNCTION(
+        "playlistLoop", Texture, pyattr_get_playlist_loop, pyattr_set_playlist_loop),
     EXP_PYATTRIBUTE_RO_FUNCTION("gpuTexture", Texture, pyattr_get_gputexture), // ImageRender AND other sources
     EXP_PYATTRIBUTE_RO_FUNCTION("gpuDepthTexture", Texture, pyattr_get_gpu_depth_texture), // ImageRender only
     EXP_PYATTRIBUTE_NULL};

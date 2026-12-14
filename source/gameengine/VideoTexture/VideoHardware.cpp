@@ -9,6 +9,7 @@
 #  include "VideoHardware.h"
 
 #  include <cstring>
+#  include <mutex>
 
 #  include "BLI_utildefines.hh"
 
@@ -24,10 +25,13 @@ extern "C" {
 
 using namespace blender;
 
+/* Creating a device takes a quarter of a second, all the videos use the same one. */
+static std::mutex shared_mutex;
+static AVBufferRef *shared_device = nullptr;
+
 /** True when the FFmpeg device runs on the graphics card that renders. */
-static bool isRenderDevice(AVBufferRef *ref)
+static bool isRenderDevice(AVBufferRef *ref, const std::vector<uint8_t> &uuid)
 {
-  const Span<uint8_t> uuid = GPU_platform_uuid();
   if (uuid.size() != VK_UUID_SIZE) {
     return true;
   }
@@ -46,16 +50,16 @@ static bool isRenderDevice(AVBufferRef *ref)
 }
 
 /** Memory can only be shared between devices of the same card. */
-static AVBufferRef *createDevice()
+static AVBufferRef *createDevice(const VideoHardware::Renderer &renderer)
 {
   /* By name first, then by index for cards that share the name. */
-  const char *names[] = {GPU_platform_renderer(), "0", "1", "2", "3"};
+  const char *names[] = {renderer.name.c_str(), "0", "1", "2", "3"};
   for (const char *name : names) {
     AVBufferRef *device = nullptr;
     if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, name, nullptr, 0) < 0) {
       continue;
     }
-    if (isRenderDevice(device)) {
+    if (isRenderDevice(device, renderer.uuid)) {
       return device;
     }
     av_buffer_unref(&device);
@@ -65,7 +69,31 @@ static AVBufferRef *createDevice()
 
 #  endif /* WITH_VULKAN_BACKEND */
 
-VideoHardware *VideoHardware::create(const AVCodecParameters *codecpar)
+bool VideoHardware::renderer(Renderer &r_renderer)
+{
+#  ifdef WITH_VULKAN_BACKEND
+  if (GPU_backend_get_type() != GPU_BACKEND_VULKAN || GPU_context_active_get() == nullptr) {
+    return false;
+  }
+  r_renderer.name = GPU_platform_renderer();
+  const Span<uint8_t> uuid = GPU_platform_uuid();
+  r_renderer.uuid.assign(uuid.begin(), uuid.end());
+  return true;
+#  else
+  (void)r_renderer;
+  return false;
+#  endif
+}
+
+void VideoHardware::releaseDevice()
+{
+#  ifdef WITH_VULKAN_BACKEND
+  std::lock_guard lock(shared_mutex);
+  av_buffer_unref(&shared_device);
+#  endif
+}
+
+VideoHardware *VideoHardware::create(const AVCodecParameters *codecpar, const Renderer &renderer)
 {
 #  ifdef WITH_VULKAN_BACKEND
   if (!ELEM(codecpar->codec_id,
@@ -83,10 +111,16 @@ VideoHardware *VideoHardware::create(const AVCodecParameters *codecpar)
   {
     return nullptr;
   }
-  if (GPU_backend_get_type() != GPU_BACKEND_VULKAN || GPU_context_active_get() == nullptr) {
-    return nullptr;
+  AVBufferRef *device = nullptr;
+  {
+    std::lock_guard lock(shared_mutex);
+    if (shared_device == nullptr) {
+      shared_device = createDevice(renderer);
+    }
+    if (shared_device != nullptr) {
+      device = av_buffer_ref(shared_device);
+    }
   }
-  AVBufferRef *device = createDevice();
   if (device == nullptr) {
     return nullptr;
   }
@@ -96,6 +130,7 @@ VideoHardware *VideoHardware::create(const AVCodecParameters *codecpar)
   return hardware;
 #  else
   (void)codecpar;
+  (void)renderer;
   return nullptr;
 #  endif
 }
@@ -144,12 +179,12 @@ AVPixelFormat VideoHardware::getFormat(AVCodecContext *codecCtx, const AVPixelFo
   return avcodec_default_get_format(codecCtx, formats);
 }
 
-bool VideoHardware::prepare(AVCodecContext *codecCtx, const int count)
+bool VideoHardware::prepare(AVBufferRef *framesRef, const int count)
 {
 #  ifdef WITH_VULKAN_BACKEND
-  return m_bridge->prepare(codecCtx->hw_frames_ctx, count);
+  return m_bridge->prepare(framesRef, count);
 #  else
-  (void)codecCtx;
+  (void)framesRef;
   (void)count;
   return false;
 #  endif

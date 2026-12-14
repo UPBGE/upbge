@@ -12,6 +12,9 @@
 
 #ifdef WITH_FFMPEG
 
+#  include <string>
+#  include <vector>
+
 extern "C" {
 #  include "ffmpeg_compat.h"
 #  include <libavcodec/avcodec.h>
@@ -44,17 +47,26 @@ inline int VideoColorSpace(const AVFrame *frame)
 
 class VideoHardware {
  public:
-  /** Returns nullptr when the codec or the renderer cannot use the GPU. */
-  static VideoHardware *create(const AVCodecParameters *codecpar);
+  /** What is needed to find the card of the renderer from another thread. */
+  struct Renderer {
+    std::string name;
+    std::vector<uint8_t> uuid;
+  };
+  /** False when the renderer cannot take GPU video. Render thread. */
+  static bool renderer(Renderer &r_renderer);
+  /** Returns nullptr when the codec or the card cannot decode on the GPU. Any thread. */
+  static VideoHardware *create(const AVCodecParameters *codecpar, const Renderer &renderer);
+  /** Forget the device that the videos share, it is created again on next use. */
+  static void releaseDevice();
   /** Frames of the decoder that uses this object must have been released. */
   ~VideoHardware();
 
   /** Configure a codec context that is not opened yet. */
   void attach(AVCodecContext *codecCtx);
 
-  /** Get ready for the frames of an opened codec, with `count` of them held at once at most.
-   * Render thread. */
-  bool prepare(AVCodecContext *codecCtx, int count);
+  /** Get ready for the frames of the context of a decoded frame, with `count` of them held at once
+   * at most. Render thread. */
+  bool prepare(AVBufferRef *framesRef, int count);
 
   /** Move a decoded frame out of the decoder, see VideoBridge::stage(). Any thread. */
   void stage(AVFrame *frame);

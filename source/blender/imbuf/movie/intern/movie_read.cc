@@ -12,6 +12,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <sys/types.h>
 
 #include "BLI_build_config.hh"
@@ -19,6 +20,7 @@
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_task.hh"
+#include "BLI_time.hh"
 #include "BLI_utildefines.hh"
 
 #include "DNA_scene_types.h"
@@ -290,20 +292,45 @@ static int calc_pix_fmt_max_component_bits(AVPixelFormat fmt)
 static AVFormatContext *init_format_context(const char *filepath,
                                             int video_stream_index,
                                             int &r_stream_index,
-                                            const AVCodec *forced_video_decoder)
+                                            const AVCodec *forced_video_decoder,
+                                            const AVInputFormat *input_format,
+                                            const AVDictionary *input_options,
+                                            std::string *r_error)
 {
-  AVFormatContext *format_ctx = nullptr;
-  if (forced_video_decoder != nullptr) {
-    format_ctx = avformat_alloc_context();
-    format_ctx->video_codec_id = forced_video_decoder->id;
-    format_ctx->video_codec = forced_video_decoder;
-  }
+  auto open = [&](AVFormatContext *&format_ctx) {
+    if (forced_video_decoder != nullptr) {
+      format_ctx = avformat_alloc_context();
+      format_ctx->video_codec_id = forced_video_decoder->id;
+      format_ctx->video_codec = forced_video_decoder;
+    }
+    /* Opening consumes the options, and it can be done a second time. */
+    AVDictionary *options = nullptr;
+    av_dict_copy(&options, input_options, 0);
+    const int result = avformat_open_input(&format_ctx, filepath, input_format, &options);
+    av_dict_free(&options);
+    return result;
+  };
 
-  if (avformat_open_input(&format_ctx, filepath, nullptr, nullptr) != 0) {
+  AVFormatContext *format_ctx = nullptr;
+  int open_result = open(format_ctx);
+  /* A virus scanner can hold a file for a moment, a caller that reports errors waits for it. */
+  for (int i = 0; i < 10 && r_error != nullptr && open_result == AVERROR(EACCES); i++) {
+    BLI_time_sleep_ms(50);
+    open_result = open(format_ctx);
+  }
+  if (open_result != 0) {
+    if (r_error != nullptr) {
+      char reason[AV_ERROR_MAX_STRING_SIZE] = "";
+      av_strerror(open_result, reason, sizeof(reason));
+      *r_error = std::string("cannot open the file ") + filepath + ": " + reason;
+    }
     return nullptr;
   }
 
   if (avformat_find_stream_info(format_ctx, nullptr) < 0) {
+    if (r_error != nullptr) {
+      *r_error = std::string("no stream information in ") + filepath;
+    }
     avformat_close_input(&format_ctx);
     return nullptr;
   }
@@ -324,6 +351,9 @@ static AVFormatContext *init_format_context(const char *filepath,
   }
 
   if (r_stream_index == -1) {
+    if (r_error != nullptr) {
+      *r_error = std::string("no video stream in ") + filepath;
+    }
     avformat_close_input(&format_ctx);
     return nullptr;
   }
@@ -334,10 +364,18 @@ static AVFormatContext *init_format_context(const char *filepath,
 static AVFormatContext *init_format_context_vpx_workarounds(const char *filepath,
                                                             int video_stream_index,
                                                             int &r_stream_index,
-                                                            const AVCodec *&r_codec)
+                                                            const AVCodec *&r_codec,
+                                                            const AVInputFormat *input_format,
+                                                            const AVDictionary *input_options,
+                                                            std::string *r_error)
 {
-  AVFormatContext *format_ctx = init_format_context(
-      filepath, video_stream_index, r_stream_index, nullptr);
+  AVFormatContext *format_ctx = init_format_context(filepath,
+                                                    video_stream_index,
+                                                    r_stream_index,
+                                                    nullptr,
+                                                    input_format,
+                                                    input_options,
+                                                    r_error);
   if (format_ctx == nullptr) {
     return nullptr;
   }
@@ -358,8 +396,13 @@ static AVFormatContext *init_format_context_vpx_workarounds(const char *filepath
           video_stream->codecpar->codec_id == AV_CODEC_ID_VP8 ? "libvpx" : "libvpx-vp9");
       if (r_codec != nullptr) {
         avformat_close_input(&format_ctx);
-        format_ctx = avformat_alloc_context();
-        format_ctx = init_format_context(filepath, video_stream_index, r_stream_index, r_codec);
+        format_ctx = init_format_context(filepath,
+                                         video_stream_index,
+                                         r_stream_index,
+                                         r_codec,
+                                         input_format,
+                                         input_options,
+                                         r_error);
         if (format_ctx == nullptr) {
           return nullptr;
         }
@@ -491,6 +534,16 @@ static void ffmpeg_free_decoder(MovieReader *anim)
   }
 }
 
+/**
+ * Frames decoded into byte buffers are shown while playing: convert them with the fast scaler,
+ * which also interpolates the chroma of the formats without a direct conversion (10 bit).
+ */
+static int sws_flags_get(const MovieReader *anim)
+{
+  return anim->byte_output ? SWS_FAST_BILINEAR :
+                             SWS_POINT | SWS_FULL_CHR_H_INT | SWS_ACCURATE_RND;
+}
+
 static int startffmpeg(MovieReader *anim)
 {
   if (anim == nullptr) {
@@ -499,15 +552,33 @@ static int startffmpeg(MovieReader *anim)
 
   int video_stream_index;
   const AVCodec *codec = nullptr;
-  AVFormatContext *format_ctx = init_format_context_vpx_workarounds(
-      anim->filepath, anim->streamindex, video_stream_index, codec);
+  AVFormatContext *format_ctx = init_format_context_vpx_workarounds(anim->filepath,
+                                                                    anim->streamindex,
+                                                                    video_stream_index,
+                                                                    codec,
+                                                                    anim->input_format,
+                                                                    anim->input_options,
+                                                                    anim->r_error);
   if (format_ctx == nullptr || codec == nullptr) {
+    if (format_ctx != nullptr && anim->r_error != nullptr) {
+      *anim->r_error = std::string("no video decoder for ") + anim->filepath;
+    }
     avformat_close_input(&format_ctx);
     return -1;
   }
 
-  AVCodecContext *codec_ctx = avcodec_alloc_context3(nullptr);
   AVStream *video_stream = format_ctx->streams[video_stream_index];
+  if (anim->configure_decoder != nullptr) {
+    /* The hardware acceleration belongs to the native decoders, not to the ones of external
+     * libraries. */
+    const AVCodec *native = avcodec_find_decoder_by_name(
+        avcodec_get_name(video_stream->codecpar->codec_id));
+    if (native != nullptr) {
+      codec = native;
+    }
+  }
+
+  AVCodecContext *codec_ctx = avcodec_alloc_context3(nullptr);
   avcodec_parameters_to_context(codec_ctx, video_stream->codecpar);
   codec_ctx->workaround_bugs = FF_BUG_AUTODETECT;
 
@@ -525,17 +596,28 @@ static int startffmpeg(MovieReader *anim)
     codec_ctx->thread_type = FF_THREAD_SLICE;
   }
 
-  ffmpeg_hw_setup_decode(anim, codec_ctx, codec);
+  if (anim->configure_decoder != nullptr) {
+    anim->configure_decoder(codec_ctx, anim->configure_user_data);
+  }
+  else if (!anim->byte_output) {
+    /* Callers of #MOV_open_decoder that want the CPU get software decoding. */
+    ffmpeg_hw_setup_decode(anim, codec_ctx, codec);
+  }
 
-  if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
+  if (avcodec_open2(codec_ctx, codec, nullptr) < 0 || codec_ctx->pix_fmt == AV_PIX_FMT_NONE) {
+    if (anim->r_error != nullptr) {
+      *anim->r_error = std::string("cannot open the video decoder for ") + anim->filepath;
+    }
     avcodec_free_context(&codec_ctx);
     avformat_close_input(&format_ctx);
     return -1;
   }
-  if (codec_ctx->pix_fmt == AV_PIX_FMT_NONE) {
-    avcodec_free_context(&codec_ctx);
-    avformat_close_input(&format_ctx);
-    return -1;
+
+  /* The game engine assumes BT.709 for untagged high definition video, BT.601 below. */
+  if (anim->byte_output && codec_ctx->colorspace == AVCOL_SPC_UNSPECIFIED &&
+      !(av_pix_fmt_desc_get(ffmpeg_codec_pix_fmt_get(codec_ctx))->flags & AV_PIX_FMT_FLAG_RGB))
+  {
+    codec_ctx->colorspace = codec_ctx->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
   }
 
   /* Check if we need the "never seek, only decode one frame" ffmpeg bug workaround. */
@@ -573,7 +655,8 @@ static int startffmpeg(MovieReader *anim)
   anim->video_rotation = ffmpeg_get_video_rotation(video_stream);
 
   /* Decode >8bit videos into floating point image. */
-  anim->is_float = calc_pix_fmt_max_component_bits(ffmpeg_codec_pix_fmt_get(codec_ctx)) > 8;
+  anim->is_float = !anim->byte_output &&
+                   calc_pix_fmt_max_component_bits(ffmpeg_codec_pix_fmt_get(codec_ctx)) > 8;
 
   anim->format_ctx = format_ctx;
   anim->codec_ctx = codec_ctx;
@@ -640,7 +723,7 @@ static int startffmpeg(MovieReader *anim)
                                          anim->frame_rgb->format,
                                          false,
                                          -1,
-                                         SWS_POINT | SWS_FULL_CHR_H_INT | SWS_ACCURATE_RND);
+                                         sws_flags_get(anim));
 
   if (!anim->sws_ctx) {
     CLOG_ERROR(&LOG,
@@ -798,6 +881,38 @@ static void float_planar_to_interleaved(const AVFrame *frame, const int rotation
   }
 }
 
+/* Hardware-decoded frames from the GPU might be in a different format than the video's original
+ * format, e.g. we might get NV12 from a YUV420P video. Even with software decoding, the format
+ * can change mid-stream, e.g. 8-bit to 10-bit, so try to resync the swscale context. */
+static bool ffmpeg_sws_sync(MovieReader *anim, const AVFrame *input)
+{
+  if (input->format != anim->src_pix_fmt && anim->sws_ctx != nullptr) {
+    ffmpeg_sws_release_context(anim->sws_ctx);
+    anim->src_pix_fmt = AVPixelFormat(input->format);
+    anim->sws_ctx = ffmpeg_sws_get_context(anim->x,
+                                           anim->y,
+                                           anim->src_pix_fmt,
+                                           anim->codec_ctx->color_range == AVCOL_RANGE_JPEG,
+                                           anim->codec_ctx->colorspace,
+                                           anim->x,
+                                           anim->y,
+                                           anim->frame_rgb->format,
+                                           false,
+                                           -1,
+                                           sws_flags_get(anim));
+  }
+
+  if (anim->sws_ctx == nullptr) {
+    CLOG_ERROR(&LOG,
+               "ffmpeg: swscale can't transform from pixel format %s to %s (%s)",
+               av_get_pix_fmt_name(anim->src_pix_fmt),
+               av_get_pix_fmt_name(AVPixelFormat(anim->frame_rgb->format)),
+               anim->filepath);
+    return false;
+  }
+  return true;
+}
+
 /**
  * Postprocess the image in anim->frame and do color conversion and de-interlacing stuff.
  *
@@ -840,31 +955,7 @@ static void ffmpeg_postprocess(MovieReader *anim, AVFrame *input, ImBuf *ibuf)
     }
   }
 
-  /* Hardware-decoded frames from the GPU might be in a different format than the video's original
-   * format, e.g. we might get NV12 from a YUV420P video. Even with software decoding, the format
-   * can change mid-stream, e.g. 8-bit to 10-bit, so try to resync the swscale context. */
-  if (input->format != anim->src_pix_fmt && anim->sws_ctx != nullptr) {
-    ffmpeg_sws_release_context(anim->sws_ctx);
-    anim->src_pix_fmt = AVPixelFormat(input->format);
-    anim->sws_ctx = ffmpeg_sws_get_context(anim->x,
-                                           anim->y,
-                                           anim->src_pix_fmt,
-                                           anim->codec_ctx->color_range == AVCOL_RANGE_JPEG,
-                                           anim->codec_ctx->colorspace,
-                                           anim->x,
-                                           anim->y,
-                                           anim->frame_rgb->format,
-                                           false,
-                                           -1,
-                                           SWS_POINT | SWS_FULL_CHR_H_INT | SWS_ACCURATE_RND);
-  }
-
-  if (anim->sws_ctx == nullptr) {
-    CLOG_ERROR(&LOG,
-               "ffmpeg: swscale can't transform from pixel format %s to %s (%s)",
-               av_get_pix_fmt_name(anim->src_pix_fmt),
-               av_get_pix_fmt_name(AVPixelFormat(anim->frame_rgb->format)),
-               anim->filepath);
+  if (!ffmpeg_sws_sync(anim, input)) {
     return;
   }
 
@@ -1065,6 +1156,10 @@ static bool ffmpeg_decode_video_frame(MovieReader *anim)
   }
 
   ffmpeg_cur_packet_clear(anim);
+  if (ret == AVERROR(EAGAIN) || (anim->byte_output && ret == AVERROR_EOF)) {
+    /* A non blocking input without a new frame, or the game engine polling an ended stream. */
+    return false;
+  }
 
   char error_str[AV_ERROR_MAX_STRING_SIZE];
   av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
@@ -1100,6 +1195,12 @@ static int64_t ffmpeg_frame_index_to_pts(MovieReader *anim, int frame_index)
   int64_t start_pts = v_st->start_time;
 
   int64_t target_pts = round(frame_index * ffmpeg_pts_per_frame_get(anim));
+
+  /* Timestamps rounded to milliseconds start some frames a bit after their theoretical time, and
+   * the previous frame would be found: search the middle of the frame for byte buffers. */
+  if (anim->byte_output) {
+    target_pts += int64_t(ffmpeg_pts_per_frame_get(anim) / 2.0);
+  }
 
   if (start_pts != AV_NOPTS_VALUE) {
     target_pts += start_pts;
@@ -1321,7 +1422,27 @@ static bool ffmpeg_must_seek(const MovieReader *anim, int frame_index, int64_t t
   return key_frame->timestamp > anim->cur_pts + flush_cost_pts;
 }
 
-static ImBuf *ffmpeg_fetchibuf(MovieReader *anim, int frame_index)
+/* If the frame is a GPU surface, transfer only this frame to system RAM. */
+static AVFrame *ffmpeg_frame_to_system_memory(MovieReader *anim, AVFrame *frame)
+{
+  if (frame == nullptr || frame->hw_frames_ctx == nullptr) {
+    return frame;
+  }
+  av_frame_unref(anim->frame_sw);
+  const int ret = av_hwframe_transfer_data(anim->frame_sw, frame, 0);
+  if (ret < 0) {
+    char error_str[AV_ERROR_MAX_STRING_SIZE];
+    av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
+    CLOG_ERROR(&LOG, "ffmpeg: couldn't transfer frame from the decoding device: %s", error_str);
+    return nullptr;
+  }
+  av_frame_copy_props(anim->frame_sw, frame);
+  return anim->frame_sw;
+}
+
+/* Seek and decode up to a frame. It is returned as it comes out of the decoder, on the device when
+ * that one decodes. */
+static AVFrame *ffmpeg_decode_frame_index(MovieReader *anim, int frame_index)
 {
   av_log(anim->format_ctx, AV_LOG_DEBUG, "FETCH: frame_index=%d\n", frame_index);
 
@@ -1354,6 +1475,19 @@ static ImBuf *ffmpeg_fetchibuf(MovieReader *anim, int frame_index)
     }
   }
 
+  AVFrame *frame = ffmpeg_frame_by_pts_get(anim, target_pts);
+  if (frame == nullptr) {
+    /* No valid frame was decoded for requested PTS, fall back on most recent decoded frame, even
+     * if it is incorrect. */
+    frame = ffmpeg_double_buffer_frame_fallback_get(anim);
+  }
+  return frame;
+}
+
+static ImBuf *ffmpeg_fetchibuf(MovieReader *anim, int frame_index)
+{
+  AVFrame *final_frame = ffmpeg_decode_frame_index(anim, frame_index);
+
   /* Update resolution as it can change per-frame with WebM. See #100741 & #100081. */
   anim->x = anim->codec_ctx->width;
   anim->y = anim->codec_ctx->height;
@@ -1381,28 +1515,7 @@ static ImBuf *ffmpeg_fetchibuf(MovieReader *anim, int frame_index)
     return nullptr;
   }
 
-  AVFrame *final_frame = ffmpeg_frame_by_pts_get(anim, target_pts);
-  if (final_frame == nullptr) {
-    /* No valid frame was decoded for requested PTS, fall back on most recent decoded frame, even
-     * if it is incorrect. */
-    final_frame = ffmpeg_double_buffer_frame_fallback_get(anim);
-  }
-
-  /* If the final frame is a GPU surface, transfer only this frame to system RAM */
-  if (final_frame != nullptr && final_frame->hw_frames_ctx != nullptr) {
-    av_frame_unref(anim->frame_sw);
-    const int ret = av_hwframe_transfer_data(anim->frame_sw, final_frame, 0);
-    if (ret < 0) {
-      char error_str[AV_ERROR_MAX_STRING_SIZE];
-      av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
-      CLOG_ERROR(&LOG, "ffmpeg: couldn't transfer frame from the decoding device: %s", error_str);
-      final_frame = nullptr;
-    }
-    else {
-      av_frame_copy_props(anim->frame_sw, final_frame);
-      final_frame = anim->frame_sw;
-    }
-  }
+  final_frame = ffmpeg_frame_to_system_memory(anim, final_frame);
 
   /* Even with the fallback from above it is possible that the current decode frame is nullptr. In
    * this case skip post-processing and return current image buffer. */
@@ -1561,6 +1674,226 @@ ImBuf *MOV_decode_frame(MovieReader *anim, int frame_index, IMB_Proxy_Size previ
     ibuf->fileframe = anim->cur_frame_index + 1;
   }
   return ibuf;
+}
+
+#ifdef WITH_FFMPEG
+/* Convert a decoded frame into the buffer of the caller. */
+static bool ffmpeg_frame_to_buffer(
+    MovieReader *anim, AVFrame *input, uint8_t *dst_buf, int dst_w, int dst_h, bool flip)
+{
+  input = ffmpeg_frame_to_system_memory(anim, input);
+  if (input == nullptr || input->data[0] == nullptr) {
+    return false;
+  }
+  anim->x = anim->codec_ctx->width;
+  anim->y = anim->codec_ctx->height;
+  if (dst_w != anim->x || dst_h != anim->y) {
+    return false;
+  }
+  if (flag_is_set(anim->ib_flags, ImBufFlags::Deinterlace)) {
+    const AVPixelFormat format = AVPixelFormat(input->format);
+    AVFrame *target = anim->frame_deinterlaced;
+    if (target->data[0] == nullptr) {
+      target->format = format;
+      target->width = anim->x;
+      target->height = anim->y;
+      av_image_fill_arrays(target->data,
+                           target->linesize,
+                           MEM_new_array_zeroed<uint8_t>(
+                               av_image_get_buffer_size(format, anim->x, anim->y, 1),
+                               "ffmpeg deinterlace"),
+                           format,
+                           anim->x,
+                           anim->y,
+                           1);
+    }
+    if (ffmpeg_deinterlace(target, input, format, anim->x, anim->y) >= 0) {
+      input = target;
+    }
+  }
+  if (!ffmpeg_sws_sync(anim, input)) {
+    return false;
+  }
+
+  /* The scaler writes straight to the buffer of the caller when the line sizes match, a negative
+   * one flips the picture. Otherwise it needs its own padded lines. */
+  const int linesize = dst_w * 4;
+  const int rgb_linesize = anim->frame_rgb->linesize[0];
+  uint8_t *rgb_data = anim->frame_rgb->data[0];
+  if (rgb_linesize == linesize) {
+    anim->frame_rgb->linesize[0] = flip ? -linesize : linesize;
+    anim->frame_rgb->data[0] = flip ? dst_buf + size_t(dst_h - 1) * linesize : dst_buf;
+    sws_scale_frame(anim->sws_ctx, anim->frame_rgb, input);
+    anim->frame_rgb->linesize[0] = rgb_linesize;
+    anim->frame_rgb->data[0] = rgb_data;
+  }
+  else {
+    sws_scale_frame(anim->sws_ctx, anim->frame_rgb, input);
+    for (int y = 0; y < dst_h; y++) {
+      const int src_y = flip ? dst_h - 1 - y : y;
+      memcpy(dst_buf + size_t(y) * linesize, rgb_data + size_t(src_y) * rgb_linesize, linesize);
+    }
+  }
+  return true;
+}
+#endif
+
+MovieReader *MOV_open_decoder(const char *filepath, const MovieDecodeParams &params)
+{
+#ifdef WITH_FFMPEG
+  MovieReader *anim = MEM_new<MovieReader>("anim struct");
+  STRNCPY(anim->filepath, filepath);
+  anim->ib_flags = params.ib_flags;
+  anim->configure_decoder = params.configure_decoder;
+  anim->configure_user_data = params.user_data;
+  anim->byte_output = true;
+
+  anim->input_format = params.input_format;
+  std::string error;
+  anim->r_error = params.r_error ? params.r_error : &error;
+  if (params.framerate > 0.0) {
+    char rate[32];
+    SNPRINTF(rate, "%f", params.framerate);
+    av_dict_set(&anim->input_options, "framerate", rate, 0);
+  }
+  if (params.width > 0 && params.height > 0) {
+    char size[64];
+    SNPRINTF(size, "%dx%d", params.width, params.height);
+    av_dict_set(&anim->input_options, "video_size", size, 0);
+  }
+  if (params.standard != nullptr) {
+    av_dict_set(&anim->input_options, "standard", params.standard, 0);
+  }
+
+  const bool opened = anim_getnew(anim);
+  anim->r_error = nullptr;
+  av_dict_free(&anim->input_options);
+  if (!opened) {
+    MOV_close(anim);
+    return nullptr;
+  }
+  return anim;
+#else
+  UNUSED_VARS(filepath, params);
+  return nullptr;
+#endif
+}
+
+AVFrame *MOV_decode_frame_av(MovieReader *anim, int frame_index)
+{
+#ifdef WITH_FFMPEG
+  if (anim == nullptr || anim->state != MovieReader::State::Valid || frame_index < 0 ||
+      frame_index >= anim->duration_in_frames)
+  {
+    return nullptr;
+  }
+  const AVFrame *frame = ffmpeg_decode_frame_index(anim, frame_index);
+  anim->cur_frame_index = frame_index;
+  if (frame == nullptr || frame->data[0] == nullptr) {
+    return nullptr;
+  }
+  return av_frame_clone(frame);
+#else
+  UNUSED_VARS(anim, frame_index);
+  return nullptr;
+#endif
+}
+
+bool MOV_decode_frame_to_buffer(MovieReader *anim,
+                                int frame_index,
+                                uint8_t *dst_buf,
+                                int dst_w,
+                                int dst_h,
+                                bool flip)
+{
+#ifdef WITH_FFMPEG
+  if (anim == nullptr || anim->state != MovieReader::State::Valid || !anim->byte_output ||
+      frame_index < 0 || frame_index >= anim->duration_in_frames)
+  {
+    return false;
+  }
+  AVFrame *input = ffmpeg_decode_frame_index(anim, frame_index);
+  anim->cur_frame_index = frame_index;
+  return ffmpeg_frame_to_buffer(anim, input, dst_buf, dst_w, dst_h, flip);
+#else
+  UNUSED_VARS(anim, frame_index, dst_buf, dst_w, dst_h, flip);
+  return false;
+#endif
+}
+
+AVFrame *MOV_decode_next_frame_av(MovieReader *anim)
+{
+#ifdef WITH_FFMPEG
+  if (anim == nullptr || anim->state != MovieReader::State::Valid ||
+      !ffmpeg_decode_video_frame(anim) || anim->frame->data[0] == nullptr)
+  {
+    return nullptr;
+  }
+  return av_frame_clone(anim->frame);
+#else
+  UNUSED_VARS(anim);
+  return nullptr;
+#endif
+}
+
+bool MOV_decode_next_frame_to_buffer(
+    MovieReader *anim, uint8_t *dst_buf, int dst_w, int dst_h, bool flip)
+{
+#ifdef WITH_FFMPEG
+  if (anim == nullptr || anim->state != MovieReader::State::Valid || !anim->byte_output ||
+      !ffmpeg_decode_video_frame(anim))
+  {
+    return false;
+  }
+  return ffmpeg_frame_to_buffer(anim, anim->frame, dst_buf, dst_w, dst_h, flip);
+#else
+  UNUSED_VARS(anim, dst_buf, dst_w, dst_h, flip);
+  return false;
+#endif
+}
+
+bool MOV_is_seekable(const MovieReader *anim)
+{
+#ifdef WITH_FFMPEG
+  return anim->format_ctx == nullptr || anim->format_ctx->pb == nullptr ||
+         anim->format_ctx->pb->seekable != 0;
+#else
+  UNUSED_VARS(anim);
+  return false;
+#endif
+}
+
+void MOV_set_nonblocking(MovieReader *anim)
+{
+#ifdef WITH_FFMPEG
+  if (anim->format_ctx != nullptr) {
+    anim->format_ctx->flags |= AVFMT_FLAG_NONBLOCK;
+  }
+#else
+  UNUSED_VARS(anim);
+#endif
+}
+
+void MOV_set_paused(MovieReader *anim, bool paused)
+{
+#ifdef WITH_FFMPEG
+  if (anim == nullptr || anim->format_ctx == nullptr) {
+    return;
+  }
+  if (paused) {
+    av_read_pause(anim->format_ctx);
+  }
+  else {
+    av_read_play(anim->format_ctx);
+  }
+#else
+  UNUSED_VARS(anim, paused);
+#endif
+}
+
+void MOV_set_deinterlace(MovieReader *anim, bool deinterlace)
+{
+  SET_FLAG_FROM_TEST(anim->ib_flags, deinterlace, ImBufFlags::Deinterlace);
 }
 
 int MOV_get_video_stream_count(MovieReader *anim)

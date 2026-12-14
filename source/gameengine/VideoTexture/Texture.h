@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "DNA_image_types.h"
 
 #include "EXP_Value.h"
@@ -72,8 +74,19 @@ class Texture : public EXP_Value {
   // frame of a video decoded on the GPU that m_modifiedGPUTexture holds
   unsigned int m_gpuFrameSerial;
 
+  /* Videos played one after another, source is the current one. */
+  std::vector<PyImage *> m_playlist;
+  size_t m_playlistIndex;
+  bool m_playlistLoop;
+
   Texture();
   virtual ~Texture();
+
+  void clearPlaylist();
+  /// prepare the next video of the playlist, true when it became the source
+  bool advancePlaylist();
+  /// picture of the source into the texture, true when it is a new one
+  bool updateFromSource(double ts);
 
   virtual std::string GetName();
 
@@ -104,6 +117,16 @@ class Texture : public EXP_Value {
   static int pyattr_set_source(EXP_PyObjectPlus *self_v,
                                const EXP_PYATTRIBUTE_DEF *attrdef,
                                PyObject *value);
+  static PyObject *pyattr_get_playlist(EXP_PyObjectPlus *self_v,
+                                       const EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_playlist(EXP_PyObjectPlus *self_v,
+                                 const EXP_PYATTRIBUTE_DEF *attrdef,
+                                 PyObject *value);
+  static PyObject *pyattr_get_playlist_loop(EXP_PyObjectPlus *self_v,
+                                            const EXP_PYATTRIBUTE_DEF *attrdef);
+  static int pyattr_set_playlist_loop(EXP_PyObjectPlus *self_v,
+                                      const EXP_PYATTRIBUTE_DEF *attrdef,
+                                      PyObject *value);
   static PyObject *pyattr_get_gputexture(EXP_PyObjectPlus *self_v, const EXP_PYATTRIBUTE_DEF *attrdef);
   static PyObject *pyattr_get_gpu_depth_texture(EXP_PyObjectPlus *self_v,
                                           const EXP_PYATTRIBUTE_DEF *attrdef);

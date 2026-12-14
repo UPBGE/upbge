@@ -7,6 +7,9 @@
 
 
 #include "Texture.h"
+#ifdef WITH_FFMPEG
+#  include "VideoGroup.h"
+#endif
 #include "KX_PythonInit.h"
 #include "VideoBase.h"
 
@@ -156,6 +159,10 @@ PyMODINIT_FUNC initVideoTexturePythonBinding(void)
     return nullptr;
   if (!pyFilterTypes.ready())
     return nullptr;
+#ifdef WITH_FFMPEG
+  if (PyType_Ready(&VideoGroupType) < 0)
+    return nullptr;
+#endif
 #ifdef WITH_GAMEENGINE_DECKLINK
   if (PyType_Ready(&DeckLinkType) < 0)
     return nullptr;
@@ -172,6 +179,10 @@ PyMODINIT_FUNC initVideoTexturePythonBinding(void)
   pyFilterTypes.reg(m);
 
   PyModule_AddObject(m, "Texture", (PyObject *)&Texture::Type);
+#ifdef WITH_FFMPEG
+  Py_INCREF(&VideoGroupType);
+  PyModule_AddObject(m, "VideoGroup", (PyObject *)&VideoGroupType);
+#endif
 #ifdef WITH_GAMEENGINE_DECKLINK
   Py_INCREF(&DeckLinkType);
   PyModule_AddObject(m, "DeckLink", (PyObject *)&DeckLinkType);

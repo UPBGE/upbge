@@ -16,7 +16,12 @@
 #include "BLI_set.hh"
 #include "BLI_span.hh"
 
+#include <cstdint>
 #include <string>
+
+struct AVCodecContext;
+struct AVFrame;
+struct AVInputFormat;
 
 namespace blender {
 
@@ -43,6 +48,77 @@ MovieReader *MOV_open_file(const char *filepath,
                            int streamindex,
                            bool keep_original_colorspace,
                            ColorManagedColorspaceSettings *colorspace_settings);
+
+/** Options for callers that keep the frames on a device or in buffers of their own. */
+struct MovieDecodeParams {
+  ImBufFlags ib_flags = ImBufFlags::Zero;
+  /**
+   * Called with the decoder context before it is opened, to attach a decoding device of the
+   * caller. When set, the native decoder is used, the one with hardware support, and the user
+   * preference for hardware decoding does not apply.
+   */
+  void (*configure_decoder)(AVCodecContext *codec_ctx, void *user_data) = nullptr;
+  void *user_data = nullptr;
+
+  /* For capture devices. */
+  /** Demuxer of the device, like dshow or v4l2. Null for files and streams. */
+  const AVInputFormat *input_format = nullptr;
+  /** Capture size and rate, zero for those of the device. */
+  int width = 0;
+  int height = 0;
+  double framerate = 0.0;
+  /** Video standard of an analog device, like "pal". */
+  const char *standard = nullptr;
+
+  /** When opening fails, receives the reason. */
+  std::string *r_error = nullptr;
+};
+
+/**
+ * Open a movie, image, stream or capture device to read it with the functions below. It is opened
+ * at once, null is returned when it cannot be decoded. Delete with #MOV_close. Can be called from
+ * any thread, the frames come in software or on the device of `configure_decoder`.
+ *
+ * Files are read by frame index. Images, streams and devices have no index, they are read in
+ * order with the `next` functions.
+ */
+MovieReader *MOV_open_decoder(const char *filepath, const MovieDecodeParams &params);
+
+/**
+ * Same seek and decode as #MOV_decode_frame, without transfer to system memory nor conversion:
+ * a frame decoded by a device stays on it. The caller owns the returned reference and frees it
+ * with `av_frame_free`. Null past the end or on errors.
+ */
+AVFrame *MOV_decode_frame_av(MovieReader *anim, int frame_index);
+
+/**
+ * Decode a frame into an RGBA buffer of the caller, 8 bits per channel, without any ImBuf
+ * allocation. `dst_w` and `dst_h` must be the size of the movie. With `flip` the first row of the
+ * buffer is the bottom one, as in an ImBuf. Only for readers of #MOV_open_decoder.
+ */
+bool MOV_decode_frame_to_buffer(MovieReader *anim,
+                                int frame_index,
+                                uint8_t *dst_buf,
+                                int dst_w,
+                                int dst_h,
+                                bool flip);
+
+/**
+ * Like #MOV_decode_frame_av and #MOV_decode_frame_to_buffer for the next frame of the input.
+ * Null or false at the end, on errors, or when a non blocking input has no frame yet.
+ */
+AVFrame *MOV_decode_next_frame_av(MovieReader *anim);
+bool MOV_decode_next_frame_to_buffer(
+    MovieReader *anim, uint8_t *dst_buf, int dst_w, int dst_h, bool flip);
+
+/** False for inputs that only can be read in order, like network streams. */
+bool MOV_is_seekable(const MovieReader *anim);
+/** Reads return without a frame instead of waiting for it. */
+void MOV_set_nonblocking(MovieReader *anim);
+/** Pause or resume a network stream. */
+void MOV_set_paused(MovieReader *anim, bool paused);
+/** Deinterlace the frames of #MOV_decode_frame_to_buffer. */
+void MOV_set_deinterlace(MovieReader *anim, bool deinterlace);
 
 /**
  * Release memory and other resources associated with movie playback.

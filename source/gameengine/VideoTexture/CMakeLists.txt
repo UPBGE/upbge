@@ -14,6 +14,7 @@ set(INC
   ../SceneGraph
   ../../blender/editors/include
   ../../blender/gpu/intern
+  ../../blender/imbuf/movie
   ../../blender/imbuf/movie/intern
   ../../blender/makesrna
   ../../blender/python
@@ -45,6 +46,7 @@ set(SRC
   VideoAudio.cpp
   VideoBase.cpp
   VideoBridge.cpp
+  VideoGroup.cpp
   VideoFFmpeg.cpp
   VideoHardware.cpp
   VideoDeckLink.cpp
@@ -68,6 +70,7 @@ set(SRC
   VideoAudio.h
   VideoBase.h
   VideoBridge.h
+  VideoGroup.h
   VideoFFmpeg.h
   VideoHardware.h
   VideoDeckLink.h
@@ -83,6 +86,7 @@ set(LIB
   PRIVATE bf::draw
   PRIVATE bf::gpu
   PRIVATE bf::imbuf
+  PRIVATE bf::imbuf::movie
   PRIVATE bf::intern::guardedalloc
   PRIVATE bf::render
   ge_scenegraph

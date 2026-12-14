@@ -15,9 +15,17 @@
 
 #  include <pthread.h>
 
+#  include <atomic>
+#  include <memory>
+#  include <thread>
+#  include <utility>
+#  include <vector>
+
 #  include "BLI_threads.hh"
 
 namespace blender {
+struct MovieDecodeParams;
+struct MovieReader;
 struct TaskPool;
 }
 
@@ -27,12 +35,12 @@ extern "C" {
 }
 
 #  include "VideoBase.h"
+#  include "VideoGroup.h"
 #  include "VideoHardware.h"
 
 #  define CACHE_FRAME_SIZE 10
 /* Frames decoded on the GPU: each one holds a shared image, about 50 MB of video memory at 8K. */
 #  define HW_CACHE_FRAME_SIZE 4
-#  define CACHE_PACKET_SIZE 30
 
 // type VideoFFmpeg declaration
 class VideoFFmpeg : public VideoBase {
@@ -77,10 +85,7 @@ class VideoFFmpeg : public VideoBase {
   {
     return m_deinterlace;
   }
-  void setDeinterlace(bool deinterlace)
-  {
-    m_deinterlace = deinterlace;
-  }
+  void setDeinterlace(bool deinterlace);
   /** Close the videos that decode on the GPU or play sound. To call before those modules are shut
    * down, python objects can live longer than them. */
   static void releaseEngineResources();
@@ -118,6 +123,52 @@ class VideoFFmpeg : public VideoBase {
   }
   SyncMode getSyncMode(void);
 
+  /** Open a file in a thread. Until isReady() the video shows nothing, play() is remembered. */
+  void openFileInBackground(const char *filename);
+  /** The file is open. Also finishes a background opening. Render thread. */
+  bool isReady();
+  /** Decode the first pictures of a video that is not playing, true when the first one is there.
+   * Render thread. */
+  bool preroll();
+  /** Go back to the beginning, preroll() decodes it again in the background. */
+  void rewind();
+  /** Start from the beginning, keeping the pictures that preroll() decoded. */
+  void playPrerolled();
+  /** The video reached its end and will not repeat. */
+  bool hasEnded() const
+  {
+    return m_ended;
+  }
+
+  /* Calls to python, queued while the picture is updated and made by dispatchEvents(). */
+  void setOnEnd(PyObject *callback);
+  PyObject *getOnEnd()
+  {
+    return m_onEnd;
+  }
+  /// call `callback` each time the video passes `time` seconds
+  void addCue(double time, PyObject *callback);
+  void clearCues();
+  void dispatchEvents(PyObject *self);
+
+  /// follow the clock of a group, nullptr to use its own
+  void setClock(std::shared_ptr<VideoClock> clock);
+  const VideoClock *getClock() const
+  {
+    return m_clock.get();
+  }
+  /// seconds the video lasts at its frame rate
+  double getLength() const
+  {
+    return (m_range[1] - m_range[0]) / m_frameRate;
+  }
+  bool isVideoFile() const
+  {
+    return m_isFile && !m_isImage;
+  }
+  /// stop the sound, the video is not running
+  void pauseSound();
+
 
   /// is the video decoded on the GPU?
   bool isHardwareDecoded(void)
@@ -136,22 +187,18 @@ class VideoFFmpeg : public VideoBase {
   }
 
  protected:
-  AVFormatContext *m_formatCtx;
-  AVCodecContext *m_codecCtx;
-  // raw frame extracted from video file
-  AVFrame *m_frame;
-  // deinterlaced frame if codec requires it
-  AVFrame *m_frameDeinterlaced;
-  // decoded RGB24 frame if codec requires it
+  /// decoder of the movie module of Blender, for files, images, streams and cameras
+  blender::MovieReader *m_reader = nullptr;
+  /// images, streams and cameras are read in order, files by frame index
+  bool m_sequential = false;
+  /// frame the cache thread decodes next
+  long m_readerNext = 0;
+  // RGBA frame on the CPU
   AVFrame *m_frameRGB;
-  // conversion from raw to RGB is done with sws_scale
-  struct SwsContext *m_imgConvertCtx;
   // should the codec be deinterlaced?
   bool m_deinterlace;
   // number of frame of preseek
   int m_preseek;
-  // order number of stream holding the video in format context
-  int m_videoStream;
 
   // the actual frame rate
   double m_baseFrameRate;
@@ -239,28 +286,49 @@ class VideoFFmpeg : public VideoBase {
 
   /// match the sound and the clock of the video, actTime is the time about to be shown
   void synchronize(double &actTime, bool externalTime);
-  /// stop the sound, the video is not running
-  void pauseSound();
   /// discard the cache, the next frame is found by seeking
   void forceSeek();
 
-  /// time stamp that gives the position of the decoded m_frame
-  int64_t frameTimestamp(int64_t packetDts) const;
-  /// matrix and range set in m_imgConvertCtx, -1 before the first frame
-  int m_convertColors;
-  /// convert the decoded m_frame (input is it or its deinterlaced copy) to target
-  void convertToRGB(const AVFrame *input, AVFrame *target);
-  /// open the decoder of a stream, with m_hardware when it is set
-  AVCodecContext *openCodec(AVStream *stream);
-  /// check that the first frame of the stream is really decoded on the GPU
-  bool probeHardware(AVFormatContext *formatCtx, AVCodecContext *codecCtx, int stream);
-  /// release the GPU decoder and its frames
-  void freeHardware();
+  /// release the decoder and its frames
+  void freeReader();
   /// continue on the CPU, when something needs the pixels
   void switchToSoftware();
 
-  /// common function to video file and capture
-  int openStream(const char *filename, const AVInputFormat *inputFormat, AVDictionary **formatParams);
+  /** A file or device opened with the movie module, before the video takes it. */
+  struct Stream {
+    blender::MovieReader *reader = nullptr;
+    VideoHardware *hardware = nullptr;
+    /// frames context of the pictures decoded on the GPU
+    AVBufferRef *frames = nullptr;
+    /// card the GPU decoder is created on
+    const VideoHardware::Renderer *renderer = nullptr;
+    /// why it could not be opened
+    std::string error;
+  };
+  /** The part of an opening that does not touch the video nor the renderer. A null renderer
+   * decodes on the CPU. */
+  static bool openDecoder(const char *filename,
+                          const blender::MovieDecodeParams &device,
+                          const VideoHardware::Renderer *renderer,
+                          Stream &r_stream);
+  static void freeStream(Stream &stream);
+  /// the rest of openReader(), on the render thread
+  bool finishStream(Stream &stream,
+                    const char *filename,
+                    const blender::MovieDecodeParams &device);
+  /// common function to video file and capture, device holds the options of a camera
+  bool openReader(const char *filename, const blender::MovieDecodeParams &device);
+  /// the rest of openFile(), once the decoder is open
+  void openedFile(const char *filename);
+  /// complete a background opening that its thread has finished
+  bool finishOpening();
+  /// attach the GPU decoder to the codec context that the movie module opens
+  static void configureDecoder(AVCodecContext *codecCtx, void *data);
+  /// decode to target, the next frame for sequential sources, else the one at position
+  bool readFrame(long position, AVFrame *target);
+  /// size of the picture
+  int frameWidth() const;
+  int frameHeight() const;
 
   /// check if a frame is available and load it in pFrame, return true if a frame could be
   /// retrieved
@@ -272,34 +340,56 @@ class VideoFFmpeg : public VideoBase {
   /// start thread to load the video file/capture/stream
   bool startCache();
   void stopCache();
-  /// discard the packets that the cache read and did not decode
-  void dropPackets();
-  /// next packet of the file, those left by the cache first
-  int readPacket(AVPacket *r_packet);
 
  private:
+  /** A file being opened in a thread. */
+  struct Opening {
+    std::string file;
+    VideoHardware::Renderer renderer;
+    bool gpu = false;
+    Stream stream;
+    bool opened = false;
+    std::atomic<bool> done = false;
+    std::thread thread;
+  };
+  std::unique_ptr<Opening> m_opening;
+  /* Asked while the file was opening. */
+  bool m_playRequested = false;
+  bool m_rangeRequested = false;
+  double m_requestedRange[2] = {0.0, 0.0};
+
+  bool m_ended = false;
+  PyObject *m_onEnd = nullptr;
+  std::vector<std::pair<double, PyObject *>> m_cues;
+  std::vector<PyObject *> m_events;
+  /// time of the last picture, to find the cues passed since
+  double m_cueTime = -1.0;
+  std::shared_ptr<VideoClock> m_clock;
+  unsigned int m_clockCycle = 0;
+
+  void queueEvent(PyObject *callback);
+  void passCues(double time);
+  /// time of the group as a time of this video
+  double clockTime();
+
   typedef struct {
     blender::Link link;
     long framePosition;
     AVFrame *frame;
   } CacheFrame;
-  typedef struct {
-    blender::Link link;
-    AVPacket packet;
-  } CachePacket;
 
   bool m_stopThread;
   bool m_cacheStarted;
   blender::TaskPool *m_taskPool = nullptr;
   blender::ListBaseT<CacheFrame> m_frameCacheBase;  // list of frames that are ready
   blender::ListBaseT<CacheFrame> m_frameCacheFree;  // list of frames that are unused
-  blender::ListBaseT<CachePacket> m_packetCacheBase;  // list of packets that are ready for decoding
-  blender::ListBaseT<CachePacket> m_packetCacheFree;  // list of packets that are unused
   pthread_mutex_t m_cacheMutex;
 
   AVFrame *allocFrameRGB();
   static void cacheThread(blender::TaskPool *__restrict, void *);
 };
+
+extern PyTypeObject VideoFFmpegType;
 
 inline VideoFFmpeg *getFFmpeg(PyImage *self)
 {
