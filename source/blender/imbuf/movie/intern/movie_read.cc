@@ -369,13 +369,9 @@ static AVFormatContext *init_format_context_vpx_workarounds(const char *filepath
                                                             const AVDictionary *input_options,
                                                             std::string *r_error)
 {
-  AVFormatContext *format_ctx = init_format_context(filepath,
-                                                    video_stream_index,
-                                                    r_stream_index,
-                                                    nullptr,
-                                                    input_format,
-                                                    input_options,
-                                                    r_error);
+  AVFormatContext *format_ctx = init_format_context(
+  -      filepath, video_stream_index, r_stream_index, nullptr,
+         input_format, input_options, r_error);
   if (format_ctx == nullptr) {
     return nullptr;
   }
@@ -396,13 +392,8 @@ static AVFormatContext *init_format_context_vpx_workarounds(const char *filepath
           video_stream->codecpar->codec_id == AV_CODEC_ID_VP8 ? "libvpx" : "libvpx-vp9");
       if (r_codec != nullptr) {
         avformat_close_input(&format_ctx);
-        format_ctx = init_format_context(filepath,
-                                         video_stream_index,
-                                         r_stream_index,
-                                         r_codec,
-                                         input_format,
-                                         input_options,
-                                         r_error);
+        format_ctx = init_format_context(filepath, video_stream_index, r_stream_index, r_codec,
+                                         input_format, input_options, r_error);
         if (format_ctx == nullptr) {
           return nullptr;
         }
@@ -552,13 +543,9 @@ static int startffmpeg(MovieReader *anim)
 
   int video_stream_index;
   const AVCodec *codec = nullptr;
-  AVFormatContext *format_ctx = init_format_context_vpx_workarounds(anim->filepath,
-                                                                    anim->streamindex,
-                                                                    video_stream_index,
-                                                                    codec,
-                                                                    anim->input_format,
-                                                                    anim->input_options,
-                                                                    anim->r_error);
+  AVFormatContext *format_ctx = init_format_context_vpx_workarounds(
+  -      anim->filepath, anim->streamindex, video_stream_index, codec,
+         anim->input_format, anim->input_options, anim->r_error);
   if (format_ctx == nullptr || codec == nullptr) {
     if (format_ctx != nullptr && anim->r_error != nullptr) {
       *anim->r_error = std::string("no video decoder for ") + anim->filepath;
