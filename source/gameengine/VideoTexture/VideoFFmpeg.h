@@ -41,6 +41,10 @@ extern "C" {
 #  define CACHE_FRAME_SIZE 10
 /* Frames decoded on the GPU: each one holds a shared image, about 50 MB of video memory at 8K. */
 #  define HW_CACHE_FRAME_SIZE 4
+/* When the decoding thread is behind the game it drops pictures instead of the game waiting: a few
+ * between each one shown, all of them when it is further than the second value. */
+#  define CACHE_SKIP_STEP 4
+#  define CACHE_SKIP_FAR 30
 
 // type VideoFFmpeg declaration
 class VideoFFmpeg : public VideoBase {
@@ -376,7 +380,23 @@ class VideoFFmpeg : public VideoBase {
     blender::Link link;
     long framePosition;
     AVFrame *frame;
+    /// pictures decoded before the cache was restarted are dropped
+    unsigned int generation;
   } CacheFrame;
+
+  /* Shared with the cache thread, under m_cacheMutex. */
+  /// position the game is asking for
+  long m_wanted = -1;
+  /// where the thread continues after a restart
+  long m_seekTo = 0;
+  unsigned int m_generation = 0;
+
+  /// position of the picture given by grabFrame, older than the asked one when decoding is late
+  long m_grabbed = -1;
+  /// a script jumped to a time, its picture is read at once
+  bool m_readNow = false;
+  /// continue the cache at another position without waiting for it
+  void restartCache(long position);
 
   bool m_stopThread;
   bool m_cacheStarted;

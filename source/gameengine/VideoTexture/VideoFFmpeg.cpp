@@ -354,26 +354,45 @@ void VideoFFmpeg::initParams(short width, short height, float rate, bool image)
 
 /*
  * Thread that decodes ahead into a cache of frames. The render thread positions the reader by
- * reading the first frame itself and then starts the thread. When it does not find the frame it
- * wants in the cache (the video restarted or the engine is lagging), it stops the thread, reads at
- * the new position and starts it again.
+ * reading the first frame itself and then starts the thread, and does not wait for it afterwards:
+ * when the video restarts or the thread is late, the last picture stays until the next one is
+ * decoded. A late thread drops pictures to catch up.
  */
 void VideoFFmpeg::cacheThread(TaskPool *__restrict /*task_pool*/, void *data)
 {
   VideoFFmpeg *video = (VideoFFmpeg *)data;
+  pthread_mutex_lock(&video->m_cacheMutex);
+  unsigned int generation = video->m_generation;
+  pthread_mutex_unlock(&video->m_cacheMutex);
+  bool ended = false;
 
   while (!video->m_stopThread) {
     pthread_mutex_lock(&video->m_cacheMutex);
-    CacheFrame *frame = video->m_frameCacheFree.first();
+    if (generation != video->m_generation) {
+      generation = video->m_generation;
+      video->m_readerNext = video->m_seekTo;
+      ended = false;
+    }
+    const long wanted = video->m_wanted;
+    CacheFrame *frame = ended ? nullptr : video->m_frameCacheFree.first();
     if (frame != nullptr) {
       BLI_remlink(&video->m_frameCacheFree, frame);
     }
     pthread_mutex_unlock(&video->m_cacheMutex);
 
+    bool decoded = false;
     if (frame != nullptr) {
-      const bool decoded = video->readFrame(video->m_readerNext, frame->frame);
+      /* The frames in between are decoded without being converted nor copied, or skipped by a
+       * seek when there is a key frame among them. */
+      if (!video->m_sequential && wanted > video->m_readerNext) {
+        video->m_readerNext = (wanted - video->m_readerNext > CACHE_SKIP_FAR) ?
+                                  wanted :
+                                  std::min(wanted, video->m_readerNext + CACHE_SKIP_STEP);
+      }
+      decoded = video->readFrame(video->m_readerNext, frame->frame);
       /* A file that gives no frame has ended, the others may give one later. */
-      const bool ended = !decoded && !video->m_sequential;
+      ended = !decoded && !video->m_sequential;
+      frame->generation = generation;
       if (decoded) {
         frame->framePosition = video->m_readerNext;
         video->m_curPosition = video->m_readerNext++;
@@ -384,13 +403,30 @@ void VideoFFmpeg::cacheThread(TaskPool *__restrict /*task_pool*/, void *data)
       pthread_mutex_lock(&video->m_cacheMutex);
       BLI_addtail((decoded || ended) ? &video->m_frameCacheBase : &video->m_frameCacheFree, frame);
       pthread_mutex_unlock(&video->m_cacheMutex);
-      if (ended) {
-        break;
-      }
     }
-    // small sleep to avoid unnecessary looping
-    BLI_time_sleep_ms(10);
+    if (!decoded) {
+      /* The cache is full, the file has ended or the input has no frame yet. */
+      BLI_time_sleep_ms(5);
+    }
   }
+}
+
+void VideoFFmpeg::restartCache(long position)
+{
+  pthread_mutex_lock(&m_cacheMutex);
+  m_generation++;
+  m_seekTo = position;
+  m_wanted = position;
+  while (CacheFrame *frame = m_frameCacheBase.first()) {
+    if (m_hardware) {
+      av_frame_unref(frame->frame);
+    }
+    BLI_remlink(&m_frameCacheBase, frame);
+    BLI_addtail(&m_frameCacheFree, frame);
+  }
+  pthread_mutex_unlock(&m_cacheMutex);
+  m_lastFrame = position - 1;
+  m_eof = false;
 }
 
 // start thread to cache video frame from file/capture/stream
@@ -400,6 +436,7 @@ bool VideoFFmpeg::startCache()
 {
   if (!m_cacheStarted && m_isThreaded) {
     m_stopThread = false;
+    m_wanted = -1;
     for (int i = 0; i < cacheSize(); i++) {
       CacheFrame *frame = new CacheFrame();
       frame->frame = m_hardware ? av_frame_alloc() : allocFrameRGB();
@@ -805,7 +842,13 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
       if (actTime * actFrameRate() < m_lastFrame) {
         // user is asking to rewind, force a cache clear to make sure we will do a seek
         // note that this does not decrement m_repeat if ts didn't reach m_range[1]
-        stopCache();
+        if (m_clock && m_cacheStarted) {
+          /* A group started again, nobody waits for the first picture. */
+          restartCache(std::max(long(actTime * actFrameRate()), 0L));
+        }
+        else {
+          stopCache();
+        }
       }
     }
     else {
@@ -832,8 +875,6 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
     }
     // if video has ended
     if (m_isFile && actTime * m_frameRate >= m_range[1]) {
-      // in any case, this resets the cache
-      stopCache();
       passCues(m_range[1]);
       queueEvent(m_onEnd);
       m_cueTime = -1.0;
@@ -845,9 +886,13 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
         // reset its position
         actTime -= (m_range[1] - m_range[0]) / m_frameRate;
         m_startTime += (m_range[1] - m_range[0]) / m_frameRate;
+        if (m_cacheStarted) {
+          restartCache(std::max(long(actTime * actFrameRate()), 0L));
+        }
       }
       // if video has to be stopped, stop it
       else {
+        stopCache();
         m_status = SourceStopped;
         m_ended = true;
         pauseSound();
@@ -871,6 +916,9 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
     {
       actFrame = m_lastFrame;
     }
+    /* A script that jumps to a time, without a group, gets its picture at once. */
+    m_readNow = externalTime && !m_clock &&
+                (actFrame < m_lastFrame || actFrame - m_lastFrame > long(actFrameRate()));
     // if actual frame differs from last frame
     if (actFrame != m_lastFrame) {
       AVFrame *frame;
@@ -885,8 +933,8 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
             m_startTime += execTime;
           }
         }
-        // save actual frame
-        m_lastFrame = actFrame;
+        // save actual frame, a late picture leaves the asked one pending
+        m_lastFrame = m_isFile ? m_grabbed : actFrame;
         if (m_hardware) {
           av_frame_unref(m_frameCurrent);
           av_frame_ref(m_frameCurrent, frame);
@@ -945,12 +993,22 @@ AVFrame *VideoFFmpeg::grabFrame(long position)
   /* An actuator can ask for a time before the start, the first picture is shown then. A negative
    * position would also be taken as the end of the file mark of the cache. */
   position = std::max(position, 0L);
+  m_grabbed = position;
 
   if (m_cacheStarted) {
     // when cache is active, we must not read the file directly
     do {
       pthread_mutex_lock(&m_cacheMutex);
+      m_wanted = position;
       frame = m_frameCacheBase.first();
+      while (frame != nullptr && frame->generation != m_generation) {
+        if (m_hardware) {
+          av_frame_unref(frame->frame);
+        }
+        BLI_remlink(&m_frameCacheBase, frame);
+        BLI_addtail(&m_frameCacheFree, frame);
+        frame = m_frameCacheBase.first();
+      }
       /* A camera shows the newest frame, the older ones go back to the thread. */
       while (frame != nullptr && !m_isFile && !m_isStreaming && frame->link.next != nullptr) {
         CacheFrame *next = reinterpret_cast<CacheFrame *>(frame->link.next);
@@ -965,17 +1023,9 @@ AVFrame *VideoFFmpeg::grabFrame(long position)
       // no need to remove the frame from the queue: the cache thread does not touch the head, only
       // the tail
       if (frame == nullptr) {
-        // no frame in cache, in case of file it is an abnormal situation
-        /* Frames decoded on the GPU take a moment to be copied. When the decoder is only a little
-         * behind, keep showing the last picture instead of reading the file from this thread,
-         * which would stop it. m_curPosition is the last frame it has finished. */
-        if (m_isFile && m_hardware && position >= m_curPosition &&
-            position - m_curPosition <= CACHE_FRAME_SIZE)
-        {
-          return nullptr;
-        }
-        if (m_isFile) {
-          // go back to no threaded reading
+        /* The thread is late, keep showing the last picture: reading from this thread would stop
+         * the game and put the decoder further behind. */
+        if (m_isFile && m_readNow) {
           stopCache();
           break;
         }
@@ -996,6 +1046,11 @@ AVFrame *VideoFFmpeg::grabFrame(long position)
         // this can happen after rewind if the seek didn't find the first frame
         // the frame in the buffer is ahead of time, just leave it there
         return nullptr;
+      }
+      /* A late picture is better than none, when there is no newer one. */
+      if (frame->link.next == nullptr && !m_readNow && frame->framePosition > m_lastFrame) {
+        m_grabbed = frame->framePosition;
+        return frame->frame;
       }
       // this frame is not useful, release it
       if (m_hardware) {
