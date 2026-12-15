@@ -370,7 +370,7 @@ static AVFormatContext *init_format_context_vpx_workarounds(const char *filepath
                                                             std::string *r_error)
 {
   AVFormatContext *format_ctx = init_format_context(
-  -      filepath, video_stream_index, r_stream_index, nullptr,
+         filepath, video_stream_index, r_stream_index, nullptr,
          input_format, input_options, r_error);
   if (format_ctx == nullptr) {
     return nullptr;
