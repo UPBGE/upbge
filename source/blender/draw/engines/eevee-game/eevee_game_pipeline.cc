@@ -927,9 +927,9 @@ PassMain::Sub *PipelineModule::material_add(Object * /*ob*/,
 
 /* Back to front: the camera +Z axis points toward the viewer, so the
  * farthest object has the smallest value and PassSortable draws ascending. */
-static float transparent_sorting_value(const Object *ob, const float4x4 &viewinv)
+static float transparent_sorting_value(const float3 &location, const float4x4 &viewinv)
 {
-  return math::dot(float3(ob->object_to_world().location()), float3(viewinv[2]));
+  return math::dot(location, float3(viewinv[2]));
 }
 
 template<typename PassT> void PipelineModule::eevee_globals_bind(PassT &pass)
@@ -972,7 +972,7 @@ PassMain::Sub *PipelineModule::shadow_caster_add(blender::Material *blender_mat,
   return &sub;
 }
 
-PassMain::Sub *PipelineModule::prepass_transparent_add(Object *ob,
+PassMain::Sub *PipelineModule::prepass_transparent_add(const float3 &location,
                                                        blender::Material *blender_mat,
                                                        GPUMaterial *gpumat)
 {
@@ -988,13 +988,13 @@ PassMain::Sub *PipelineModule::prepass_transparent_add(Object *ob,
     state |= DRW_STATE_CULL_BACK;
   }
   PassMain::Sub &sub = forward_layer_.transparent_ps.sub(
-      GPU_material_get_name(gpumat), transparent_sorting_value(ob, inst_->uniform_data.viewinv));
+      GPU_material_get_name(gpumat), transparent_sorting_value(location, inst_->uniform_data.viewinv));
   sub.state_set(state);
   sub.material_set(*inst_->manager, gpumat, true, inst_->anisotropic_filtering);
   return &sub;
 }
 
-PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
+PassMain::Sub *PipelineModule::material_transparent_add(const float3 &location,
                                                         blender::Material *blender_mat,
                                                         GPUMaterial *gpumat)
 {
@@ -1006,7 +1006,7 @@ PassMain::Sub *PipelineModule::material_transparent_add(Object *ob,
     state |= DRW_STATE_CULL_BACK;
   }
   PassMain::Sub &sub = forward_layer_.transparent_ps.sub(
-      GPU_material_get_name(gpumat), transparent_sorting_value(ob, inst_->uniform_data.viewinv));
+      GPU_material_get_name(gpumat), transparent_sorting_value(location, inst_->uniform_data.viewinv));
   sub.state_set(state);
   sub.material_set(*inst_->manager, gpumat, true, inst_->anisotropic_filtering);
   return &sub;

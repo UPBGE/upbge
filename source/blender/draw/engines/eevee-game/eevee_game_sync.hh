@@ -74,6 +74,13 @@ class SyncModule {
   /** Register a light object into LightModule. */
   void sync_light(Object *ob, ObjectHandle &handle);
 
+  /** Sync alpha-blended transparent passes for all instances of an object. */
+  template<typename DrawFn>
+  void sync_alpha_blended_passes(const ObjectRef &ob_ref,
+                                 const Material &material,
+                                 ResourceHandleRange res_handle,
+                                 DrawFn draw_fn);
+
   GameInstance &inst_;
 
   /** Persistent map: stable object identity → per-frame handle. */

@@ -91,10 +91,10 @@ class PipelineModule {
                               eevee::eMaterialPipeline pipeline_type);
 
   /* Per-object transparent sub-passes (needed for back-to-front sorting). */
-  PassMain::Sub *prepass_transparent_add(Object *ob,
+  PassMain::Sub *prepass_transparent_add(const float3 &location,
                                          blender::Material *blender_mat,
                                          GPUMaterial *gpumat);
-  PassMain::Sub *material_transparent_add(Object *ob,
+  PassMain::Sub *material_transparent_add(const float3 &location,
                                           blender::Material *blender_mat,
                                           GPUMaterial *gpumat);
 

@@ -462,16 +462,8 @@ Material &MaterialModule::material_sync(Object *ob,
     return m;
   });
 
-  /* Transparent objects need per-object sub-passes so the draw list can sort them
-   * back-to-front. This must be done outside the lookup_or_add_cb (run every sync). */
-  if (mat.is_alpha_blend_transparent && !hide_on_camera) {
-    mat.overlap_masking.sub_pass = (mat.overlap_masking.gpumat != nullptr) ?
-                                       inst_.pipelines.prepass_transparent_add(
-                                           ob, blender_mat, mat.overlap_masking.gpumat) :
-                                       nullptr;
-    mat.shading.sub_pass = inst_.pipelines.material_transparent_add(
-        ob, blender_mat, mat.shading.gpumat);
-  }
+  /* Transparent forward sub-passes are per instance (dupli-verts, instances...) so the draw
+   * list sorts each one back-to-front: see SyncModule::sync_mesh(). */
 
   return mat;
 }

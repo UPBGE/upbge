@@ -248,10 +248,19 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
     {
       shadow_sub->draw(geom, res_handle);
     }
-    /* Transparent forward overlap masking */
-    if (mat.overlap_masking.sub_pass) {
-      mat.overlap_masking.sub_pass->draw(geom, res_handle);
-    }
+    /* Transparent forward overlap masking and shading: per-instance sub-passes. */
+    sync_alpha_blended_passes(
+        ob_ref,
+        mat,
+        res_handle,
+        [&](PassMain::Sub *prepass, PassMain::Sub *matpass, ResourceHandle sub_handle) {
+          if (prepass != nullptr) {
+            prepass->draw(geom, ResourceIDRange(ResourceHandleRange(sub_handle)));
+          }
+          if (matpass != nullptr) {
+            matpass->draw(geom, ResourceIDRange(ResourceHandleRange(sub_handle)));
+          }
+        });
     /* Voxelization of the dynamic global illumination */
     if (mat.voxelize.sub_pass) {
       mat.voxelize.sub_pass->draw(geom, res_handle);
@@ -524,6 +533,43 @@ void SyncModule::sync_light(Object *ob, ObjectHandle &handle)
   entry.cascade_exponent = la->cascade_exponent;
 
   inst_.lights.add(entry);
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Alpha-blended transparent passes
+ *
+ * Per-instance sub-passes of alpha-blended materials: the draw list sorts them back-to-front,
+ * so every instance (dupli-verts, particles, etc.) needs its own, at its own location.
+ * \{ */
+
+template<typename DrawFn>
+void SyncModule::sync_alpha_blended_passes(const ObjectRef &ob_ref,
+                                           const Material &material,
+                                           ResourceHandleRange res_handle,
+                                           DrawFn draw_fn)
+{
+  const bool hide_on_camera = ob_ref.object->visibility_flag & OB_HIDE_CAMERA;
+  if (hide_on_camera || !material.is_alpha_blend_transparent) {
+    return;
+  }
+
+  blender::Material *blender_mat = GPU_material_get_material(material.shading.gpumat);
+
+  for (const int instance : IndexRange(ob_ref.instances_count())) {
+    const float3 ob_location = ob_ref.object_to_world(instance).location();
+
+    PassMain::Sub *prepass = nullptr;
+    if (material.overlap_masking.gpumat != nullptr) {
+      prepass = inst_.pipelines.prepass_transparent_add(
+          ob_location, blender_mat, material.overlap_masking.gpumat);
+    }
+    PassMain::Sub *matpass = inst_.pipelines.material_transparent_add(
+        ob_location, blender_mat, material.shading.gpumat);
+
+    draw_fn(prepass, matpass, res_handle.sub_handle(instance));
+  }
 }
 
 /** \} */
