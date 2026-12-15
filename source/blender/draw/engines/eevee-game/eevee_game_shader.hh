@@ -70,6 +70,11 @@ enum eShaderType {
   /* --- Frustum + Hi-Z occlusion culling --- */
   SH_CULLING_COMPUTE,
 
+  /* --- Sort of the gaussian splats, far to near --- */
+  SH_GSPLAT_SORT_HISTOGRAM,
+  SH_GSPLAT_SORT_SCAN,
+  SH_GSPLAT_SORT_SCATTER,
+
   /* --- Anti-Aliasing --- */
   SH_FXAA,
   SH_SMAA_EDGE,

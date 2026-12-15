@@ -38,3 +38,13 @@
 /* Store pass tile: the group and a one texel border. */
 [[maybe_unused]] static constexpr int STORE_TILE_SIZE = TEMPORAL_GROUP_SIZE + 2;
 [[maybe_unused]] static constexpr int STORE_TILE_LEN = STORE_TILE_SIZE * STORE_TILE_SIZE;
+
+/* Sort of the gaussian splats: a counting sort of the view depth, in this many bins, by groups of
+ * this size; the prefix sum of the bins is one group, each thread summing a slice of them. */
+/* Texture slot of the draw order of the splats (the vertex shader reads it). */
+[[maybe_unused]] static constexpr int GSPLAT_SORT_ORDER_TEX_SLOT = 20;
+[[maybe_unused]] static constexpr int GSPLAT_SORT_BINS = 65536;
+[[maybe_unused]] static constexpr int GSPLAT_SORT_GROUP_SIZE = 128;
+[[maybe_unused]] static constexpr int GSPLAT_SORT_SCAN_SIZE = 1024;
+[[maybe_unused]] static constexpr int GSPLAT_SORT_SCAN_SLICE = GSPLAT_SORT_BINS /
+                                                                GSPLAT_SORT_SCAN_SIZE;

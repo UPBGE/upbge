@@ -60,6 +60,15 @@ float3 forward_lighting(KernelGlobals &kg,
     light_sum[i] = float3(0.0f);
   }
 
+  /* Only emission (the default splat material, an emissive surface): nothing to light. */
+  bool lit = false;
+  for (int i = 0; i < 3; i++) [[unroll]] {
+    lit = lit || cl[i].weight() > CLOSURE_WEIGHT_CUTOFF;
+  }
+  if (!lit) {
+    return radiance;
+  }
+
   /* Lights outside, shadows inside: one shadow lookup per light, shared by every closure. The
    * geometric normal offsets the shadow lookup, it does not flip with normal maps. */
   int tile_base = lights.light_tile_mask_base(frag_co);
@@ -261,6 +270,7 @@ void surf_forward(
     [[in]] const eevee::VertOutCommon &interp,
     [[in]] [[condition(is_curves)]] const eevee::VertOutCurves &curves_interp,
     [[in]] [[condition(is_pointcloud)]] const eevee::VertOutPointcloud &ptcloud_interp,
+    [[in]] [[condition(is_gsplat)]] const eevee::VertOutGSplat &gsplat_interp,
     [[frag_coord]] const float4 frag_co,
     [[out]] SurfaceForwardFragOut &frag_out,
     [[bary_coord]] [[condition(use_barycentric)]] const float3 bary_co,
@@ -294,7 +304,20 @@ void surf_forward(
 
   nodetree_surface(kg, sd, closure_rand);
 
-  float3 radiance = forward_radiance(kg, sd, frag_co.xy);
+  /* A splat is a gaussian falloff over its quad, times its opacity: coverage of the blend, and
+   * the same factor on the premultiplied radiance. */
+  float gsplat_alpha = 1.0f;
+  if (pipe.is_gsplat) [[static_branch]] {
+    gsplat_alpha = draw::gsplat::evaluate_gaussian(gsplat_interp.billboard_co,
+                                                   gsplat_interp.opacity);
+    sd.transmittance = float3(1.0f) - gsplat_alpha * saturate(float3(1.0f) - sd.transmittance);
+    /* The rim of the quad: under what the 8 bit target can hold, the lighting is not worth it. */
+    if (gsplat_alpha < 1.0f / 255.0f) {
+      gpu_discard_fragment();
+    }
+  }
+
+  float3 radiance = forward_radiance(kg, sd, frag_co.xy) * gsplat_alpha;
 
   eObjectInfoFlag ob_flag = kg.object_infos_get(sd).flag;
   if (flag_test(ob_flag, OBJECT_HOLDOUT)) {

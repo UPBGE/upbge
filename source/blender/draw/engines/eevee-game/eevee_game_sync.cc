@@ -342,12 +342,17 @@ void SyncModule::sync_pointcloud(Object *ob, ObjectHandle &handle, const ObjectR
 {
   ResourceHandleRange res_handle = inst_.manager->unique_handle(ob_ref);
   Material &mat = inst_.materials.material_get(
-      ob, false, POINTCLOUD_MATERIAL_NR - 1, eevee::MAT_GEOM_POINTCLOUD);
+      ob, false, POINTCLOUD_MATERIAL_NR - 1, to_material_geometry(ob));
   const bool shadow_dynamic = inst_.shadows.sync_object(ob, handle.object_key.hash());
+  const bool is_gsplat = draw::pointcloud_is_gsplat(ob);
   surface_drawcalls(mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
     draw::Batch *geom = pointcloud_sub_pass_setup(sub, ob_ref, res_handle, gpumat);
     /* Front-facing spheres only: back faces are for volumes. */
     sub.push_constant("ptcloud_backface", false);
+    if (is_gsplat) {
+      /* The splats are drawn far to near (see GSplatSortModule). */
+      sub.bind_texture("sort_order_tx", inst_.gsplat_sort.order_get(ob, handle.object_key.hash()));
+    }
     return geom;
   });
   inst_.manager->extract_object_attributes(res_handle, ob_ref, mat.shading.gpumat);

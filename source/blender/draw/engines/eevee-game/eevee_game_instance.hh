@@ -6,6 +6,7 @@
 #include "eevee_game_defines.hh"
 #include "eevee_game_bloom.hh"
 #include "eevee_game_culling.hh"
+#include "eevee_game_gsplat.hh"
 #include "eevee_game_ddgi.hh"
 #include "eevee_game_depth_of_field.hh"
 #include "eevee_game_film.hh"
@@ -236,6 +237,7 @@ class GameInstance : public DrawEngine {
   UniformData     uniform_data;
   UpscaleSettings upscale_settings;
   HiZBufferPair   hiz_buffer;
+  GSplatSortModule gsplat_sort{*this};
 
   PassSimple hiz_update_ps_{"HiZ.Update"};
 

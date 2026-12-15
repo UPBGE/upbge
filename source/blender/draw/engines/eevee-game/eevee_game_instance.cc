@@ -210,6 +210,7 @@ void GameInstance::begin_sync()
    * sync fills the passes they reset here. */
   materials.begin_sync();
   pipelines.begin_sync();
+  gsplat_sort.begin_sync();
   /* After the pipelines (its voxelization pass binds their globals), before the objects. */
   ddgi.begin_sync();
   lights.begin_sync();
@@ -340,6 +341,7 @@ void GameInstance::end_sync()
   sync.end_sync();
   temporal.end_sync();
   materials.end_sync();
+  gsplat_sort.end_sync();
 
   bloom.sync();
   dof.sync();

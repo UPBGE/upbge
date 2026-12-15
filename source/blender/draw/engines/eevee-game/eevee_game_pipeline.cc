@@ -662,6 +662,9 @@ void PipelineModule::render_capture_forward(View &view, Framebuffer &fb)
   lighting_buf_.capture_all_lights = true;
   lighting_buf_.push_update();
 
+  /* The color of the splats seen from this view, and their order. */
+  DRW_gsplat_ensure_radiance(*inst_->manager, view);
+  inst_->gsplat_sort.sort(view.viewmat());
   fb.bind();
   inst_->manager->submit(forward_layer_.opaque_ps, view);
   inst_->manager->submit(forward_layer_.transparent_ps, view);
@@ -784,6 +787,9 @@ void PipelineModule::render(View &view, Framebuffer &combined_fb)
    * then the transparent ones back to front. FSR has to know which pixels
    * transparency changed so its temporal accumulation does not ghost them. */
   GPU_debug_group_begin("Forward");
+  /* The color of the splats seen from this view, and their order. */
+  DRW_gsplat_ensure_radiance(*inst_->manager, view);
+  inst_->gsplat_sort.sort(view.viewmat());
   combined_fb.bind();
   inst_->manager->submit(forward_layer_.opaque_ps, view);
 

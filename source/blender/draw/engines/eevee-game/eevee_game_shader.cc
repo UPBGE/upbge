@@ -168,6 +168,12 @@ static void game_forward_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutput
    * reserves its slot. */
   bool_set(info, "use_ambient_occlusion", true);
   additional_info_swap(info, "eevee_surf_forward_infos_", "eevee_game_surf_forward_infos_");
+  if (info.vertex_source_ == "eevee_geom_gsplat.bsl.hh") {
+    /* The splats are blended: drawn far to near, in the order of the sort of the view. */
+    additional_info_swap(info, "eevee_geom_gsplat_infos_", "eevee_game_geom_gsplat_infos_");
+    info.vertex_source("eevee_game_geom_gsplat.bsl.hh");
+    info.vertex_function("eevee_game_geom_gsplat");
+  }
   fragment_set(info,
                "eevee_game_surf_forward.bsl.hh",
                "eevee_game_surf_forward",
@@ -336,6 +342,13 @@ const char *ShaderModule::static_shader_name_get(eShaderType type)
 
     case SH_CULLING_COMPUTE:
       return "eevee_game_culling_compute";
+
+    case SH_GSPLAT_SORT_HISTOGRAM:
+      return "eevee_game_gsplat_sort_histogram";
+    case SH_GSPLAT_SORT_SCAN:
+      return "eevee_game_gsplat_sort_scan";
+    case SH_GSPLAT_SORT_SCATTER:
+      return "eevee_game_gsplat_sort_scatter";
 
     case SH_FXAA:
       return "eevee_game_fxaa";

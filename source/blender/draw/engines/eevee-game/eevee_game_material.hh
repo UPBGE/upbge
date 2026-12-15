@@ -9,6 +9,7 @@
 #include "BLI_map.hh"
 #include "BLI_vector.hh"
 #include "GPU_material.hh"
+#include "draw_common_c.hh" /* pointcloud_is_gsplat() */
 #include "draw_pass.hh"
 
 /* Reuse EEVEE's material shared types: eMaterialPipeline, eMaterialGeometry, etc.
@@ -31,7 +32,10 @@ static inline eevee::eMaterialGeometry to_material_geometry(const Object *ob)
   switch (ob->type) {
     case OB_CURVES:     return MAT_GEOM_CURVES;
     case OB_VOLUME:     return MAT_GEOM_VOLUME;
-    case OB_POINTCLOUD: return MAT_GEOM_POINTCLOUD;
+    case OB_POINTCLOUD:
+      /* The splats have their own geometry shader under the same object type. */
+      return draw::pointcloud_is_gsplat(const_cast<Object *>(ob)) ? MAT_GEOM_GSPLAT :
+                                                                    MAT_GEOM_POINTCLOUD;
     default:            return MAT_GEOM_MESH;
   }
 }
@@ -100,6 +104,8 @@ class MaterialModule {
   blender::Material *metallic_mat    = nullptr;
   blender::Material *default_surface = nullptr;
   blender::Material *default_volume  = nullptr;
+  /* The material of the splats without one: their color is the "radiance" attribute. */
+  blender::Material *default_gsplat  = nullptr;
 
   /* Optional scene-level material override (from ViewLayer). */
   blender::Material *material_override = nullptr;

@@ -144,6 +144,7 @@ set(SRC
   engines/eevee-game/eevee_game_bloom.cc
   engines/eevee-game/eevee_game_culling.cc
   engines/eevee-game/eevee_game_ddgi.cc
+  engines/eevee-game/eevee_game_gsplat.cc
   engines/eevee-game/eevee_game_depth_of_field.cc
   engines/eevee-game/eevee_game_motion_blur.cc
   engines/eevee-game/eevee_game_engine.cc
@@ -285,6 +286,7 @@ set(SRC
   engines/eevee-game/eevee_game_bloom.hh
   engines/eevee-game/eevee_game_culling.hh
   engines/eevee-game/eevee_game_ddgi.hh
+  engines/eevee-game/eevee_game_gsplat.hh
   engines/eevee-game/eevee_game_defines.hh
   engines/eevee-game/eevee_game_depth_of_field.hh
   engines/eevee-game/eevee_game_motion_blur.hh
@@ -749,6 +751,8 @@ set(SHADER_SRC_EEVEE_GAME
   engines/eevee-game/shaders/eevee_game_film.bsl.hh
   engines/eevee-game/shaders/eevee_game_fxaa.bsl.hh
   engines/eevee-game/shaders/eevee_game_gi_radiosity_lib.bsl.hh
+  engines/eevee-game/shaders/eevee_game_geom_gsplat.bsl.hh
+  engines/eevee-game/shaders/eevee_game_gsplat_sort.bsl.hh
   engines/eevee-game/shaders/eevee_game_gtao.bsl.hh
   engines/eevee-game/shaders/eevee_game_light_lib.bsl.hh
   engines/eevee-game/shaders/eevee_game_lightprobe_display.bsl.hh

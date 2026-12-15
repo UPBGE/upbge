@@ -80,6 +80,8 @@ MaterialModule::MaterialModule(GameInstance &inst) : inst_(inst)
         nullptr, &BKE_material_default_surface()->id, nullptr, LIB_ID_COPY_LOCALIZE));
     default_volume = reinterpret_cast<blender::Material *>(BKE_id_copy_ex(
         nullptr, &BKE_material_default_volume()->id, nullptr, LIB_ID_COPY_LOCALIZE));
+    default_gsplat = reinterpret_cast<blender::Material *>(BKE_id_copy_ex(
+        nullptr, &BKE_material_default_gsplat()->id, nullptr, LIB_ID_COPY_LOCALIZE));
   }
   {
     /* Bright magenta emission: immediately visible so shader errors are obvious */
@@ -107,6 +109,7 @@ MaterialModule::~MaterialModule()
   BKE_id_free(nullptr, metallic_mat);
   BKE_id_free(nullptr, default_surface);
   BKE_id_free(nullptr, default_volume);
+  BKE_id_free(nullptr, default_gsplat);
   BKE_id_free(nullptr, error_mat_);
 }
 
@@ -219,7 +222,9 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
   const bool use_deferred = true;
 
   const bool is_volume = ELEM(pipeline_type, MAT_PIPE_VOLUME_OCCUPANCY, MAT_PIPE_VOLUME_MATERIAL);
-  blender::Material *default_mat = is_volume ? default_volume : default_surface;
+  blender::Material *default_mat = is_volume ? default_volume :
+                                   (geometry_type == MAT_GEOM_GSPLAT ? default_gsplat :
+                                                                       default_surface);
 
   MaterialPass matpass;
   matpass.gpumat = inst_.shaders.material_shader_get(
@@ -266,7 +271,8 @@ MaterialPass MaterialModule::material_pass_get(Object *ob,
 
   /* Volume passes and transparent forward passes don't have a fixed sub-pass;
    * they create one per-object in material_sync() below. */
-  if (is_volume || (is_forward && GPU_material_flag_get(matpass.gpumat, GPU_MATFLAG_TRANSPARENT)))
+  if (is_volume || (is_forward && (GPU_material_flag_get(matpass.gpumat, GPU_MATFLAG_TRANSPARENT) ||
+                                   geometry_type == MAT_GEOM_GSPLAT)))
   {
     matpass.sub_pass = nullptr;
     return matpass;
@@ -352,8 +358,10 @@ Material &MaterialModule::material_sync(Object *ob,
   }
 
   /* Surface objects */
-  const bool use_forward_method = (blender_mat->surface_render_method ==
-                                   MA_SURFACE_METHOD_FORWARD);
+  /* The splats are blended, sorted: always forward, always transparent. */
+  const bool is_gsplat = geometry_type == MAT_GEOM_GSPLAT;
+  const bool use_forward_method = is_gsplat || (blender_mat->surface_render_method ==
+                                                MA_SURFACE_METHOD_FORWARD);
   const eMaterialPipeline key_pipe = use_forward_method ? MAT_PIPE_FORWARD : MAT_PIPE_DEFERRED;
 
   MaterialKey mat_key(blender_mat, geometry_type, key_pipe, ob->visibility_flag);
@@ -384,8 +392,10 @@ Material &MaterialModule::material_sync(Object *ob,
                                                              MAT_PIPE_PREPASS_FORWARD) :
                                                (has_motion ? MAT_PIPE_PREPASS_DEFERRED_VELOCITY :
                                                              MAT_PIPE_PREPASS_DEFERRED);
-    m.prepass = hide_on_camera ? MaterialPass() :
-                                 material_pass_get(ob, blender_mat, prepass_pipe, geometry_type);
+    /* The splats write no depth: their quads are blended, not opaque. */
+    m.prepass = (hide_on_camera || is_gsplat) ?
+                    MaterialPass() :
+                    material_pass_get(ob, blender_mat, prepass_pipe, geometry_type);
     if (hide_on_camera) {
       /* Keep gpumat for GPU_material API queries, but suppress drawing */
       m.shading.sub_pass = nullptr;
@@ -404,7 +414,8 @@ Material &MaterialModule::material_sync(Object *ob,
           ob, blender_mat, MAT_PIPE_VOLUME_MATERIAL, geometry_type);
     }
 
-    const bool is_transparent = GPU_material_flag_get(m.shading.gpumat, GPU_MATFLAG_TRANSPARENT);
+    const bool is_transparent = is_gsplat ||
+                                GPU_material_flag_get(m.shading.gpumat, GPU_MATFLAG_TRANSPARENT);
     m.is_alpha_blend_transparent = use_forward && is_transparent;
     m.has_transparent_shadows = (blender_mat->blend_flag & MA_BL_TRANSPARENT_SHADOW) &&
                                 is_transparent;
@@ -413,7 +424,10 @@ Material &MaterialModule::material_sync(Object *ob,
      * own depth shader, whose alpha hash discards in proportion to the
      * transparency. Without, the surface stops all light, as in EEVEE: the
      * default material's depth shader does it and evaluates no node tree. */
-    if (m.is_alpha_blend_transparent && !(ob->visibility_flag & OB_HIDE_SHADOW)) {
+    if (is_gsplat) {
+      /* The splats cast no shadows (yet): their quads are not a surface. */
+    }
+    else if (m.is_alpha_blend_transparent && !(ob->visibility_flag & OB_HIDE_SHADOW)) {
       m.shadow = material_pass_get(ob,
                                    m.has_transparent_shadows ? blender_mat : default_surface,
                                    MAT_PIPE_PREPASS_DEFERRED,
@@ -433,13 +447,15 @@ Material &MaterialModule::material_sync(Object *ob,
     }
     /* Voxels of the dynamic global illumination: the opaque surfaces the light probes see (the
      * blended ones would block the light like walls). */
-    if (inst_.ddgi.enabled() && m.has_surface && !m.is_alpha_blend_transparent &&
+    if (inst_.ddgi.enabled() && m.has_surface && !m.is_alpha_blend_transparent && !is_gsplat &&
         !(ob->visibility_flag & OB_HIDE_PROBE_VOLUME))
     {
       m.voxelize = material_pass_get(ob, blender_mat, MAT_PIPE_CAPTURE, geometry_type);
     }
     /* Depth-only shader of the overlap mask (nearest layer only). */
-    if (m.is_alpha_blend_transparent && (blender_mat->blend_flag & MA_BL_HIDE_BACKFACE)) {
+    if (m.is_alpha_blend_transparent && !is_gsplat &&
+        (blender_mat->blend_flag & MA_BL_HIDE_BACKFACE))
+    {
       m.overlap_masking = material_pass_get(
           ob, blender_mat, MAT_PIPE_PREPASS_OVERLAP, geometry_type);
     }
@@ -501,6 +517,9 @@ blender::Material *MaterialModule::material_from_slot(Object *ob, int slot)
 {
   blender::Material *ma = BKE_object_material_get_eval(ob, slot + 1);
   if (ma == nullptr) {
+    if (ob->type == OB_POINTCLOUD && draw::pointcloud_is_gsplat(ob)) {
+      return BKE_material_default_gsplat();
+    }
     return (ob->type == OB_VOLUME) ? BKE_material_default_volume() :
                                      BKE_material_default_surface();
   }

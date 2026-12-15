@@ -21,6 +21,8 @@
 #include "eevee_game_film.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_fxaa.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_gi_radiosity_lib.bsl.hh" /* IWYU pragma: export */
+#include "eevee_game_geom_gsplat.bsl.hh" /* IWYU pragma: export */
+#include "eevee_game_gsplat_sort.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_gtao.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_light_lib.bsl.hh" /* IWYU pragma: export */
 #include "eevee_game_lightprobe_display.bsl.hh" /* IWYU pragma: export */
