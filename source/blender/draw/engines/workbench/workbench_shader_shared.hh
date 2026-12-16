@@ -12,13 +12,13 @@
 
 #define WORKBENCH_SHADER_SHARED_H
 
-struct [[host_shared]] SolidLightData {
+struct SolidLightData {
   float4 direction;
   float4 specular_color;
   float4 diffuse_color_wrap; /* rgb: diffuse col a: wrapped lighting factor */
 };
 
-struct [[host_shared]] WorldData {
+struct WorldData {
   float2 viewport_size;
   float2 viewport_size_inv;
   float4 object_outline_color;
@@ -28,7 +28,7 @@ struct [[host_shared]] WorldData {
   float shadow_mul;
   float shadow_add;
   /* - 16 bytes alignment - */
-  struct SolidLightData lights[4];
+  SolidLightData lights[4];
   float4 ambient_color;
 
   int cavity_sample_start;
@@ -54,7 +54,7 @@ struct [[host_shared]] WorldData {
   float4 background_color;
 };
 
-struct [[host_shared]] ExtrudedFrustum {
+struct ExtrudedFrustum {
   /** \note float3 array padded to float4. */
   float4 corners[16];
   float4 planes[12];
@@ -64,7 +64,7 @@ struct [[host_shared]] ExtrudedFrustum {
   int _pad1;
 };
 
-struct [[host_shared]] ShadowPassData {
+struct ShadowPassData {
   float4 far_plane;
   packed_float3 light_direction_ws;
   /* Pixel size at 1 unit from the View origin. */

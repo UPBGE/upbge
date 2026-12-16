@@ -149,7 +149,7 @@ class CompositorModifierContext : public CompositorContext {
     const bke::DataBlockComputeContext &compute_context =
         this->compute_context_cache().for_data_block(nullptr, this->get_scene().id);
     NodeGroupOperation node_group_operation(*this, node_group, compute_context);
-    set_output_refcount(node_group, node_group_operation);
+    set_needed_outputs(node_group, node_group_operation);
 
     node_group.ensure_topology_cache();
     PointerRNA inputs_ptr = RNA_pointer_get(&properties_ptr_, "inputs");
@@ -206,7 +206,7 @@ class CompositorModifierContext : public CompositorContext {
         input_result->allocate_invalid();
       }
 
-      node_group_operation.map_input_to_result(input_socket->identifier, input_result);
+      node_group_operation.map_input_to_result(UString(input_socket->identifier), input_result);
       inputs.append(std::unique_ptr<Result>(input_result));
     }
 

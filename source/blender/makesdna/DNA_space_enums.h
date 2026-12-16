@@ -208,6 +208,9 @@ enum eSpaceOutliner_Filter : int {
   SO_FILTER_NO_ARMATURE_BONE_COLLECTION = (1 << 28),
   SO_FILTER_NO_GREASE_PENCIL_EFFECTS = (1 << 29),
   SO_FILTER_NO_POSE_BONES = (1 << 30),
+  SO_FILTER_NO_INDIRECT_OBJECT_CHILDREN =
+      (1 << 31), /* Ignore children objects that are in different collection. */
+  /* Last bitflag. */
 };
 ENUM_OPERATORS(eSpaceOutliner_Filter)
 
@@ -796,9 +799,25 @@ enum eSpaceImage_Mode : char {
   SI_MODE_UV = 3,
 };
 
+/** Image editor area sub-types, from #SpaceImage.mode and #SI_RENDER_VIEWER. */
+enum eSpaceImage_SubType {
+  SI_SUBTYPE_IMAGE = 0,
+  SI_SUBTYPE_UV = 1,
+  SI_SUBTYPE_RENDER_VIEWER = 2,
+};
+
+/** #SpaceImage.render_display_compositor */
+enum eSpaceImage_RenderDisplayCompositor : char {
+  /** Output, as written by final renders. */
+  SI_RENDER_DISPLAY_COMPOSITOR_OUTPUT = 0,
+  /** Viewer node that is active in the node editor, or the output if there is none. */
+  SI_RENDER_DISPLAY_COMPOSITOR_ACTIVE_VIEWER = 1,
+};
+
 /** #SpaceImage.flag */
 enum eSpaceImage_Flag : int {
-  SI_FLAG_UNUSED_0 = (1 << 0), /* cleared */
+  /** Render Viewer editor, showing the render result or compositor viewer of the scene. */
+  SI_RENDER_VIEWER = (1 << 0),
   SI_FLAG_UNUSED_1 = (1 << 1), /* cleared */
   SI_CLIP_UV = (1 << 2),
   SI_FLAG_UNUSED_3 = (1 << 3), /* cleared */
@@ -819,7 +838,7 @@ enum eSpaceImage_Flag : int {
   SI_PREVSPACE = (1 << 15),
   SI_FULLWINDOW = (1 << 16),
 
-  SI_FLAG_UNUSED_17 = (1 << 17),
+  SI_FLAG_UNUSED_17 = (1 << 17), /* cleared */
   SI_FLAG_UNUSED_18 = (1 << 18),
 
   /**

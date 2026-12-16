@@ -137,15 +137,15 @@ class PlaneTrackDeformOperation : public NodeOperation {
   {
     MovieTrackingPlaneTrack *plane_track = get_plane_track();
 
-    const Result &input_image = get_input("Image");
+    const Result &input_image = get_input("Image"_ustr);
     if (input_image.is_single_value() || !plane_track) {
-      Result &output_image = get_result("Image");
-      if (output_image.should_compute()) {
+      if (this->is_result_needed("Image"_ustr)) {
+        Result &output_image = get_result("Image"_ustr);
         output_image.share_data(input_image);
       }
 
-      Result &output_mask = get_result("Plane");
-      if (output_mask.should_compute()) {
+      if (this->is_result_needed("Plane"_ustr)) {
+        Result &output_mask = get_result("Plane"_ustr);
         output_mask.allocate_single_value();
         output_mask.set_single_value(1.0f);
       }
@@ -175,16 +175,15 @@ class PlaneTrackDeformOperation : public NodeOperation {
     smaa(context(), plane_mask, anti_aliased_plane_mask);
     plane_mask.release();
 
-    Result &output_image = get_result("Image");
-    if (output_image.should_compute()) {
+    if (this->is_result_needed("Image"_ustr)) {
       this->compute_plane_gpu(
           homography_matrices, homography_matrices_buffer, anti_aliased_plane_mask);
     }
 
     GPU_uniformbuf_free(homography_matrices_buffer);
 
-    Result &output_mask = get_result("Plane");
-    if (output_mask.should_compute()) {
+    if (this->is_result_needed("Plane"_ustr)) {
+      Result &output_mask = get_result("Plane"_ustr);
       output_mask.share_data(anti_aliased_plane_mask);
     }
 
@@ -203,7 +202,7 @@ class PlaneTrackDeformOperation : public NodeOperation {
     const int ubo_location = GPU_shader_get_ubo_binding(shader, "homography_matrices");
     GPU_uniformbuf_bind(homography_matrices_buffer, ubo_location);
 
-    Result &input_image = get_input("Image");
+    Result &input_image = get_input("Image"_ustr);
     GPU_texture_mipmap_mode(input_image, true, true);
     GPU_texture_anisotropic_filter(input_image, true);
     /* We actually need zero boundary conditions, but we sampled using extended boundaries then
@@ -214,7 +213,7 @@ class PlaneTrackDeformOperation : public NodeOperation {
     plane_mask.bind_as_texture(shader, "mask_tx");
 
     const Domain domain = compute_domain();
-    Result &output_image = get_result("Image");
+    Result &output_image = get_result("Image"_ustr);
     output_image.allocate_texture(domain);
     output_image.bind_as_image(shader, "output_img");
 
@@ -259,13 +258,12 @@ class PlaneTrackDeformOperation : public NodeOperation {
     smaa(context(), plane_mask, anti_aliased_plane_mask);
     plane_mask.release();
 
-    Result &output_image = get_result("Image");
-    if (output_image.should_compute()) {
+    if (this->is_result_needed("Image"_ustr)) {
       this->compute_plane_cpu(homography_matrices, anti_aliased_plane_mask);
     }
 
-    Result &output_mask = get_result("Plane");
-    if (output_mask.should_compute()) {
+    if (this->is_result_needed("Plane"_ustr)) {
+      Result &output_mask = get_result("Plane"_ustr);
       output_mask.share_data(anti_aliased_plane_mask);
     }
 
@@ -274,10 +272,10 @@ class PlaneTrackDeformOperation : public NodeOperation {
 
   void compute_plane_cpu(const Array<float4x4> &homography_matrices, Result &plane_mask)
   {
-    Result &input = get_input("Image");
+    Result &input = get_input("Image"_ustr);
 
     const Domain domain = compute_domain();
-    Result &output = get_result("Image");
+    Result &output = get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     const int2 size = domain.data_size;
@@ -354,7 +352,7 @@ class PlaneTrackDeformOperation : public NodeOperation {
   {
     MovieTrackingPlaneTrack *plane_track = this->get_plane_track();
 
-    Result &input_image = this->get_input("Image");
+    Result &input_image = this->get_input("Image"_ustr);
     if (input_image.is_single_value() || !plane_track) {
       return input_image.domain();
     }
@@ -428,19 +426,19 @@ class PlaneTrackDeformOperation : public NodeOperation {
   int get_motion_blur_samples()
   {
     const int samples = math::clamp(
-        this->get_input("Motion Blur Samples").get_single_value_default<int>(), 1, 64);
+        this->get_input("Motion Blur Samples"_ustr).get_single_value_default<int>(), 1, 64);
     return this->use_motion_blur() ? samples : 1;
   }
 
   float get_motion_blur_shutter()
   {
     return math::clamp(
-        this->get_input("Motion Blur Shutter").get_single_value_default<float>(), 0.0f, 1.0f);
+        this->get_input("Motion Blur Shutter"_ustr).get_single_value_default<float>(), 0.0f, 1.0f);
   }
 
   bool use_motion_blur()
   {
-    return this->get_input("Motion Blur").get_single_value_default<bool>();
+    return this->get_input("Motion Blur"_ustr).get_single_value_default<bool>();
   }
 
   MovieClip *get_movie_clip()

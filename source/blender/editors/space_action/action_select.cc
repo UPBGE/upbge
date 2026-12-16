@@ -383,7 +383,7 @@ static bool is_any_data_selected(ed::animfilter::DataChannel &channel)
   switch (channel.data_type()) {
     case DataChannelType::DRIVER:
     case DataChannelType::FCURVE: {
-      FCurve *fcurve = channel.get_source<FCurve>();
+      FCurve *fcurve = channel.source().data_as<FCurve>();
       if (!fcurve->bezt) {
         return false;
       }
@@ -395,7 +395,7 @@ static bool is_any_data_selected(ed::animfilter::DataChannel &channel)
       break;
     }
     case DataChannelType::GREASE_PENCIL: {
-      GreasePencilLayer *gp_layer = channel.get_source<GreasePencilLayer>();
+      GreasePencilLayer *gp_layer = channel.source().data_as<GreasePencilLayer>();
       if (ed::greasepencil::has_any_frame_selected(gp_layer->wrap())) {
         return true;
       }
@@ -2403,28 +2403,23 @@ static wmOperatorStatus select_by_type_exec(bContext *C, wmOperator *op)
   if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
     using namespace ed::animfilter;
     ChannelArenaMaybeOwner arena = get_summary_tree_for_context(*C);
-    if (!arena.has_value()) {
-      return OPERATOR_CANCELLED;
-    }
-    if (SummaryChannel *root = arena->root()) {
-      const ChannelVisitRule visit_rule = ChannelVisitRule::DATACHANNEL |
-                                          ChannelVisitRule::DATA_EDITABLE;
-      foreach_channel(*root, visit_rule, [&](AnimationChannel &channel) {
-        BLI_assert(channel.type() == AnimationChannelType::DATA);
-        DataChannel &data_channel = static_cast<DataChannel &>(channel);
+    const ChannelVisitRule visit_rule = ChannelVisitRule::DATACHANNEL |
+                                        ChannelVisitRule::DATA_EDITABLE;
+    foreach_channel(arena, visit_rule, [&](AnimationChannel &channel) {
+      BLI_assert(channel.type() == AnimationChannelType::DATA);
+      DataChannel &data_channel = static_cast<DataChannel &>(channel);
 
-        if (data_channel.data_type() != DataChannelType::FCURVE) {
-          return;
-        }
-        FCurve *fcurve = data_channel.get_source<FCurve>();
-        if (fcurve == nullptr) {
-          BLI_assert_unreachable();
-          return;
-        }
+      if (data_channel.data_type() != DataChannelType::FCURVE) {
+        return;
+      }
+      FCurve *fcurve = data_channel.source().data_as<FCurve>();
+      if (fcurve == nullptr) {
+        BLI_assert_unreachable();
+        return;
+      }
 
-        do_key_selection_on_fcurve(*fcurve);
-      });
-    }
+      do_key_selection_on_fcurve(*fcurve);
+    });
   }
   else {
     ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};

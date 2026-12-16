@@ -50,8 +50,10 @@ struct RenderResult;
 struct RenderSlot;
 struct ReportList;
 struct Scene;
+struct SpaceImage;
 struct StampData;
 enum eImbFileType : int8_t;
+enum eImageRenderStage : char;
 
 #define IMA_MAX_SPACE 64
 #define IMA_UDIM_MAX 2000
@@ -81,6 +83,9 @@ struct ImageRuntime {
 
   float view_offset[2] = {};
   float view_zoom = 1.0f;
+
+  /* Scene owning a runtime scene image like the render result, see #BKE_image_owner_scene. */
+  Scene *owner_scene = nullptr;
 };
 
 }  // namespace bke
@@ -333,12 +338,58 @@ void BKE_image_walk_all_users(
     void callback(Image *ima, ID *iuser_id, ImageUser *iuser, void *customdata));
 
 /**
- * Ensures an Image exists for viewing nodes or render
- * forces existence of 1 Image for render-output or nodes, returns Image.
- *
- * \param name: Only for default, when making new one.
+ * Set up the views of an image based on the scene views.
  */
-Image *BKE_image_ensure_viewer(Main *bmain, int type, const char *name);
+void BKE_image_views_init_from_scene(Image *ima, const Scene *scene);
+
+/**
+ * Create the render result and viewer images of the scene, as part of its runtime data.
+ */
+void BKE_image_scene_images_create(Scene *scene);
+/**
+ * Render result image of the scene. Null for evaluated scenes.
+ */
+Image *BKE_image_scene_render_get(const Scene *scene);
+/**
+ * Compositor viewer node image of the scene. Null for evaluated scenes.
+ */
+Image *BKE_image_scene_viewer_get(const Scene *scene);
+/**
+ * Image shown in an image editor.
+ */
+Image *BKE_image_space_image_get(const SpaceImage *sima);
+/**
+ * Stage of the render pipeline shown for a render result image, from #ImageUser.render_stage
+ * resolved for the scene owning the image. For example a scene without compositing shows its
+ * render layers instead of the compositor output.
+ */
+eImageRenderStage BKE_image_user_render_stage(const Image *ima, const ImageUser *iuser);
+/**
+ * Stage shown in a Render Viewer, resolved for its scene like #BKE_image_user_render_stage.
+ */
+eImageRenderStage BKE_image_space_render_stage(const SpaceImage *sima);
+/**
+ * Test if a Render Viewer shows a compositor viewer, rather than an output.
+ */
+bool BKE_image_space_shows_viewer(const SpaceImage *sima);
+/**
+ * Find the "Render Result" or "Viewer Node" image for the scene of the active window, for
+ * Python API backwards compatibility only.
+ */
+Image *BKE_image_scene_image_get_by_name(Main *bmain, StringRef name);
+/**
+ * Scene owning a runtime scene image like the render result, null for other images.
+ */
+Scene *BKE_image_owner_scene(const Image *ima);
+/**
+ * Free a runtime scene image like the render result.
+ */
+void BKE_image_free_runtime(Image *ima);
+/**
+ * Call \a fn for all images in \a bmain, including runtime scene images like the render result.
+ */
+void BKE_image_foreach(Main &bmain, FunctionRef<void(Image &ima)> fn);
+
 /**
  * Ensures the view node cache is compatible with the scene views.
  * Reset the image cache and views when the Viewer Nodes views don't match the scene views.
@@ -399,8 +450,8 @@ bool BKE_image_is_stereo(const Image *ima);
  * It is allowed to call #BKE_image_release_renderresult with render_result of nullptr, but it is
  * not required.
  */
-RenderResult *BKE_image_acquire_renderresult(Scene *scene, Image *ima);
-void BKE_image_release_renderresult(Scene *scene, Image *ima, RenderResult *render_result);
+RenderResult *BKE_image_acquire_renderresult(Image *ima);
+void BKE_image_release_renderresult(Image *ima, RenderResult *render_result);
 
 /**
  * For multi-layer images as well as for single-layer.
@@ -410,7 +461,7 @@ bool BKE_image_is_openexr(Image *ima);
 /**
  * For multiple slot render, call this before render.
  */
-void BKE_image_backup_render(Scene *scene, Image *ima, bool free_current_slot);
+void BKE_image_backup_render(Scene *scene, bool free_current_slot);
 
 /**
  * Goes over all textures that use images.
@@ -634,11 +685,13 @@ ImBuf *BKE_image_get_ibuf_with_name(Image *image, const char *filepath);
  */
 ImBuf *BKE_image_get_first_ibuf(Image *image);
 
-
-RenderSlot *BKE_image_add_renderslot(Image *ima, const char *name);
-bool BKE_image_remove_renderslot(Image *ima, ImageUser *iuser, int slot);
-RenderSlot *BKE_image_get_renderslot(Image *ima, int index);
-bool BKE_image_clear_renderslot(Image *ima, ImageUser *iuser, int slot);
+/* Render slots of the scene, see #Scene.render_slots. */
+/** Add the default render slots if the scene has none. */
+void BKE_image_ensure_renderslots(Scene *scene);
+RenderSlot *BKE_image_add_renderslot(Scene *scene, const char *name);
+bool BKE_image_remove_renderslot(Scene *scene, int slot);
+RenderSlot *BKE_image_get_renderslot(Scene *scene, int index);
+bool BKE_image_clear_renderslot(Scene *scene, int slot);
 
 /**
  * Set (or clear) an external GPU texture that overrides normal pixel upload.

@@ -215,11 +215,12 @@ void SceneCompositorEffectsOperation::execute()
     bool effect_has_output = false;
     node_group.ensure_interface_cache();
     for (const bNodeTreeInterfaceSocket *output_socket : node_group.interface_outputs()) {
+      const UString output_identifier = UString(output_socket->identifier);
       const bool is_first_output = output_socket == node_group.interface_outputs().first();
-      Result &output_result = effect_operation->get_result(output_socket->identifier);
+      Result &output_result = effect_operation->get_result(output_identifier);
       const bool is_color = output_result.type() == ResultType::Color;
       const bool is_needed = is_effect_output_needed && is_first_output && is_color;
-      output_result.set_reference_count(is_needed ? 1 : 0);
+      effect_operation->set_is_result_needed(output_identifier, is_needed);
       effect_has_output = effect_has_output || is_needed;
     }
 
@@ -233,10 +234,11 @@ void SceneCompositorEffectsOperation::execute()
     /* Map the inputs to the operation. */
     Vector<std::unique_ptr<Result>> temporary_inputs;
     for (const bNodeTreeInterfaceSocket *input_socket : node_group.interface_inputs()) {
+      const UString identifier = UString(input_socket->identifier);
       if (input_socket != node_group.interface_inputs().first()) {
         Result *input_result = get_effect_input(
             this->context(), effect_inputs_ptr, *input_socket, effect_compute_context);
-        effect_operation->map_input_to_result(input_socket->identifier, input_result);
+        effect_operation->map_input_to_result(identifier, input_result);
         temporary_inputs.append(std::unique_ptr<Result>(input_result));
         continue;
       }
@@ -247,14 +249,15 @@ void SceneCompositorEffectsOperation::execute()
         if (last_operation->node_group().interface_outputs().is_empty()) {
           Result *invalid_result = new Result(this->context().create_result(ResultType::Color));
           invalid_result->allocate_invalid();
-          effect_operation->map_input_to_result(input_socket->identifier, invalid_result);
+          effect_operation->map_input_to_result(identifier, invalid_result);
           temporary_inputs.append(std::unique_ptr<Result>(invalid_result));
           continue;
         }
         const bNodeTreeInterfaceSocket *last_operation_output =
             last_operation->node_group().interface_outputs().first();
-        Result &output_result = last_operation->get_result(last_operation_output->identifier);
-        effect_operation->map_input_to_result(input_socket->identifier, &output_result);
+        Result &output_result = last_operation->get_result(
+            UString(last_operation_output->identifier));
+        effect_operation->map_input_to_result(identifier, &output_result);
         continue;
       }
 
@@ -262,7 +265,7 @@ void SceneCompositorEffectsOperation::execute()
       Result &base_input = this->get_input();
       Result *operation_input = new Result(this->context().create_result(base_input.type()));
       operation_input->share_data(base_input);
-      effect_operation->map_input_to_result(input_socket->identifier, operation_input);
+      effect_operation->map_input_to_result(identifier, operation_input);
       temporary_inputs.append(std::unique_ptr<Result>(operation_input));
     }
 
@@ -292,14 +295,15 @@ void SceneCompositorEffectsOperation::execute()
   }
 
   /* The output is not actually needed, so default allocate the operation output. */
-  Result &output_result = last_operation->get_result(
+  const UString output_identifier = UString(
       last_operation->node_group().interface_outputs().first()->identifier);
-  if (!output_result.should_compute()) {
+  if (!last_operation->is_result_needed(output_identifier)) {
     this->allocate_default_remaining_outputs();
     return;
   }
 
   /* Share the first output of the last operation with the operation result. */
+  Result &output_result = last_operation->get_result(output_identifier);
   this->get_result().share_data(output_result);
   output_result.release();
   has_output_ = true;

@@ -12,6 +12,9 @@
 
 #include "DNA_color_types.h"
 #include "DNA_image_types.h"
+#include "DNA_scene_types.h"
+
+#include "BKE_image.hh"
 
 namespace blender::image_engine {
 
@@ -28,6 +31,8 @@ struct ImageUsage {
   short view = 0;
   /** Render slot of the image that is displayed. */
   short render_slot = 0;
+  /** Render pipeline stage that is displayed. */
+  short render_stage = 0;
 
   ColorManagedColorspaceSettings colorspace_settings;
   /** IMA_ALPHA_* */
@@ -35,7 +40,6 @@ struct ImageUsage {
   bool last_tile_drawing;
 
   const void *last_image = nullptr;
-  const void *last_scene = nullptr;
 
   ImageUsage() = default;
   ImageUsage(const blender::Image *image,
@@ -45,11 +49,12 @@ struct ImageUsage {
     pass = image_user ? image_user->pass : 0;
     layer = image_user ? image_user->layer : 0;
     view = image_user ? image_user->multi_index : 0;
-    render_slot = image->render_slot;
+    render_stage = BKE_image_user_render_stage(image, image_user);
+    const Scene *scene = BKE_image_owner_scene(image);
+    render_slot = scene ? scene->render_slot : 0;
     colorspace_settings = image->colorspace_settings;
     alpha_mode = image->alpha_mode;
     last_image = static_cast<const void *>(image);
-    last_scene = image_user ? static_cast<const void *>(image_user->scene) : nullptr;
     last_tile_drawing = do_tile_drawing;
   }
 

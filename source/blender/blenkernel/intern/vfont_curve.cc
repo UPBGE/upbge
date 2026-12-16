@@ -542,6 +542,20 @@ static float vfont_char_width(const Curve &cu, VChar *che, const bool is_smallca
 }
 
 /**
+ * Return the advance of a character, without the character spacing that follows it
+ * (see #XTRAX_WITH_CHAR_WIDTH).
+ */
+static float vfont_char_advance(const Curve &cu,
+                                const CharInfo &info,
+                                const char32_t charcode,
+                                const float twidth)
+{
+  /* Word spacing only applies to spaces. */
+  const float wsfac = (charcode == ' ') ? cu.wordspace : 1.0f;
+  return twidth * wsfac * (1.0f + (info.kern / 40.0f));
+}
+
+/**
  * A combining character, drawn over the previous base character.
  *
  * Check the code-point as well as the width since some fonts use
@@ -552,6 +566,14 @@ static float vfont_char_width(const Curve &cu, VChar *che, const bool is_smallca
 static bool vfont_char_is_combining(const char32_t charcode, const float char_width)
 {
   return (char_width == 0.0f) && (BLI_wcwidth_or_error(charcode) == 0);
+}
+
+/**
+ * Return true for characters a line can wrap at.
+ */
+static bool vfont_char_is_wrap_candidate(const char32_t charcode)
+{
+  return ELEM(charcode, ' ', '-');
 }
 
 static char32_t vfont_char_apply_smallcaps(char32_t charcode, const bool is_smallcaps)
@@ -746,8 +768,22 @@ struct TempLineInfo {
   float x_max;
   /** Number of characters. */
   int char_nr;
-  /** Number of white-spaces of line. */
+  /** Number of spaces within the line's width (see #width_char_nr). */
   int wspace_nr;
+  /**
+   * Number of characters within the line's width, this differs from `char_nr` when:
+   * - The line wraps at a hyphen, which is included as it's visible.
+   * - The line wraps at a space, trailing blank-space is excluded as it hangs past the end
+   *   of the line, so the visible text is aligned (as word processors do).
+   * - Other lines exclude trailing blank-space when it doesn't fit in the text-box.
+   */
+  int width_char_nr;
+  /**
+   * The end of the line, relative to the character that ends it (new-line, terminator or
+   * wrap candidate), which is placed after the spacing following the last character
+   * (and any trailing blank-space).
+   */
+  float x_end_relative;
 };
 
 /**
@@ -780,7 +816,7 @@ static bool vfont_to_curve(Object *ob,
   int curbox;
   /* These values are only set to the selection range when `selboxes` is non-null. */
   int selstart = 0, selend = 0;
-  int cnr = 0, lnr = 0, wsnr = 0, wnr = 0;
+  int lnr = 0;
   const float font_size = cu.fsize * iter_data.scale_to_fit;
   /* Shift down vertically to be 25% below & 75% above baseline (before font scale is applied). */
   const float font_select_y_offset = 0.25;
@@ -889,10 +925,6 @@ static bool vfont_to_curve(Object *ob,
   textbox_scale(&tb_scale, &cu.tb[curbox], safe_divide(1.0f, font_size));
   const bool use_textbox = (tb_scale.w != 0.0f);
 
-  float2 offset{
-      MARGIN_X_MIN,
-      MARGIN_Y_MIN,
-  };
   /* X position of the last base (non-combining) character, for centering combining marks. */
   float offset_x_base = MARGIN_X_MIN;
   /* Base character bounds & accumulators for combining mark vertical positioning.
@@ -929,6 +961,61 @@ static bool vfont_to_curve(Object *ob,
   const bool xtrax_contract = cu.spacing < 1.0f;
   const float xtrax = xtrax_contract ? (cu.spacing - 1.0f) : (0.5f * cu.spacing - 0.5f);
 #define XTRAX_WITH_CHAR_WIDTH(twidth) (xtrax_contract ? (xtrax * (twidth)) : xtrax)
+  /* Layout state after the line's last visible character (not blank-space),
+   * where the line ends when trailing blank-space hangs (see #TempLineInfo::width_char_nr). */
+  struct LineVisibleEnd {
+    /** The index of the character, -1 when the line has none (see #LineState::is_blank). */
+    int index = -1;
+    /** The width of the line up to the character, without the spacing that follows it. */
+    float width = 0.0f;
+    /** The line's #LineState::char_nr & #LineState::wspace_nr, including the character. */
+    int char_nr = 0;
+    int wspace_nr = 0;
+  };
+  /* Layout state of the current line, reset at the start of each line. */
+  struct LineState {
+    /**
+     * Return true while the line has no visible character (only blank-space).
+     * Wrap candidates on a blank line aren't stored since they'd leave a line with nothing visible
+     * (or a lone hyphen), like the start of the text, which never wraps at its first character.
+     */
+    bool is_blank() const
+    {
+      return visible_end.index == -1;
+    }
+    /** Number of characters on the line. */
+    int char_nr = 0;
+    /** Number of spaces on the line. */
+    int wspace_nr = 0;
+    /**
+     * The width of the line up to the end of its last character (or tab stop),
+     * without the spacing that follows it.
+     */
+    float width = 0.0f;
+    LineVisibleEnd visible_end;
+  };
+  /* Layout state of the text, stored at wrap candidates so wrapping can rewind to them.
+   * State the line's end resets (the base character for combining marks) isn't stored,
+   * as the wrap candidate rewound to ends the line. */
+  struct LayoutState {
+    float2 offset = {0.0f, 0.0f};
+    int wnr = 0;
+    /** Start assuming the current index is in a space so that initial spaces are ignored. */
+    bool in_space = true;
+    LineState line;
+  } layout = {
+      /*offset*/ {MARGIN_X_MIN, MARGIN_Y_MIN},
+  };
+  /* Layout state before the line's most recent wrap candidate,
+   * restored when wrapping rewinds to it.
+   * Rewind to the wrap candidate, not the character before it, which would be laid out again
+   * using state from characters after the wrap candidate
+   * (positioning combining marks for e.g.). */
+  struct WrapCandidate {
+    /** The index of the character, -1 when the line has none (other members are unused). */
+    int index = -1;
+    LayoutState layout;
+  } wrap_candidate;
 
   TextBoxBounds_ForCursor *tb_bounds_for_cursor = nullptr;
   if (cursor_params != nullptr) {
@@ -946,9 +1033,6 @@ static bool vfont_to_curve(Object *ob,
     }
     curbox = 0;
   }
-
-  /* Start assuming the current index is in a space so that initial spaces are ignored. */
-  bool in_space = true;
 
   i = 0;
   while (i <= slen) {
@@ -976,20 +1060,22 @@ static bool vfont_to_curve(Object *ob,
       che = nullptr;
     }
 
-    const bool is_space = ELEM(charcode, ' ', '\n', '\r', '\t');
-    if (is_space && !in_space) {
-      wnr++;
-    }
-    in_space = is_space;
-    ct->wordnr = wnr;
+    const bool is_space = ELEM(charcode, ' ', '\n', '\t');
 
     twidth = vfont_char_width(cu, che, ct->is_smallcaps);
+    /* Combining characters are drawn over the character before them, so they don't need to fit. */
+    const bool is_combining = (che != nullptr) && vfont_char_is_combining(charcode, twidth);
 
     /* Calculate positions. */
 
-    if ((tb_scale.w != 0.0f) && (ct->do_break == 0)) { /* May need wrapping. */
-      const float x_available = cu_offset_scale.x + tb_scale.w;
-      const float x_used = (offset.x - tb_scale.x) + twidth;
+    const float x_available = cu_offset_scale.x + tb_scale.w;
+    /* May need wrapping, blank-space doesn't need to fit as it hangs past the end of the line
+     * (see #TempLineInfo::width_char_nr). */
+    if ((tb_scale.w != 0.0f) && (ct->do_break == 0) && !is_space && !is_combining) {
+      /* At the end of the text, only up to its last visible character needs to fit. */
+      const float x_used = (charcode == '\0') ?
+                               (cu_offset_scale.x + layout.line.visible_end.width) :
+                               ((layout.offset.x - tb_scale.x) + twidth);
 
       if (word_wrap == false) {
         /* When scale to fit is used, don't do any wrapping.
@@ -1004,74 +1090,115 @@ static bool vfont_to_curve(Object *ob,
       }
       else if (x_used > x_available) {
         // CLOG_WARN(&LOG, "linewidth exceeded: %c%c%c...", mem[i], mem[i+1], mem[i+2]);
-        bool do_break = false;
-        for (j = i; (mem[j] != '\n') && (chartransdata[j].do_break == 0); j--) {
+        /* Use the line's most recent wrap candidate.
+         * At the end of the text, only use it when a visible character follows it,
+         * otherwise wrapping adds a line with nothing visible. */
+        if ((wrap_candidate.index != -1) &&
+            ((charcode != '\0') || (layout.line.visible_end.index > wrap_candidate.index)))
+        {
+          /* Wrap candidates are spaces & hyphens before this character on the same line
+           * (this character isn't blank-space, as blank-space doesn't need to fit).
+           * Wrap candidates are reset at the end of each line, so they're never a line end. */
+          BLI_assert(vfont_char_is_wrap_candidate(mem[wrap_candidate.index]));
+          BLI_assert(wrap_candidate.index < i);
+          BLI_assert(chartransdata[wrap_candidate.index].do_break == 0);
+          /* Every character after the wrap candidate was counted once,
+           * so restoring the line state rewinds the count. */
+          BLI_assert(layout.line.char_nr - wrap_candidate.layout.line.char_nr ==
+                     i - wrap_candidate.index);
 
-          /* Special case when there are no breaks possible. */
-          if (j == 0) [[unlikely]] {
-            if (i == slen) {
-              /* Use the behavior of zero a height text-box when a break cannot be inserted.
-               *
-               * Typically when a text-box has any height and overflow is set to scale
-               * the text will wrap to fit the width as necessary. When wrapping isn't
-               * possible it's important to use the same code-path as zero-height lines.
-               * Without this exception a single word will not scale-to-fit (see: #95116). */
-              tb_scale.h = 0.0f;
-            }
-            break;
-          }
-
-          if (ELEM(mem[j], ' ', '-')) {
-            ct -= (i - (j - 1));
-            cnr -= (i - (j - 1));
-            if (mem[j] == ' ') {
-              wsnr--;
-            }
-            if (mem[j] == '-') {
-              wsnr++;
-            }
-            i = j - 1;
-            offset.x = ct->offset.x;
-            wnr = ct->wordnr;
-            BLI_assert(&ct[1] == &chartransdata[i + 1]);
-            ct[1].do_break = 1;
-            ct[1].is_wrap = 1;
-            do_break = true;
-            break;
-          }
-          BLI_assert(chartransdata[j].do_break == 0);
-        }
-
-        if (do_break) {
+          i = wrap_candidate.index;
+          ct = &chartransdata[i];
+          layout = wrap_candidate.layout;
+          ct->do_break = 1;
+          ct->is_wrap = 1;
           if (tb_scale.h == 0.0f) {
             /* NOTE: If underlined text is truncated away, the extra space is also truncated. */
-            BLI_assert(&chartransdata[i + 1] == &ct[1]);
-            ct[1].is_overflow = 1;
+            ct->is_overflow = 1;
           }
           /* Since a break was added, re-run this loop with `i` at it's new value. */
           continue;
         }
+
+        /* Special case when there are no breaks possible
+         * (the whole text is a single line without a usable wrap candidate). */
+        if ((lnr == 0) && (i == slen)) {
+          /* Use the behavior of zero a height text-box when a break cannot be inserted.
+           *
+           * Typically when a text-box has any height and overflow is set to scale
+           * the text will wrap to fit the width as necessary. When wrapping isn't
+           * possible it's important to use the same code-path as zero-height lines.
+           * Without this exception a single word will not scale-to-fit (see: #95116). */
+          tb_scale.h = 0.0f;
+        }
       }
     }
 
+    if (vfont_char_is_wrap_candidate(charcode) && !layout.line.is_blank()) {
+      /* Unlike a space, a hyphen is visible at the end of the line it wraps, so store wrap
+       * candidates after checking they fit (an earlier wrap candidate is used when it doesn't).
+       * Without an earlier wrap candidate the line overflows regardless, so it's still stored. */
+      wrap_candidate = {
+          /*index*/ i,
+          /*layout*/ layout,
+      };
+    }
+
+    /* Update after storing the wrap candidate, which uses the state before this character. */
+    if (is_space && !layout.in_space) {
+      layout.wnr++;
+    }
+    layout.in_space = is_space;
+    ct->wordnr = layout.wnr;
+
     if (charcode == '\n' || charcode == 0 || ct->do_break) {
-      ct->offset = offset;
+      /* Lines only wrap at spaces & hyphens (see #WrapCandidate). */
+      BLI_assert(!ct->do_break || vfont_char_is_wrap_candidate(charcode));
+
+      ct->offset = layout.offset;
       ct->linenr = lnr;
-      ct->charnr = cnr;
+      ct->charnr = layout.line.char_nr;
 
-      offset.y -= linedist;
+      layout.offset.y -= linedist;
 
-      lineinfo[lnr].x_min = (offset.x - XTRAX_WITH_CHAR_WIDTH(twidth)) - tb_scale.x;
+      /* The end of the line, after the last character but without the spacing that follows it. */
+      float line_end_x = MARGIN_X_MIN + layout.line.width;
+      int width_char_nr = layout.line.char_nr;
+      int wspace_nr = layout.line.wspace_nr;
+      if (ct->do_break && (charcode == '-')) {
+        /* A hyphen the line wraps at is visible, so the line ends after it. */
+        line_end_x = layout.offset.x + vfont_char_advance(cu, *info, charcode, twidth);
+        width_char_nr++;
+      }
+      else if (ct->do_break || ((tb_scale.w != 0.0f) && ((line_end_x - tb_scale.x) > x_available)))
+      {
+        /* A line only wraps at a space after visible text (see #LineState::is_blank). */
+        BLI_assert(!ct->do_break || !layout.line.is_blank());
+        /* The visible end is on this line. */
+        BLI_assert(layout.line.visible_end.char_nr <= layout.line.char_nr);
+        BLI_assert(layout.line.visible_end.wspace_nr <= layout.line.wspace_nr);
+
+        /* Trailing blank-space hangs past the end of a line wrapped at a space.
+         * Other lines hang all of it when it doesn't fit, as LibreOffice does
+         * (CSS aligns blank-space up to the edge of the box instead). */
+        line_end_x = MARGIN_X_MIN + layout.line.visible_end.width;
+        width_char_nr = layout.line.visible_end.char_nr;
+        wspace_nr = layout.line.visible_end.wspace_nr;
+      }
+
+      lineinfo[lnr].x_min = line_end_x - tb_scale.x;
       lineinfo[lnr].x_max = tb_scale.w;
-      lineinfo[lnr].char_nr = cnr;
-      lineinfo[lnr].wspace_nr = wsnr;
+      lineinfo[lnr].char_nr = layout.line.char_nr;
+      lineinfo[lnr].wspace_nr = wspace_nr;
+      lineinfo[lnr].width_char_nr = width_char_nr;
+      lineinfo[lnr].x_end_relative = line_end_x - layout.offset.x;
 
       if (tb_bounds_for_cursor != nullptr) {
         tb_bounds_for_cursor[curbox].char_index_last = i;
       }
 
       if ((tb_scale.h != 0.0f) &&
-          (-(offset.y - tb_scale.y) > (tb_scale.h - linedist) - cu_offset_scale.y))
+          (-(layout.offset.y - tb_scale.y) > (tb_scale.h - linedist) - cu_offset_scale.y))
       {
         if (cu.totbox > (curbox + 1)) {
           curbox++;
@@ -1079,7 +1206,7 @@ static bool vfont_to_curve(Object *ob,
 
           textbox_scale(&tb_scale, &cu.tb[curbox], 1.0f / font_size);
 
-          offset.y = MARGIN_Y_MIN;
+          layout.offset.y = MARGIN_Y_MIN;
         }
         else if (last_line == -1) {
           last_line = lnr + 1;
@@ -1087,35 +1214,40 @@ static bool vfont_to_curve(Object *ob,
         }
       }
 
-      current_line_length += offset.x - MARGIN_X_MIN;
       if (ct->do_break) {
-        current_line_length += twidth;
+        /* The line continues after the break character, include it & the spacing after it. */
+        current_line_length += (layout.offset.x - MARGIN_X_MIN) +
+                               vfont_char_advance(cu, *info, charcode, twidth) +
+                               XTRAX_WITH_CHAR_WIDTH(twidth);
       }
       else {
+        /* Trailing blank-space hangs past the end of the line, so it doesn't need to fit. */
+        current_line_length += layout.line.visible_end.width;
         longest_line_length = std::max(current_line_length, longest_line_length);
         current_line_length = 0.0f;
       }
 
-      offset.x = MARGIN_X_MIN;
+      layout.offset.x = MARGIN_X_MIN;
       offset_x_base = MARGIN_X_MIN;
       che_base = nullptr;
       base_ymax_accum = 0.0f;
       base_ymin_accum = 0.0f;
+      layout.line = {};
+      wrap_candidate = {};
       lnr++;
-      cnr = 0;
-      wsnr = 0;
     }
     else if (charcode == '\t') { /* Tab character. */
       float tabfac;
 
-      ct->offset = offset;
+      ct->offset = layout.offset;
       ct->linenr = lnr;
-      ct->charnr = cnr++;
+      ct->charnr = layout.line.char_nr++;
 
-      tabfac = (offset.x - MARGIN_X_MIN + 0.01f);
+      tabfac = (layout.offset.x - MARGIN_X_MIN + 0.01f);
       tabfac = 2.0f * ceilf(tabfac / 2.0f);
-      offset.x = MARGIN_X_MIN + tabfac;
-      offset_x_base = offset.x;
+      layout.offset.x = MARGIN_X_MIN + tabfac;
+      layout.line.width = tabfac;
+      offset_x_base = layout.offset.x;
       che_base = nullptr;
       base_ymax_accum = 0.0f;
       base_ymin_accum = 0.0f;
@@ -1124,13 +1256,13 @@ static bool vfont_to_curve(Object *ob,
       /* Won't have been changed since last assignment, ensure this remains the case. */
       BLI_assert(twidth == vfont_char_width(cu, che, ct->is_smallcaps));
 
-      if ((che != nullptr) && vfont_char_is_combining(charcode, twidth)) [[unlikely]] {
+      if (is_combining) [[unlikely]] {
         /* Combining character: center the mark over the previous base character.
          * This mirrors the fallback algorithm used by BLF (see #blf_glyph_step)
          * and HarfBuzz when GPOS tables are absent. */
-        const float base_center = (offset_x_base + offset.x) * 0.5f;
+        const float base_center = (offset_x_base + layout.offset.x) * 0.5f;
         ct->offset.x = base_center - BLI_rctf_cent_x(&che->bounds);
-        ct->offset.y = offset.y;
+        ct->offset.y = layout.offset.y;
 
         /* Vertical: reposition above/below marks (follows HarfBuzz `position_mark`). */
         if (che_base) {
@@ -1170,48 +1302,67 @@ static bool vfont_to_curve(Object *ob,
         }
 
         ct->linenr = lnr;
-        ct->charnr = cnr++;
+        ct->charnr = layout.line.char_nr++;
       }
       else {
-        ct->offset = offset;
+        ct->offset = layout.offset;
         ct->linenr = lnr;
-        ct->charnr = cnr++;
+        ct->charnr = layout.line.char_nr++;
 
         EditFontSelBox *sb = nullptr;
         if (selboxes && (i >= selstart) && (i <= selend)) {
           sb = &selboxes[i - selstart];
-          sb->y = (offset.y - font_select_y_offset) * font_size - linedist * font_size * 0.1f;
+          sb->y = (layout.offset.y - font_select_y_offset) * font_size -
+                  linedist * font_size * 0.1f;
           sb->h = linedist * font_size;
-          sb->w = offset.x * font_size;
+          sb->w = layout.offset.x * font_size;
         }
 
-        float wsfac;
         if (charcode == ' ') { /* Space character. */
-          wsfac = cu.wordspace;
-          wsnr++;
-        }
-        else {
-          wsfac = 1.0f;
+          layout.line.wspace_nr++;
         }
 
-        offset_x_base = offset.x;
+        offset_x_base = layout.offset.x;
         che_base = che;
         base_ymax_accum = che ? che->bounds.ymax : 0.0f;
         base_ymin_accum = che ? che->bounds.ymin : 0.0f;
-        offset.x += (twidth * wsfac * (1.0f + (info->kern / 40.0f))) +
-                    XTRAX_WITH_CHAR_WIDTH(twidth);
+        const float char_advance = vfont_char_advance(cu, *info, charcode, twidth);
+        const float char_xtrax = XTRAX_WITH_CHAR_WIDTH(twidth);
+        /* With contracted spacing, only zero-width characters have no spacing after them. */
+        BLI_assert(!xtrax_contract || ((char_xtrax != 0.0f) == (twidth != 0.0f)));
+        /* With contracted spacing, zero-width characters (such as the "." in LCD style digit
+         * fonts, see: #162036) are placed within the previous character, which ends the line. */
+        if ((twidth != 0.0f) || !xtrax_contract) {
+          layout.line.width = (layout.offset.x + char_advance) - MARGIN_X_MIN;
+        }
+        layout.offset.x += char_advance + char_xtrax;
 
         if (sb) {
-          sb->w = (offset.x * font_size) - sb->w;
+          sb->w = (layout.offset.x * font_size) - sb->w;
         }
+      }
+
+      if (!is_space) {
+        layout.line.visible_end = {
+            /*index*/ i,
+            /*width*/ layout.line.width,
+            /*char_nr*/ layout.line.char_nr,
+            /*wspace_nr*/ layout.line.wspace_nr,
+        };
       }
     }
     ct++;
     i++;
   }
 
-  current_line_length += offset.x + twidth - MARGIN_X_MIN;
-  longest_line_length = std::max(current_line_length, longest_line_length);
+  /* The terminator ends the last line, so every character's line has line info. */
+  BLI_assert(chartransdata[slen].linenr == lnr - 1);
+  /* Ending the last line included it in the longest line length & reset the line state
+   * (the terminator has no width), so there is nothing left to include. */
+  BLI_assert(current_line_length == 0.0f);
+  BLI_assert(longest_line_length >= current_line_length);
+  BLI_assert(layout.offset.x == MARGIN_X_MIN);
+  BLI_assert(twidth == 0.0f);
 
   if (ef && selboxes) {
     /* Set combined style flags for the selected string. Start with all styles then
@@ -1222,6 +1373,18 @@ static bool vfont_to_curve(Object *ob,
       ef->select_char_info_flag &= info->flag;
     }
   }
+
+  /* Return true for characters past the line's width (see #TempLineInfo::width_char_nr):
+   * trailing blank-space that hangs past the end of the line & the character that ends it,
+   * unless it's a hyphen the line wraps at. */
+  auto char_is_past_line_width_fn = [mem, chartransdata, lineinfo](const int char_index) -> bool {
+    const CharTrans &char_ct = chartransdata[char_index];
+    const bool result = char_ct.charnr >= lineinfo[char_ct.linenr].width_char_nr;
+    /* Visible characters are always within the line's width. */
+    BLI_assert(!result || ELEM(mem[char_index], ' ', '\t', '\n', '\0'));
+    UNUSED_VARS_NDEBUG(mem);
+    return result;
+  };
 
   if (cu.spacemode != CU_ALIGN_X_LEFT) {
     ct = chartransdata;
@@ -1256,12 +1419,15 @@ static bool vfont_to_curve(Object *ob,
       for (i = 0, li = lineinfo; i < lnr; i++, li++) {
         li->x_min = ((li->x_max - li->x_min) + cu_offset_scale.x);
 
-        if (li->char_nr > 1) {
-          li->x_min /= float(li->char_nr - 1);
+        if (li->width_char_nr > 1) {
+          li->x_min /= float(li->width_char_nr - 1);
         }
       }
       for (i = 0; i <= slen; i++) {
-        ct->offset.x += ct->charnr * lineinfo[ct->linenr].x_min;
+        li = &lineinfo[ct->linenr];
+        /* Characters past the line's width (see #TempLineInfo::width_char_nr)
+         * move with the end of the line. */
+        ct->offset.x += std::min(int(ct->charnr), li->width_char_nr) * li->x_min;
         ct++;
       }
     }
@@ -1275,14 +1441,17 @@ static bool vfont_to_curve(Object *ob,
         }
 
         if ((mem[j] != '\n') && (chartransdata[j].do_break != 0)) {
-          /* Skip terminator spaces (those that became the wrap break point):
+          /* Skip spaces that hang past the end of the line (see #TempLineInfo::width_char_nr),
+           * including terminator spaces (those that became the wrap break point):
            * they were removed from `wspace_nr` so they don't receive slack
            * and dividing by `wspace_nr` here would be a divide-by-zero on
            * lines whose only space was consumed by the wrap. */
-          if (mem[i] == ' ' && chartransdata[i].do_break == 0) {
+          if (mem[i] == ' ' && !char_is_past_line_width_fn(i)) {
             TempLineInfo *li;
 
             li = &lineinfo[ct->linenr];
+            /* Spaces within the line's width are counted (see the divide-by-zero note above). */
+            BLI_assert(li->wspace_nr > 0);
             curofs += ((li->x_max - li->x_min) + cu_offset_scale.x) / float(li->wspace_nr);
           }
           ct->offset.x += curofs;
@@ -1408,7 +1577,9 @@ static bool vfont_to_curve(Object *ob,
         const CharTrans *last_char_line = &chartransdata[char_idx_offset + line->char_nr];
 
         bounds->xmin = min_ff(bounds->xmin, first_char_line->offset.x);
-        bounds->xmax = max_ff(bounds->xmax, last_char_line->offset.x);
+        /* Exclude trailing blank-space that hangs past the end of the line,
+         * otherwise the bounds can reach into a neighboring text-box. */
+        bounds->xmax = max_ff(bounds->xmax, last_char_line->offset.x + line->x_end_relative);
         char_idx_offset += line->char_nr + 1;
       }
       /* Move the bounds into a space compatible with `cursor_location`. */
@@ -1417,8 +1588,6 @@ static bool vfont_to_curve(Object *ob,
       char_beg_next = tb_bounds->char_index_last + 1;
     }
   }
-
-  MEM_delete(lineinfo);
 
   /* TEXT ON CURVE */
   /* NOTE: Only #OB_CURVES_LEGACY objects could have a path. */
@@ -1448,7 +1617,10 @@ static bool vfont_to_curve(Object *ob,
       ct++;
       for (i = 1; i <= slen; i++, ct++) {
         minx = std::min(minx, ct->offset.x);
-        maxx = std::max(maxx, ct->offset.x);
+        /* Line ends bound the text, visible characters don't start past their line's end. */
+        if (ELEM(mem[i], '\n', '\0') || ct->do_break) {
+          maxx = std::max(maxx, ct->offset.x + lineinfo[ct->linenr].x_end_relative);
+        }
       }
 
       /* We put the x-coordinate exact at the curve, the y is rotated. */
@@ -1520,11 +1692,11 @@ static bool vfont_to_curve(Object *ob,
         si = sinf(ct->rotate);
         co = cosf(ct->rotate);
 
-        offset.y = ct->offset.y;
+        const float offset_y = ct->offset.y;
 
         ct->offset = {
-            vec[0] + si * offset.y,
-            vec[1] + co * offset.y,
+            vec[0] + si * offset_y,
+            vec[1] + co * offset_y,
         };
 
         if (selboxes && (i >= selstart) && (i <= selend)) {
@@ -1604,7 +1776,7 @@ static bool vfont_to_curve(Object *ob,
         case FO_LINE_END:
           break;
       }
-      cnr = ct->charnr;
+      const int cnr = ct->charnr;
       /* Seek for char with `lnr` & `cnr`. */
       ef->pos = 0;
       ct = chartransdata;
@@ -1689,7 +1861,10 @@ static bool vfont_to_curve(Object *ob,
     for (i = 0; i < slen; i++) {
 
       if ((cu.overflow == CU_OVERFLOW_TRUNCATE) && (ob && ob->mode != OB_MODE_EDIT) &&
-          ct->is_overflow)
+          /* Overflow is flagged on the character that ends the line, truncate after it
+           * (as the "String to Curves" node does) since a hyphen there is visible,
+           * a space there is past the line's width so it isn't underlined. */
+          (i != 0) && (ct - 1)->is_overflow)
       {
         break;
       }
@@ -1706,17 +1881,20 @@ static bool vfont_to_curve(Object *ob,
         vfont_char_build_impl(
             cu, r_nubase, che, info, ct->is_smallcaps, ct->offset, ct->rotate, i, font_size);
 
-        if (info->flag & CU_CHINFO_UNDERLINE) {
+        /* Don't underline blank-space hanging past the end of the line, as it extends past the
+         * text-box (LibreOffice doesn't underline past the margin either). */
+        if ((info->flag & CU_CHINFO_UNDERLINE) && !char_is_past_line_width_fn(i)) {
           float ulwidth, uloverlap = 0.0f;
           rctf rect;
 
           twidth = vfont_char_width(cu, che, ct->is_smallcaps);
 
           BLI_assert(&ct[1] == &chartransdata[i + 1]);
-          if ((i < (slen - 1)) && (mem[i + 1] != '\n') &&
-              ((mem[i + 1] != ' ') || (custrinfo[i + 1].flag & CU_CHINFO_UNDERLINE)) &&
-              ((ct[1].is_wrap) == 0))
+          if (((mem[i + 1] != ' ') || (custrinfo[i + 1].flag & CU_CHINFO_UNDERLINE)) &&
+              ((ct[1].is_wrap) == 0) && !char_is_past_line_width_fn(i + 1))
           {
+            /* New-lines & the terminator are past the line's width. */
+            BLI_assert((i < (slen - 1)) && (mem[i + 1] != '\n'));
             uloverlap = XTRAX_WITH_CHAR_WIDTH(twidth);
           }
           ulwidth = (twidth * (1.0f + (info->kern / 40.0f))) + uloverlap;
@@ -1751,6 +1929,8 @@ static bool vfont_to_curve(Object *ob,
       ct++;
     }
   }
+
+  MEM_delete(lineinfo);
 
   if (iter_data.status == VFONT_TO_CURVE_SCALE_ONCE) {
     /* That means we were in a final run, just exit. */

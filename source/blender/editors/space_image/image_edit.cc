@@ -28,6 +28,8 @@
 #include "BKE_paint.hh"
 #include "BKE_scene.hh"
 
+#include "DEG_depsgraph.hh"
+
 #include "IMB_imbuf_types.hh"
 
 #include "ED_image.hh" /* own include */
@@ -44,8 +46,7 @@ namespace blender {
 
 Image *ED_space_image(const SpaceImage *sima)
 {
-  /* NOTE: image_panel_properties() uses pointer to `sima->image` directly. */
-  return sima->image;
+  return BKE_image_space_image_get(sima);
 }
 
 void ED_space_image_set(Main *bmain, SpaceImage *sima, Image *ima, bool automatic)
@@ -55,8 +56,30 @@ void ED_space_image_set(Main *bmain, SpaceImage *sima, Image *ima, bool automati
     sima->pin = true;
   }
 
-  const bool image_changed = sima->image != ima;
-  sima->image = ima;
+  Image *ima_prev = ED_space_image(sima);
+
+  if (ima && ELEM(ima->type, IMA_TYPE_R_RESULT, IMA_TYPE_COMPOSITE)) {
+    /* Assigning a render result or viewer image, switch to Render Viewer and owner scene. */
+    if (Scene *scene = BKE_image_owner_scene(ima)) {
+      sima->iuser_scene = scene;
+    }
+    ED_space_image_render_viewer_set(sima, true);
+    if (ima->type == IMA_TYPE_COMPOSITE) {
+      sima->iuser.render_stage = IMA_RENDER_STAGE_COMPOSITOR;
+      sima->render_display_compositor = SI_RENDER_DISPLAY_COMPOSITOR_ACTIVE_VIEWER;
+    }
+    else if (BKE_image_space_shows_viewer(sima)) {
+      sima->render_display_compositor = SI_RENDER_DISPLAY_COMPOSITOR_OUTPUT;
+    }
+  }
+  else {
+    /* Assigning a regular image, switch back to Image Editor. */
+    ED_space_image_render_viewer_set(sima, false);
+    sima->image = ima;
+  }
+
+  ima = ED_space_image(sima);
+  const bool image_changed = ima_prev != ima;
 
   if (ima == nullptr || ima->type == IMA_TYPE_R_RESULT || ima->type == IMA_TYPE_COMPOSITE) {
     if (sima->mode == SI_MODE_PAINT) {
@@ -64,8 +87,8 @@ void ED_space_image_set(Main *bmain, SpaceImage *sima, Image *ima, bool automati
     }
   }
 
-  if (sima->image) {
-    BKE_image_signal(bmain, sima->image, &sima->iuser, IMA_SIGNAL_USER_NEW_IMAGE);
+  if (ima) {
+    BKE_image_signal(bmain, ima, &sima->iuser, IMA_SIGNAL_USER_NEW_IMAGE);
 
     /* The stored frame belongs to the previous image. */
     if (image_changed) {
@@ -84,6 +107,87 @@ void ED_space_image_set(Main *bmain, SpaceImage *sima, Image *ima, bool automati
   WM_main_add_notifier(NC_SPACE | ND_SPACE_IMAGE, nullptr);
 }
 
+void ED_space_image_render_viewer_set(SpaceImage *sima, const bool render_viewer)
+{
+  if (bool(sima->flag & SI_RENDER_VIEWER) == render_viewer) {
+    return;
+  }
+
+  if (render_viewer) {
+    /* The UV Editor restores the Image Editor mode itself. */
+    if (sima->mode != SI_MODE_UV) {
+      sima->mode_prev = sima->mode;
+    }
+    /* Paint mode is not supported in the Render Viewer. */
+    sima->flag |= SI_RENDER_VIEWER;
+    if (sima->mode != SI_MODE_MASK) {
+      sima->mode = SI_MODE_VIEW;
+    }
+
+    /* Run the compositor when the viewer becomes visible, it's not computed while hidden. */
+    if (sima->iuser.render_stage == IMA_RENDER_STAGE_COMPOSITOR &&
+        sima->render_display_compositor == SI_RENDER_DISPLAY_COMPOSITOR_ACTIVE_VIEWER &&
+        sima->iuser_scene)
+    {
+      DEG_id_tag_update(&sima->iuser_scene->id, ID_RECALC_COMPOSITOR);
+    }
+  }
+  else {
+    sima->flag &= ~SI_RENDER_VIEWER;
+    sima->mode = sima->mode_prev;
+  }
+}
+
+void ED_space_image_viewer_activate(Main *bmain, Scene &scene)
+{
+  wmWindowManager *wm = bmain->wm.first();
+  if (wm == nullptr) {
+    return;
+  }
+
+  for (wmWindow &win : wm->windows) {
+    /* The compositor is only computed for the window scene. */
+    if (WM_window_get_active_scene(&win) != &scene) {
+      continue;
+    }
+
+    /* Show the active viewer in one Render Viewer, if none shows it yet. */
+    const bScreen *screen = WM_window_get_active_screen(&win);
+    SpaceImage *sima_without_viewer = nullptr;
+    bool found_sima_with_viewer = false;
+    for (ScrArea &area : screen->areabase) {
+      SpaceLink *sl = area.spacedata.first();
+      if (sl == nullptr || sl->spacetype != SPACE_IMAGE) {
+        continue;
+      }
+      SpaceImage *sima = reinterpret_cast<SpaceImage *>(sl);
+      if ((sima->flag & SI_RENDER_VIEWER) == 0) {
+        continue;
+      }
+      if (sima->iuser.render_stage == IMA_RENDER_STAGE_COMPOSITOR &&
+          sima->render_display_compositor == SI_RENDER_DISPLAY_COMPOSITOR_ACTIVE_VIEWER)
+      {
+        found_sima_with_viewer = true;
+      }
+      else {
+        sima_without_viewer = sima;
+      }
+    }
+
+    if (found_sima_with_viewer || sima_without_viewer == nullptr) {
+      continue;
+    }
+
+    sima_without_viewer->iuser.render_stage = IMA_RENDER_STAGE_COMPOSITOR;
+    sima_without_viewer->render_display_compositor = SI_RENDER_DISPLAY_COMPOSITOR_ACTIVE_VIEWER;
+    sima_without_viewer->iuser_scene = &scene;
+
+    /* Run the compositor, the viewer is not computed while hidden. */
+    DEG_id_tag_update(&scene.id, ID_RECALC_COMPOSITOR);
+    WM_main_add_notifier(NC_SPACE | ND_SPACE_IMAGE, nullptr);
+  }
+}
+
 void ED_space_image_sync(Main *bmain, Image *image, bool ignore_render_viewer)
 {
   wmWindowManager *wm = bmain->wm.first();
@@ -98,9 +202,7 @@ void ED_space_image_sync(Main *bmain, Image *image, bool ignore_render_viewer)
         if (sima->pin) {
           continue;
         }
-        if (ignore_render_viewer && sima->image &&
-            ELEM(sima->image->type, IMA_TYPE_R_RESULT, IMA_TYPE_COMPOSITE))
-        {
+        if (ignore_render_viewer && (sima->flag & SI_RENDER_VIEWER)) {
           continue;
         }
         ED_space_image_set(bmain, sima, image, true);
@@ -184,10 +286,9 @@ ImBuf *ED_space_image_acquire_buffer(SpaceImage *sima,
                                      const bool ensure_host_buffer)
 {
   ImBuf *ibuf;
+  Image *image = (sima) ? ED_space_image(sima) : nullptr;
 
-  if (sima && sima->image) {
-    const Image *image = sima->image;
-
+  if (image) {
 #if 0
     if (image->type == IMA_TYPE_R_RESULT && BIF_show_render_spare()) {
       return BIF_render_spare_imbuf();
@@ -197,10 +298,10 @@ ImBuf *ED_space_image_acquire_buffer(SpaceImage *sima,
     {
       sima->iuser.tile = tile;
       if (ensure_host_buffer) {
-        ibuf = BKE_image_acquire_ibuf(sima->image, &sima->iuser, r_lock);
+        ibuf = BKE_image_acquire_ibuf(image, &sima->iuser, r_lock);
       }
       else {
-        ibuf = BKE_image_acquire_ibuf_gpu(sima->image, &sima->iuser, r_lock);
+        ibuf = BKE_image_acquire_ibuf_gpu(image, &sima->iuser, r_lock);
       }
       sima->iuser.tile = 0;
     }
@@ -215,7 +316,7 @@ ImBuf *ED_space_image_acquire_buffer(SpaceImage *sima,
       if (ibuf->byte_data() || ibuf->float_data() || ibuf->gpu.texture) {
         return ibuf;
       }
-      BKE_image_release_ibuf(sima->image, ibuf, *r_lock);
+      BKE_image_release_ibuf(image, ibuf, *r_lock);
       *r_lock = nullptr;
     }
   }
@@ -228,8 +329,9 @@ ImBuf *ED_space_image_acquire_buffer(SpaceImage *sima,
 
 void ED_space_image_release_buffer(SpaceImage *sima, ImBuf *ibuf, void *lock)
 {
-  if (sima && sima->image) {
-    BKE_image_release_ibuf(sima->image, ibuf, lock);
+  Image *image = (sima) ? ED_space_image(sima) : nullptr;
+  if (image) {
+    BKE_image_release_ibuf(image, ibuf, lock);
   }
 }
 
@@ -271,7 +373,8 @@ bool ED_space_image_has_buffer(SpaceImage *sima)
 
 void ED_space_image_get_size(SpaceImage *sima, int *r_width, int *r_height)
 {
-  Scene *scene = sima->iuser.scene;
+  const Image *image = ED_space_image(sima);
+  const Scene *scene = (image) ? BKE_image_owner_scene(image) : nullptr;
   ImBuf *ibuf;
   void *lock;
 
@@ -282,7 +385,7 @@ void ED_space_image_get_size(SpaceImage *sima, int *r_width, int *r_height)
     *r_width = ibuf->x;
     *r_height = ibuf->y;
   }
-  else if (sima->image && sima->image->type == IMA_TYPE_R_RESULT && scene) {
+  else if (image && image->type == IMA_TYPE_R_RESULT && scene) {
     /* not very important, just nice */
     BKE_render_resolution(&scene->r, true, r_width, r_height);
   }
@@ -306,7 +409,7 @@ void ED_space_image_get_size_fl(SpaceImage *sima, float r_size[2])
 
 void ED_space_image_get_aspect(SpaceImage *sima, float *r_aspx, float *r_aspy)
 {
-  Image *ima = sima->image;
+  Image *ima = ED_space_image(sima);
   if ((ima == nullptr) || (ima->aspx == 0.0f || ima->aspy == 0.0f)) {
     *r_aspx = *r_aspy = 1.0;
   }
@@ -425,35 +528,35 @@ void ED_image_point_pos__reverse(SpaceImage *sima,
   r_co[1] = (co[1] * height * zoomy) + float(sy);
 }
 
-bool ED_image_slot_cycle(Image *image, int direction)
+bool ED_image_slot_cycle(Scene *scene, int direction)
 {
-  const int cur = image->render_slot;
+  const int cur = scene->render_slot;
   int i, slot;
 
   BLI_assert(ELEM(direction, -1, 1));
 
-  int num_slots = image->renderslots.count();
+  int num_slots = scene->render_slots.count();
   for (i = 1; i < num_slots; i++) {
     slot = (cur + ((direction == -1) ? -i : i)) % num_slots;
     if (slot < 0) {
       slot += num_slots;
     }
 
-    RenderSlot *render_slot = BKE_image_get_renderslot(image, slot);
-    if ((render_slot && render_slot->render) || slot == image->last_render_slot) {
-      image->render_slot = slot;
+    RenderSlot *render_slot = BKE_image_get_renderslot(scene, slot);
+    if ((render_slot && render_slot->render) || slot == scene->last_render_slot) {
+      scene->render_slot = slot;
       break;
     }
   }
 
   if (num_slots == 1) {
-    image->render_slot = 0;
+    scene->render_slot = 0;
   }
   else if (i == num_slots) {
-    image->render_slot = ((cur == 1) ? 0 : 1);
+    scene->render_slot = ((cur == 1) ? 0 : 1);
   }
 
-  return (cur != image->render_slot);
+  return (cur != scene->render_slot);
 }
 
 void ED_space_image_scopes_update(const bContext *C,
@@ -474,7 +577,7 @@ void ED_space_image_scopes_update(const bContext *C,
 
   /* We also don't update scopes of render result during render. */
   if (G.is_rendering) {
-    const Image *image = sima->image;
+    const Image *image = ED_space_image(sima);
     if (image != nullptr && ELEM(image->type, IMA_TYPE_R_RESULT, IMA_TYPE_COMPOSITE)) {
       return;
     }
@@ -486,14 +589,9 @@ void ED_space_image_scopes_update(const bContext *C,
                     &scene->display_settings);
 }
 
-bool ED_space_image_show_render(const SpaceImage *sima)
-{
-  return (sima->image && ELEM(sima->image->type, IMA_TYPE_R_RESULT, IMA_TYPE_COMPOSITE));
-}
-
 bool ED_space_image_show_paint(const SpaceImage *sima)
 {
-  if (ED_space_image_show_render(sima)) {
+  if (sima->flag & SI_RENDER_VIEWER) {
     return false;
   }
 
@@ -508,7 +606,7 @@ bool ED_space_image_show_mask(const SpaceImage *sima)
 bool ED_space_image_show_uvedit(const SpaceImage *sima, Object *obedit)
 {
   if (sima) {
-    if (ED_space_image_show_render(sima)) {
+    if (sima->flag & SI_RENDER_VIEWER) {
       return false;
     }
     if (sima->mode != SI_MODE_UV) {

@@ -20,6 +20,7 @@
 
 #ifdef RNA_RUNTIME
 
+#  include "BLI_listbase.hh"
 #  include "BLI_string.hh"
 #  include "BLI_string_utf8.hh"
 
@@ -418,6 +419,27 @@ static Light *rna_Main_lights_new(Main *bmain, const char *name, int type)
   WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
 
   return lamp;
+}
+
+static bool rna_Main_images_lookup_string(PointerRNA *ptr, const char *key, PointerRNA *r_ptr)
+{
+  Main *bmain = static_cast<Main *>(ptr->data);
+  ID *id = static_cast<ID *>(BLI_findstring(&bmain->images, key, offsetof(ID, name) + 2));
+
+  /* The render result and viewer images are embedded in the scene and not part of Main. For
+   * Python RNA backwards compatibility they can still be found by name even if not in the list. */
+  if (id == nullptr) {
+    Image *ima = BKE_image_scene_image_get_by_name(bmain, key);
+    id = (ima) ? &ima->id : nullptr;
+  }
+
+  if (id == nullptr) {
+    *r_ptr = {};
+    return false;
+  }
+
+  *r_ptr = RNA_id_pointer_create(id);
+  return true;
 }
 
 static Image *rna_Main_images_new(Main *bmain,
@@ -1199,7 +1221,7 @@ void RNA_def_main_node_groups(BlenderRNA *brna, rna::CollectionPropertyBuilder c
       .label("Type")
       .description("The type of node_group to add")
       .items(rna_enum_dummy_DEFAULT_items)
-      .funcs(nullptr, nullptr, "rna_Main_nodetree_type_itemf")
+      .items_func("rna_Main_nodetree_type_itemf")
       .enum_no_context()
       .required();
   /* return type */
@@ -1420,6 +1442,8 @@ void RNA_def_main_window_managers(BlenderRNA *brna, rna::CollectionPropertyBuild
 }
 void RNA_def_main_images(BlenderRNA *brna, rna::CollectionPropertyBuilder cprop)
 {
+  cprop.funcs(
+      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "rna_Main_images_lookup_string");
   cprop.srna("BlendDataImages");
   rna::StructBuilder srna = rna::add_struct(brna, "BlendDataImages");
   srna.sdna("Main").label("Main Images").description("Collection of images");

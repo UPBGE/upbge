@@ -346,20 +346,12 @@ class Result {
    * after constructing the result to declare the number of operations that needs it. */
   void set_reference_count(int count);
 
-  /* Decrement the reference count of the result by the given count. */
-  void decrement_reference_count(int count = 1);
-
   /* Decrement the reference count of the result and free its data if it reaches zero. */
   void release();
 
   /* Remove a user from the result's data and frees the data if there are no more owners. If the
    * result is not allocated, this will do nothing. */
   void free();
-
-  /* Returns true if this result should be computed and false otherwise. The result should be
-   * computed if its reference count is not zero, that is, its result is used by at least one
-   * operation. */
-  bool should_compute() const;
 
   /* Returns a reference to the derived resources of the result, which is allocated if it was not
    * allocated already. */

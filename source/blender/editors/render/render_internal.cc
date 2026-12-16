@@ -48,6 +48,7 @@
 #include "WM_api.hh"
 #include "WM_types.hh"
 
+#include "ED_image.hh"
 #include "ED_render.hh"
 #include "ED_screen.hh"
 #include "ED_util.hh"
@@ -80,7 +81,6 @@ struct RenderJob : public RenderJobBase {
   Object *camera_override;
   bool v3d_override;
   bool anim, write_still;
-  Image *image;
   ImageUser iuser;
   bool image_outdated;
   bool *stop;
@@ -238,9 +238,9 @@ static wmOperatorStatus screen_render_exec(bContext *C, wmOperator *op)
   RE_draw_lock_cb(re, nullptr, nullptr);
   RE_test_break_cb(re, nullptr, render_break);
 
-  ima = BKE_image_ensure_viewer(mainp, IMA_TYPE_R_RESULT, "Render Result");
+  ima = BKE_image_scene_render_get(scene);
   BKE_image_signal(mainp, ima, nullptr, IMA_SIGNAL_FREE);
-  BKE_image_backup_render(scene, ima, true);
+  BKE_image_backup_render(scene, true);
 
   RE_SetReports(re, op->reports);
 
@@ -480,7 +480,9 @@ static void render_image_update_pass_and_layer(RenderJob *rj, RenderResult *rr, 
         if (area.spacetype == SPACE_IMAGE) {
           SpaceImage *sima = area.spacedata.first_as<SpaceImage>();
           /* area->spacedata might be empty when toggling full-screen mode. */
-          if (sima != nullptr && sima->image == rj->image) {
+          if (sima != nullptr && (sima->flag & SI_RENDER_VIEWER) &&
+              ELEM(sima->iuser_scene, rj->scene, rj->current_scene))
+          {
             if (first_area == nullptr) {
               first_area = &area;
             }
@@ -520,10 +522,13 @@ static void render_image_update_pass_and_layer(RenderJob *rj, RenderResult *rr, 
 static void image_rect_update(void *rjv, RenderResult *rr)
 {
   RenderJob *rj = static_cast<RenderJob *>(rjv);
-  Image *ima = rj->image;
+  Image *ima = BKE_image_scene_render_get(rj->scene);
+  if (ima == nullptr) {
+    return;
+  }
 
   /* only update if we are displaying the slot being rendered */
-  if (ima->render_slot != ima->last_render_slot) {
+  if (rj->scene->render_slot != rj->scene->last_render_slot) {
     rj->image_outdated = true;
     return;
   }
@@ -552,7 +557,6 @@ static void current_scene_update(void *rjv, Scene *scene)
 {
   RenderJob *rj = static_cast<RenderJob *>(rjv);
   rj->current_scene = scene;
-  rj->iuser.scene = scene;
 }
 
 static void render_startjob(void *rjv, wmJobWorkerStatus *worker_status)
@@ -604,21 +608,16 @@ static void render_image_restore_scene_and_layer(RenderJob *rj)
             SpaceImage *sima = area.spacedata.first_as<SpaceImage>();
 
             /* Automatically show scene we just rendered. */
-            SET_FLAG_FROM_TEST(
-                sima->iuser.flag, rj->use_sequencer_scene, IMA_SHOW_SEQUENCER_SCENE);
-
-            if (RE_HasSingleLayer(rj->re)) {
-              /* For single layer renders keep the active layer
-               * visible, or show the compositing result. */
-              RenderResult *rr = RE_AcquireResultRead(rj->re);
-              if (RE_HasCombinedLayer(rr)) {
-                sima->iuser.layer = 0;
-              }
-              RE_ReleaseResult(rj->re);
+            if (rj->use_sequencer_scene) {
+              sima->iuser.render_stage = IMA_RENDER_STAGE_SEQUENCER;
             }
-            else {
-              /* For multiple layer render, set back the layer
-               * that was set at the start of rendering. */
+            else if (sima->iuser.render_stage == IMA_RENDER_STAGE_SEQUENCER) {
+              sima->iuser.render_stage = IMA_RENDER_STAGE_COMPOSITOR;
+            }
+
+            /* For single layer renders keep the rendered layer visible. For multiple layer
+             * renders, set back the layer that was set at the start of rendering. */
+            if (!RE_HasSingleLayer(rj->re)) {
               sima->iuser.layer = rj->orig_layer;
             }
           }
@@ -908,7 +907,6 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
   rj->camera_override = camera_override;
   rj->anim = is_animation;
   rj->write_still = is_write_still && !is_animation;
-  rj->iuser.scene = scene;
   rj->reports = op->reports;
   rj->orig_layer = 0;
   rj->last_layer = 0;
@@ -973,10 +971,9 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
   }
 
   /* get a render result image, and make sure it is empty */
-  ima = BKE_image_ensure_viewer(bmain, IMA_TYPE_R_RESULT, "Render Result");
+  ima = BKE_image_scene_render_get(scene);
   BKE_image_signal(rj->main, ima, nullptr, IMA_SIGNAL_FREE);
-  BKE_image_backup_render(rj->scene, ima, true);
-  rj->image = ima;
+  BKE_image_backup_render(rj->scene, true);
 
   /* setup new render */
   re = RE_NewSceneRender(scene);

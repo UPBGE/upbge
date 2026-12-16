@@ -50,7 +50,7 @@ class Instance : public DrawEngine {
  private:
   std::unique_ptr<AbstractSpaceAccessor> space_;
   std::unique_ptr<AbstractDrawingMode> drawing_mode_;
-  Main *main_;
+  Scene *scene_;
 
  public:
   const ARegion *region;
@@ -66,7 +66,7 @@ class Instance : public DrawEngine {
   void init() final
   {
     const DRWContext *ctx_state = DRW_context_get();
-    main_ = CTX_data_main(ctx_state->evil_C);
+    scene_ = CTX_data_scene(ctx_state->evil_C);
     region = ctx_state->region;
     space_ = space_accessor_from_space(ctx_state->space_data);
     manager = DRW_manager_get();
@@ -93,8 +93,7 @@ class Instance : public DrawEngine {
 
     for (ImageTile &tile : this->state.image->tiles) {
       ImageTileWrapper image_tile(&tile);
-      ImageUser tile_user = space_->get_image_user() ? *space_->get_image_user() :
-                                                       ImageUser{.scene = nullptr};
+      ImageUser tile_user = space_->get_image_user() ? *space_->get_image_user() : ImageUser{};
       tile_user.tile = image_tile.get_tile_number();
       ImBuf *buffer = BKE_image_acquire_ibuf_gpu(this->state.image, &tile_user, nullptr);
       BLI_SCOPED_DEFER([&]() { BKE_image_release_ibuf(this->state.image, buffer, nullptr); });
@@ -196,7 +195,7 @@ class Instance : public DrawEngine {
 
   void image_sync()
   {
-    state.image = space_->get_image(main_);
+    state.image = space_->get_image(scene_);
     if (state.image == nullptr) {
       /* Early exit, nothing to draw. */
       return;

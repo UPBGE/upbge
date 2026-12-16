@@ -408,7 +408,8 @@ SourceProcessor::Result SourceProcessor::convert(metadata::Source external_sourc
       /* Should become BSL, but until the new compiler is fully working, fallback
        * to the legacy path. */
       return (filename.starts_with("eevee_") || filename.starts_with("draw_") ||
-              filename.starts_with("gpencil_")) ?
+              filename.starts_with("select_") || filename.starts_with("image_") ||
+              filename.starts_with("overlay_") || filename.starts_with("gpencil_")) ?
                  convert_bsl() :
                  convert_bsl_legacy(external_sources_symbols);
     case Language::BSL:
@@ -532,6 +533,13 @@ metadata::Source SourceProcessor::parse_include_and_symbols(
   /* Add source file line directive first so that error lines are correct. */
   str = line_directive_prefix(filename) + str;
 
+  const bool do_preprocessor = str.find("pragma bsl preprocessor") != string::npos;
+  std::unordered_map<std::string, std::string> empty_defines;
+
+  if (do_preprocessor && external_defines == nullptr) {
+    external_defines = &empty_defines;
+  }
+
   Parser &parser = sources.new_source(error_handler);
   try {
     parser.set_str(str);
@@ -556,6 +564,8 @@ metadata::Source SourceProcessor::parse_include_and_symbols(
 
     parser.apply_mutations();
 
+    scan_external_symbols(sources, symbols, visited_files, external_defines);
+
     lower_preprocessor(parser, external_defines);
 
     parser.language = Language::BSL;
@@ -566,8 +576,6 @@ metadata::Source SourceProcessor::parse_include_and_symbols(
     lower_attribute_sequences_ast(parser);
 
     parser.apply_mutations();
-
-    scan_external_symbols(sources, symbols, visited_files);
 
     parser.include_id = sources.include_id_get();
 
@@ -666,6 +674,11 @@ void SourceProcessor::cleanup_whitespace(ParserT &parser, bool do_leading)
  * This allow the create infos to use shared defines values. */
 void SourceProcessor::parse_defines(Parser &parser)
 {
+  /* Special case for this macro heavy file. The whole define parsing is EOL anyway. */
+  if (filename.ends_with("gpu_shader_smaa_lib.bsl.hh")) {
+    return;
+  }
+
   parser().foreach_match<true>("#A", [&](const vector<Token> &tokens) {
     if (tokens[1].str() == "define") {
       if (tokens[1].next().str().starts_with("gather_")) {
@@ -1059,7 +1072,7 @@ void SourceProcessor::lower_preprocessor(
     string result = preprocess(src, *external_defines, error_handler);
     parser.replace(parser.front(), parser.back(), result);
     parser.apply_mutations();
-    return;
+    /* The preprocessor keeps unsupported directives, remove them below. */
   }
 
   /* Remove unsupported directives. */
@@ -1072,6 +1085,9 @@ void SourceProcessor::lower_preprocessor(
       }
       else if (next.str() == "runtime_generated") {
         parser.erase(tokens.front(), next);
+      }
+      else if (next.str() == "bsl" && next.next().str() == "preprocessor") {
+        parser.erase(tokens.front(), next.next());
       }
     }
     else if (tokens[1].str() == "include" && tokens[1].next() == String) {
@@ -1090,7 +1106,7 @@ void SourceProcessor::lower_preprocessor_ast(
     string result = preprocess(src, *external_defines, error_handler);
     parser.replace(parser.front(), parser.back(), result);
     parser.apply_mutations();
-    return;
+    /* The preprocessor keeps unsupported directives, remove them below. */
   }
 
   /* Remove unsupported directives. */
@@ -1102,6 +1118,9 @@ void SourceProcessor::lower_preprocessor_ast(
         parser.erase(directive);
       }
       else if (pragma.str() == "runtime_generated") {
+        parser.erase(directive);
+      }
+      else if (pragma.str() == "bsl" && pragma.next().str() == "preprocessor") {
         parser.erase(directive);
       }
     }

@@ -30,6 +30,7 @@ struct Scene;
 /** #ImageUser::flag */
 enum eImageUser_Flag : short {
   IMA_ANIM_ALWAYS = 1 << 0,
+  /** Versioning only, replaced by #IMA_RENDER_STAGE_SEQUENCER. */
   IMA_SHOW_SEQUENCER_SCENE = 1 << 1,
   // IMA_UNUSED_2 = 1 << 2,
   IMA_NEED_FRAME_RECALC = 1 << 3,
@@ -38,6 +39,16 @@ enum eImageUser_Flag : short {
   IMA_USER_FRAME_IN_RANGE = (1 << 10),
 };
 ENUM_OPERATORS(eImageUser_Flag)
+
+/** #ImageUser.render_stage */
+enum eImageRenderStage : char {
+  /** Output of the compositor. Without compositing, this shows render layers instead. */
+  IMA_RENDER_STAGE_COMPOSITOR = 0,
+  /** Render layers and passes, before compositing. */
+  IMA_RENDER_STAGE_LAYERS = 1,
+  /** Output of the sequencer. */
+  IMA_RENDER_STAGE_SEQUENCER = 2,
+};
 
 /** #Image.flag */
 enum eImage_Flag : int {
@@ -145,7 +156,8 @@ struct ImageUser {
   int offset = 0, sfra = 0;
   /** Cyclic: loop the frame range. */
   char cycl = 0;
-  char _pad1 = 0;
+  /** Render Result: stage of the render pipeline to show. */
+  eImageRenderStage render_stage = IMA_RENDER_STAGE_COMPOSITOR;
 
   /* General Settings. */
   eImageUser_Flag flag = {};
@@ -154,9 +166,6 @@ struct ImageUser {
 
   /** Resolved frame number, computed from animation settings and scene current frame. */
   int framenr = 0;
-
-  /** To retrieve render result. */
-  struct Scene *scene = nullptr;
 
   /** Multi-view eye to draw, for stereo drawing. */
   char multiview_eye = 0;
@@ -231,8 +240,10 @@ struct Image {
   ListBaseT<ImageAnim> anims = {nullptr, nullptr};
   struct RenderResult *rr = nullptr;
 
-  ListBaseT<RenderSlot> renderslots = {nullptr, nullptr};
-  short render_slot = 0, last_render_slot = 0;
+  /** Moved to #Scene.render_slots, read for versioning only. */
+  DNA_DEPRECATED ListBaseT<RenderSlot> renderslots = {nullptr, nullptr};
+  DNA_DEPRECATED short render_slot = 0;
+  DNA_DEPRECATED short last_render_slot = 0;
 
   eImage_Flag flag = {};
   eImageSource source = {};

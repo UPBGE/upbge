@@ -132,7 +132,7 @@ void Instance::init()
     /* During engine initialization phase the `space_image` isn't locked and we are able to
      * retrieve the needed data. During cache_init the image engine locks the `space_image` and
      * makes it impossible to retrieve the data. */
-    state.is_image_valid = bool(space_image->image);
+    state.is_image_valid = bool(ED_space_image(space_image));
     ED_space_image_get_uv_aspect(space_image, &state.image_uv_aspect.x, &state.image_uv_aspect.y);
     ED_space_image_get_size(space_image, &state.image_size.x, &state.image_size.y);
     ED_space_image_get_aspect(space_image, &state.image_aspect.x, &state.image_aspect.y);
@@ -533,6 +533,7 @@ void Instance::begin_sync()
     layer.relations.begin_sync(resources, state);
     layer.speakers.begin_sync(resources, state);
     layer.sculpts.begin_sync(resources, state);
+    layer.viewer_flat_geometry.begin_sync(resources, state);
     layer.wireframe.begin_sync(resources, state);
   };
   begin_sync_layer(regular);
@@ -545,6 +546,13 @@ void Instance::begin_sync()
 
 void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
 {
+  if (ob_ref.preview_overlay_only()) {
+    /* Geometry from viewer node overlays is only drawn by a dedicated overlay. */
+    OverlayLayer &layer = object_is_in_front(ob_ref.object, state) ? infront : regular;
+    layer.viewer_flat_geometry.object_sync(manager, ob_ref, resources, state);
+    return;
+  }
+
   const bool in_object_mode = ob_ref.object->mode == OB_MODE_OBJECT;
   const bool in_edit_mode = ob_ref.object->mode == OB_MODE_EDIT;
   const bool in_paint_mode = object_is_paint_mode(ob_ref.object);
@@ -814,6 +822,7 @@ void Instance::draw(Manager &manager)
       layer.particles.pre_draw(manager, view);
       layer.pointclouds.pre_draw(manager, view);
       layer.prepass.pre_draw(manager, view);
+      layer.viewer_flat_geometry.pre_draw(manager, view);
       layer.wireframe.pre_draw(manager, view);
     };
 
@@ -921,6 +930,8 @@ void Instance::draw_v3d(Manager &manager, View &view)
     /* NOTE: Temporarily moved after grid drawing (See #136764). */
     // layer.meshes.draw_line(framebuffer, manager, view);
     layer.curves.draw_line(framebuffer, manager, view);
+    /* Drawn last because it can be transparent, so other overlays should show through it. */
+    layer.viewer_flat_geometry.draw_line(framebuffer, manager, view);
   };
 
   auto draw_line_only = [&](OverlayLayer &layer, Framebuffer &framebuffer) {

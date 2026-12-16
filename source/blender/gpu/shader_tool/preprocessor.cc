@@ -1016,24 +1016,25 @@ struct Preprocessor {
   std::vector<TokenAtom> parse_macro_params(Token &tok)
   {
     std::vector<TokenAtom> macro_parameters;
+    const Token par_open = tok;
     while (true) {
       /* Continue to the next name. */
-      tok = tok.next();
-      if (tok == Backslash && tok.next() == NewLine) {
-        /* Preprocessor new line. Skip and continue. */
-        tok = tok.next(2);
-        continue;
+      tok = skip_directive_newlines(tok.next());
+      if (ELEM(tok, NewLine, EndOfFile)) {
+        error_handler_.report(par_open, "Missing ')' in macro parameter list.");
+        /* Leave the cursor at the end of the directive. */
+        return macro_parameters;
       }
       if (tok == ParClose) {
         break;
       }
       macro_parameters.push_back(tok.str() == "..." ? va_args_atom : tok.atom());
       /* Continue to the next separator. */
-      tok = tok.next();
-      if (tok == Backslash && tok.next() == NewLine) {
-        /* Preprocessor new line. Skip and continue. */
-        tok = tok.next(2);
-        continue;
+      tok = skip_directive_newlines(tok.next());
+      if (ELEM(tok, NewLine, EndOfFile)) {
+        error_handler_.report(par_open, "Missing ')' in macro parameter list.");
+        /* Leave the cursor at the end of the directive. */
+        return macro_parameters;
       }
       if (tok == ParClose) {
         break;
@@ -1133,8 +1134,8 @@ struct Preprocessor {
    * Write the macros that are still defined at the end of the file back into the map of external
    * definitions so that they can be used by the other source files. The definitions are stored as
    * the raw source text following the macro name (including the parameter list for function-like
-   * macros). External definitions that are still defined are written back as well, with their
-   * surrounding whitespace trimmed.
+   * macros). External definitions that are still defined are written back as well. Surrounding
+   * whitespace is trimmed, except for a single leading space before object-like definitions.
    */
   void export_macro_definitions()
   {
@@ -1150,11 +1151,18 @@ struct Preprocessor {
         while (!definition.empty() && ELEM(definition.front(), ' ', '\t', '\r', '\n')) {
           definition.remove_prefix(1);
         }
-        while (!definition.empty() && ELEM(definition.back(), ' ', '\t', '\r', '\n')) {
+        /* Also trim line continuations, which would otherwise continue the definition onto the
+         * next line when written back. */
+        while (!definition.empty() && ELEM(definition.back(), ' ', '\t', '\r', '\n', '\\')) {
           definition.remove_suffix(1);
         }
       }
-      external_defines_.insert_or_assign(std::string(name.str()), std::string(definition));
+      /* Keep a leading space for object-like macros, so that a definition starting with a
+       * parenthesis is not read back as a function-like macro. */
+      const bool is_function = (body_start == ParOpen) && !name.followed_by_whitespace();
+      const std::string prefix = (is_function || definition.empty()) ? "" : " ";
+      external_defines_.insert_or_assign(std::string(name.str()),
+                                         prefix + std::string(definition));
     }
   }
 
@@ -1279,8 +1287,7 @@ struct Preprocessor {
       return expression_parser.eval() != 0;
     }
     catch (const std::exception &e) {
-      std::cout << "\"" << lex_.substr(start, end) << "\" > \"" << expand->str() << "\" ";
-      std::cerr << "Error: " << e.what() << "\n";
+      error_handler_.report(start, std::string("Invalid condition expression: ") + e.what());
       return false;
     }
   }
@@ -1398,7 +1405,8 @@ struct Preprocessor {
                                                    IToken &tok)
   {
     std::vector<TokenRange<IToken>> args;
-    for (const TokenAtom param_atom : params) {
+    for (size_t i = 0; i < params.size(); i++) {
+      const TokenAtom param_atom = params[i];
       IToken param_start = tok;
       IToken param_end = get_end_of_parameter(param_start);
 
@@ -1410,8 +1418,13 @@ struct Preprocessor {
       args.push_back({param_start.next(), param_end});
       /* Continue to the next separator. */
       tok = param_end;
-      if (tok == Invalid) {
+      if (!tok.is_valid()) {
         break;
+      }
+      if (tok == ParClose && i + 1 < params.size()) {
+        /* Error: too few arguments provided to function-like macro invocation. */
+        /* Cancel expansion. */
+        return {};
       }
     }
     /* No parameter case. */
@@ -1419,7 +1432,7 @@ struct Preprocessor {
       /* Continue to end parenthesis. */
       tok = tok.next();
     }
-    if (tok == Invalid) {
+    if (!tok.is_valid()) {
       /* Error: missing closing parenthesis. */
       /* Cancel expansion. */
       return {};
@@ -1500,6 +1513,12 @@ struct Preprocessor {
       }
 
       fn_arguments = parse_macro_args(macro.params, tok);
+      if (fn_arguments.size() != macro.params.size()) {
+        /* Invalid invocation. Don't expand, so that it is reported as an error later on. */
+        TokenStreamPtr expanded = stream_pool.alloc();
+        *expanded << expanded_tok;
+        return {std::move(expanded), expanded_tok};
+      }
       /* Make sure to replace the whole call. */
       end_of_expansion = tok;
     }
@@ -1710,6 +1729,9 @@ std::string preprocess(std::string_view source,
     return {};
   }
 
+  /* Always defined at runtime, see `standard_defines()` in `gpu_shader.cc`. */
+  external_defines.try_emplace("GPU_SHADER", "");
+
   /* The external macro definitions are prepended to the source as `#define` directives so that
    * they go through the same parsing as the definitions of the source itself. */
   const std::string external_source = build_external_defines_source(external_defines);
@@ -1718,10 +1740,17 @@ std::string preprocess(std::string_view source,
    * numbers stay consistent with the input source. */
   const int line_offset = int(std::count(external_source.begin(), external_source.end(), '\n'));
 
+  /* Terminate the last line, as a directive on an unterminated last line is not fully erased. */
+  const bool add_newline = source.back() != '\n';
+
   std::string all_source;
   std::string_view all_source_view = source;
-  if (!external_source.empty()) {
+  if (!external_source.empty() || add_newline) {
     all_source = external_source + std::string(source);
+    if (add_newline) {
+      all_source += '\n';
+    }
+
     all_source_view = all_source;
   }
 

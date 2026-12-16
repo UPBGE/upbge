@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "BLI_compute_context.hh"
-#include "BLI_string_ref.hh"
 
 #include "DNA_node_types.h"
 
@@ -31,11 +30,12 @@ NodeGroupOperation::NodeGroupOperation(Context &context,
   for (const bNodeTreeInterfaceSocket *input : node_group.interface_inputs()) {
     const InputDescriptor input_descriptor = input_descriptor_from_interface_input(node_group,
                                                                                    *input);
-    this->declare_input_descriptor(input->identifier, input_descriptor);
+    this->declare_input_descriptor(UString(input->identifier), input_descriptor);
   }
 
   for (const bNodeTreeInterfaceSocket *output : node_group.interface_outputs()) {
-    this->populate_result(output->identifier, get_node_interface_socket_result_type(*output));
+    this->populate_result(UString(output->identifier),
+                          get_node_interface_socket_result_type(*output));
   }
 }
 
@@ -64,28 +64,12 @@ class ScopedNodeGroupTimer {
   }
 };
 
-/* Get the results associated with sockets in the node group prior to its evaluation. */
-static Result *get_node_group_result_for_socket(NodeGroupOperation &operation,
-                                                const bNodeSocket &socket)
-{
-  if (socket.owner_node().is_group_input()) {
-    return &operation.get_input(socket.identifier);
-  }
-  if (socket.owner_node().is_group_output()) {
-    return &operation.get_result(socket.identifier);
-  }
-  return nullptr;
-}
-
 void NodeGroupOperation::execute()
 {
   const ScopedNodeGroupTimer node_group_timer{compute_context_,
                                               this->context().nodes_evaluation_log()};
-  auto socket_result_fn = [&](const bNodeSocket &socket) {
-    return get_node_group_result_for_socket(*this, socket);
-  };
   const Schedule schedule = compute_schedule(
-      this->context(), this->node_group(), compute_context_, socket_result_fn);
+      this->context(), this->node_group(), compute_context_, *this);
   NodeTreeEvaluator node_tree_evaluator(this->context(), schedule, *this, compute_context_);
   node_tree_evaluator.evaluate();
 

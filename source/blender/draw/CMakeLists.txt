@@ -380,6 +380,7 @@ set(SRC
   engines/overlay/overlay_sculpt.hh
   engines/overlay/overlay_speaker.hh
   engines/overlay/overlay_text.hh
+  engines/overlay/overlay_viewer_flat_geometry.hh
   engines/overlay/overlay_wireframe.hh
   engines/overlay/overlay_xray_fade.hh
   engines/select/select_defines.hh
@@ -430,7 +431,6 @@ set(SHADER_SRC_DRAW
   intern/shaders/draw_colormanagement.bsl.hh
   intern/shaders/draw_debug_draw.bsl.hh
   intern/shaders/draw_debug_shape.bsl.hh
-  intern/shaders/draw_fxaa_lib.glsl
   intern/shaders/draw_curves_interpolation.bsl.hh
   intern/shaders/draw_curves_length_intercept.bsl.hh
   intern/shaders/draw_curves.bsl.hh
@@ -583,7 +583,6 @@ set(SHADER_SRC_EEVEE
   engines/eevee/shaders/eevee_surf_deferred.bsl.hh
   engines/eevee/shaders/eevee_surf_depth.bsl.hh
   engines/eevee/shaders/eevee_surf_forward.bsl.hh
-  engines/eevee/shaders/eevee_surf_hybrid.bsl.hh
   engines/eevee/shaders/eevee_surf_occupancy.bsl.hh
   engines/eevee/shaders/eevee_surf_shadow.bsl.hh
   engines/eevee/shaders/eevee_surf_volume.bsl.hh
@@ -623,8 +622,6 @@ set(SHADER_SRC_EEVEE
 )
 
 set(SHADER_SRC_OVERLAY
-  engines/overlay/shaders/infos/overlay_common_infos.hh
-
   engines/overlay/shaders/overlay_antialiasing.bsl.hh
   engines/overlay/shaders/overlay_armature.bsl.hh
   engines/overlay/shaders/overlay_background.bsl.hh
@@ -660,6 +657,7 @@ set(SHADER_SRC_OVERLAY
   engines/overlay/shaders/overlay_sculpt_mesh.bsl.hh
   engines/overlay/shaders/overlay_uniform_color.bsl.hh
   engines/overlay/shaders/overlay_viewer_attribute.bsl.hh
+  engines/overlay/shaders/overlay_viewer_flat_geometry.bsl.hh
   engines/overlay/shaders/overlay_volume.bsl.hh
   engines/overlay/shaders/overlay_wireframe.bsl.hh
   engines/overlay/shaders/overlay_xray_fade.bsl.hh
@@ -674,12 +672,8 @@ set(SHADER_SRC_IMAGE
 )
 
 set(SHADER_SRC_GPENCIL
-  engines/gpencil/shaders/infos/gpencil_infos.hh
-
   engines/gpencil/shaders/gpencil_geometry.bsl.hh
   engines/gpencil/shaders/gpencil_antialiasing.bsl.hh
-  engines/gpencil/shaders/gpencil_antialiasing_frag.glsl
-  engines/gpencil/shaders/gpencil_antialiasing_vert.glsl
   engines/gpencil/shaders/gpencil_blend_mode.bsl.hh
   engines/gpencil/shaders/gpencil_layer_blend.bsl.hh
   engines/gpencil/shaders/gpencil_depth_merge.bsl.hh
@@ -698,16 +692,13 @@ set(SHADER_SRC_SELECT_ID
 )
 
 set(SHADER_SRC_WORKBENCH
-  engines/workbench/shaders/infos/workbench_effect_antialiasing_infos.hh
-
   engines/workbench/shaders/workbench_cavity.bsl.hh
   engines/workbench/shaders/workbench_common.bsl.hh
   engines/workbench/shaders/workbench_composite.bsl.hh
   engines/workbench/shaders/workbench_curvature.bsl.hh
   engines/workbench/shaders/workbench_fx_dof.bsl.hh
   engines/workbench/shaders/workbench_fx_outline.bsl.hh
-  engines/workbench/shaders/workbench_effect_smaa_frag.glsl
-  engines/workbench/shaders/workbench_effect_smaa_vert.glsl
+  engines/workbench/shaders/workbench_fx_smaa.bsl.hh
   engines/workbench/shaders/workbench_fx_taa.bsl.hh
   engines/workbench/shaders/workbench_image.bsl.hh
   engines/workbench/shaders/workbench_matcap.bsl.hh
@@ -829,10 +820,8 @@ set(GLSL_INC
 
   engines/gpencil
   engines/gpencil/shaders
-  engines/gpencil/shaders/infos
   engines/workbench
   engines/workbench/shaders
-  engines/workbench/shaders/infos
   engines/eevee
   engines/eevee/shaders
   engines/eevee-game
@@ -841,7 +830,6 @@ set(GLSL_INC
   engines/eevee-game/shaders/fsr3
   engines/overlay
   engines/overlay/shaders
-  engines/overlay/shaders/infos
   engines/select
   engines/select/shaders
   engines/image
