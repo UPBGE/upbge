@@ -72,6 +72,7 @@ set(SRC
   intern/gpu_compute.cc
   intern/gpu_context.cc
   intern/gpu_debug.cc
+  intern/gpu_binding_array.cc
   intern/gpu_framebuffer.cc
   intern/gpu_immediate.cc
   intern/gpu_immediate_util.cc
@@ -158,6 +159,7 @@ set(SRC
   GPU_compute.hh
   GPU_context.hh
   GPU_debug.hh
+  GPU_binding_array.hh
   GPU_format.hh
   GPU_framebuffer.hh
   GPU_immediate.hh
@@ -294,6 +296,7 @@ set(VULKAN_SRC
   vulkan/vk_context.cc
   vulkan/vk_data_conversion.cc
   vulkan/vk_debug.cc
+  vulkan/vk_binding_array.cc
   vulkan/vk_descriptor_pools.cc
   vulkan/vk_descriptor_set.cc
   vulkan/vk_descriptor_set_layouts.cc
@@ -348,6 +351,7 @@ set(VULKAN_SRC
   vulkan/vk_context.hh
   vulkan/vk_data_conversion.hh
   vulkan/vk_debug.hh
+  vulkan/vk_binding_array.hh
   vulkan/vk_descriptor_pools.hh
   vulkan/vk_descriptor_set.hh
   vulkan/vk_descriptor_set_layouts.hh
@@ -765,6 +769,7 @@ set(GLSL_TEST_SRC
   shaders/infos/gpu_shader_test_infos.hh
 
   tests/shaders/gpu_math_test.bsl.hh
+  tests/shaders/gpu_buffer_binding_array_test.glsl
   tests/shaders/gpu_buffer_texture_test.glsl
   tests/shaders/gpu_compute_1d_test.glsl
   tests/shaders/gpu_compute_2d_test.glsl
@@ -963,6 +968,7 @@ if(WITH_GTESTS)
 
   if(WITH_GPU_BACKEND_TESTS)
     list(APPEND TEST_SRC
+      tests/binding_array_test.cc
       tests/buffer_texture_test.cc
       tests/compute_test.cc
       tests/framebuffer_test.cc
