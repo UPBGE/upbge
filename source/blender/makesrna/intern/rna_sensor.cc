@@ -361,7 +361,7 @@ static void rna_def_sensor(BlenderRNA *brna)
 
 static void rna_def_always_sensor(BlenderRNA *brna)
 {
-  rna::StructBuilder srna = rna::add_struct(brna, "AlwaysSensor", "Sensor")
+  rna::add_struct(brna, "AlwaysSensor", "Sensor")
       .label("Always Sensor").description("Sensor to generate continuous pulses");
 }
 
