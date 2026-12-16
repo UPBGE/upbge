@@ -314,24 +314,36 @@ void SyncModule::sync_decal(Object *ob, const ObjectRef &ob_ref)
  * \{ */
 
 template<typename SetupFn>
-static void surface_drawcalls(Material &mat,
-                              ResourceHandleRange res_handle,
-                              bool shadow_dynamic,
-                              SetupFn setup)
+void SyncModule::surface_drawcalls(const ObjectRef &ob_ref,
+                                   Material &mat,
+                                   ResourceHandleRange res_handle,
+                                   bool shadow_dynamic,
+                                   SetupFn setup)
 {
   if (mat.has_volume && !mat.has_surface) {
     return;
   }
-  for (MaterialPass *matpass : {&mat.prepass, &mat.shading, &mat.shadow, &mat.overlap_masking}) {
-    PassMain::Sub *parent = (shadow_dynamic && matpass == &mat.shadow) ? matpass->dynamic_sub_pass :
-                                                                         matpass->sub_pass;
+  auto draw_pass = [&](PassMain::Sub *parent, GPUMaterial *gpumat, ResourceHandleRange handle) {
     if (parent == nullptr) {
-      continue;
+      return;
     }
     PassMain::Sub &sub = parent->sub("Geometry");
-    draw::Batch *geom = setup(sub, matpass->gpumat);
-    sub.draw(geom, res_handle);
-  }
+    draw::Batch *geom = setup(sub, gpumat);
+    sub.draw(geom, handle);
+  };
+  draw_pass(mat.prepass.sub_pass, mat.prepass.gpumat, res_handle);
+  draw_pass(mat.shading.sub_pass, mat.shading.gpumat, res_handle);
+  draw_pass(shadow_dynamic ? mat.shadow.dynamic_sub_pass : mat.shadow.sub_pass,
+            mat.shadow.gpumat,
+            res_handle);
+  sync_alpha_blended_passes(
+      ob_ref,
+      mat,
+      res_handle,
+      [&](PassMain::Sub *prepass, PassMain::Sub *matpass, ResourceHandle sub_handle) {
+        draw_pass(prepass, mat.overlap_masking.gpumat, ResourceHandleRange(sub_handle));
+        draw_pass(matpass, mat.shading.gpumat, ResourceHandleRange(sub_handle));
+      });
 }
 
 void SyncModule::sync_curves(Object *ob, ObjectHandle &handle, const ObjectRef &ob_ref)
@@ -340,7 +352,7 @@ void SyncModule::sync_curves(Object *ob, ObjectHandle &handle, const ObjectRef &
   Material &mat = inst_.materials.material_get(
       ob, false, CURVES_MATERIAL_NR - 1, eevee::MAT_GEOM_CURVES);
   const bool shadow_dynamic = inst_.shadows.sync_object(ob, handle.object_key.hash());
-  surface_drawcalls(mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
+  surface_drawcalls(ob_ref, mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
     const char *error = nullptr;
     return curves_sub_pass_setup(sub, inst_.scene, ob, error, gpumat);
   });
@@ -354,7 +366,7 @@ void SyncModule::sync_pointcloud(Object *ob, ObjectHandle &handle, const ObjectR
       ob, false, POINTCLOUD_MATERIAL_NR - 1, to_material_geometry(ob));
   const bool shadow_dynamic = inst_.shadows.sync_object(ob, handle.object_key.hash());
   const bool is_gsplat = draw::pointcloud_is_gsplat(ob);
-  surface_drawcalls(mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
+  surface_drawcalls(ob_ref, mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
     draw::Batch *geom = pointcloud_sub_pass_setup(sub, ob_ref, res_handle, gpumat);
     /* Front-facing spheres only: back faces are for volumes. */
     sub.push_constant("ptcloud_backface", false);
@@ -414,7 +426,7 @@ void SyncModule::sync_hair_particles(Object *ob,
     }
     Material &mat = inst_.materials.material_get(
         ob, false, part->omat - 1, eevee::MAT_GEOM_CURVES);
-    surface_drawcalls(mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
+    surface_drawcalls(ob_ref, mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
       return hair_sub_pass_setup(sub, inst_.scene, ob_ref, psys, &md, gpumat);
     });
   }

@@ -74,6 +74,14 @@ class SyncModule {
   /** Register a light object into LightModule. */
   void sync_light(Object *ob, ObjectHandle &handle);
 
+  /** Draw calls of the geometry expanded in the vertex shader (curves, point clouds, hair). */
+  template<typename SetupFn>
+  void surface_drawcalls(const ObjectRef &ob_ref,
+                         Material &mat,
+                         ResourceHandleRange res_handle,
+                         bool shadow_dynamic,
+                         SetupFn setup);
+
   /** Sync alpha-blended transparent passes for all instances of an object. */
   template<typename DrawFn>
   void sync_alpha_blended_passes(const ObjectRef &ob_ref,
