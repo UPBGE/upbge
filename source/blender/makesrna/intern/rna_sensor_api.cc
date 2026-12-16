@@ -72,8 +72,7 @@ void RNA_api_sensor(rna::StructBuilder srna)
       .struct_type("Controller")
       .label("")
       .description("Controller to link to")
-      .required()
-      .update(NC_LOGIC);
+      .required();
 
   func = srna.add_function("unlink", "rna_Sensor_unlink");
   func.description("Unlink the sensor from a controller");
@@ -81,8 +80,7 @@ void RNA_api_sensor(rna::StructBuilder srna)
       .struct_type("Controller")
       .label("")
       .description("Controller to unlink from")
-      .required()
-      .update(NC_LOGIC);
+      .required();
 }
 
 }  // namespace blender

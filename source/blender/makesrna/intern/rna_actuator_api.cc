@@ -69,8 +69,7 @@ void RNA_api_actuator(rna::StructBuilder srna)
       .struct_type("Controller")
       .label("")
       .description("Controller to link to")
-      .required()
-      .update(NC_LOGIC);
+      .required();
 
   func = srna.add_function("unlink", "rna_Actuator_unlink");
   func.description("Unlink the actuator from a controller");
@@ -78,8 +77,7 @@ void RNA_api_actuator(rna::StructBuilder srna)
       .struct_type("Controller")
       .label("")
       .description("Controller to unlink from")
-      .required()
-      .update(NC_LOGIC);
+      .required();
 }
 
 }  // namespace blender

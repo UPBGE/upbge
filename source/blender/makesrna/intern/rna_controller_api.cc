@@ -72,26 +72,22 @@ void RNA_api_controller(rna::StructBuilder srna)
   func.add_pointer("sensor")
       .struct_type("Sensor")
       .label("")
-      .description("Sensor to link the controller to")
-      .update(NC_LOGIC);
+      .description("Sensor to link the controller to");
   func.add_pointer("actuator")
       .struct_type("Actuator")
       .label("")
-      .description("Actuator to link the controller to")
-      .update(NC_LOGIC);
+      .description("Actuator to link the controller to");
 
   func = srna.add_function("unlink", "rna_Controller_unlink");
   func.description("Unlink the controller from a sensor/actuator");
   func.add_pointer("sensor")
       .struct_type("Sensor")
       .label("")
-      .description("Sensor to unlink the controller from")
-      .update(NC_LOGIC);
+      .description("Sensor to unlink the controller from");
   func.add_pointer("actuator")
       .struct_type("Actuator")
       .label("")
-      .description("Actuator to unlink the controller from")
-      .update(NC_LOGIC);
+      .description("Actuator to unlink the controller from");
 }
 
 }  // namespace blender

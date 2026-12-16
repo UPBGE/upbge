@@ -973,8 +973,7 @@ static void LOGIC_OT_custom_object_register(wmOperatorType *ot)
       .default_value("module.MyObject")
       .maxlength(64)
       .label("MyObject")
-      .description("The class name with module (module.ClassName)")
-      .required();
+      .description("The class name with module (module.ClassName)");
 }
 
 static void LOGIC_OT_custom_object_create(wmOperatorType *ot)
@@ -996,8 +995,7 @@ static void LOGIC_OT_custom_object_create(wmOperatorType *ot)
       .default_value("module.MyObject")
       .maxlength(64)
       .label("MyObject")
-      .description("The class name with module (module.ClassName)")
-      .required();
+      .description("The class name with module (module.ClassName)");
 }
 
 static wmOperatorStatus custom_object_remove_exec(bContext *C, wmOperator */*op*/)
@@ -1149,8 +1147,7 @@ static void LOGIC_OT_python_component_register(wmOperatorType *ot)
       .default_value("module.Component")
       .maxlength(64)
       .label("Component")
-      .description("The component class name with module (module.ComponentName)")
-      .required();
+      .description("The component class name with module (module.ComponentName)");
 }
 
 static void LOGIC_OT_python_component_create(wmOperatorType *ot)
@@ -1172,8 +1169,7 @@ static void LOGIC_OT_python_component_create(wmOperatorType *ot)
       .default_value("module.Component")
       .maxlength(64)
       .label("Component")
-      .description("The component class name with module (module.ComponentName)")
-      .required();
+      .description("The component class name with module (module.ComponentName)");
 }
 
 static wmOperatorStatus component_remove_exec(bContext *C, wmOperator *op)
