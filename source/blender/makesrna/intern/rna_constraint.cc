@@ -2341,12 +2341,11 @@ static void rna_def_constraint_rigid_body_joint(BlenderRNA *brna)
        0,
        "Cone Twist",
        "Allow rotations around all axes with limits for the cone and twist axes"},
-      {CONSTRAINT_RB_GENERIC6DOF,
-       "GENERIC_6_DOF",
-       0,
-       "Generic 6 DoF",
-       "No constraints by default, limits can be set individually"},
-      {0, NULL, 0, NULL, NULL}};
+       {CONSTRAINT_RB_GENERIC6DOF,
+        "GENERIC_6_DOF",
+        0,
+        "Generic 6 DoF",
+        "No constraints by default, limits can be set individually"}};
 
 
   srna.add_pointer("target")

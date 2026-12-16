@@ -213,8 +213,7 @@ static const EnumPropertyItem collision_bounds_items[] = {
     {OB_BOUND_TRIANGLE_MESH, "TRIANGLE_MESH", ICON_MESH_MONKEY, "Triangle Mesh", ""},
     {OB_BOUND_CAPSULE, "CAPSULE", ICON_MESH_CAPSULE, "Capsule", ""},
     {OB_BOUND_EMPTY, "Empty", ICON_EMPTY_DATA, "Empty", ""},
-    /*{OB_DYN_MESH, "DYNAMIC_MESH", 0, "Dynamic Mesh", ""}, */
-    {0, nullptr, 0, nullptr, nullptr}};
+    /*{OB_DYN_MESH, "DYNAMIC_MESH", 0, "Dynamic Mesh", ""} */};
 
 static const EnumPropertyItem rna_enum_metaelem_type_items_data[] = {
     {MB_BALL, "BALL", ICON_META_BALL, "Ball", ""},
@@ -2937,9 +2936,8 @@ static void rna_def_object_game_settings(BlenderRNA *brna)
       {OB_BODY_TYPE_CHARACTER,
        "CHARACTER",
        0,
-       "Character",
-       "Simple kinematic physics appropriate for game characters"},
-      {0, nullptr, 0, nullptr, nullptr}};
+        "Character",
+        "Simple kinematic physics appropriate for game characters"}};
 
 
   /* logic */

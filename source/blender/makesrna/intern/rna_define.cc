@@ -2842,15 +2842,9 @@ template<typename Self> Self &rna::EnumMixin<Self>::native_type(const char *nati
   return self();
 }
 
-template<typename Self> Self &rna::EnumMixin<Self>::items(Span<EnumPropertyItem> items)
+template<typename Self> Self &rna::EnumMixin<Self>::items(const Span<EnumPropertyItem> items)
 {
   int i, defaultfound = 0, defaultflag = 0;
-  Span<EnumPropertyItem> itemes = items;
-  if (!itemes.is_empty() && itemes[itemes.size() - 1].identifier == nullptr) {
-    /* Legacy enum item arrays use a null-identifier terminator; spans do not. */
-    itemes = itemes.take_front(itemes.size() - 1);
-  }
-  items = itemes;
 
 #ifndef RNA_RUNTIME
   StructRNA *srna = DefRNA.laststruct;

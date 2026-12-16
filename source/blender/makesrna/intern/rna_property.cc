@@ -50,10 +50,9 @@ static const EnumPropertyItem rna_enum_gameproperty_type_items_data[] = {
     {GPROP_INT, "INT", 0, "Integer", "Integer Property"},
     {GPROP_FLOAT, "FLOAT", 0, "Float", "Floating-Point Property"},
     {GPROP_STRING, "STRING", 0, "String", "String Property"},
-    {GPROP_TIME, "TIMER", 0, "Timer", "Timer Property"},
-    {0, nullptr, 0, nullptr, nullptr}};
-const Span<EnumPropertyItem> rna_enum_gameproperty_type_items =
-    Span<EnumPropertyItem>(rna_enum_gameproperty_type_items_data).drop_back(1);
+    {GPROP_TIME, "TIMER", 0, "Timer", "Timer Property"}};
+
+const Span<EnumPropertyItem> rna_enum_gameproperty_type_items = rna_enum_gameproperty_type_items_data;
 }  // namespace blender
 
 

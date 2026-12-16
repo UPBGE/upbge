@@ -401,22 +401,20 @@ static void rna_def_light_shadow(rna::StructBuilder srna, bool sun)
        0,
        "Raytraced (PCSS + Raytrace)",
        "PCSS, then rays toward the emitter where it finds a penumbra, against the meshes "
-       "(software, no ray tracing hardware), then denoised: exact contacts and thin occluders"},
-       {0, nullptr, 0, nullptr, nullptr},
-  };
+        "(software, no ray tracing hardware), then denoised: exact contacts and thin occluders"},
+   };
 
-  static const EnumPropertyItem game_shadow_quality_items[] = {
+   static const EnumPropertyItem game_shadow_quality_items[] = {
       {LA_GAME_SHADOW_LOW, "LOW", 0, "Low", "Fewest taps and rays: grainier penumbrae, cheapest"},
       {LA_GAME_SHADOW_MEDIUM, "MEDIUM", 0, "Medium", "Balanced"},
       {LA_GAME_SHADOW_HIGH,
        "HIGH",
        0,
        "High",
-       "Twice the filter taps and rays: smoother wide penumbrae"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+        "Twice the filter taps and rays: smoother wide penumbrae"},
+   };
 
-  srna.add_enum("game_shadow_filter")
+   srna.add_enum("game_shadow_filter")
       .sdna("game_shadow_filter")
       .items(game_shadow_filter_items)
       .label("Filter")

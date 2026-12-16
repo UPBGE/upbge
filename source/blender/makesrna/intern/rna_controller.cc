@@ -53,10 +53,9 @@ static const EnumPropertyItem rna_enum_controller_type_items_data[] = {
     {CONT_LOGIC_XOR, "LOGIC_XOR", 0, "Xor", "Logic Xor"},
     {CONT_LOGIC_XNOR, "LOGIC_XNOR", 0, "Xnor", "Logic Xnor"},
     {CONT_EXPRESSION, "EXPRESSION", 0, "Expression", ""},
-    {CONT_PYTHON, "PYTHON", 0, "Python", ""},
-    {0, nullptr, 0, nullptr, nullptr}};
-const Span<EnumPropertyItem> rna_enum_controller_type_items =
-    Span<EnumPropertyItem>(rna_enum_controller_type_items_data).drop_back(1);
+    {CONT_PYTHON, "PYTHON", 0, "Python", ""}};
+
+const Span<EnumPropertyItem> rna_enum_controller_type_items = rna_enum_controller_type_items_data;
 }  // namespace blender
 
 #ifdef RNA_RUNTIME
@@ -167,8 +166,7 @@ void RNA_def_controller(BlenderRNA *brna)
 {
   static const EnumPropertyItem python_controller_modes[] = {
       {CONT_PY_SCRIPT, "SCRIPT", 0, "Script", ""},
-      {CONT_PY_MODULE, "MODULE", 0, "Module", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {CONT_PY_MODULE, "MODULE", 0, "Module", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "Controller", static_cast<const char *>(nullptr));
   srna.sdna("bController")

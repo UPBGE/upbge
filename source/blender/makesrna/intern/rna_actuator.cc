@@ -69,8 +69,7 @@ static const EnumPropertyItem actuator_type_items[] = {
     {ACT_STATE, "STATE", 0, "State", ""},
     {ACT_STEERING, "STEERING", 0, "Steering", ""},
     {ACT_VIBRATION, "VIBRATION", 0, "Vibration", ""},
-    {ACT_VISIBILITY, "VISIBILITY", 0, "Visibility", ""},
-    {0, nullptr, 0, nullptr, nullptr}};
+    {ACT_VISIBILITY, "VISIBILITY", 0, "Visibility", ""}};
 
 }  // namespace blender
 
@@ -666,14 +665,13 @@ static void rna_def_action_actuator(BlenderRNA *brna)
       {ACT_ACTION_LOOP_STOP, "LOOPSTOP", 0, "Loop Stop", ""},
       {ACT_ACTION_LOOP_END, "LOOPEND", 0, "Loop End", ""},
       {ACT_ACTION_FROM_PROP, "PROPERTY", 0, "Property", ""},
-#  ifdef __NLA_ACTION_BY_MOTION_ACTUATOR
+  #  ifdef __NLA_ACTION_BY_MOTION_ACTUATOR
       {ACT_ACTION_MOTION, "MOTION", 0, "Displacement", ""},
-#  endif
-      {0, nullptr, 0, nullptr, nullptr}};
+  #  endif
+};
 
   static const EnumPropertyItem prop_blend_items[] = {{ACT_ACTION_BLEND, "BLEND", 0, "Blend", ""},
-                                                      {ACT_ACTION_ADD, "ADD", 0, "Add", ""},
-                                                      {0, nullptr, 0, nullptr, nullptr}};
+                                                      {ACT_ACTION_ADD, "ADD", 0, "Add", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "ActionActuator", "Actuator")
       .label("Action Actuator").description("Actuator to control the object movement")
@@ -785,13 +783,11 @@ static void rna_def_object_actuator(BlenderRNA *brna)
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_OBJECT_NORMAL, "OBJECT_NORMAL", 0, "Simple Motion", ""},
       {ACT_OBJECT_SERVO, "OBJECT_SERVO", 0, "Servo Control", ""},
-      {ACT_OBJECT_CHARACTER, "OBJECT_CHARACTER", 0, "Character Motion", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_OBJECT_CHARACTER, "OBJECT_CHARACTER", 0, "Character Motion", ""}};
 
   static const EnumPropertyItem prop_servo_type_items[] = {
       {ACT_SERVO_LINEAR, "SERVO_LINEAR", 0, "Linear", ""},
-      {ACT_SERVO_ANGULAR, "SERVO_ANGULAR", 0, "Angular", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_SERVO_ANGULAR, "SERVO_ANGULAR", 0, "Angular", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "ObjectActuator", "Actuator")
       .label("Motion Actuator").description("Actuator to control the object movement")
@@ -983,8 +979,7 @@ static void rna_def_camera_actuator(BlenderRNA *brna)
       {OB_POSX, "POS_X", 0, "+X", "Camera tries to get behind the X axis"},
       {OB_POSY, "POS_Y", 0, "+Y", "Camera tries to get behind the Y axis"},
       {OB_NEGX, "NEG_X", 0, "-X", "Camera tries to get behind the -X axis"},
-      {OB_NEGY, "NEG_Y", 0, "-Y", "Camera tries to get behind the -Y axis"},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {OB_NEGY, "NEG_Y", 0, "-Y", "Camera tries to get behind the -Y axis"}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "CameraActuator", "Actuator")
       .label("Camera Actuator").description("")
@@ -1040,9 +1035,8 @@ static void rna_def_sound_actuator(BlenderRNA *brna)
       {ACT_SND_LOOP_BIDIRECTIONAL_STOP_SOUND,
        "LOOPBIDIRECTIONALSTOP",
        0,
-       "Loop Bidirectional Stop",
-       ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+        "Loop Bidirectional Stop",
+        ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "SoundActuator", "Actuator")
       .label("Sound Actuator").description("Actuator to handle sound")
@@ -1142,8 +1136,7 @@ static void rna_def_property_actuator(BlenderRNA *brna)
       {ACT_PROP_ADD, "ADD", 0, "Add", ""},
       {ACT_PROP_COPY, "COPY", 0, "Copy", ""},
       {ACT_PROP_TOGGLE, "TOGGLE", 0, "Toggle", "For bool/int/float/timer properties only"},
-      {ACT_PROP_LEVEL, "LEVEL", 0, "Level", "For bool/int/float/timer properties only"},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_PROP_LEVEL, "LEVEL", 0, "Level", "For bool/int/float/timer properties only"}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "PropertyActuator", "Actuator")
       .label("Property Actuator").description("Actuator to handle properties")
@@ -1187,14 +1180,12 @@ static void rna_def_constraint_actuator(BlenderRNA *brna)
       {ACT_CONST_TYPE_LOC, "LOC", 0, "Location Constraint", ""},
       {ACT_CONST_TYPE_DIST, "DIST", 0, "Distance Constraint", ""},
       {ACT_CONST_TYPE_ORI, "ORI", 0, "Orientation Constraint", ""},
-      {ACT_CONST_TYPE_FH, "FH", 0, "Force Field Constraint", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_CONST_TYPE_FH, "FH", 0, "Force Field Constraint", ""}};
 
   static const EnumPropertyItem prop_limit_items[] = {{ACT_CONST_NONE, "NONE", 0, "None", ""},
                                                       {ACT_CONST_LOCX, "LOCX", 0, "Loc X", ""},
                                                       {ACT_CONST_LOCY, "LOCY", 0, "Loc Y", ""},
-                                                      {ACT_CONST_LOCZ, "LOCZ", 0, "Loc Z", ""},
-                                                      {0, nullptr, 0, nullptr, nullptr}};
+                                                      {ACT_CONST_LOCZ, "LOCZ", 0, "Loc Z", ""}};
 
   static const EnumPropertyItem prop_direction_items[] = {
       {ACT_CONST_NONE, "NONE", 0, "None", ""},
@@ -1203,15 +1194,13 @@ static void rna_def_constraint_actuator(BlenderRNA *brna)
       {ACT_CONST_DIRPZ, "DIRPZ", 0, "Z axis", ""},
       {ACT_CONST_DIRNX, "DIRNX", 0, "-X axis", ""},
       {ACT_CONST_DIRNY, "DIRNY", 0, "-Y axis", ""},
-      {ACT_CONST_DIRNZ, "DIRNZ", 0, "-Z axis", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_CONST_DIRNZ, "DIRNZ", 0, "-Z axis", ""}};
 
   static const EnumPropertyItem prop_direction_pos_items[] = {
       {ACT_CONST_NONE, "NONE", 0, "None", ""},
       {ACT_CONST_DIRPX, "DIRPX", 0, "X axis", ""},
       {ACT_CONST_DIRPY, "DIRPY", 0, "Y axis", ""},
-      {ACT_CONST_DIRPZ, "DIRPZ", 0, "Z axis", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_CONST_DIRPZ, "DIRPZ", 0, "Z axis", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "ConstraintActuator", "Actuator")
       .label("Constraint Actuator").description("Actuator to handle Constraints")
@@ -1391,16 +1380,14 @@ static void rna_def_edit_object_actuator(BlenderRNA *brna)
       {ACT_EDOB_DISABLE_RB, "DISABLERIGIDBODY", 0, "Disable Rigid Body", ""},
       {ACT_EDOB_SET_MASS, "SETMASS", 0, "Set Mass", ""},
       {ACT_EDOB_RESTORE_PHY, "RESTOREPHY", 0, "Restore Physics", ""},
-      {ACT_EDOB_SUSPEND_PHY, "SUSPENDPHY", 0, "Suspend Physics", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_EDOB_SUSPEND_PHY, "SUSPENDPHY", 0, "Suspend Physics", ""}};
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_EDOB_ADD_OBJECT, "ADDOBJECT", 0, "Add Object", ""},
       {ACT_EDOB_END_OBJECT, "ENDOBJECT", 0, "End Object", ""},
       {ACT_EDOB_REPLACE_MESH, "REPLACEMESH", 0, "Replace Mesh", ""},
       {ACT_EDOB_TRACK_TO, "TRACKTO", 0, "Track to", ""},
-      {ACT_EDOB_DYNAMICS, "DYNAMICS", 0, "Dynamics", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_EDOB_DYNAMICS, "DYNAMICS", 0, "Dynamics", ""}};
 
   static const EnumPropertyItem prop_track_axis_items[] = {
       {ACT_TRACK_TRAXIS_X, "TRACKAXISX", 0, "X axis", ""},
@@ -1408,14 +1395,12 @@ static void rna_def_edit_object_actuator(BlenderRNA *brna)
       {ACT_TRACK_TRAXIS_Z, "TRACKAXISZ", 0, "Z axis", ""},
       {ACT_TRACK_TRAXIS_NEGX, "TRACKAXISNEGX", 0, "-X axis", ""},
       {ACT_TRACK_TRAXIS_NEGY, "TRACKAXISNEGY", 0, "-Y axis", ""},
-      {ACT_TRACK_TRAXIS_NEGZ, "TRACKAXISNEGZ", 0, "-Z axis", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_TRACK_TRAXIS_NEGZ, "TRACKAXISNEGZ", 0, "-Z axis", ""}};
 
   static const EnumPropertyItem prop_up_axis_items[] = {
       {ACT_TRACK_UP_X, "UPAXISX", 0, "X axis", ""},
       {ACT_TRACK_UP_Y, "UPAXISY", 0, "Y axis", ""},
-      {ACT_TRACK_UP_Z, "UPAXISZ", 0, "Z axis", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_TRACK_UP_Z, "UPAXISZ", 0, "Z axis", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "EditObjectActuator", "Actuator")
       .label("Edit Object Actuator").description("Actuator used to edit objects")
@@ -1548,9 +1533,7 @@ static void rna_def_scene_actuator(BlenderRNA *brna)
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_SCENE_RESTART, "RESTART", 0, "Restart", ""},
       {ACT_SCENE_SET, "SET", 0, "Set Scene", ""},
-      {ACT_SCENE_CAMERA, "CAMERA", 0, "Set Camera", ""},
-      //{ACT_SCENE_REMOVE, "REMOVE", 0, "Remove Scene", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_SCENE_CAMERA, "CAMERA", 0, "Set Camera", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "SceneActuator", "Actuator")
       .label("Scene Actuator").description("")
@@ -1583,8 +1566,7 @@ static void rna_def_collection_actuator(BlenderRNA *brna)
       {ACT_COLLECTION_SUSPEND, "SUSPEND", 0, "Suspend Collection", ""},
       {ACT_COLLECTION_RESUME, "RESUME", 0, "Resume Collection", ""},
       {ACT_COLLECTION_ADD_OVERLAY, "ADD_OVERLAY", 0, "Add Overlay Collection", ""},
-      {ACT_COLLECTION_REMOVE_OVERLAY, "REMOVE_OVERLAY", 0, "Remove Overlay Collection", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_COLLECTION_REMOVE_OVERLAY, "REMOVE_OVERLAY", 0, "Remove Overlay Collection", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "CollectionActuator", "Actuator")
       .label("Collection Actuator").description("")
@@ -1641,9 +1623,8 @@ static void rna_def_random_actuator(BlenderRNA *brna)
       {ACT_RANDOM_FLOAT_NEGATIVE_EXPONENTIAL,
        "FLOAT_NEGATIVE_EXPONENTIAL",
        0,
-       "Float Neg. Exp.",
-       ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+        "Float Neg. Exp.",
+        ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "RandomActuator", "Actuator")
       .label("Random Actuator").description("")
@@ -1757,8 +1738,7 @@ static void rna_def_message_actuator(BlenderRNA *brna)
 
   static const EnumPropertyItem prop_body_type_items[] = {
       {ACT_MESG_MESG, "TEXT", 0, "Text", ""},
-      {ACT_MESG_PROP, "PROPERTY", 0, "Property", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_MESG_PROP, "PROPERTY", 0, "Property", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "MessageActuator", "Actuator")
       .label("Message Actuator").description("")
@@ -1805,8 +1785,7 @@ static void rna_def_game_actuator(BlenderRNA *brna)
       {ACT_GAME_QUIT, "QUIT", 0, "Quit Game", ""},
       {ACT_GAME_SAVECFG, "SAVECFG", 0, "Save bge.logic.globalDict", ""},
       {ACT_GAME_LOADCFG, "LOADCFG", 0, "Load bge.logic.globalDict", ""},
-      {ACT_GAME_SCREENSHOT, "SCREENSHOT", 0, "Screenshot", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_GAME_SCREENSHOT, "SCREENSHOT", 0, "Screenshot", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "GameActuator", "Actuator")
       .label("Game Actuator").description("")
@@ -1831,8 +1810,7 @@ static void rna_def_vibration_actuator(BlenderRNA *brna)
 {
 
   static const EnumPropertyItem prop_mode_items[] = {{ACT_VIBRATION_PLAY, "PLAY", 0, "Play", ""},
-                                               {ACT_VIBRATION_STOP, "STOP", 0, "Stop", ""},
-                                               {0, nullptr, 0, nullptr, nullptr}};
+                                                {ACT_VIBRATION_STOP, "STOP", 0, "Stop", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "VibrationActuator", "Actuator")
       .label("Vibration Actuator").description("Actuator to set vibration of a joystick")
@@ -1911,8 +1889,7 @@ static void rna_def_twodfilter_actuator(BlenderRNA *brna)
       {ACT_2DFILTER_SEPIA, "SEPIA", 0, "Sepia", ""},
       {ACT_2DFILTER_INVERT, "INVERT", 0, "Invert", ""},
       {ACT_2DFILTER_CUSTOMFILTER, "CUSTOMFILTER", 0, "Custom Filter", ""},
-      /*		{ACT_2DFILTER_NUMBER_OF_FILTERS, "", 0, "Do not use it. Sentinel", ""}, */
-      {0, nullptr, 0, nullptr, nullptr}};
+      /*		{ACT_2DFILTER_NUMBER_OF_FILTERS, "", 0, "Do not use it. Sentinel", ""} */};
 
   rna::StructBuilder srna = rna::add_struct(brna, "Filter2DActuator", "Actuator")
       .label("Filter 2D Actuator").description("Actuator to apply screen graphic effects")
@@ -1955,8 +1932,7 @@ static void rna_def_parent_actuator(BlenderRNA *brna)
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_PARENT_SET, "SETPARENT", 0, "Set Parent", ""},
-      {ACT_PARENT_REMOVE, "REMOVEPARENT", 0, "Remove Parent", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_PARENT_REMOVE, "REMOVEPARENT", 0, "Remove Parent", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "ParentActuator", "Actuator")
       .label("Parent Actuator").description("")
@@ -1994,8 +1970,7 @@ static void rna_def_state_actuator(BlenderRNA *brna)
       {ACT_STATE_SET, "SET", 0, "Set State", ""},
       {ACT_STATE_ADD, "ADD", 0, "Add State", ""},
       {ACT_STATE_REMOVE, "REMOVE", 0, "Remove State", ""},
-      {ACT_STATE_CHANGE, "CHANGE", 0, "Change State", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_STATE_CHANGE, "CHANGE", 0, "Change State", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "StateActuator", "Actuator")
       .label("State Actuator").description("Actuator to handle states")
@@ -2022,8 +1997,7 @@ static void rna_def_armature_actuator(BlenderRNA *brna)
       {ACT_ARM_DISABLE, "DISABLE", 0, "Disable", ""},
       {ACT_ARM_SETTARGET, "SETTARGET", 0, "Set Target", ""},
       {ACT_ARM_SETWEIGHT, "SETWEIGHT", 0, "Set Weight", ""},
-      {ACT_ARM_SETINFLUENCE, "SETINFLUENCE", 0, "Set Influence", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_ARM_SETINFLUENCE, "SETINFLUENCE", 0, "Set Influence", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "ArmatureActuator", "Actuator")
       .label("Armature Actuator").description("")
@@ -2077,16 +2051,14 @@ static void rna_def_steering_actuator(BlenderRNA *brna)
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_STEERING_SEEK, "SEEK", 0, "Seek", ""},
       {ACT_STEERING_FLEE, "FLEE", 0, "Flee", ""},
-      {ACT_STEERING_PATHFOLLOWING, "PATHFOLLOWING", 0, "Path following", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_STEERING_PATHFOLLOWING, "PATHFOLLOWING", 0, "Path following", ""}};
 
   static const EnumPropertyItem facingaxis_items[] = {{1, "X", 0, "X", ""},
                                                       {2, "Y", 0, "Y", ""},
                                                       {3, "Z", 0, "Z", ""},
                                                       {4, "NEG_X", 0, "-X", ""},
                                                       {5, "NEG_Y", 0, "-Y", ""},
-                                                      {6, "NEG_Z", 0, "-Z", ""},
-                                                      {0, nullptr, 0, nullptr, nullptr}};
+                                                      {6, "NEG_Z", 0, "-Z", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "SteeringActuator", "Actuator")
       .label("Steering Actuator").description("")
@@ -2186,14 +2158,12 @@ static void rna_def_mouse_actuator(BlenderRNA *brna)
 
   static const EnumPropertyItem prop_type_items[] = {
       {ACT_MOUSE_VISIBILITY, "VISIBILITY", 0, "Visibility", ""},
-      {ACT_MOUSE_LOOK, "LOOK", 0, "Look", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_MOUSE_LOOK, "LOOK", 0, "Look", ""}};
 
   static const EnumPropertyItem prop_object_axis_items[] = {
       {ACT_MOUSE_OBJECT_AXIS_X, "OBJECT_AXIS_X", 0, "X Axis", ""},
       {ACT_MOUSE_OBJECT_AXIS_Y, "OBJECT_AXIS_Y", 0, "Y Axis", ""},
-      {ACT_MOUSE_OBJECT_AXIS_Z, "OBJECT_AXIS_Z", 0, "Z Axis", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {ACT_MOUSE_OBJECT_AXIS_Z, "OBJECT_AXIS_Z", 0, "Z Axis", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "MouseActuator", "Actuator")
       .label("Mouse Actuator").description("")

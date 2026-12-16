@@ -63,8 +63,7 @@ static const EnumPropertyItem sensor_type_items[] = {
     {SENS_PROPERTY, "PROPERTY", 0, "Property", ""},
     {SENS_RADAR, "RADAR", 0, "Radar", ""},
     {SENS_RANDOM, "RANDOM", 0, "Random", ""},
-    {SENS_RAY, "RAY", 0, "Ray", ""},
-    {0, nullptr, 0, nullptr, nullptr}};
+    {SENS_RAY, "RAY", 0, "Ray", ""}};
 
 }  // namespace blender
 
@@ -406,8 +405,7 @@ static void rna_def_mouse_sensor(BlenderRNA *brna)
       {BL_SENS_MOUSE_WHEEL_DOWN, "WHEELDOWN", 0, "Wheel Down", ""},
       {BL_SENS_MOUSE_MOVEMENT, "MOVEMENT", 0, "Movement", ""},
       {BL_SENS_MOUSE_MOUSEOVER, "MOUSEOVER", 0, "Mouse Over", ""},
-      {BL_SENS_MOUSE_MOUSEOVER_ANY, "MOUSEOVERANY", 0, "Mouse Over Any", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {BL_SENS_MOUSE_MOUSEOVER_ANY, "MOUSEOVERANY", 0, "Mouse Over Any", ""}};
 
   static const EnumPropertyItem prop_mouse_type_items[] = {
       {SENS_COLLISION_PROPERTY,
@@ -418,9 +416,8 @@ static void rna_def_mouse_sensor(BlenderRNA *brna)
       {SENS_COLLISION_MATERIAL,
        "MATERIAL",
        ICON_MATERIAL_DATA,
-       "Material",
-       "Use a material for ray intersections"},
-      {0, nullptr, 0, nullptr, nullptr}};
+        "Material",
+        "Use a material for ray intersections"}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "MouseSensor", "Sensor")
       .label("Mouse Sensor").description("Sensor to detect mouse events")
@@ -521,8 +518,7 @@ static void rna_def_property_sensor(BlenderRNA *brna)
       {SENS_PROP_CHANGED, "PROPCHANGED", 0, "Changed", ""},
       /* {SENS_PROP_EXPRESSION, "PROPEXPRESSION", 0, "Expression", ""},  NOT_USED_IN_UI */
       {SENS_PROP_LESSTHAN, "PROPLESSTHAN", 0, "Less Than", ""},
-      {SENS_PROP_GREATERTHAN, "PROPGREATERTHAN", 0, "Greater Than", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_PROP_GREATERTHAN, "PROPGREATERTHAN", 0, "Greater Than", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "PropertySensor", "Sensor")
       .label("Property Sensor").description("Sensor to detect values and changes in values of properties")
@@ -562,8 +558,7 @@ static void rna_def_armature_sensor(BlenderRNA *brna)
       {SENS_ARM_LIN_ERROR_BELOW, "LINERRORBELOW", 0, "Lin error below", ""},
       {SENS_ARM_LIN_ERROR_ABOVE, "LINERRORABOVE", 0, "Lin error above", ""},
       {SENS_ARM_ROT_ERROR_BELOW, "ROTERRORBELOW", 0, "Rot error below", ""},
-      {SENS_ARM_ROT_ERROR_ABOVE, "ROTERRORABOVE", 0, "Rot error above", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_ARM_ROT_ERROR_ABOVE, "ROTERRORABOVE", 0, "Rot error above", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "ArmatureSensor", "Sensor")
       .label("Armature Sensor").description("Sensor to detect values and changes in values of IK solver")
@@ -679,8 +674,7 @@ static void rna_def_radar_sensor(BlenderRNA *brna)
       {SENS_RADAR_Z_AXIS, "ZAXIS", 0, "+Z axis", ""},
       {SENS_RADAR_NEG_X_AXIS, "NEGXAXIS", 0, "-X axis", ""},
       {SENS_RADAR_NEG_Y_AXIS, "NEGYAXIS", 0, "-Y axis", ""},
-      {SENS_RADAR_NEG_Z_AXIS, "NEGZAXIS", 0, "-Z axis", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_RADAR_NEG_Z_AXIS, "NEGZAXIS", 0, "-Z axis", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "RadarSensor", "Sensor")
       .label("Radar Sensor").description("Sensor to detect objects in a cone shaped radar emanating from the current object")
@@ -729,8 +723,7 @@ static void rna_def_ray_sensor(BlenderRNA *brna)
       {SENS_RAY_Z_AXIS, "ZAXIS", 0, "+Z axis", ""},
       {SENS_RAY_NEG_X_AXIS, "NEGXAXIS", 0, "-X axis", ""},
       {SENS_RAY_NEG_Y_AXIS, "NEGYAXIS", 0, "-Y axis", ""},
-      {SENS_RAY_NEG_Z_AXIS, "NEGZAXIS", 0, "-Z axis", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_RAY_NEG_Z_AXIS, "NEGZAXIS", 0, "-Z axis", ""}};
 
   static const EnumPropertyItem prop_ray_type_items[] = {{SENS_COLLISION_PROPERTY,
                                                           "PROPERTY",
@@ -740,9 +733,8 @@ static void rna_def_ray_sensor(BlenderRNA *brna)
                                                          {SENS_COLLISION_MATERIAL,
                                                           "MATERIAL",
                                                           ICON_MATERIAL_DATA,
-                                                          "Material",
-                                                          "Use a material for ray intersections"},
-                                                         {0, nullptr, 0, nullptr, nullptr}};
+                                                           "Material",
+                                                           "Use a material for ray intersections"}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "RaySensor", "Sensor")
       .label("Ray Sensor").description("Sensor to detect intersections with a ray emanating from the current object")
@@ -804,8 +796,7 @@ static void rna_def_movement_sensor(BlenderRNA *brna)
                                           {SENS_MOVEMENT_NEG_X_AXIS, "NEGXAXIS", 0, "-X axis", ""},
                                           {SENS_MOVEMENT_NEG_Y_AXIS, "NEGYAXIS", 0, "-Y axis", ""},
                                           {SENS_MOVEMENT_NEG_Z_AXIS, "NEGZAXIS", 0, "-Z axis", ""},
-                                          {SENS_MOVEMENT_ALL_AXIS, "ALLAXIS", 0, "All axis", ""},
-                                          {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_MOVEMENT_ALL_AXIS, "ALLAXIS", 0, "All axis", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "MovementSensor", "Sensor")
       .label("Movement Sensor").description("Sensor to detect if the owner has moved")
@@ -851,32 +842,27 @@ static void rna_def_joystick_sensor(BlenderRNA *brna)
       {SENS_JOY_AXIS, "STICK_DIRECTIONS", 0, "Stick Directions", ""},
       {SENS_JOY_AXIS_SINGLE, "STICK_AXIS", 0, "Stick Axis", ""},
       {SENS_JOY_SHOULDER_TRIGGER, "SHOULDER_TRIGGERS", 0, "Shoulder Triggers", ""},
-      {SENS_JOY_BUTTON, "BUTTONS", 0, "Buttons", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_JOY_BUTTON, "BUTTONS", 0, "Buttons", ""}};
 
   static const EnumPropertyItem axis_items[] = {
       {SENS_JOY_LEFT_STICK, "LEFT_STICK", 0, "Left Stick", ""},
-      {SENS_JOY_RIGHT_STICK, "RIGHT_STICK", 0, "Right Stick", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_JOY_RIGHT_STICK, "RIGHT_STICK", 0, "Right Stick", ""}};
 
   static const EnumPropertyItem axis_direction_items[] = {
       {SENS_JOY_X_AXIS, "RIGHTAXIS", 0, "Right", ""},
       {SENS_JOY_Y_AXIS, "UPAXIS", 0, "Up", ""},
       {SENS_JOY_NEG_X_AXIS, "LEFTAXIS", 0, "Left", ""},
-      {SENS_JOY_NEG_Y_AXIS, "DOWNAXIS", 0, "Down", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_JOY_NEG_Y_AXIS, "DOWNAXIS", 0, "Down", ""}};
 
   static const EnumPropertyItem axis_trigger_items[] = {
       {SENS_JOY_LEFT_SHOULDER_TRIGGER, "LEFT_SHOULDER_TRIGGER", 0, "Left Shoulder Trigger", ""},
-      {SENS_JOY_RIGHT_SHOULDER_TRIGGER, "RIGHT_SHOULDER_TRIGGER", 0, "Right Shoulder Trigger", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_JOY_RIGHT_SHOULDER_TRIGGER, "RIGHT_SHOULDER_TRIGGER", 0, "Right Shoulder Trigger", ""}};
 
   static const EnumPropertyItem axis_single_items[] = {
       {SENS_JOY_LEFT_STICK_HORIZONTAL, "LEFT_STICK_HORIZONTAL", 0, "Left Stick Horizontal", ""},
       {SENS_JOY_LEFT_STICK_VERTICAL, "LEFT_STICK_VERTICAL", 0, "Left Stick Vertical", ""},
       {SENS_JOY_RIGHT_STICK_HORIZONTAL, "RIGHT_STICK_HORIZONTAL", 0, "Right Stick Horizontal", ""},
-      {SENS_JOY_RIGHT_STICK_VERTICAL, "RIGHT_STICK_VERTICAL", 0, "Right Stick Vertical", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_JOY_RIGHT_STICK_VERTICAL, "RIGHT_STICK_VERTICAL", 0, "Right Stick Vertical", ""}};
 
   static const EnumPropertyItem button_items[] = {
       {SENS_JOY_BUTTON_A, "BUTTON_A", 0, "A", ""},
@@ -893,8 +879,7 @@ static void rna_def_joystick_sensor(BlenderRNA *brna)
       {SENS_JOY_BUTTON_DPAD_UP, "BUTTON_DPAD_UP", 0, "Dpad Up", ""},
       {SENS_JOY_BUTTON_DPAD_DOWN, "BUTTON_DPAD_DOWN", 0, "Dpad Down", ""},
       {SENS_JOY_BUTTON_DPAD_LEFT, "BUTTON_DPAD_LEFT", 0, "Dpad Left", ""},
-      {SENS_JOY_BUTTON_DPAD_RIGHT, "BUTTON_DPAD_RIGHT", 0, "Dpad Right", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+      {SENS_JOY_BUTTON_DPAD_RIGHT, "BUTTON_DPAD_RIGHT", 0, "Dpad Right", ""}};
 
   rna::StructBuilder srna = rna::add_struct(brna, "JoystickSensor", "Sensor")
       .label("Joystick Sensor").description("Sensor to detect joystick events")

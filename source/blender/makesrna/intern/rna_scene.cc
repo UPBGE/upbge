@@ -6372,12 +6372,11 @@ static void rna_def_scene_game_recast_data(BlenderRNA *brna)
        0,
        "Monotone",
        "Fastest navmesh generation method, may create long thin polygons"},
-      {RC_PARTITION_LAYERS,
-       "LAYERS",
-       0,
-       "Layers",
-       "Reasonably fast method that produces better triangles than monotone partitioning"},
-      {0, NULL, 0, NULL, NULL}};
+       {RC_PARTITION_LAYERS,
+        "LAYERS",
+        0,
+        "Layers",
+        "Reasonably fast method that produces better triangles than monotone partitioning"}};
 
 
   srna.add_float("cell_size")
@@ -6716,11 +6715,10 @@ static void rna_def_scene_game_data(BlenderRNA *brna)
       .label("Game Data").description("Game data for a Scene data-block");
 
   static const EnumPropertyItem aasamples_items[] = {{0, "SAMPLES_0", 0, "Off", ""},
-                                                     {2, "SAMPLES_2", 0, "2x", ""},
-                                                     {4, "SAMPLES_4", 0, "4x", ""},
-                                                     {8, "SAMPLES_8", 0, "8x", ""},
-                                                     {16, "SAMPLES_16", 0, "16x", ""},
-                                                     {0, NULL, 0, NULL, NULL}};
+                                                      {2, "SAMPLES_2", 0, "2x", ""},
+                                                      {4, "SAMPLES_4", 0, "4x", ""},
+                                                      {8, "SAMPLES_8", 0, "8x", ""},
+                                                      {16, "SAMPLES_16", 0, "16x", ""}};
 
   static const EnumPropertyItem solver_items[] = {
       {GAME_SOLVER_SEQUENTIAL,
@@ -6728,8 +6726,7 @@ static void rna_def_scene_game_data(BlenderRNA *brna)
        0,
        "Sequential",
        "Sequential physics solver, default solver"},
-      {GAME_SOLVER_NNCG, "SOLVER_NNGC", 0, "NNGC", "NNGC physics solver"},
-      {0, NULL, 0, NULL, NULL}};
+      {GAME_SOLVER_NNCG, "SOLVER_NNGC", 0, "NNGC", "NNGC physics solver"}};
 
   static const EnumPropertyItem framing_types_items[] = {
       {SCE_GAMEFRAMING_BARS,
@@ -6747,8 +6744,7 @@ static void rna_def_scene_game_data(BlenderRNA *brna)
        "SCALE",
        0,
        "Scale",
-       "Stretch or squeeze the viewport to fill the display window"},
-      {0, NULL, 0, NULL, NULL}};
+       "Stretch or squeeze the viewport to fill the display window"}};
 
   static const EnumPropertyItem stereo_modes_items[] = {
       {STEREO_QUADBUFFERED, "QUADBUFFERED", 0, "Quad-Buffer", ""},
@@ -6757,30 +6753,25 @@ static void rna_def_scene_game_data(BlenderRNA *brna)
       {STEREO_ANAGLYPH, "ANAGLYPH", 0, "Anaglyph", ""},
       {STEREO_SIDEBYSIDE, "SIDEBYSIDE", 0, "Side-by-side", ""},
       {STEREO_VINTERLACE, "VINTERLACE", 0, "Vinterlace", ""},
-      {STEREO_3DTVTOPBOTTOM, "3DTVTOPBOTTOM", 0, "3DTV Top-Bottom", ""},
-      {0, NULL, 0, NULL, NULL}};
+      {STEREO_3DTVTOPBOTTOM, "3DTVTOPBOTTOM", 0, "3DTV Top-Bottom", ""}};
 
   static const EnumPropertyItem stereo_items[] = {
       {STEREO_NOSTEREO, "NONE", 0, "None", "Disable Stereo environments"},
-      {STEREO_ENABLED, "STEREO", 0, "Stereo", "Enable Stereo environment"},
-      {0, NULL, 0, NULL, NULL}};
+      {STEREO_ENABLED, "STEREO", 0, "Stereo", "Enable Stereo environment"}};
 
   static const EnumPropertyItem physics_engine_items[] = {
       {WOPHY_NONE, "NONE", 0, "None", "Don't use a physics engine"},
-      {WOPHY_BULLET, "BULLET", 0, "Bullet", "Use the Bullet physics engine"},
-      {0, NULL, 0, NULL, NULL}};
+      {WOPHY_BULLET, "BULLET", 0, "Bullet", "Use the Bullet physics engine"}};
 
   static const EnumPropertyItem obstacle_simulation_items[] = {
       {OBSTSIMULATION_NONE, "NONE", 0, "None", ""},
       {OBSTSIMULATION_TOI_rays, "RVO_RAYS", 0, "RVO (rays)", ""},
-      {OBSTSIMULATION_TOI_cells, "RVO_CELLS", 0, "RVO (cells)", ""},
-      {0, NULL, 0, NULL, NULL}};
+      {OBSTSIMULATION_TOI_cells, "RVO_CELLS", 0, "RVO (cells)", ""}};
 
   static const EnumPropertyItem vsync_items[] = {
       {VSYNC_OFF, "OFF", 0, "Off", "Disable vsync"},
       {VSYNC_ON, "ON", 0, "On", "Enable vsync"},
-      {VSYNC_ADAPTIVE, "ADAPTIVE", 0, "Adaptive", "Enable adaptive vsync (if supported)"},
-      {0, NULL, 0, NULL, NULL}};
+      {VSYNC_ADAPTIVE, "ADAPTIVE", 0, "Adaptive", "Enable adaptive vsync (if supported)"}};
 
   static const EnumPropertyItem log_levels[] = {
       {GAME_LOG_LEVEL_NOTSET, "NOTSET", 0, "Not Set", "Disable logging"},
@@ -6788,14 +6779,12 @@ static void rna_def_scene_game_data(BlenderRNA *brna)
       {GAME_LOG_LEVEL_INFO, "INFO", 0, "Info", "Print info level messages and above"},
       {GAME_LOG_LEVEL_WARNING, "WARNING", 0, "Warning", "Print warning level messages and above"},
       {GAME_LOG_LEVEL_ERROR, "ERROR", 0, "Error", "Print error level messages and above"},
-      {GAME_LOG_LEVEL_CRITICAL, "CRITICAL", 0, "Critical", "Print critical level messages"},
-      {0, NULL, 0, NULL, NULL}};
+      {GAME_LOG_LEVEL_CRITICAL, "CRITICAL", 0, "Critical", "Print critical level messages"}};
 
   static const EnumPropertyItem profile_sizes[] = {
       {GAME_PROFILE_SIZE_NORMAL, "NORMAL", 0, "Normal Size", "Normal Profile Size"},
       {GAME_PROFILE_SIZE_BIG, "BIG", 0, "Big Size", "Big Profile Size"},
-      {GAME_PROFILE_SIZE_BIGGER, "BIGGER", 0, "Bigger Size", "Bigger Profile Size"},
-      {0, NULL, 0, NULL, NULL}};
+      {GAME_PROFILE_SIZE_BIGGER, "BIGGER", 0, "Bigger Size", "Bigger Profile Size"}};
 
 
   srna.add_int("resolution_x")
@@ -9767,11 +9756,10 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        0,
        "HWTAA",
        "Temporal anti-aliasing and upscaling over a window of exact past samples "
-       "(experimental)"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+        "(experimental)"},
+   };
 
-  static const EnumPropertyItem eevee_game_upscale_quality_items[] = {
+   static const EnumPropertyItem eevee_game_upscale_quality_items[] = {
       {SCE_EEVEE_GAME_UPSCALE_NATIVE,
        "NATIVE",
        0,
@@ -9796,11 +9784,10 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "PERFORMANCE",
        0,
        "Performance",
-       "Render at half the output resolution"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+        "Render at half the output resolution"},
+   };
 
-  static const EnumPropertyItem eevee_game_batch_cell_mode_items[] = {
+   static const EnumPropertyItem eevee_game_batch_cell_mode_items[] = {
       {SCE_EEVEE_GAME_BATCH_CELL_AUTO,
        "AUTO",
        0,
@@ -9810,11 +9797,10 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "MANUAL",
        0,
        "Manual",
-       "Use the cell size set by hand"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+        "Use the cell size set by hand"},
+   };
 
-  srna.add_enum("game_batch_cell_mode")
+   srna.add_enum("game_batch_cell_mode")
       .items(eevee_game_batch_cell_mode_items)
       .label("Batch Cells").description("How the cell size of the static batches is chosen")
       .overridable_library();
@@ -9872,10 +9858,9 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "RADIOSITY_SSGI",
        0,
        "Radiosity + SSGI",
-       "Radiosity, and the screen space bounce on top"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-  srna.add_enum("game_gi_mode")
+        "Radiosity, and the screen space bounce on top"},
+   };
+   srna.add_enum("game_gi_mode")
       .items(eevee_game_gi_mode_items)
       .funcs("rna_SceneEEVEE_game_gi_mode_get", "rna_SceneEEVEE_game_gi_mode_set")
       .label("Method")
@@ -9900,16 +9885,14 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        0,
        "Radiosity",
        "Patch radiosity: the static geometry is baked into patches and probes, the bounces "
-       "are solved every frame, so moving lights and the sky light it without noise"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+        "are solved every frame, so moving lights and the sky light it without noise"},
+   };
 
-  static const EnumPropertyItem eevee_game_gi_resolution_items[] = {
+   static const EnumPropertyItem eevee_game_gi_resolution_items[] = {
       {SCE_EEVEE_GAME_GI_RES_LOW, "LOW", 0, "Low", "64 voxels across the volume"},
       {SCE_EEVEE_GAME_GI_RES_MEDIUM, "MEDIUM", 0, "Medium", "128 voxels across the volume"},
-      {SCE_EEVEE_GAME_GI_RES_HIGH, "HIGH", 0, "High", "256 voxels across the volume"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+       {SCE_EEVEE_GAME_GI_RES_HIGH, "HIGH", 0, "High", "256 voxels across the volume"},
+   };
 
   srna.add_enum("game_gi_method")
       .items(eevee_game_gi_method_items)
@@ -9954,9 +9937,8 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
       {SCE_EEVEE_GAME_SHADOW_FILTER_3, "3", 0, "3x3", "9 taps, the sharpest and cheapest"},
       {SCE_EEVEE_GAME_SHADOW_FILTER_5, "5", 0, "5x5", "25 taps"},
       {SCE_EEVEE_GAME_SHADOW_FILTER_7, "7", 0, "7x7", "49 taps"},
-      {SCE_EEVEE_GAME_SHADOW_FILTER_9, "9", 0, "9x9", "81 taps, the softest and most expensive"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+       {SCE_EEVEE_GAME_SHADOW_FILTER_9, "9", 0, "9x9", "81 taps, the softest and most expensive"},
+   };
   srna.add_enum("game_shadow_filter_size")
       .items(eevee_game_shadow_filter_size_items)
       .label("Filter Size").description("Kernel of the fixed shadow filter, one texel between taps: the lights with the Hard (PCF) filter, and every light on transparent surfaces. Every shadowed light pays its taps at every pixel it lights");
@@ -9971,9 +9953,8 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        "4096",
        0,
        "4096",
-       "As fine as the shadow maps: keeps thin occluders, four times the memory of 2048"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+        "As fine as the shadow maps: keeps thin occluders, four times the memory of 2048"},
+   };
   srna.add_enum("game_shadow_variance_size")
       .items(eevee_game_shadow_variance_size_items)
       .label("Variance Size").description("Resolution of the variance maps of the point, spot and area lights with the Variance (EVSM) filter");
@@ -9988,9 +9969,8 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
        0,
        "Automatic",
        "Measured from the image each frame and adapted over time, like an eye or a camera; the "
-       "exposure set below is added as compensation"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+        "exposure set below is added as compensation"},
+   };
   srna.add_enum("game_exposure_mode")
       .items(eevee_game_exposure_mode_items)
       .label("Exposure Mode").description("How the EEVEE-Game renderer exposes the image")

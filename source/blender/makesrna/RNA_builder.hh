@@ -1182,7 +1182,7 @@ template<typename Self> class EnumMixin {
 
  public:
   /** \warning take care not to reference stack memory as the reference to `items` is held. */
-  Self &items(Span<EnumPropertyItem> items);
+  Self &items(const Span<EnumPropertyItem> items);
   Self &native_type(const char *native_enum_type);
   Self &default_value(int value);
 

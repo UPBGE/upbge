@@ -147,7 +147,7 @@ static void rna_def_py_proxy(BlenderRNA *brna)
 static void rna_def_py_proxy_property(BlenderRNA *brna)
 {
 
-  static const EnumPropertyItem empty_items[] = {{0, "EMPTY", 0, "Empty", ""}, {0, nullptr, 0, nullptr, nullptr}};
+  static const EnumPropertyItem empty_items[] = {{0, "EMPTY", 0, "Empty", ""}};
 
   RNA_define_lib_overridable(true);
 

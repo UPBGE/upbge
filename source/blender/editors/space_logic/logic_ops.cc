@@ -663,7 +663,7 @@ static void LOGIC_OT_actuator_add(wmOperatorType *ot)
 
 /* ************* Move Logic Bricks Operator ************* */
 static const EnumPropertyItem logicbricks_move_direction[] = {
-    {1, "UP", 0, "Move Up", ""}, {2, "DOWN", 0, "Move Down", ""}, {0, nullptr, 0, nullptr, nullptr}};
+    {1, "UP", 0, "Move Up", ""}, {2, "DOWN", 0, "Move Down", ""}};
 
 static wmOperatorStatus sensor_move_exec(bContext *C, wmOperator *op)
 {

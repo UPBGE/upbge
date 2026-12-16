@@ -2347,8 +2347,7 @@ void OBJECT_OT_game_property_move(wmOperatorType *ot)
 {
   static const EnumPropertyItem direction_property_move[] = {
       {GAME_PROPERTY_MOVE_UP, "UP", 0, "Up", ""},
-      {GAME_PROPERTY_MOVE_DOWN, "DOWN", 0, "Down", ""},
-      {0, nullptr, 0, nullptr, nullptr}};
+       {GAME_PROPERTY_MOVE_DOWN, "DOWN", 0, "Down", ""}};
 
   /* identifiers */
   ot->name = "Move Game Property";
@@ -2387,8 +2386,7 @@ void OBJECT_OT_game_property_move(wmOperatorType *ot)
 static const EnumPropertyItem game_properties_copy_operations[] = {
     {COPY_PROPERTIES_REPLACE, "REPLACE", 0, "Replace Properties", ""},
     {COPY_PROPERTIES_MERGE, "MERGE", 0, "Merge Properties", ""},
-    {COPY_PROPERTIES_COPY, "COPY", 0, "Copy a Property", ""},
-    {0, nullptr, 0, nullptr, nullptr}};
+    {COPY_PROPERTIES_COPY, "COPY", 0, "Copy a Property", ""}};
 
 static Span<EnumPropertyItem> gameprops_itemf(bContext *C,
                                               PointerRNA */*ptr*/,
