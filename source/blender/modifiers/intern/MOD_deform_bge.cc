@@ -46,10 +46,9 @@ static void deform_verts(ModifierData *md,
 }
 
 /* SimpleDeform */
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  SimpleDeformModifierDataBGE *smd = (SimpleDeformModifierDataBGE *)md;
-  INIT_DEFAULT_STRUCT_AFTER(smd, modifier);
+  return &MEM_new<SimpleDeformModifierDataBGE>(__func__)->modifier;
 }
 
 ModifierTypeInfo modifierType_SimpleDeformBGE = {
@@ -63,7 +62,9 @@ ModifierTypeInfo modifierType_SimpleDeformBGE = {
     /*flags*/ eModifierTypeFlag_AcceptsMesh | eModifierTypeFlag_Single,
     /*icon*/ ICON_MOD_SIMPLEDEFORM,
 
-    /*copy_data*/ BKE_modifier_copydata_generic,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<SimpleDeformModifierDataBGE>,
+    /*free_data*/ BKE_modifier_free_data_default<SimpleDeformModifierDataBGE>,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -72,9 +73,7 @@ ModifierTypeInfo modifierType_SimpleDeformBGE = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

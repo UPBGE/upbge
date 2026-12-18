@@ -3852,12 +3852,13 @@ static bConstraintTypeInfo CTI_MINMAX = {
 
 /* ------- RigidBody Joint ---------- */
 
-static void rbj_new_data(void *cdata)
+static void *rbj_new_data()
 {
-  bRigidBodyJointConstraint *data = (bRigidBodyJointConstraint *)cdata;
+  bRigidBodyJointConstraint *data = (bRigidBodyJointConstraint *)MEM_new<bRigidBodyJointConstraint>(__func__);
 
   /* removed code which set target of this constraint */
   data->type = 1;
+  return data;
 }
 
 static void rbj_id_looper(bConstraint *con, ConstraintIDFunc func, void *userdata)
@@ -3896,17 +3897,16 @@ static void rbj_flush_tars(bConstraint *con, ListBaseT<bConstraintTarget> *list,
 }
 
 static bConstraintTypeInfo CTI_RIGIDBODYJOINT = {
-    CONSTRAINT_TYPE_RIGIDBODYJOINT,    /* type */
-    sizeof(bRigidBodyJointConstraint), /* size */
-    "Rigid Body Joint",                /* name */
-    "bRigidBodyJointConstraint",       /* struct name */
-    NULL,                              /* free data */
-    rbj_id_looper,                     /* id looper */
-    NULL,                              /* copy data */
-    rbj_new_data,                      /* new data */
-    rbj_get_tars,                      /* get constraint targets */
-    rbj_flush_tars,                    /* flush constraint targets */
-    default_get_tarmat,                /* get target matrix */
+    CONSTRAINT_TYPE_RIGIDBODYJOINT,      /* type */
+    "Rigid Body Joint",                  /* name */
+    "bRigidBodyJointConstraint",         /* struct name */
+    constraint_free_data_default<bRigidBodyJointConstraint>, /* free data */
+    rbj_id_looper,                       /* id looper */
+    constraint_copy_data_default<bRigidBodyJointConstraint>, /* copy data */
+    rbj_new_data,                        /* new data */
+    rbj_get_tars,                        /* get constraint targets */
+    rbj_flush_tars,                      /* flush constraint targets */
+    default_get_tarmat,                  /* get target matrix */
     NULL /* evaluate - this is not solved here... is just an interface for game-engine */
 };
 
