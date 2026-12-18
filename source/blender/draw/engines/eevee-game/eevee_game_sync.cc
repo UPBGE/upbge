@@ -184,7 +184,7 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
 
   /* Before the draws: a caster that moves is drawn apart from the ones that stay where they are
    * (the shadow maps cache those). */
-  const bool shadow_dynamic = inst_.shadows.sync_object(ob, handle.object_key.hash());
+  const bool shadow_dynamic = inst_.shadows.sync_object(ob_ref, handle.object_key.hash());
 
   bool has_volume = false;
   float inflate_bounds = 0.0f;
@@ -351,7 +351,7 @@ void SyncModule::sync_curves(Object *ob, ObjectHandle &handle, const ObjectRef &
   ResourceHandleRange res_handle = inst_.manager->unique_handle(ob_ref);
   Material &mat = inst_.materials.material_get(
       ob, false, CURVES_MATERIAL_NR - 1, eevee::MAT_GEOM_CURVES);
-  const bool shadow_dynamic = inst_.shadows.sync_object(ob, handle.object_key.hash());
+  const bool shadow_dynamic = inst_.shadows.sync_object(ob_ref, handle.object_key.hash());
   surface_drawcalls(ob_ref, mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
     const char *error = nullptr;
     return curves_sub_pass_setup(sub, inst_.scene, ob, error, gpumat);
@@ -364,7 +364,7 @@ void SyncModule::sync_pointcloud(Object *ob, ObjectHandle &handle, const ObjectR
   ResourceHandleRange res_handle = inst_.manager->unique_handle(ob_ref);
   Material &mat = inst_.materials.material_get(
       ob, false, POINTCLOUD_MATERIAL_NR - 1, to_material_geometry(ob));
-  const bool shadow_dynamic = inst_.shadows.sync_object(ob, handle.object_key.hash());
+  const bool shadow_dynamic = inst_.shadows.sync_object(ob_ref, handle.object_key.hash());
   const bool is_gsplat = draw::pointcloud_is_gsplat(ob);
   surface_drawcalls(ob_ref, mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
     draw::Batch *geom = pointcloud_sub_pass_setup(sub, ob_ref, res_handle, gpumat);

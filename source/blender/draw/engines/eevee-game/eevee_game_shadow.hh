@@ -144,11 +144,12 @@ class ShadowModule {
 
   /* Register an object as a shadow caster.
    * Called once per mesh from SyncModule::sync_mesh(), before its draws. uid is the stable
-   * ObjectKey hash. Feeds the cascade near plane and the caster signatures
+   * ObjectKey hash. Each instance of a range of duplis is a caster of its own, with its own
+   * matrix and motion state. Feeds the cascade near plane and the caster signatures
    * that decide which static tiles are re-rendered.
-   * Returns true when the object moves (or just stopped): its shadow is drawn over the cached
-   * maps each frame instead of being kept in them. */
-  bool sync_object(Object *ob, uint64_t uid);
+   * Returns true when the object (or any instance of the range) moves or just stopped: its
+   * shadow is drawn over the cached maps each frame instead of being kept in them. */
+  bool sync_object(const ObjectRef &ob_ref, uint64_t uid);
 
   /* Render both shadow atlases, then dispatch the PCF compute pass that
    * writes shadow_mask_tx for the deferred lighting pass. */

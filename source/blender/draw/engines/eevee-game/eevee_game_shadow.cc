@@ -723,8 +723,9 @@ void ShadowModule::end_sync()
   }
 }
 
-bool ShadowModule::sync_object(Object *ob, uint64_t uid)
+bool ShadowModule::sync_object(const ObjectRef &ob_ref, uint64_t uid)
 {
+  Object *ob = ob_ref.object;
   if (ob->visibility_flag & OB_HIDE_SHADOW) {
     return false;
   }
@@ -732,50 +733,68 @@ bool ShadowModule::sync_object(Object *ob, uint64_t uid)
   if (!bounds) {
     return false;
   }
-  /* World AABB of the local box in center / half size form: the half size
-   * along a world axis is |row| . local half size (Arvo), exact for a box. */
-  const float4x4 &m = ob->object_to_world();
   const float3 lc = (bounds->min + bounds->max) * 0.5f;
   const float3 le = (bounds->max - bounds->min) * 0.5f;
-  const float3 wc = math::transform_point(m, lc);
-  const float3 we = math::abs(m.x_axis()) * le.x + math::abs(m.y_axis()) * le.y +
-                    math::abs(m.z_axis()) * le.z;
-  caster_min_ = math::min(caster_min_, wc - we);
-  caster_max_ = math::max(caster_max_, wc + we);
 
-  /* The key changes with the identity, the world box and the geometry
-   * evaluation stamp (deformation inside an unchanged box, GPU skinning). */
-  uint64_t key = mix64(uid);
-  for (int k = 0; k < 3; k++) {
-    key = mix64(key ^ float_bits(wc[k]) ^ (float_bits(we[k]) << 32));
-  }
-  key = mix64(key ^ ob->runtime->last_update_geometry);
+  /* A range of instances (duplis drawn together) shares the object but each instance has its
+   * own matrix: the object matrix is the one of the source object, it does not move with them.
+   * Each instance is a caster of its own, keyed by its persistent dupli id. */
+  const int instances = ob_ref.instances_count();
+  const size_t first_record = casters_.size();
+  bool any_dynamic = false;
+  for (int i : IndexRange(instances)) {
+    /* World AABB of the local box in center / half size form: the half size
+     * along a world axis is |row| . local half size (Arvo), exact for a box. */
+    const float4x4 m = ob_ref.object_to_world(i);
+    const float3 wc = math::transform_point(m, lc);
+    const float3 we = math::abs(m.x_axis()) * le.x + math::abs(m.y_axis()) * le.y +
+                      math::abs(m.z_axis()) * le.z;
+    caster_min_ = math::min(caster_min_, wc - we);
+    caster_max_ = math::max(caster_max_, wc + we);
 
-  /* A new object is taken as one that stays: its shadow is drawn into the cached maps, and it
-   * leaves them the frame it moves. */
-  CasterState *state = caster_state_.lookup_ptr(uid);
-  if (state == nullptr) {
-    caster_state_.add_new(uid, CasterState{key, caster_still_frames, sync_serial_});
-    state = caster_state_.lookup_ptr(uid);
-  }
-  else if (state->key != key) {
-    state->key = key;
-    state->still = 0;
-  }
-  else if (state->still < caster_still_frames) {
-    state->still++;
-  }
-  state->seen = sync_serial_;
-  const bool dynamic = state->still < caster_still_frames;
+    const uint64_t instance_uid = ob_ref.is_range() ? ObjectKey(ob_ref, i).hash() : uid;
 
-  casters_.push_back({wc, we, key, dynamic});
-  if (dynamic) {
-    dynamic_caster_count_++;
+    /* The key changes with the identity, the world box and the geometry
+     * evaluation stamp (deformation inside an unchanged box, GPU skinning). */
+    uint64_t key = mix64(instance_uid);
+    for (int k = 0; k < 3; k++) {
+      key = mix64(key ^ float_bits(wc[k]) ^ (float_bits(we[k]) << 32));
+    }
+    key = mix64(key ^ ob->runtime->last_update_geometry);
+
+    /* A new object is taken as one that stays: its shadow is drawn into the cached maps, and it
+     * leaves them the frame it moves. */
+    CasterState *state = caster_state_.lookup_ptr(instance_uid);
+    if (state == nullptr) {
+      caster_state_.add_new(instance_uid, CasterState{key, caster_still_frames, sync_serial_});
+      state = caster_state_.lookup_ptr(instance_uid);
+    }
+    else if (state->key != key) {
+      state->key = key;
+      state->still = 0;
+    }
+    else if (state->still < caster_still_frames) {
+      state->still++;
+    }
+    state->seen = sync_serial_;
+    any_dynamic |= state->still < caster_still_frames;
+
+    casters_.push_back({wc, we, key, false});
   }
-  else {
-    casters_signature_ += key;
+
+  /* The instances of a range are drawn by the same calls: when one of them moves, all of them
+   * leave the cached maps and are drawn over them, so all of them count as moving. */
+  for (size_t r = first_record; r < casters_.size(); r++) {
+    CasterRecord &c = casters_[r];
+    c.dynamic = any_dynamic;
+    if (any_dynamic) {
+      dynamic_caster_count_++;
+    }
+    else {
+      casters_signature_ += c.key;
+    }
   }
-  return dynamic;
+  return any_dynamic;
 }
 
 /* =========================================================================
