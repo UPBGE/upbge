@@ -31,10 +31,9 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  SolidifyModifierData *smd = reinterpret_cast<SolidifyModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(smd, modifier);
+  return &MEM_new<SolidifyModifierData>(__func__)->modifier;
 }
 
 #ifdef __GNUC__
@@ -247,7 +246,9 @@ ModifierTypeInfo modifierType_Solidify = {
         eModifierTypeFlag_EnableInEditmode,
     /*icon*/ ICON_MOD_SOLIDIFY,
 
-    /*copy_data*/ BKE_modifier_copydata_generic,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<SolidifyModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<SolidifyModifierData>,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -256,9 +257,7 @@ ModifierTypeInfo modifierType_Solidify = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

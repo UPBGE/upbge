@@ -100,14 +100,14 @@ namespace blender {
 namespace lf = fn::lazy_function;
 namespace bake = bke::bake;
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  NodesModifierData *nmd = reinterpret_cast<NodesModifierData *>(md);
+  NodesModifierData *nmd = MEM_new<NodesModifierData>(__func__);
 
-  INIT_DEFAULT_STRUCT_AFTER(nmd, modifier);
   nmd->modifier.layout_panel_open_flag |= 1 << NODES_MODIFIER_PANEL_WARNINGS;
   nmd->runtime = MEM_new<NodesModifierRuntime>(__func__);
   nmd->runtime->cache = std::make_shared<bake::ModifierCache>();
+  return &nmd->modifier;
 }
 
 static void find_dependencies_from_settings(const NodesModifierData &nmd,
@@ -2071,12 +2071,10 @@ static void blend_read(BlendDataReader *reader, ModifierData *md)
   nmd->runtime->cache = std::make_shared<bake::ModifierCache>();
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const NodesModifierData *nmd = reinterpret_cast<const NodesModifierData *>(md);
-  NodesModifierData *tnmd = reinterpret_cast<NodesModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  NodesModifierData *tnmd = MEM_new<NodesModifierData>(__func__, *nmd);
 
   if (nmd->bakes) {
     tnmd->bakes = MEM_dupalloc(nmd->bakes);
@@ -2114,6 +2112,7 @@ static void copy_data(const ModifierData *md, ModifierData *target, const int fl
     /* Clear the bake path when duplicating. */
     tnmd->bake_directory = nullptr;
   }
+  return &tnmd->modifier;
 }
 
 void nodes_modifier_packed_bake_copy(NodesModifierBake &bake_dst,
@@ -2183,6 +2182,7 @@ static void free_data(ModifierData *md)
 
   MEM_SAFE_DELETE(nmd->bake_directory);
   MEM_delete(nmd->runtime);
+  MEM_delete(nmd);
 }
 
 static void required_data_mask(ModifierData * /*md*/, CustomData_MeshMasks *r_cddata_masks)
@@ -2206,7 +2206,9 @@ ModifierTypeInfo modifierType_Nodes = {
      eModifierTypeFlag_SupportsMapping | eModifierTypeFlag_AcceptsGreasePencil),
     /*icon*/ ICON_GEOMETRY_NODES,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -2215,9 +2217,7 @@ ModifierTypeInfo modifierType_Nodes = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ depends_on_time,

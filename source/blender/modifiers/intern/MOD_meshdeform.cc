@@ -42,10 +42,9 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  MeshDeformModifierData *mmd = reinterpret_cast<MeshDeformModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(mmd, modifier);
+  return &MEM_new<MeshDeformModifierData>(__func__)->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -64,14 +63,13 @@ static void free_data(ModifierData *md)
   if (mmd->bindcos) {
     MEM_delete(mmd->bindcos); /* deprecated */
   }
+  MEM_delete(mmd);
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
   const MeshDeformModifierData *mmd = reinterpret_cast<const MeshDeformModifierData *>(md);
-  MeshDeformModifierData *tmmd = reinterpret_cast<MeshDeformModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  MeshDeformModifierData *tmmd = MEM_new<MeshDeformModifierData>(__func__, *mmd);
 
   implicit_sharing::copy_shared_pointer(mmd->bindinfluences,
                                         mmd->bindinfluences_sharing_info,
@@ -99,6 +97,7 @@ static void copy_data(const ModifierData *md, ModifierData *target, const int fl
   if (mmd->bindcos) {
     tmmd->bindcos = MEM_dupalloc(mmd->bindcos); /* deprecated */
   }
+  return &tmmd->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -676,7 +675,9 @@ ModifierTypeInfo modifierType_MeshDeform = {
         eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_MOD_MESHDEFORM,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -685,9 +686,7 @@ ModifierTypeInfo modifierType_MeshDeform = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

@@ -51,10 +51,9 @@ static void uv_warp_from_mat4_pair(float uv_dst[2],
   copy_v2_v2(uv_dst, tuv);
 }
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  UVWarpModifierData *umd = reinterpret_cast<UVWarpModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(umd, modifier);
+  return &MEM_new<UVWarpModifierData>(__func__)->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -314,7 +313,9 @@ ModifierTypeInfo modifierType_UVWarp = {
         eModifierTypeFlag_EnableInEditmode,
     /*icon*/ ICON_MOD_UVPROJECT, /* TODO: Use correct icon. */
 
-    /*copy_data*/ BKE_modifier_copydata_generic,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<UVWarpModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<UVWarpModifierData>,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -323,9 +324,7 @@ ModifierTypeInfo modifierType_UVWarp = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

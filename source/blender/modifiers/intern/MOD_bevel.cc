@@ -49,21 +49,20 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  BevelModifierData *bmd = reinterpret_cast<BevelModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(bmd, modifier);
+  BevelModifierData *bmd = MEM_new<BevelModifierData>(__func__);
 
   bmd->custom_profile = BKE_curveprofile_add(PROF_PRESET_LINE);
+  return &bmd->modifier;
 }
 
-static void copy_data(const ModifierData *md_src, ModifierData *md_dst, const int flag)
+static ModifierData *copy_data(const ModifierData *md_src, const int /*flag*/)
 {
   const BevelModifierData *bmd_src = reinterpret_cast<const BevelModifierData *>(md_src);
-  BevelModifierData *bmd_dst = reinterpret_cast<BevelModifierData *>(md_dst);
-
-  BKE_modifier_copydata_generic(md_src, md_dst, flag);
+  BevelModifierData *bmd_dst = MEM_new<BevelModifierData>(__func__, *bmd_src);
   bmd_dst->custom_profile = BKE_curveprofile_copy(bmd_src->custom_profile);
+  return &bmd_dst->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -298,6 +297,7 @@ static void free_data(ModifierData *md)
 {
   BevelModifierData *bmd = reinterpret_cast<BevelModifierData *>(md);
   BKE_curveprofile_free(bmd->custom_profile);
+  MEM_delete(bmd);
 }
 
 static bool is_disabled(const Scene * /*scene*/, ModifierData *md, bool /*use_render_params*/)
@@ -482,16 +482,16 @@ ModifierTypeInfo modifierType_Bevel = {
     /*flags*/ eModifierTypeFlag_AcceptsMesh | eModifierTypeFlag_SupportsEditmode |
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_AcceptsCVs,
     /*icon*/ ICON_MOD_BEVEL,
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
     /*deform_verts_EM*/ nullptr,
     /*deform_matrices_EM*/ nullptr,
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

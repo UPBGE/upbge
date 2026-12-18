@@ -100,6 +100,11 @@ static void deform_matrices_EM(ModifierData * /*md*/,
   }
 }
 
+static ModifierData *new_data()
+{
+  return &MEM_new<ShapeKeyModifierData>(__func__)->modifier;
+}
+
 ModifierTypeInfo modifierType_ShapeKey = {
     /*idname*/ "ShapeKey",
     /*name*/ N_("ShapeKey"),
@@ -111,7 +116,9 @@ ModifierTypeInfo modifierType_ShapeKey = {
         eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_DOT,
 
-    /*copy_data*/ nullptr,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<ShapeKeyModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<ShapeKeyModifierData>,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ deform_matrices,
@@ -120,9 +127,7 @@ ModifierTypeInfo modifierType_ShapeKey = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ nullptr,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

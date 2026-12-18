@@ -38,28 +38,26 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  GreasePencilLengthModifierData *gpmd = reinterpret_cast<GreasePencilLengthModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(gpmd, modifier);
+  GreasePencilLengthModifierData *gpmd = MEM_new<GreasePencilLengthModifierData>(__func__);
   modifier::greasepencil::init_influence_data(&gpmd->influence, false);
+  return &gpmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, int flags)
+static ModifierData *copy_data(const ModifierData *md, const int flags)
 {
   const auto *omd = reinterpret_cast<const GreasePencilLengthModifierData *>(md);
-  auto *tomd = reinterpret_cast<GreasePencilLengthModifierData *>(target);
-
-  modifier::greasepencil::free_influence_data(&tomd->influence);
-
-  BKE_modifier_copydata_generic(md, target, flags);
+  GreasePencilLengthModifierData *tomd = MEM_new<GreasePencilLengthModifierData>(__func__, *omd);
   modifier::greasepencil::copy_influence_data(&omd->influence, &tomd->influence, flags);
+  return &tomd->modifier;
 }
 
 static void free_data(ModifierData *md)
 {
   auto *omd = reinterpret_cast<GreasePencilLengthModifierData *>(md);
   modifier::greasepencil::free_influence_data(&omd->influence);
+  MEM_delete(omd);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -343,7 +341,9 @@ ModifierTypeInfo modifierType_GreasePencilLength = {
         eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_MOD_LENGTH,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -352,9 +352,7 @@ ModifierTypeInfo modifierType_GreasePencilLength = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

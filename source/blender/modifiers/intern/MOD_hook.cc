@@ -45,24 +45,23 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  HookModifierData *hmd = reinterpret_cast<HookModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(hmd, modifier);
+  HookModifierData *hmd = MEM_new<HookModifierData>(__func__);
 
   hmd->curfalloff = BKE_curvemapping_add(1, 0.0f, 0.0f, 1.0f, 1.0f);
+  return &hmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
   const HookModifierData *hmd = reinterpret_cast<const HookModifierData *>(md);
-  HookModifierData *thmd = reinterpret_cast<HookModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  HookModifierData *thmd = MEM_new<HookModifierData>(__func__, *hmd);
 
   thmd->curfalloff = BKE_curvemapping_copy(hmd->curfalloff);
 
   thmd->indexar = MEM_dupalloc(hmd->indexar);
+  return &thmd->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -88,6 +87,7 @@ static void free_data(ModifierData *md)
   BKE_curvemapping_free(hmd->curfalloff);
 
   MEM_SAFE_DELETE(hmd->indexar);
+  MEM_delete(hmd);
 }
 
 static bool is_disabled(const Scene * /*scene*/, ModifierData *md, bool /*use_render_params*/)
@@ -548,7 +548,9 @@ ModifierTypeInfo modifierType_Hook = {
     /*flags*/ eModifierTypeFlag_AcceptsCVs | eModifierTypeFlag_AcceptsVertexCosOnly |
         eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_HOOK,
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -557,9 +559,7 @@ ModifierTypeInfo modifierType_Hook = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

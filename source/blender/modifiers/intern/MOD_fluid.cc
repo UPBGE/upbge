@@ -37,24 +37,25 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  FluidModifierData *fmd = reinterpret_cast<FluidModifierData *>(md);
+  FluidModifierData *fmd = MEM_new<FluidModifierData>(__func__);
 
   fmd->domain = nullptr;
   fmd->flow = nullptr;
   fmd->effector = nullptr;
   fmd->type = FluidModifierType{};
   fmd->time = -1;
+  return &fmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const FluidModifierData *fmd = reinterpret_cast<const FluidModifierData *>(md);
-  FluidModifierData *tfmd = reinterpret_cast<FluidModifierData *>(target);
-
-  BKE_fluid_modifier_free(tfmd);
+  FluidModifierData *tfmd = reinterpret_cast<FluidModifierData *>(new_data());
+  tfmd->modifier = fmd->modifier;
   BKE_fluid_modifier_copy(fmd, tfmd, flag);
+  return &tfmd->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -62,6 +63,7 @@ static void free_data(ModifierData *md)
   FluidModifierData *fmd = reinterpret_cast<FluidModifierData *>(md);
 
   BKE_fluid_modifier_free(fmd);
+  MEM_delete(fmd);
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -249,7 +251,9 @@ ModifierTypeInfo modifierType_Fluid = {
     /*flags*/ eModifierTypeFlag_AcceptsMesh | eModifierTypeFlag_Single,
     /*icon*/ ICON_MOD_FLUIDSIM,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -258,9 +262,7 @@ ModifierTypeInfo modifierType_Fluid = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ depends_on_time,

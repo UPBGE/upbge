@@ -23,6 +23,16 @@ static bool is_disabled(const Scene * /*scene*/, ModifierData * /*md*/, bool /*u
   return true;
 }
 
+static ModifierData *new_data()
+{
+  return MEM_new<ModifierData>(__func__);
+}
+
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
+{
+  return MEM_new<ModifierData>(__func__, *md);
+}
+
 ModifierTypeInfo modifierType_None = {
     /*idname*/ "None",
     /*name*/ "None",
@@ -33,7 +43,9 @@ ModifierTypeInfo modifierType_None = {
     /*flags*/ eModifierTypeFlag_AcceptsMesh | eModifierTypeFlag_AcceptsCVs,
     /*icon*/ ICON_NONE,
 
-    /*copy_data*/ nullptr,
+    /*new_data*/ new_data,
+    /*copy_data*/ copy_data,
+    /*free_data*/ BKE_modifier_free_data_default<ModifierData>,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -42,9 +54,7 @@ ModifierTypeInfo modifierType_None = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ nullptr,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ nullptr,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

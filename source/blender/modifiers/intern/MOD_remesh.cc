@@ -43,10 +43,9 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  RemeshModifierData *rmd = reinterpret_cast<RemeshModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(rmd, modifier);
+  return &MEM_new<RemeshModifierData>(__func__)->modifier;
 }
 
 #ifdef WITH_MOD_REMESH
@@ -271,7 +270,9 @@ ModifierTypeInfo modifierType_Remesh = {
         eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_MOD_REMESH,
 
-    /*copy_data*/ BKE_modifier_copydata_generic,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<RemeshModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<RemeshModifierData>,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -280,9 +281,7 @@ ModifierTypeInfo modifierType_Remesh = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

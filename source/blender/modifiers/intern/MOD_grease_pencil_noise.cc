@@ -33,11 +33,11 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  GreasePencilNoiseModifierData *gpmd = reinterpret_cast<GreasePencilNoiseModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(gpmd, modifier);
+  GreasePencilNoiseModifierData *gpmd = MEM_new<GreasePencilNoiseModifierData>(__func__);
   modifier::greasepencil::init_influence_data(&gpmd->influence, true);
+  return &gpmd->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -45,16 +45,16 @@ static void free_data(ModifierData *md)
   GreasePencilNoiseModifierData *mmd = reinterpret_cast<GreasePencilNoiseModifierData *>(md);
 
   modifier::greasepencil::free_influence_data(&mmd->influence);
+  MEM_delete(mmd);
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const GreasePencilNoiseModifierData *gmd =
       reinterpret_cast<const GreasePencilNoiseModifierData *>(md);
-  GreasePencilNoiseModifierData *tgmd = reinterpret_cast<GreasePencilNoiseModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilNoiseModifierData *tgmd = MEM_new<GreasePencilNoiseModifierData>(__func__, *gmd);
   modifier::greasepencil::copy_influence_data(&gmd->influence, &tgmd->influence, flag);
+  return &tgmd->modifier;
 }
 
 static void blend_write(BlendWriter *writer, const ID * /*id_owner*/, const ModifierData *md)
@@ -338,7 +338,9 @@ ModifierTypeInfo modifierType_GreasePencilNoise = {
      eModifierTypeFlag_EnableInEditmode),
     /*icon*/ ICON_GREASEPENCIL,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -347,9 +349,7 @@ ModifierTypeInfo modifierType_GreasePencilNoise = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ depends_on_time,

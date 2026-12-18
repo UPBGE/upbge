@@ -80,6 +80,11 @@ static void panel_register(ARegionType *region_type)
   modifier_panel_register(region_type, eModifierType_Softbody, panel_draw);
 }
 
+static ModifierData *new_data()
+{
+  return &MEM_new<SoftbodyModifierData>(__func__)->modifier;
+}
+
 ModifierTypeInfo modifierType_Softbody = {
     /*idname*/ "Softbody",
     /*name*/ N_("Softbody"),
@@ -92,7 +97,9 @@ ModifierTypeInfo modifierType_Softbody = {
         eModifierTypeFlag_UsesPointCache,
     /*icon*/ ICON_MOD_SOFT,
 
-    /*copy_data*/ nullptr,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<SoftbodyModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<SoftbodyModifierData>,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -101,9 +108,7 @@ ModifierTypeInfo modifierType_Softbody = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ nullptr,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ depends_on_time,

@@ -44,26 +44,26 @@ namespace blender {
 
 using bke::greasepencil::Drawing;
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  auto *mmd = reinterpret_cast<GreasePencilMultiModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(mmd, modifier);
+  GreasePencilMultiModifierData *mmd = MEM_new<GreasePencilMultiModifierData>(__func__);
   modifier::greasepencil::init_influence_data(&mmd->influence, true);
+  return &mmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const auto *mmd = reinterpret_cast<const GreasePencilMultiModifierData *>(md);
-  auto *tmmd = reinterpret_cast<GreasePencilMultiModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilMultiModifierData *tmmd = MEM_new<GreasePencilMultiModifierData>(__func__, *mmd);
   modifier::greasepencil::copy_influence_data(&mmd->influence, &tmmd->influence, flag);
+  return &tmmd->modifier;
 }
 
 static void free_data(ModifierData *md)
 {
   auto *mmd = reinterpret_cast<GreasePencilMultiModifierData *>(md);
   modifier::greasepencil::free_influence_data(&mmd->influence);
+  MEM_delete(mmd);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -300,7 +300,9 @@ ModifierTypeInfo modifierType_GreasePencilMultiply = {
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_SupportsMapping,
     /*icon*/ ICON_MOD_CURVE,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -309,9 +311,7 @@ ModifierTypeInfo modifierType_GreasePencilMultiply = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

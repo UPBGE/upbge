@@ -42,31 +42,28 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  auto *dmd = reinterpret_cast<GreasePencilDashModifierData *>(md);
+  GreasePencilDashModifierData *dmd = MEM_new<GreasePencilDashModifierData>(__func__);
 
-  INIT_DEFAULT_STRUCT_AFTER(dmd, modifier);
   modifier::greasepencil::init_influence_data(&dmd->influence, false);
 
   GreasePencilDashModifierSegment *ds = MEM_new<GreasePencilDashModifierSegment>(__func__);
   STRNCPY_UTF8(ds->name, DATA_("Segment"));
   dmd->segments_array = ds;
   dmd->segments_num = 1;
+  return &dmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const auto *dmd = reinterpret_cast<const GreasePencilDashModifierData *>(md);
-  auto *tmmd = reinterpret_cast<GreasePencilDashModifierData *>(target);
-
-  modifier::greasepencil::free_influence_data(&tmmd->influence);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilDashModifierData *tmmd = MEM_new<GreasePencilDashModifierData>(__func__, *dmd);
   modifier::greasepencil::copy_influence_data(&dmd->influence, &tmmd->influence, flag);
 
   tmmd->segments_array = static_cast<GreasePencilDashModifierSegment *>(
       MEM_dupalloc(dmd->segments_array));
+  return &tmmd->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -75,6 +72,7 @@ static void free_data(ModifierData *md)
   modifier::greasepencil::free_influence_data(&dmd->influence);
 
   MEM_SAFE_DELETE(dmd->segments_array);
+  MEM_delete(dmd);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -528,7 +526,9 @@ ModifierTypeInfo modifierType_GreasePencilDash = {
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_SupportsMapping,
     /*icon*/ ICON_MOD_DASH,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -537,9 +537,7 @@ ModifierTypeInfo modifierType_GreasePencilDash = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

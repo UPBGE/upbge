@@ -42,28 +42,27 @@ namespace blender {
 
 using bke::greasepencil::Drawing;
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  auto *amd = reinterpret_cast<GreasePencilArmatureModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(amd, modifier);
+  GreasePencilArmatureModifierData *amd = MEM_new<GreasePencilArmatureModifierData>(__func__);
   modifier::greasepencil::init_influence_data(&amd->influence, false);
+  return &amd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const auto *amd = reinterpret_cast<const GreasePencilArmatureModifierData *>(md);
-  auto *tamd = reinterpret_cast<GreasePencilArmatureModifierData *>(target);
-
-  modifier::greasepencil::free_influence_data(&tamd->influence);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilArmatureModifierData *tamd = MEM_new<GreasePencilArmatureModifierData>(__func__,
+                                                                                     *amd);
   modifier::greasepencil::copy_influence_data(&amd->influence, &tamd->influence, flag);
+  return &tamd->modifier;
 }
 
 static void free_data(ModifierData *md)
 {
   auto *amd = reinterpret_cast<GreasePencilArmatureModifierData *>(md);
   modifier::greasepencil::free_influence_data(&amd->influence);
+  MEM_delete(amd);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -350,7 +349,9 @@ ModifierTypeInfo modifierType_GreasePencilArmature = {
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_SupportsMapping,
     /*icon*/ ICON_MOD_ARMATURE,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -359,9 +360,7 @@ ModifierTypeInfo modifierType_GreasePencilArmature = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

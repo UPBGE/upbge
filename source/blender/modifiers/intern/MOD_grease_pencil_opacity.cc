@@ -35,28 +35,26 @@ using bke::greasepencil::Drawing;
 using bke::greasepencil::FramesMapKeyT;
 using bke::greasepencil::Layer;
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  auto *omd = reinterpret_cast<GreasePencilOpacityModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(omd, modifier);
+  GreasePencilOpacityModifierData *omd = MEM_new<GreasePencilOpacityModifierData>(__func__);
   modifier::greasepencil::init_influence_data(&omd->influence, true);
+  return &omd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const auto *omd = reinterpret_cast<const GreasePencilOpacityModifierData *>(md);
-  auto *tomd = reinterpret_cast<GreasePencilOpacityModifierData *>(target);
-
-  modifier::greasepencil::free_influence_data(&tomd->influence);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilOpacityModifierData *tomd = MEM_new<GreasePencilOpacityModifierData>(__func__, *omd);
   modifier::greasepencil::copy_influence_data(&omd->influence, &tomd->influence, flag);
+  return &tomd->modifier;
 }
 
 static void free_data(ModifierData *md)
 {
   auto *omd = reinterpret_cast<GreasePencilOpacityModifierData *>(md);
   modifier::greasepencil::free_influence_data(&omd->influence);
+  MEM_delete(omd);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -302,7 +300,9 @@ ModifierTypeInfo modifierType_GreasePencilOpacity = {
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_SupportsMapping,
     /*icon*/ ICON_MOD_OPACITY,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -311,9 +311,7 @@ ModifierTypeInfo modifierType_GreasePencilOpacity = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

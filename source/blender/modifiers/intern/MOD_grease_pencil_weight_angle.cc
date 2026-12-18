@@ -36,23 +36,22 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  GreasePencilWeightAngleModifierData *gpmd =
-      reinterpret_cast<GreasePencilWeightAngleModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(gpmd, modifier);
+  GreasePencilWeightAngleModifierData *gpmd = MEM_new<GreasePencilWeightAngleModifierData>(
+      __func__);
   modifier::greasepencil::init_influence_data(&gpmd->influence, false);
+  return &gpmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const GreasePencilWeightAngleModifierData *gmd =
       reinterpret_cast<const GreasePencilWeightAngleModifierData *>(md);
-  GreasePencilWeightAngleModifierData *tgmd =
-      reinterpret_cast<GreasePencilWeightAngleModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilWeightAngleModifierData *tgmd = MEM_new<GreasePencilWeightAngleModifierData>(
+      __func__, *gmd);
   modifier::greasepencil::copy_influence_data(&gmd->influence, &tgmd->influence, flag);
+  return &tgmd->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -61,6 +60,7 @@ static void free_data(ModifierData *md)
       reinterpret_cast<GreasePencilWeightAngleModifierData *>(md);
 
   modifier::greasepencil::free_influence_data(&mmd->influence);
+  MEM_delete(mmd);
 }
 
 static bool is_disabled(const Scene * /*scene*/, ModifierData *md, bool /*use_render_params*/)
@@ -272,7 +272,9 @@ ModifierTypeInfo modifierType_GreasePencilWeightAngle = {
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_SupportsMapping,
     /*icon*/ ICON_MOD_VERTEX_WEIGHT,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -281,9 +283,7 @@ ModifierTypeInfo modifierType_GreasePencilWeightAngle = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

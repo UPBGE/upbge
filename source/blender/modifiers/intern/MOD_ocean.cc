@@ -65,48 +65,37 @@ static void simulate_ocean_modifier(OceanModifierData *omd)
 
 /* Modifier Code */
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
+  OceanModifierData *omd = MEM_new<OceanModifierData>(__func__);
 #ifdef WITH_OCEANSIM
-  OceanModifierData *omd = (OceanModifierData *)md;
-  INIT_DEFAULT_STRUCT_AFTER(omd, modifier);
-
   BKE_modifier_path_init(omd->cachepath, "cache_ocean");
 
   omd->ocean = BKE_ocean_add();
   if (BKE_ocean_init_from_modifier(omd->ocean, omd, omd->viewport_resolution)) {
     simulate_ocean_modifier(omd);
   }
-#else  /* WITH_OCEANSIM */
-  UNUSED_VARS(md);
 #endif /* WITH_OCEANSIM */
+  return &omd->modifier;
 }
 
 static void free_data(ModifierData *md)
 {
+  OceanModifierData *omd = reinterpret_cast<OceanModifierData *>(md);
 #ifdef WITH_OCEANSIM
-  OceanModifierData *omd = (OceanModifierData *)md;
-
   BKE_ocean_free(omd->ocean);
   if (omd->oceancache) {
     BKE_ocean_free_cache(omd->oceancache);
   }
-#else  /* WITH_OCEANSIM */
-  /* unused */
-  (void)md;
 #endif /* WITH_OCEANSIM */
+  MEM_delete(omd);
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
+  const OceanModifierData *omd = reinterpret_cast<const OceanModifierData *>(md);
+  OceanModifierData *tomd = MEM_new<OceanModifierData>(__func__, *omd);
 #ifdef WITH_OCEANSIM
-#  if 0
-  const OceanModifierData *omd = (const OceanModifierData *)md;
-#  endif
-  OceanModifierData *tomd = (OceanModifierData *)target;
-
-  BKE_modifier_copydata_generic(md, target, flag);
-
   /* The oceancache object will be recreated for this copy
    * automatically when cached=true */
   tomd->oceancache = nullptr;
@@ -115,12 +104,8 @@ static void copy_data(const ModifierData *md, ModifierData *target, const int fl
   if (BKE_ocean_init_from_modifier(tomd->ocean, tomd, tomd->viewport_resolution)) {
     simulate_ocean_modifier(tomd);
   }
-#else  /* WITH_OCEANSIM */
-  /* unused */
-  (void)md;
-  (void)target;
-  (void)flag;
 #endif /* WITH_OCEANSIM */
+  return &tomd->modifier;
 }
 
 #ifdef WITH_OCEANSIM
@@ -680,7 +665,9 @@ ModifierTypeInfo modifierType_Ocean = {
         eModifierTypeFlag_EnableInEditmode,
     /*icon*/ ICON_MOD_OCEAN,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
     /*deform_verts*/ nullptr,
 
     /*deform_matrices*/ nullptr,
@@ -689,9 +676,7 @@ ModifierTypeInfo modifierType_Ocean = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

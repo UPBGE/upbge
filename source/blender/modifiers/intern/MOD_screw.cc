@@ -52,10 +52,9 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  ScrewModifierData *ltmd = reinterpret_cast<ScrewModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(ltmd, modifier);
+  return &MEM_new<ScrewModifierData>(__func__)->modifier;
 }
 
 /** Used for gathering edge connectivity. */
@@ -1130,7 +1129,9 @@ ModifierTypeInfo modifierType_Screw = {
         eModifierTypeFlag_SupportsEditmode | eModifierTypeFlag_EnableInEditmode,
     /*icon*/ ICON_MOD_SCREW,
 
-    /*copy_data*/ BKE_modifier_copydata_generic,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<ScrewModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<ScrewModifierData>,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -1139,9 +1140,7 @@ ModifierTypeInfo modifierType_Screw = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

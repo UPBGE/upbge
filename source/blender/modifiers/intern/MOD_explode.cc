@@ -54,10 +54,9 @@ static Array<int, 0> *facepa_array(ExplodeModifierData *emd)
   return static_cast<Array<int, 0> *>(emd->facepa);
 }
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  ExplodeModifierData *emd = reinterpret_cast<ExplodeModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(emd, modifier);
+  return &MEM_new<ExplodeModifierData>(__func__)->modifier;
 }
 static void free_data(ModifierData *md)
 {
@@ -67,17 +66,15 @@ static void free_data(ModifierData *md)
     MEM_delete(facepa_array(emd));
     emd->facepa = nullptr;
   }
+  MEM_delete(emd);
 }
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
-#if 0
-  const ExplodeModifierData *emd = (const ExplodeModifierData *)md;
-#endif
-  ExplodeModifierData *temd = reinterpret_cast<ExplodeModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  ExplodeModifierData *temd = MEM_new<ExplodeModifierData>(
+      __func__, *reinterpret_cast<const ExplodeModifierData *>(md));
 
   temd->facepa = nullptr;
+  return &temd->modifier;
 }
 static bool depends_on_time(Scene * /*scene*/, ModifierData * /*md*/)
 {
@@ -1224,7 +1221,9 @@ ModifierTypeInfo modifierType_Explode = {
     /*type*/ ModifierTypeType::Constructive,
     /*flags*/ eModifierTypeFlag_AcceptsMesh,
     /*icon*/ ICON_MOD_EXPLODE,
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -1233,9 +1232,7 @@ ModifierTypeInfo modifierType_Explode = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ depends_on_time,

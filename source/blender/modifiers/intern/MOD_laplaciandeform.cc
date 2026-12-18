@@ -724,23 +724,21 @@ static void LaplacianDeformModifier_do(
   }
 }
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  LaplacianDeformModifierData *lmd = reinterpret_cast<LaplacianDeformModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(lmd, modifier);
+  return &MEM_new<LaplacianDeformModifierData>(__func__)->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
   const LaplacianDeformModifierData *lmd = reinterpret_cast<const LaplacianDeformModifierData *>(
       md);
-  LaplacianDeformModifierData *tlmd = reinterpret_cast<LaplacianDeformModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  LaplacianDeformModifierData *tlmd = MEM_new<LaplacianDeformModifierData>(__func__, *lmd);
 
   implicit_sharing::copy_shared_pointer(
       lmd->vertexco, lmd->vertexco_sharing_info, &tlmd->vertexco, &tlmd->vertexco_sharing_info);
   tlmd->cache_system = nullptr;
+  return &tlmd->modifier;
 }
 
 static bool is_disabled(const Scene * /*scene*/, ModifierData *md, bool /*use_render_params*/)
@@ -782,6 +780,7 @@ static void free_data(ModifierData *md)
   }
   implicit_sharing::free_shared_data(&lmd->vertexco, &lmd->vertexco_sharing_info);
   lmd->verts_num = 0;
+  MEM_delete(lmd);
 }
 
 static void panel_draw(const bContext * /*C*/, Panel *panel)
@@ -865,7 +864,9 @@ ModifierTypeInfo modifierType_LaplacianDeform = {
     /*type*/ ModifierTypeType::OnlyDeform,
     /*flags*/ eModifierTypeFlag_AcceptsMesh | eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_MOD_MESHDEFORM,
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -874,9 +875,7 @@ ModifierTypeInfo modifierType_LaplacianDeform = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

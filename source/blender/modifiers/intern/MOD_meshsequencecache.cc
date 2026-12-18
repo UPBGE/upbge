@@ -58,24 +58,21 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  MeshSeqCacheModifierData *mcmd = reinterpret_cast<MeshSeqCacheModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(mcmd, modifier);
+  MeshSeqCacheModifierData *mcmd = MEM_new<MeshSeqCacheModifierData>(__func__);
   mcmd->read_flag = MOD_MESHSEQ_READ_ALL;
+  return &mcmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
-#if 0
-  const MeshSeqCacheModifierData *mcmd = (const MeshSeqCacheModifierData *)md;
-#endif
-  MeshSeqCacheModifierData *tmcmd = reinterpret_cast<MeshSeqCacheModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  MeshSeqCacheModifierData *tmcmd = MEM_new<MeshSeqCacheModifierData>(
+      __func__, *reinterpret_cast<const MeshSeqCacheModifierData *>(md));
 
   tmcmd->reader = nullptr;
   tmcmd->reader_object_path[0] = '\0';
+  return &tmcmd->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -86,6 +83,7 @@ static void free_data(ModifierData *md)
     mcmd->reader_object_path[0] = '\0';
     BKE_cachefile_reader_free(mcmd->cache_file, &mcmd->reader);
   }
+  MEM_delete(mcmd);
 }
 
 static bool is_disabled(const Scene * /*scene*/, ModifierData *md, bool /*use_render_params*/)
@@ -433,7 +431,9 @@ ModifierTypeInfo modifierType_MeshSequenceCache = {
     (eModifierTypeFlag_AcceptsMesh | eModifierTypeFlag_AcceptsCVs),
     /*icon*/ ICON_MOD_MESHDEFORM, /* TODO: Use correct icon. */
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -442,9 +442,7 @@ ModifierTypeInfo modifierType_MeshSequenceCache = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ depends_on_time,

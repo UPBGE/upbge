@@ -37,28 +37,27 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  auto *emd = reinterpret_cast<GreasePencilEnvelopeModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(emd, modifier);
+  GreasePencilEnvelopeModifierData *emd = MEM_new<GreasePencilEnvelopeModifierData>(__func__);
   modifier::greasepencil::init_influence_data(&emd->influence, false);
+  return &emd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const auto *emd = reinterpret_cast<const GreasePencilEnvelopeModifierData *>(md);
-  auto *temd = reinterpret_cast<GreasePencilEnvelopeModifierData *>(target);
-
-  modifier::greasepencil::free_influence_data(&temd->influence);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilEnvelopeModifierData *temd = MEM_new<GreasePencilEnvelopeModifierData>(__func__,
+                                                                                     *emd);
   modifier::greasepencil::copy_influence_data(&emd->influence, &temd->influence, flag);
+  return &temd->modifier;
 }
 
 static void free_data(ModifierData *md)
 {
   auto *emd = reinterpret_cast<GreasePencilEnvelopeModifierData *>(md);
   modifier::greasepencil::free_influence_data(&emd->influence);
+  MEM_delete(emd);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -738,7 +737,9 @@ ModifierTypeInfo modifierType_GreasePencilEnvelope = {
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_SupportsMapping,
     /*icon*/ ICON_MOD_ENVELOPE,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -747,9 +748,7 @@ ModifierTypeInfo modifierType_GreasePencilEnvelope = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

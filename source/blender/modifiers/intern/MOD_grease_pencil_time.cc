@@ -43,31 +43,28 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  auto *tmd = reinterpret_cast<GreasePencilTimeModifierData *>(md);
+  GreasePencilTimeModifierData *tmd = MEM_new<GreasePencilTimeModifierData>(__func__);
 
-  INIT_DEFAULT_STRUCT_AFTER(tmd, modifier);
   modifier::greasepencil::init_influence_data(&tmd->influence, false);
 
   GreasePencilTimeModifierSegment *segment = MEM_new<GreasePencilTimeModifierSegment>(__func__);
   STRNCPY_UTF8(segment->name, DATA_("Segment"));
   tmd->segments_array = segment;
   tmd->segments_num = 1;
+  return &tmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const auto *tmd = reinterpret_cast<const GreasePencilTimeModifierData *>(md);
-  auto *tmmd = reinterpret_cast<GreasePencilTimeModifierData *>(target);
-
-  modifier::greasepencil::free_influence_data(&tmmd->influence);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilTimeModifierData *tmmd = MEM_new<GreasePencilTimeModifierData>(__func__, *tmd);
   modifier::greasepencil::copy_influence_data(&tmd->influence, &tmmd->influence, flag);
 
   tmmd->segments_array = static_cast<GreasePencilTimeModifierSegment *>(
       MEM_dupalloc(tmd->segments_array));
+  return &tmmd->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -76,6 +73,7 @@ static void free_data(ModifierData *md)
   modifier::greasepencil::free_influence_data(&tmd->influence);
 
   MEM_SAFE_DELETE(tmd->segments_array);
+  MEM_delete(tmd);
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -666,7 +664,9 @@ ModifierTypeInfo modifierType_GreasePencilTime = {
         eModifierTypeFlag_EnableInEditmode | eModifierTypeFlag_SupportsMapping,
     /*icon*/ ICON_MOD_TIME,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -675,9 +675,7 @@ ModifierTypeInfo modifierType_GreasePencilTime = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,
