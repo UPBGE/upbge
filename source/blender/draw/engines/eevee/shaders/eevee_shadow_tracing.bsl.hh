@@ -76,10 +76,10 @@ float shadow_pcf_uniform([[resource_table]] ShadowRenderData &srd,
   float3 right, up;
   make_orthonormal_basis(L, right, up);
 
-  const float kernel[9] = {1.0f, 2.0f, 1.0f,
-                           2.0f, 4.0f, 2.0f,
-                           1.0f, 2.0f, 1.0f};
-  const float kernel_sum = 16.0f;
+  const float pcf_kernel[9] = {1.0f, 2.0f, 1.0f,
+                               2.0f, 4.0f, 2.0f,
+                               1.0f, 2.0f, 1.0f};
+  const float pcf_kernel_sum = 16.0f;
 
   float vis_sum = 0.0f;
   int ki = 0;
@@ -100,10 +100,10 @@ float shadow_pcf_uniform([[resource_table]] ShadowRenderData &srd,
          * Smoothstep from 0 (fully shadowed) to softness (fully lit). */
         vis = 1.0f - saturate(smoothstep(0.0f, softness, d));
       }
-      vis_sum += vis * kernel[ki++];
+      vis_sum += vis * pcf_kernel[ki++];
     }
   }
-  return saturate(vis_sum / kernel_sum);
+  return saturate(vis_sum / pcf_kernel_sum);
 }
 /* End of UPBGE PCF path. */
 
