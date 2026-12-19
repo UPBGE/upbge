@@ -189,6 +189,7 @@ static void game_voxelize_codegen(void *thunk, GPUMaterial *mat, GPUCodegenOutpu
 
   gpu::shader::ShaderCreateInfo &info = create_info_get(codegen);
   additional_info_swap(info, "eevee_surf_capture_infos_", "eevee_game_surf_voxelize_infos_");
+  info.builtins(gpu::shader::BuiltinBits::TEXTURE_ATOMIC);
   fragment_set(info,
                "eevee_game_surf_voxelize.bsl.hh",
                "eevee_game_surf_voxelize",

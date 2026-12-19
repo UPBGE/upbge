@@ -45,8 +45,10 @@ using namespace draw;
 
 class GameInstance;
 
-/* Uniform buffer slot of GameDDGIData (`eevee_game_ddgi_uniform`). */
-#define GAME_DDGI_UBO_SLOT 8
+/* Storage buffer slot of GameDDGIData (`DDGIUniform`). Not a uniform buffer: UBO slot 8 is
+ * DRW_LAYER_ATTR_UBO_SLOT and Metal has no free UBO slot left (MTL_MAX_UBO). Not SSBO slot 8
+ * either, it is DRW_OBJ_ATTR_SLOT. Keep in sync with `DDGIUniform::ddgi_buf`. */
+#define GAME_DDGI_BUF_SLOT 13
 /* Sampler slot of the probe atlas (`eevee_game_ddgi_data`). */
 #define GAME_DDGI_ATLAS_TEX_SLOT PLANAR_PROBE_DEPTH_TEX_SLOT
 
@@ -76,7 +78,7 @@ class DDGIModule {
   /* The grid and its maps, for the surfaces sampling them. */
   template<typename PassT> void bind_resources(PassT &pass)
   {
-    pass.bind_ubo(GAME_DDGI_UBO_SLOT, &data_);
+    pass.bind_ssbo(GAME_DDGI_BUF_SLOT, &data_);
     const GPUSamplerState filter = {GPU_SAMPLER_FILTERING_LINEAR};
     pass.bind_texture(GAME_DDGI_ATLAS_TEX_SLOT, &atlas_ref_, filter);
   }
@@ -113,7 +115,7 @@ class DDGIModule {
   int visibility_phase_ = 0;
   uint32_t rng_state_ = 0x9E3779B9u;
 
-  UniformBuffer<GameDDGIData> data_ = {"DDGI.Data"};
+  StorageBuffer<GameDDGIData> data_ = {"DDGI.Data"};
 
   /* Voxels. */
   Texture voxel_albedo_tx_ = {"DDGI.VoxelAlbedo"};

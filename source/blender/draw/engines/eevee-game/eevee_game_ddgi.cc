@@ -77,7 +77,7 @@ void DDGIModule::begin_sync()
   voxel_ps_.bind_image(0, &voxel_albedo_tx_);
   voxel_ps_.bind_image(1, &voxel_emission_tx_);
   voxel_ps_.bind_image(2, &voxel_faces_tx_);
-  voxel_ps_.bind_ubo(GAME_DDGI_UBO_SLOT, &data_);
+  voxel_ps_.bind_ssbo(GAME_DDGI_BUF_SLOT, &data_);
   inst_.pipelines.eevee_globals_bind(voxel_ps_);
 }
 
@@ -300,7 +300,7 @@ void DDGIModule::frame_update()
     pass.bind_image("voxel_emission_img", &voxel_emission_tx_);
     pass.bind_image("voxel_faces_img", &voxel_faces_tx_);
     pass.bind_image("voxel_block_img", &voxel_block_tx_);
-    pass.bind_ubo(GAME_DDGI_UBO_SLOT, &data_);
+    pass.bind_ssbo(GAME_DDGI_BUF_SLOT, &data_);
     for (int i = 0; i < refresh_count_; i++) {
       pass.push_constant("cascade", refresh_cascades_[i]);
       pass.dispatch(math::divide_ceil(voxel_res_, int3(4)));
@@ -347,7 +347,7 @@ void DDGIModule::frame_update()
     pass.bind_ssbo("ddgi_update_buf", &update_buf_);
     pass.bind_ssbo("ddgi_ray_buf", &ray_buf_);
     pass.bind_image("atlas_img", &atlas_tx_);
-    pass.bind_ubo(GAME_DDGI_UBO_SLOT, &data_);
+    pass.bind_ssbo(GAME_DDGI_BUF_SLOT, &data_);
     if (!visibility) {
       /* The relocation of the probes out of the voxels holding a surface. */
       pass.bind_texture("voxel_faces_tx", &voxel_faces_tx_);

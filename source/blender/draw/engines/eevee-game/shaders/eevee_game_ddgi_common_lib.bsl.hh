@@ -59,10 +59,10 @@ float3 ddgi_octahedral_decode(float2 uv)
   return normalize(n);
 }
 
-/* The placement of the probes (DDGIModule). A uniform buffer slot neither the draw manager nor
- * EEVEE's surface interface uses. */
+/* The placement of the probes (DDGIModule). A storage buffer slot neither the draw manager nor
+ * EEVEE's surface interface uses (see GAME_DDGI_BUF_SLOT). */
 struct DDGIUniform {
-  [[uniform(8)]] const GameDDGIData &ddgi_buf;
+  [[storage(13, read)]] const GameDDGIData &ddgi_buf;
 
   float spacing(int c) const
   {
