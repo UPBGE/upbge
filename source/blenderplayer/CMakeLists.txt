@@ -289,7 +289,7 @@ if(APPLE)
 
     if(WITH_DRACO)
       install(
-        PROGRAMS $<TARGET_FILE:extern_draco>
+        PROGRAMS $<TARGET_FILE:bf_intern_draco_bridge>
         DESTINATION ${PLAYER_TARGETDIR_VER}/scripts/addons_core/io_scene_gltf2
       )
     endif()

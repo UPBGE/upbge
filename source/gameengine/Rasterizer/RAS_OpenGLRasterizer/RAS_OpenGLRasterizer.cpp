@@ -31,10 +31,13 @@
 
 #include "RAS_OpenGLRasterizer.h"
 
-#include <epoxy/gl.h>
+#ifdef WITH_OPENGL_BACKEND
+#  include <epoxy/gl.h>
+#endif
 
 #include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
+#include "GPU_platform.hh"
 
 #include "CM_Message.h"
 
@@ -75,11 +78,17 @@ unsigned int *RAS_OpenGLRasterizer::MakeScreenshot(int x, int y, int width, int 
 
 const unsigned char *RAS_OpenGLRasterizer::GetGraphicsCardVendor()
 {
+#ifdef WITH_OPENGL_BACKEND
   return (unsigned char *)glGetString(GL_VENDOR);
+#else
+  /* No OpenGL available (e.g. macOS, Metal only). */
+  return (const unsigned char *)GPU_platform_vendor();
+#endif
 }
 
 void RAS_OpenGLRasterizer::PrintHardwareInfo()
 {
+#ifdef WITH_OPENGL_BACKEND
   if (GPU_backend_get_type() == GPU_BACKEND_OPENGL) {
     CM_Message("GL_VENDOR: " << glGetString(GL_VENDOR));
     CM_Message("GL_RENDERER: " << glGetString(GL_RENDERER));
@@ -150,4 +159,5 @@ void RAS_OpenGLRasterizer::PrintHardwareInfo()
     CM_Message(" GL_ARB_draw_instanced supported?  "
                << (epoxy_has_gl_extension("GL_ARB_draw_instanced") ? "yes." : "no."));
   }
+#endif
 }

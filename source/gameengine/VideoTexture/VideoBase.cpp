@@ -12,7 +12,9 @@
 
 #include "VideoBase.h"
 
-#include <epoxy/gl.h>
+#ifdef WITH_OPENGL_BACKEND
+#  include <epoxy/gl.h>
+#endif
 
 #include "FilterSource.h"
 
