@@ -209,7 +209,13 @@ struct _mtl_sampler {
   {
     return texture->sample(*samp, coord, lod_bias);
   }
-  NON_ARRAY_FN DataVec sample_lod(FltCoord coord, level lod, IntDeriv offset = {0}) const
+  /* UPBGE: Cube textures do not support sampling with an offset. Overload without offset; the
+   * variant below has no default offset to avoid an ambiguous call. */
+  NON_ARRAY_FN DataVec sample_lod(FltCoord coord, level lod) const
+  {
+    return texture->sample(*samp, coord, lod);
+  }
+  NON_ARRAY_FN DataVec sample_lod(FltCoord coord, level lod, IntDeriv offset) const
   {
     return texture->sample(*samp, coord, lod, offset);
   }
@@ -255,7 +261,13 @@ struct _mtl_sampler {
   {
     return texture->sample(*samp, uv_mask(coord), layer_mask(coord), lod_bias);
   }
-  ARRAY_FN DataVec sample_lod(FltCoord coord, level lod, IntDeriv offset = {0}) const
+  /* UPBGE: Cube textures do not support sampling with an offset. Overload without offset; the
+   * variant below has no default offset to avoid an ambiguous call. */
+  ARRAY_FN DataVec sample_lod(FltCoord coord, level lod) const
+  {
+    return texture->sample(*samp, uv_mask(coord), layer_mask(coord), lod);
+  }
+  ARRAY_FN DataVec sample_lod(FltCoord coord, level lod, IntDeriv offset) const
   {
     return texture->sample(*samp, uv_mask(coord), layer_mask(coord), lod, offset);
   }

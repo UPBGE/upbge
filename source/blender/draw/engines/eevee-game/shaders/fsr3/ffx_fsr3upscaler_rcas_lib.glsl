@@ -176,7 +176,9 @@ void FsrRcasF(float &pixR,  // Output values, non-vector so port between RcasFil
     void CurrFilter(uint2 pos)
     {
         float3 c;
-        FsrRcasF(c.r, c.g, c.b, pos, RCASConfig());
+        float r = 0.0f, g = 0.0f, b = 0.0f;
+        FsrRcasF(r, g, b, pos, RCASConfig());
+        c = float3(r, g, b);
 
         c /= Exposure();
 
