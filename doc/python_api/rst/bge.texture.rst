@@ -99,9 +99,11 @@ Examples
 Video classes
 *************
 
-.. class:: VideoFFmpeg(file, capture=-1, rate=25.0, width=0, height=0)
+.. class:: VideoFFmpeg(file, capture=-1, rate=25.0, width=0, height=0, background=False)
 
    FFmpeg video source, used for video files, video captures, or video streams.
+   Video files are read through Blender's movie module and decoded on the GPU (Vulkan)
+   when possible, with a fallback to the CPU.
 
    :arg file: Path to the video to load; if capture >= 0 on Windows, this parameter will not be used.
    :type file: str
@@ -113,6 +115,9 @@ Video classes
    :type width: int
    :arg height: Capture height. (optional, used only if capture >= 0)
    :type height: int
+   :arg background: Open the file in a background thread, without blocking the game.
+      Check :attr:`ready` before using the video. (optional, only for video files)
+   :type background: bool
 
    .. attribute:: status
 
@@ -120,6 +125,55 @@ Video classes
 
       :type: int
       :value: see `FFmpeg Video and Image Status`_.
+
+   .. attribute:: ready
+
+      True when the file is open. Useful after creating the video with ``background=True``. (readonly)
+
+      :type: bool
+
+   .. attribute:: hardwareDecode
+
+      True when the video is decoded on the GPU. (readonly)
+
+      :type: bool
+
+   .. attribute:: audio
+
+      Play the sound track of the file.
+
+      :type: bool
+
+   .. attribute:: audioVolume
+
+      Volume of the sound, from 0.0 to 1.0.
+
+      :type: float
+
+   .. attribute:: audioDelay
+
+      Seconds the sound is delayed with respect to the picture.
+
+      :type: float
+
+   .. attribute:: audioHandle
+
+      Sound actuator whose clock the video follows.
+
+      :type: :class:`~bge.types.KX_SoundActuator` or None
+
+   .. attribute:: syncMode
+
+      Clock the video follows. (readonly)
+
+      :type: int
+      :value: see `Video Sync Modes`_.
+
+   .. attribute:: onEnd
+
+      Function called as ``function(video)`` when the video reaches its end, or None.
+
+      :type: callable or None
 
    .. attribute:: range
 
@@ -223,6 +277,19 @@ Video classes
       :return: Whether the video was playing.
       :rtype: bool
 
+   .. method:: addCue(seconds, function)
+
+      Call ``function(video)`` when the video passes that time.
+
+      :arg seconds: Time in seconds from the start of the video.
+      :type seconds: float
+      :arg function: Function to call.
+      :type function: callable
+
+   .. method:: clearCues()
+
+      Remove all the cues.
+
    .. method:: refresh(buffer=None, format="RGBA", timestamp=-1.0)
 
       Refresh video - get its status and optionally copy the frame to an external buffer.
@@ -238,6 +305,62 @@ Video classes
       :type timestamp: float
       :return: see `FFmpeg Video and Image Status`_.
       :rtype: int
+
+.. class:: VideoGroup(videos)
+
+   Group of video files that share one clock, so they start and stay together.
+
+   :arg videos: The videos of the group, all of them video files.
+   :type videos: list of :class:`~bge.texture.VideoFFmpeg`
+
+   .. attribute:: time
+
+      Seconds since the start of the group. (readonly)
+
+      :type: float
+
+   .. attribute:: duration
+
+      Length of the longest video. (readonly)
+
+      :type: float
+
+   .. attribute:: ready
+
+      True when all the videos can start. (readonly)
+
+      :type: bool
+
+   .. attribute:: playing
+
+      True when the clock of the group runs. (readonly)
+
+      :type: bool
+
+   .. attribute:: loop
+
+      Start over at the end.
+
+      :type: bool
+
+   .. method:: play()
+
+      Start or resume all the videos together.
+
+   .. method:: pause()
+
+      Pause all the videos.
+
+   .. method:: stop()
+
+      Stop and go back to the first picture.
+
+   .. method:: seek(seconds)
+
+      Move all the videos to that time.
+
+      :arg seconds: Time in seconds from the start.
+      :type seconds: float
 
 
 *************
@@ -1227,6 +1350,20 @@ Texture classes
 
       Close dynamic texture and restore original.
 
+   .. attribute:: playlist
+
+      Videos played one after another. The next one is prepared in the background
+      while the current one plays, so there is no gap between them.
+      Setting it makes the first video the source of the texture.
+
+      :type: list of :class:`~bge.texture.VideoFFmpeg`
+
+   .. attribute:: playlistLoop
+
+      Start the playlist again when the last video ends.
+
+      :type: bool
+
    .. attribute:: mipmap
 
       Mipmap texture.
@@ -1649,6 +1786,23 @@ FFmpeg Video and Image Status
 .. data:: SOURCE_PLAYING
 
 .. data:: SOURCE_STOPPED
+
+Video Sync Modes
+================
+
+Value of :attr:`VideoFFmpeg.syncMode`.
+
+.. data:: SYNC_NONE
+
+   The video runs on its own clock.
+
+.. data:: SYNC_AUDIO
+
+   The video follows the clock of its own sound track.
+
+.. data:: SYNC_ACTUATOR
+
+   The video follows a sound actuator, see :attr:`VideoFFmpeg.audioHandle`.
 
 
 Image Blending Modes

@@ -14,6 +14,7 @@ set(INC
   ../SceneGraph
   ../../blender/editors/include
   ../../blender/gpu/intern
+  ../../blender/imbuf/movie
   ../../blender/imbuf/movie/intern
   ../../blender/makesrna
   ../../blender/python
@@ -42,8 +43,12 @@ set(SRC
   PyTypeList.cpp
   Texture.cpp
   DeckLink.cpp
+  VideoAudio.cpp
   VideoBase.cpp
+  VideoBridge.cpp
+  VideoGroup.cpp
   VideoFFmpeg.cpp
+  VideoHardware.cpp
   VideoDeckLink.cpp
   blendVideoTex.cpp
 
@@ -62,8 +67,12 @@ set(SRC
   PyTypeList.h
   Texture.h
   DeckLink.h
+  VideoAudio.h
   VideoBase.h
+  VideoBridge.h
+  VideoGroup.h
   VideoFFmpeg.h
+  VideoHardware.h
   VideoDeckLink.h
 )
 
@@ -77,6 +86,7 @@ set(LIB
   PRIVATE bf::draw
   PRIVATE bf::gpu
   PRIVATE bf::imbuf
+  PRIVATE bf::imbuf::movie
   PRIVATE bf::intern::guardedalloc
   PRIVATE bf::render
   ge_scenegraph
@@ -87,6 +97,13 @@ if(WITH_OPENGL_BACKEND)
     PRIVATE bf::dependencies::epoxy
   )
   add_definitions(-DWITH_OPENGL_BACKEND)
+endif()
+
+if(WITH_VULKAN_BACKEND)
+  list(APPEND INC_SYS
+    ${VULKAN_INCLUDE_DIRS}
+  )
+  add_definitions(-DWITH_VULKAN_BACKEND)
 endif()
 
 if(WITH_GAMEENGINE_DECKLINK)
@@ -101,6 +118,21 @@ if(WIN32)
     list(APPEND LIB
       bf_intern_gpudirect
     )
+endif()
+
+if(WITH_AUDASPACE)
+  list(APPEND INC_SYS
+    ${AUDASPACE_C_INCLUDE_DIRS}
+  )
+  if(WITH_PYTHON)
+    list(APPEND INC_SYS
+      ${AUDASPACE_PY_INCLUDE_DIRS}
+    )
+  endif()
+  list(APPEND LIB
+    ${AUDASPACE_C_LIBRARIES}
+  )
+  add_definitions(-DWITH_AUDASPACE)
 endif()
 
 if(WITH_CODEC_FFMPEG)

@@ -215,6 +215,17 @@ void SCA_SoundActuator::ProcessReplica()
 #endif  // WITH_AUDASPACE
 }
 
+bool SCA_SoundActuator::GetPlaybackPosition(double &r_position) const
+{
+#ifdef WITH_AUDASPACE
+  if (m_handle && m_handle->getStatus() == aud::STATUS_PLAYING) {
+    r_position = m_handle->getPosition();
+    return true;
+  }
+#endif  // WITH_AUDASPACE
+  return false;
+}
+
 bool SCA_SoundActuator::Update(double curtime)
 {
   bool result = false;

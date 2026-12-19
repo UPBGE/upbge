@@ -7,7 +7,16 @@
 
 #ifdef WITH_FFMPEG
 
+#  include "KX_Globals.h"
+#  include "KX_KetsjiEngine.h"
 #  include "VideoFFmpeg.h"
+
+#  include <cmath>
+#  include <iostream>
+#  include <set>
+
+#  include "SCA_SoundActuator.h"
+#  include "VideoAudio.h"
 
 // INT64_C fix for some linux machines (C99ism)
 #  ifndef __STDC_CONSTANT_MACROS
@@ -26,7 +35,7 @@
 #  include "BLI_string.hh"
 #  include "BLI_task_c.hh"
 #  include "BLI_time.hh"
-#  include "movie_util.hh"
+#  include "MOV_read.hh"
 
 
 extern "C" {
@@ -38,6 +47,9 @@ using namespace blender;
 
 // default framerate
 const double defFrameRate = 25.0;
+
+/* Videos that hold a GPU decoder or a sound. */
+static std::set<VideoFFmpeg *> engineVideos;
 
 // macro for exception handling and logging
 #  define CATCH_EXCP \
@@ -52,15 +64,9 @@ const double defFrameRate = 25.0;
 // constructor
 VideoFFmpeg::VideoFFmpeg(HRESULT *hRslt)
     : VideoBase(),
-      m_formatCtx(nullptr),
-      m_codecCtx(nullptr),
-      m_frame(nullptr),
-      m_frameDeinterlaced(nullptr),
       m_frameRGB(nullptr),
-      m_imgConvertCtx(nullptr),
       m_deinterlace(false),
       m_preseek(0),
-      m_videoStream(-1),
       m_baseFrameRate(25.0),
       m_lastFrame(-1),
       m_eof(false),
@@ -78,6 +84,21 @@ VideoFFmpeg::VideoFFmpeg(HRESULT *hRslt)
 {
   // set video format
   m_format = RGB24;
+  m_hardware = nullptr;
+  m_frameHW = nullptr;
+  m_frameCurrent = nullptr;
+  m_serial = 0;
+  m_gpuRequest = false;
+  m_gpuAvail = false;
+  m_sound = nullptr;
+  m_audioEnabled = false;
+  m_audioVolume = 1.0f;
+  m_audioDelay = 0.0f;
+  m_actuator = nullptr;
+  m_soundTime = 0.0;
+  m_soundWall = 0.0;
+  m_clockStarted = false;
+  m_firstRequest = -1.0;
   // force flip because ffmpeg always return the image in the wrong orientation for texture
   setFlip(true);
   // construction is OK
@@ -85,8 +106,6 @@ VideoFFmpeg::VideoFFmpeg(HRESULT *hRslt)
   pthread_mutex_init(&m_cacheMutex, nullptr);
   BLI_listbase_clear(&m_frameCacheFree);
   BLI_listbase_clear(&m_frameCacheBase);
-  BLI_listbase_clear(&m_packetCacheFree);
-  BLI_listbase_clear(&m_packetCacheBase);
 }
 
 // destructor
@@ -100,39 +119,35 @@ void VideoFFmpeg::refresh(void)
   if (m_isImage)
     return;
   m_avail = false;
+  m_gpuAvail = false;
 }
 
 // release components
 bool VideoFFmpeg::release()
 {
+  if (m_opening) {
+    m_opening->thread.join();
+    freeStream(m_opening->stream);
+    m_opening.reset();
+  }
+  setClock(nullptr);
+  setOnEnd(nullptr);
+  clearCues();
+  for (PyObject *callback : m_events) {
+    Py_DECREF(callback);
+  }
+  m_events.clear();
   // release
   stopCache();
+  freeReader();
+  setAudio(false);
+  setActuator(nullptr);
+  engineVideos.erase(this);
 
-  if (m_codecCtx) {
-    avcodec_free_context(&m_codecCtx);
-    m_codecCtx = nullptr;
-  }
-  if (m_formatCtx) {
-    avformat_close_input(&m_formatCtx);
-    m_formatCtx = nullptr;
-  }
-  if (m_frame) {
-    av_frame_free(&m_frame);
-    m_frame = nullptr;
-  }
-  if (m_frameDeinterlaced) {
-    MEM_delete(m_frameDeinterlaced->data[0]);
-    av_frame_free(&m_frameDeinterlaced);
-    m_frameDeinterlaced = nullptr;
-  }
   if (m_frameRGB) {
     MEM_delete(m_frameRGB->data[0]);
     av_frame_free(&m_frameRGB);
     m_frameRGB = nullptr;
-  }
-  if (m_imgConvertCtx) {
-    sws_freeContext(m_imgConvertCtx);
-    m_imgConvertCtx = nullptr;
   }
   m_status = SourceStopped;
   m_lastFrame = -1;
@@ -143,31 +158,189 @@ AVFrame *VideoFFmpeg::allocFrameRGB()
 {
   AVFrame *frame;
   frame = av_frame_alloc();
-  if (m_format == RGBA32) {
-    av_image_fill_arrays(
-        frame->data,
-        frame->linesize,
-        (uint8_t *)MEM_new_zeroed(
-            av_image_get_buffer_size(AV_PIX_FMT_RGBA, m_codecCtx->width, m_codecCtx->height, 1),
-            "ffmpeg rgba"),
-        AV_PIX_FMT_RGBA,
-        m_codecCtx->width,
-        m_codecCtx->height,
-        1);
-  }
-  else {
-    av_image_fill_arrays(
-        frame->data,
-        frame->linesize,
-        (uint8_t *)MEM_new_zeroed(
-            av_image_get_buffer_size(AV_PIX_FMT_RGB24, m_codecCtx->width, m_codecCtx->height, 1),
-            "ffmpeg rgb"),
-        AV_PIX_FMT_RGB24,
-        m_codecCtx->width,
-        m_codecCtx->height,
-        1);
-  }
+  const AVPixelFormat format = (m_format == RGBA32) ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24;
+  const int width = frameWidth();
+  const int height = frameHeight();
+  av_image_fill_arrays(
+      frame->data,
+      frame->linesize,
+      (uint8_t *)MEM_new_zeroed(av_image_get_buffer_size(format, width, height, 1), "ffmpeg rgb"),
+      format,
+      width,
+      height,
+      1);
   return frame;
+}
+
+/* -------------------------------------------------------------------- */
+/* Reading with the movie module. */
+
+int VideoFFmpeg::frameWidth() const
+{
+  return MOV_get_image_width(m_reader);
+}
+
+int VideoFFmpeg::frameHeight() const
+{
+  return MOV_get_image_height(m_reader);
+}
+
+void VideoFFmpeg::setDeinterlace(bool deinterlace)
+{
+  m_deinterlace = deinterlace;
+  if (m_reader) {
+    MOV_set_deinterlace(m_reader, deinterlace);
+  }
+}
+
+void VideoFFmpeg::configureDecoder(AVCodecContext *codecCtx, void *data)
+{
+  Stream *stream = static_cast<Stream *>(data);
+  AVCodecParameters *codecpar = avcodec_parameters_alloc();
+  avcodec_parameters_from_context(codecpar, codecCtx);
+  stream->hardware = VideoHardware::create(codecpar, *stream->renderer);
+  avcodec_parameters_free(&codecpar);
+  if (stream->hardware) {
+    /* The GPU does the work, more threads only hold more frames. */
+    codecCtx->thread_count = 1;
+    /* The movie module keeps two frames, the others are released as soon as they are copied. */
+    codecCtx->extra_hw_frames = 6;
+    stream->hardware->attach(codecCtx);
+  }
+}
+
+/* FFmpeg reports that http sources can be seeked, but it is really not desirable. */
+static bool isNetworkStream(const char *filename)
+{
+  return !strncmp(filename, "http://", 7) || !strncmp(filename, "rtsp://", 7);
+}
+
+void VideoFFmpeg::freeStream(Stream &stream)
+{
+  /* The decoder of the reader holds frames of the device. */
+  MOV_close(stream.reader);
+  stream.reader = nullptr;
+  av_buffer_unref(&stream.frames);
+  delete stream.hardware;
+  stream.hardware = nullptr;
+}
+
+bool VideoFFmpeg::openDecoder(const char *filename,
+                              const MovieDecodeParams &device,
+                              const VideoHardware::Renderer *renderer,
+                              Stream &r_stream)
+{
+  MovieDecodeParams params = device;
+  params.r_error = &r_stream.error;
+
+  if (renderer) {
+    r_stream.renderer = renderer;
+    params.configure_decoder = configureDecoder;
+    params.user_data = &r_stream;
+    r_stream.reader = MOV_open_decoder(filename, params);
+    /* The first frame tells whether the GPU really decodes. */
+    if (r_stream.reader && r_stream.hardware) {
+      const bool sequential = isNetworkStream(filename) || !MOV_is_seekable(r_stream.reader);
+      AVFrame *first = sequential ? MOV_decode_next_frame_av(r_stream.reader) :
+                                    MOV_decode_frame_av(r_stream.reader, 0);
+      if (first && first->format == AV_PIX_FMT_VULKAN) {
+        r_stream.frames = av_buffer_ref(first->hw_frames_ctx);
+      }
+      av_frame_free(&first);
+    }
+    if (r_stream.frames == nullptr) {
+      /* Let the module choose the decoder, the native one may not decode on the CPU. */
+      freeStream(r_stream);
+      params.configure_decoder = nullptr;
+    }
+    r_stream.renderer = nullptr;
+  }
+  if (r_stream.reader == nullptr) {
+    r_stream.reader = MOV_open_decoder(filename, params);
+  }
+  return r_stream.reader != nullptr;
+}
+
+bool VideoFFmpeg::finishStream(Stream &stream,
+                               const char *filename,
+                               const MovieDecodeParams &device)
+{
+  m_hardware = stream.hardware;
+  stream.hardware = nullptr;
+  /* Besides the cache: the current frame, and a margin so a shared image is not written right
+   * after being released. */
+  if (m_hardware && !m_hardware->prepare(stream.frames, cacheSize() + 3)) {
+    MOV_close(stream.reader);
+    av_buffer_unref(&stream.frames);
+    delete m_hardware;
+    m_hardware = nullptr;
+    stream.reader = MOV_open_decoder(filename, device);
+  }
+  av_buffer_unref(&stream.frames);
+  m_reader = stream.reader;
+  stream.reader = nullptr;
+  if (m_reader == nullptr) {
+    return false;
+  }
+
+  MOV_set_deinterlace(m_reader, m_deinterlace);
+  m_sequential = device.input_format != nullptr || m_isImage || isNetworkStream(filename) ||
+                 !MOV_is_seekable(m_reader);
+  m_readerNext = 0;
+  if (m_hardware) {
+    engineVideos.insert(this);
+    m_frameHW = av_frame_alloc();
+    m_frameCurrent = av_frame_alloc();
+  }
+  m_baseFrameRate = MOV_get_fps(m_reader);
+  if (m_baseFrameRate <= 0.0) {
+    m_baseFrameRate = defFrameRate;
+  }
+  m_format = RGBA32;
+  m_frameRGB = allocFrameRGB();
+  m_clockStarted = false;
+  m_firstRequest = -1.0;
+  return true;
+}
+
+bool VideoFFmpeg::openReader(const char *filename, const MovieDecodeParams &device)
+{
+  MovieDecodeParams params = device;
+  params.ib_flags = m_deinterlace ? ImBufFlags::Deinterlace : ImBufFlags::Zero;
+
+  /* Decode on the GPU when possible, only for files and streams. */
+  VideoHardware::Renderer renderer;
+  const bool gpu = params.input_format == nullptr && !m_isImage &&
+                   VideoHardware::renderer(renderer);
+  Stream stream;
+  if (!openDecoder(filename, params, gpu ? &renderer : nullptr, stream)) {
+    std::cout << "VideoTexture: " << stream.error << std::endl;
+    return false;
+  }
+  return finishStream(stream, filename, params);
+}
+
+bool VideoFFmpeg::readFrame(long position, AVFrame *target)
+{
+  if (m_hardware) {
+    AVFrame *frame = m_sequential ? MOV_decode_next_frame_av(m_reader) :
+                                    MOV_decode_frame_av(m_reader, int(position));
+    if (!frame) {
+      return false;
+    }
+    av_frame_unref(target);
+    av_frame_move_ref(target, frame);
+    av_frame_free(&frame);
+    m_hardware->stage(target);
+    return true;
+  }
+  /* Top row first, the flip is done by the texture. */
+  if (m_sequential) {
+    return MOV_decode_next_frame_to_buffer(
+        m_reader, target->data[0], frameWidth(), frameHeight(), false);
+  }
+  return MOV_decode_frame_to_buffer(
+      m_reader, int(position), target->data[0], frameWidth(), frameHeight(), false);
 }
 
 // set initial parameters
@@ -179,299 +352,81 @@ void VideoFFmpeg::initParams(short width, short height, float rate, bool image)
   m_isImage = image;
 }
 
-int VideoFFmpeg::openStream(const char *filename,
-                            const AVInputFormat *inputFormat,
-                            AVDictionary **formatParams)
-{
-  int i, video_stream_index;
-
-  const AVCodec *pCodec;
-  AVFormatContext *pFormatCtx = nullptr;
-  AVCodecContext *pCodecCtx;
-  AVStream *video_stream;
-
-# ifdef FF_API_AVIOFORMAT  // To be removed after ffmpeg5 library update
-  if (avformat_open_input(&pFormatCtx, filename, (AVInputFormat *)inputFormat, formatParams) != 0) {
-    if (avformat_open_input(&pFormatCtx, filename, (AVInputFormat *)inputFormat, nullptr) != 0) {
-# else
-  if (avformat_open_input(&pFormatCtx, filename, inputFormat, formatParams) != 0) {
-    if (avformat_open_input(&pFormatCtx, filename, inputFormat, nullptr) != 0) {
-# endif
-      return -1;
-    }
-    else {
-      std::cout << "blender::Camera capture: Format not compatible. Capture in default camera format"
-                << std::endl;
-    }
-  }
-
-  if (avformat_find_stream_info(pFormatCtx, nullptr) < 0) {
-    avformat_close_input(&pFormatCtx);
-    return -1;
-  }
-
-  av_dump_format(pFormatCtx, 0, filename, 0);
-
-  /* Find the video stream */
-  video_stream_index = -1;
-
-  for (i = 0; i < pFormatCtx->nb_streams; i++) {
-    if (pFormatCtx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
-      video_stream_index = i;
-      break;
-    }
-  }
-
-  if (video_stream_index == -1) {
-    avformat_close_input(&pFormatCtx);
-    return -1;
-  }
-
-  video_stream = pFormatCtx->streams[video_stream_index];
-
-  /* Find the decoder for the video stream */
-  pCodec = avcodec_find_decoder(video_stream->codecpar->codec_id);
-  if (pCodec == nullptr) {
-    avformat_close_input(&pFormatCtx);
-    return -1;
-  }
-
-  pCodecCtx = avcodec_alloc_context3(nullptr);
-  avcodec_parameters_to_context(pCodecCtx, video_stream->codecpar);
-  pCodecCtx->workaround_bugs = FF_BUG_AUTODETECT;
-
-  if (pCodec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
-    pCodecCtx->thread_count = 0;
-  }
-  else {
-    pCodecCtx->thread_count = BLI_system_thread_count();
-  }
-
-  if (pCodec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-    pCodecCtx->thread_type = FF_THREAD_FRAME;
-  }
-  else if (pCodec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
-    pCodecCtx->thread_type = FF_THREAD_SLICE;
-  }
-
-  if (avcodec_open2(pCodecCtx, pCodec, nullptr) < 0) {
-    avformat_close_input(&pFormatCtx);
-    return -1;
-  }
-  if (pCodecCtx->pix_fmt == AV_PIX_FMT_NONE) {
-    avcodec_free_context(&pCodecCtx);
-    avformat_close_input(&pFormatCtx);
-    return -1;
-  }
-  m_baseFrameRate = av_q2d(av_guess_frame_rate(pFormatCtx, video_stream, nullptr));
-
-  if (m_baseFrameRate <= 0.0) {
-    m_baseFrameRate = defFrameRate;
-  }
-
-  m_codecCtx = pCodecCtx;
-  m_formatCtx = pFormatCtx;
-  m_videoStream = video_stream_index;
-  m_frame = av_frame_alloc();
-  m_frameDeinterlaced = av_frame_alloc();
-
-  // allocate buffer if deinterlacing is required
-  av_image_fill_arrays(
-      m_frameDeinterlaced->data,
-      m_frameDeinterlaced->linesize,
-      (uint8_t *)MEM_new_zeroed(
-          av_image_get_buffer_size(m_codecCtx->pix_fmt, m_codecCtx->width, m_codecCtx->height, 1),
-          "ffmpeg deinterlace"),
-      m_codecCtx->pix_fmt,
-      m_codecCtx->width,
-      m_codecCtx->height,
-      1);
-
-  // check if the pixel format supports Alpha
-  if (m_codecCtx->pix_fmt == AV_PIX_FMT_RGB32 || m_codecCtx->pix_fmt == AV_PIX_FMT_BGR32 ||
-      m_codecCtx->pix_fmt == AV_PIX_FMT_RGB32_1 || m_codecCtx->pix_fmt == AV_PIX_FMT_BGR32_1) {
-    // allocate buffer to store final decoded frame
-    m_format = RGBA32;
-    // allocate sws context
-    m_imgConvertCtx = sws_getContext(m_codecCtx->width,
-                                     m_codecCtx->height,
-                                     m_codecCtx->pix_fmt,
-                                     m_codecCtx->width,
-                                     m_codecCtx->height,
-                                     AV_PIX_FMT_RGBA,
-                                     SWS_FAST_BILINEAR,
-                                     nullptr,
-                                     nullptr,
-                                     nullptr);
-  }
-  else {
-    // allocate buffer to store final decoded frame
-    m_format = RGB24;
-    // allocate sws context
-    m_imgConvertCtx = sws_getContext(m_codecCtx->width,
-                                     m_codecCtx->height,
-                                     m_codecCtx->pix_fmt,
-                                     m_codecCtx->width,
-                                     m_codecCtx->height,
-                                     AV_PIX_FMT_RGB24,
-                                     SWS_FAST_BILINEAR,
-                                     nullptr,
-                                     nullptr,
-                                     nullptr);
-  }
-  m_frameRGB = allocFrameRGB();
-
-  if (!m_imgConvertCtx) {
-    avcodec_free_context(&m_codecCtx);
-    m_codecCtx = nullptr;
-    avformat_close_input(&m_formatCtx);
-    m_formatCtx = nullptr;
-    av_frame_free(&m_frame);
-    m_frame = nullptr;
-    MEM_delete(m_frameDeinterlaced->data[0]);
-    av_frame_free(&m_frameDeinterlaced);
-    m_frameDeinterlaced = nullptr;
-    MEM_delete(m_frameRGB->data[0]);
-    av_frame_free(&m_frameRGB);
-    m_frameRGB = nullptr;
-    return -1;
-  }
-  return 0;
-}
-
 /*
- * This thread is used to load video frame asynchronously.
- * It provides a frame caching service.
- * The main thread is responsible for positioning the frame pointer in the
- * file correctly before calling startCache() which starts this thread.
- * The cache is organized in two layers: 1) a cache of 20-30 undecoded packets to keep
- * memory and CPU low 2) a cache of 5 decoded frames.
- * If the main thread does not find the frame in the cache (because the video has restarted
- * or because the GE is lagging), it stops the cache with StopCache() (this is a synchronous
- * function: it sends a signal to stop the cache thread and wait for confirmation), then
- * change the position in the stream and restarts the cache thread.
+ * Thread that decodes ahead into a cache of frames. The render thread positions the reader by
+ * reading the first frame itself and then starts the thread, and does not wait for it afterwards:
+ * when the video restarts or the thread is late, the last picture stays until the next one is
+ * decoded. A late thread drops pictures to catch up.
  */
 void VideoFFmpeg::cacheThread(TaskPool *__restrict /*task_pool*/, void *data)
 {
   VideoFFmpeg *video = (VideoFFmpeg *)data;
-  // holds the frame that is being decoded
-  CacheFrame *currentFrame = nullptr;
-  CachePacket *cachePacket;
-  bool endOfFile = false;
-  int frameFinished = 0;
-  double timeBase = av_q2d(video->m_formatCtx->streams[video->m_videoStream]->time_base);
-  int64_t startTs = video->m_formatCtx->streams[video->m_videoStream]->start_time;
-
-  if (startTs == AV_NOPTS_VALUE)
-    startTs = 0;
+  pthread_mutex_lock(&video->m_cacheMutex);
+  unsigned int generation = video->m_generation;
+  pthread_mutex_unlock(&video->m_cacheMutex);
+  bool ended = false;
 
   while (!video->m_stopThread) {
-    // packet cache is used solely by this thread, no need to lock
-    // In case the stream/file contains other stream than the one we are looking for,
-    // allow a bit of cycling to get rid quickly of those frames
-    frameFinished = 0;
-    while (!endOfFile &&
-           (cachePacket = video->m_packetCacheFree.first()) != nullptr &&
-           frameFinished < 25) {
-      // free packet => packet cache is not full yet, just read more
-      if (av_read_frame(video->m_formatCtx, &cachePacket->packet) >= 0) {
-        if (cachePacket->packet.stream_index == video->m_videoStream) {
-          BLI_remlink(&video->m_packetCacheFree, cachePacket);
-          BLI_addtail(&video->m_packetCacheBase, cachePacket);
-          break;
-        }
-        else {
-          // this is not a good packet for us, just leave it on free queue
-          // Note: here we could handle sound packet
-          av_packet_unref(&cachePacket->packet);
-          frameFinished++;
-        }
-      }
-      else {
-        if (video->m_isFile)
-          // this mark the end of the file
-          endOfFile = true;
-        // if we cannot read a packet, no need to continue
-        break;
-      }
+    pthread_mutex_lock(&video->m_cacheMutex);
+    if (generation != video->m_generation) {
+      generation = video->m_generation;
+      video->m_readerNext = video->m_seekTo;
+      ended = false;
     }
-    // frame cache is also used by main thread, lock
-    if (currentFrame == nullptr) {
-      // no current frame being decoded, take free one
+    const long wanted = video->m_wanted;
+    CacheFrame *frame = ended ? nullptr : video->m_frameCacheFree.first();
+    if (frame != nullptr) {
+      BLI_remlink(&video->m_frameCacheFree, frame);
+    }
+    pthread_mutex_unlock(&video->m_cacheMutex);
+
+    bool decoded = false;
+    if (frame != nullptr) {
+      /* The frames in between are decoded without being converted nor copied, or skipped by a
+       * seek when there is a key frame among them. */
+      if (!video->m_sequential && wanted > video->m_readerNext) {
+        video->m_readerNext = (wanted - video->m_readerNext > CACHE_SKIP_FAR) ?
+                                  wanted :
+                                  std::min(wanted, video->m_readerNext + CACHE_SKIP_STEP);
+      }
+      decoded = video->readFrame(video->m_readerNext, frame->frame);
+      /* A file that gives no frame has ended, the others may give one later. */
+      ended = !decoded && !video->m_sequential;
+      frame->generation = generation;
+      if (decoded) {
+        frame->framePosition = video->m_readerNext;
+        video->m_curPosition = video->m_readerNext++;
+      }
+      else if (ended) {
+        frame->framePosition = -1;
+      }
       pthread_mutex_lock(&video->m_cacheMutex);
-      if ((currentFrame = video->m_frameCacheFree.first()) != nullptr)
-        BLI_remlink(&video->m_frameCacheFree, currentFrame);
+      BLI_addtail((decoded || ended) ? &video->m_frameCacheBase : &video->m_frameCacheFree, frame);
       pthread_mutex_unlock(&video->m_cacheMutex);
     }
-    if (currentFrame != nullptr) {
-      // this frame is out of free and busy queue, we can manipulate it without locking
-      frameFinished = 0;
-      while (!frameFinished &&
-             (cachePacket = video->m_packetCacheBase.first()) != nullptr) {
-        BLI_remlink(&video->m_packetCacheBase, cachePacket);
-        // use m_frame because when caching, it is not used in main thread
-        // we can't use currentFrame directly because we need to convert to RGB first
-        avcodec_send_packet(video->m_codecCtx, &cachePacket->packet);
-        frameFinished = avcodec_receive_frame(video->m_codecCtx, video->m_frame) == 0;
-
-        if (frameFinished) {
-          AVFrame *input = video->m_frame;
-
-          /* This means the data wasnt read properly, this check stops crashing */
-          if (input->data[0] != 0 || input->data[1] != 0 || input->data[2] != 0 ||
-              input->data[3] != 0) {
-            if (video->m_deinterlace) {
-              if (ffmpeg_deinterlace((AVFrame *)video->m_frameDeinterlaced,
-                                       (const AVFrame *)video->m_frame,
-                                       video->m_codecCtx->pix_fmt,
-                                       video->m_codecCtx->width,
-                                       video->m_codecCtx->height) >= 0) {
-                input = video->m_frameDeinterlaced;
-              }
-            }
-            // convert to RGB24
-            sws_scale(video->m_imgConvertCtx,
-                      input->data,
-                      input->linesize,
-                      0,
-                      video->m_codecCtx->height,
-                      currentFrame->frame->data,
-                      currentFrame->frame->linesize);
-            // move frame to queue, this frame is necessarily the next one
-            video->m_curPosition = (long)((cachePacket->packet.dts - startTs) *
-                                              (video->m_baseFrameRate * timeBase) +
-                                          0.5);
-            currentFrame->framePosition = video->m_curPosition;
-            pthread_mutex_lock(&video->m_cacheMutex);
-            BLI_addtail(&video->m_frameCacheBase, currentFrame);
-            pthread_mutex_unlock(&video->m_cacheMutex);
-            currentFrame = nullptr;
-          }
-          av_frame_unref(video->m_frame);
-        }
-        av_packet_unref(&cachePacket->packet);
-        BLI_addtail(&video->m_packetCacheFree, cachePacket);
-      }
-      if (currentFrame && endOfFile) {
-        // no more packet and end of file => put a special frame that indicates that
-        currentFrame->framePosition = -1;
-        pthread_mutex_lock(&video->m_cacheMutex);
-        BLI_addtail(&video->m_frameCacheBase, currentFrame);
-        pthread_mutex_unlock(&video->m_cacheMutex);
-        currentFrame = nullptr;
-        // no need to stay any longer in this thread
-        break;
-      }
+    if (!decoded) {
+      /* The cache is full, the file has ended or the input has no frame yet. */
+      BLI_time_sleep_ms(5);
     }
-    // small sleep to avoid unnecessary looping
-    BLI_time_sleep_ms(10);
   }
-  // before quitting, put back the current frame to queue to allow freeing
-  if (currentFrame) {
-    pthread_mutex_lock(&video->m_cacheMutex);
-    BLI_addtail(&video->m_frameCacheFree, currentFrame);
-    pthread_mutex_unlock(&video->m_cacheMutex);
+}
+
+void VideoFFmpeg::restartCache(long position)
+{
+  pthread_mutex_lock(&m_cacheMutex);
+  m_generation++;
+  m_seekTo = position;
+  m_wanted = position;
+  while (CacheFrame *frame = m_frameCacheBase.first()) {
+    if (m_hardware) {
+      av_frame_unref(frame->frame);
+    }
+    BLI_remlink(&m_frameCacheBase, frame);
+    BLI_addtail(&m_frameCacheFree, frame);
   }
+  pthread_mutex_unlock(&m_cacheMutex);
+  m_lastFrame = position - 1;
+  m_eof = false;
 }
 
 // start thread to cache video frame from file/capture/stream
@@ -481,14 +436,11 @@ bool VideoFFmpeg::startCache()
 {
   if (!m_cacheStarted && m_isThreaded) {
     m_stopThread = false;
-    for (int i = 0; i < CACHE_FRAME_SIZE; i++) {
+    m_wanted = -1;
+    for (int i = 0; i < cacheSize(); i++) {
       CacheFrame *frame = new CacheFrame();
-      frame->frame = allocFrameRGB();
+      frame->frame = m_hardware ? av_frame_alloc() : allocFrameRGB();
       BLI_addtail(&m_frameCacheFree, frame);
-    }
-    for (int i = 0; i < CACHE_PACKET_SIZE; i++) {
-      CachePacket *packet = new CachePacket();
-      BLI_addtail(&m_packetCacheFree, packet);
     }
     m_taskPool = BLI_task_pool_create_background_serial(nullptr, TASK_PRIORITY_LOW);
     BLI_task_pool_push(m_taskPool, cacheThread, this, false, nullptr);
@@ -506,27 +458,21 @@ void VideoFFmpeg::stopCache()
     m_taskPool = nullptr;
     // now delete the cache
     CacheFrame *frame;
-    CachePacket *packet;
     while ((frame = m_frameCacheBase.first()) != nullptr) {
       BLI_remlink(&m_frameCacheBase, frame);
-      MEM_delete(frame->frame->data[0]);
+      if (!m_hardware) {
+        MEM_delete(frame->frame->data[0]);
+      }
       av_frame_free(&frame->frame);
       delete frame;
     }
     while ((frame = m_frameCacheFree.first()) != nullptr) {
       BLI_remlink(&m_frameCacheFree, frame);
-      MEM_delete(frame->frame->data[0]);
+      if (!m_hardware) {
+        MEM_delete(frame->frame->data[0]);
+      }
       av_frame_free(&frame->frame);
       delete frame;
-    }
-    while ((packet = m_packetCacheBase.first()) != nullptr) {
-      BLI_remlink(&m_packetCacheBase, packet);
-      av_packet_unref(&packet->packet);
-      delete packet;
-    }
-    while ((packet = m_packetCacheFree.first()) != nullptr) {
-      BLI_remlink(&m_packetCacheFree, packet);
-      delete packet;
     }
     m_cacheStarted = false;
   }
@@ -534,6 +480,11 @@ void VideoFFmpeg::stopCache()
 
 void VideoFFmpeg::releaseFrame(AVFrame *frame)
 {
+  if (frame == m_frameHW) {
+    /* m_frameCurrent holds the picture, the shared image is not needed twice. */
+    av_frame_unref(m_frameHW);
+    return;
+  }
   if (frame == m_frameRGB) {
     // this is not a frame from the cache, ignore
     return;
@@ -542,6 +493,10 @@ void VideoFFmpeg::releaseFrame(AVFrame *frame)
   pthread_mutex_lock(&m_cacheMutex);
   CacheFrame *cacheFrame = m_frameCacheBase.first();
   assert(cacheFrame != nullptr && cacheFrame->frame == frame);
+  if (m_hardware) {
+    // give the surface back to the decoder
+    av_frame_unref(cacheFrame->frame);
+  }
   BLI_remlink(&m_frameCacheBase, cacheFrame);
   BLI_addtail(&m_frameCacheFree, cacheFrame);
   pthread_mutex_unlock(&m_cacheMutex);
@@ -550,36 +505,91 @@ void VideoFFmpeg::releaseFrame(AVFrame *frame)
 // open video file
 void VideoFFmpeg::openFile(char *filename)
 {
-  if (openStream(filename, nullptr, nullptr) != 0)
+  if (!openReader(filename, MovieDecodeParams()))
     return;
+  openedFile(filename);
+}
 
-  if (m_codecCtx->gop_size)
-    m_preseek = (m_codecCtx->gop_size < 25) ? m_codecCtx->gop_size + 1 : 25;
-  else if (m_codecCtx->has_b_frames)
-    m_preseek = 25;  // should determine gopsize
-  else
-    m_preseek = 0;
+void VideoFFmpeg::openFileInBackground(const char *filename)
+{
+  m_opening = std::make_unique<Opening>();
+  m_opening->file = filename;
+  m_opening->gpu = VideoHardware::renderer(m_opening->renderer);
+  /* So that the properties of a file can be set while it opens. */
+  m_isFile = true;
+  MovieDecodeParams params;
+  params.ib_flags = m_deinterlace ? ImBufFlags::Deinterlace : ImBufFlags::Zero;
+  m_opening->thread = std::thread([opening = m_opening.get(), params]() {
+    opening->opened = openDecoder(opening->file.c_str(),
+                                  params,
+                                  opening->gpu ? &opening->renderer : nullptr,
+                                  opening->stream);
+    opening->done = true;
+  });
+  engineVideos.insert(this);
+}
 
+bool VideoFFmpeg::finishOpening()
+{
+  if (!m_opening) {
+    return true;
+  }
+  if (!m_opening->done) {
+    return false;
+  }
+  /* Allocating the shared images takes a moment, one video per frame spreads it. */
+  static double lastFrame = -1.0;
+  const double frame = KX_GetActiveEngine()->GetClockTime();
+  if (frame == lastFrame) {
+    return false;
+  }
+  lastFrame = frame;
+  std::unique_ptr<Opening> opening = std::move(m_opening);
+  opening->thread.join();
+  MovieDecodeParams params;
+  params.ib_flags = m_deinterlace ? ImBufFlags::Deinterlace : ImBufFlags::Zero;
+  if (!opening->opened || !finishStream(opening->stream, opening->file.c_str(), params)) {
+    if (!opening->stream.error.empty()) {
+      std::cout << "VideoTexture: " << opening->stream.error << std::endl;
+    }
+    std::cout << "VideoTexture: cannot open " << opening->file << std::endl;
+    m_status = SourceError;
+    return true;
+  }
+  openedFile(opening->file.c_str());
+  if (m_rangeRequested) {
+    setRange(m_requestedRange[0], m_requestedRange[1]);
+  }
+  if (m_playRequested) {
+    play();
+  }
+  return true;
+}
+
+bool VideoFFmpeg::isReady()
+{
+  return finishOpening() && m_reader != nullptr;
+}
+
+void VideoFFmpeg::openedFile(const char *filename)
+{
+  /* The module knows how to seek, this only limits the forward steps of the actuator sync. */
+  m_preseek = 25;
   // get video time range
   m_range[0] = 0.0;
-  m_range[1] = (double)m_formatCtx->duration / AV_TIME_BASE;
+  m_range[1] = MOV_get_duration_frames(m_reader) / m_baseFrameRate;
 
   // open base class
-  VideoBase::openFile(filename);
+  VideoBase::openFile(const_cast<char *>(filename));
+  m_fileName = filename;
 
-  if (
-      // ffmpeg reports that http source are actually non stream
-      // but it is really not desirable to seek on http file, so force streaming.
-      // It would be good to find this information from the context but there are no simple
-      // indication
-      !strncmp(filename, "http://", 7) || !strncmp(filename, "rtsp://", 7) ||
-      (m_formatCtx->pb && !m_formatCtx->pb->seekable)) {
+  if (m_sequential && !m_isImage) {
     // the file is in fact a streaming source, treat as cam to prevent seeking
     m_isFile = false;
     // but it's not handled exactly like a camera.
     m_isStreaming = true;
     // for streaming it is important to do non blocking read
-    m_formatCtx->flags |= AVFMT_FLAG_NONBLOCK;
+    MOV_set_nonblocking(m_reader);
   }
 
   if (m_isImage) {
@@ -605,15 +615,30 @@ void VideoFFmpeg::openCam(char *file, short camIdx)
 {
   // open camera source
   const AVInputFormat *inputFormat;
-  AVDictionary *formatParams = nullptr;
-  char filename[28], rateStr[20];
+  MovieDecodeParams params;
+  char filename[128];
 
 #  ifdef WIN32
   inputFormat = av_find_input_format("dshow");
   if (!inputFormat)
     // dshow not supported??
     return;
-  sprintf(filename, "video=%s", file);
+  BLI_snprintf(filename, sizeof(filename), "video=%s", file);
+#  elif defined(__APPLE__)
+  /* AVFoundation takes a device index or name. A file name containing "screen" captures the
+   * display number camIdx, another non empty one is the name of a camera. */
+  inputFormat = av_find_input_format("avfoundation");
+  if (!inputFormat)
+    return;
+  if (file && strstr(file, "screen")) {
+    BLI_snprintf(filename, sizeof(filename), "Capture screen %d", camIdx);
+  }
+  else if (file && file[0] != '\0') {
+    BLI_snprintf(filename, sizeof(filename), "%s", file);
+  }
+  else {
+    BLI_snprintf(filename, sizeof(filename), "%d", camIdx);
+  }
 #  else
   // In Linux we support two types of devices: VideoForLinux and DV1394.
   // the user specify it with the filename:
@@ -657,40 +682,39 @@ void VideoFFmpeg::openCam(char *file, short camIdx)
       *p = 0;
   }
   if (file && (p = strchr(file, ':')) != nullptr) {
-    av_dict_set(&formatParams, "standard", p + 1, 0);
+    params.standard = p + 1;
   }
 #  endif
+  params.input_format = inputFormat;
   // frame rate
   if (m_captRate <= 0.f)
     m_captRate = defFrameRate;
-  sprintf(rateStr, "%f", m_captRate);
+  params.framerate = m_captRate;
+  params.width = m_captWidth;
+  params.height = m_captHeight;
 
-  av_dict_set(&formatParams, "framerate", rateStr, 0);
-
-  if (m_captWidth > 0 && m_captHeight > 0) {
-    char video_size[64];
-    BLI_snprintf(video_size, sizeof(video_size), "%dx%d", m_captWidth, m_captHeight);
-    av_dict_set(&formatParams, "video_size", video_size, 0);
+  if (!openReader(filename, params)) {
+    /* The device may not accept the format asked for. */
+    MovieDecodeParams defaults;
+    defaults.input_format = inputFormat;
+    if (!openReader(filename, defaults))
+      return;
+    std::cout << "blender::Camera capture: Format not compatible. Capture in default camera format"
+              << std::endl;
   }
-
-  if (openStream(filename, inputFormat, &formatParams) != 0)
-    return;
 
   // Verify the driver returned a valid resolution.
   // Some devices report 0x0 if no signal is present or parameters were not accepted.
-  if (m_codecCtx->width <= 0 || m_codecCtx->height <= 0) {
+  if (frameWidth() <= 0 || frameHeight() <= 0) {
     printf("VideoFFmpeg: capture device returned invalid resolution %dx%d, aborting.\n",
-           m_codecCtx->width,
-           m_codecCtx->height);
-    avcodec_free_context(&m_codecCtx);
-    m_codecCtx = nullptr;
-    avformat_close_input(&m_formatCtx);
-    m_formatCtx = nullptr;
+           frameWidth(),
+           frameHeight());
+    freeReader();
     return;
   }
 
   // for video capture it is important to do non blocking read
-  m_formatCtx->flags |= AVFMT_FLAG_NONBLOCK;
+  MOV_set_nonblocking(m_reader);
   // open base class
   VideoBase::openCam(file, camIdx);
   // check if we should do multi-threading?
@@ -698,13 +722,16 @@ void VideoFFmpeg::openCam(char *file, short camIdx)
     // no need to thread if the system has a single core
     m_isThreaded = true;
   }
-
-  av_dict_free(&formatParams);
 }
 
 // play video
 bool VideoFFmpeg::play(void)
 {
+  if (m_opening) {
+    m_playRequested = true;
+    return true;
+  }
+  m_ended = false;
   try {
     // if object is able to play
     if (VideoBase::play()) {
@@ -712,7 +739,7 @@ bool VideoFFmpeg::play(void)
       setPositions();
 
       if (m_isStreaming) {
-        av_read_play(m_formatCtx);
+        MOV_set_paused(m_reader, false);
       }
 
       // return success
@@ -726,10 +753,12 @@ bool VideoFFmpeg::play(void)
 // pause video
 bool VideoFFmpeg::pause(void)
 {
+  m_playRequested = false;
   try {
     if (VideoBase::pause()) {
+      pauseSound();
       if (m_isStreaming) {
-        av_read_pause(m_formatCtx);
+        MOV_set_paused(m_reader, true);
       }
       return true;
     }
@@ -741,8 +770,12 @@ bool VideoFFmpeg::pause(void)
 // stop video
 bool VideoFFmpeg::stop(void)
 {
+  m_playRequested = false;
+  m_ended = false;
+  m_cueTime = -1.0;
   try {
     VideoBase::stop();
+    pauseSound();
     // force restart when play
     m_lastFrame = -1;
     return true;
@@ -754,6 +787,12 @@ bool VideoFFmpeg::stop(void)
 // set video range
 void VideoFFmpeg::setRange(double start, double stop)
 {
+  if (m_opening) {
+    m_rangeRequested = true;
+    m_requestedRange[0] = start;
+    m_requestedRange[1] = stop;
+    return;
+  }
   try {
     // set range
     if (m_isFile) {
@@ -775,7 +814,24 @@ void VideoFFmpeg::setFrameRate(float rate)
 // load frame from video
 void VideoFFmpeg::calcImage(unsigned int texId, double ts)
 {
+  /* Opening ends in isReady() and usesGPUFrames(), which tell the caller what kind of picture
+   * to expect. */
+  if (m_opening) {
+    return;
+  }
+  if (m_hardware && !m_gpuRequest) {
+    // the pixels are needed on the CPU (script, filter, mix, deinterlace)
+    switchToSoftware();
+  }
   if (m_status == SourcePlaying) {
+    if (m_clock) {
+      m_clock->update();
+      if (m_clock->waiting()) {
+        /* The first pictures of the group appear together. */
+        return;
+      }
+      ts = clockTime();
+    }
     // get actual time
     double startTime = BLI_time_now_seconds();
     double actTime;
@@ -786,18 +842,42 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
       if (actTime * actFrameRate() < m_lastFrame) {
         // user is asking to rewind, force a cache clear to make sure we will do a seek
         // note that this does not decrement m_repeat if ts didn't reach m_range[1]
-        stopCache();
+        if (m_clock && m_cacheStarted) {
+          /* A group started again, nobody waits for the first picture. */
+          restartCache(std::max(long(actTime * actFrameRate()), 0L));
+        }
+        else {
+          stopCache();
+        }
       }
     }
     else {
       if (m_lastFrame == -1 && !m_isFile)
         m_startTime = startTime;
+      if (m_isFile && !m_clockStarted) {
+        if (m_firstRequest < 0.0) {
+          m_firstRequest = startTime;
+          /* Time since play(), spent for example opening other videos, is not part of the clip. */
+          m_startTime = startTime - m_range[0];
+        }
+        else {
+          if (startTime - m_firstRequest > 0.1) {
+            m_startTime += startTime - m_firstRequest;
+          }
+          m_clockStarted = true;
+        }
+      }
       actTime = startTime - m_startTime;
+    }
+    const bool externalTime = m_isFile && ts >= -0.5;
+    if (externalTime) {
+      m_clockStarted = true;
     }
     // if video has ended
     if (m_isFile && actTime * m_frameRate >= m_range[1]) {
-      // in any case, this resets the cache
-      stopCache();
+      passCues(m_range[1]);
+      queueEvent(m_onEnd);
+      m_cueTime = -1.0;
       // if repeats are set, decrease them
       if (m_repeat > 0)
         --m_repeat;
@@ -806,15 +886,39 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
         // reset its position
         actTime -= (m_range[1] - m_range[0]) / m_frameRate;
         m_startTime += (m_range[1] - m_range[0]) / m_frameRate;
+        if (m_cacheStarted) {
+          restartCache(std::max(long(actTime * actFrameRate()), 0L));
+        }
       }
       // if video has to be stopped, stop it
       else {
+        stopCache();
         m_status = SourceStopped;
+        m_ended = true;
+        pauseSound();
         return;
       }
     }
+    if (m_clock && !m_clock->running()) {
+      pauseSound();
+    }
+    else {
+      synchronize(actTime, externalTime);
+    }
+    if (m_isFile) {
+      passCues(actTime * m_frameRate);
+    }
     // actual frame
     long actFrame = (m_isImage) ? m_lastFrame + 1 : long(actTime * actFrameRate());
+    /* The corrections of the clock must not step back a frame, that would need a seek. */
+    if (!externalTime && getSyncMode() != SyncNone && actFrame < m_lastFrame &&
+        m_lastFrame - actFrame <= 3)
+    {
+      actFrame = m_lastFrame;
+    }
+    /* A script that jumps to a time, without a group, gets its picture at once. */
+    m_readNow = externalTime && !m_clock &&
+                (actFrame < m_lastFrame || actFrame - m_lastFrame > long(actFrameRate()));
     // if actual frame differs from last frame
     if (actFrame != m_lastFrame) {
       AVFrame *frame;
@@ -829,12 +933,23 @@ void VideoFFmpeg::calcImage(unsigned int texId, double ts)
             m_startTime += execTime;
           }
         }
-        // save actual frame
-        m_lastFrame = actFrame;
-        // init image, if needed
-        init(short(m_codecCtx->width), short(m_codecCtx->height));
-        // process image
-        process((BYTE *)(frame->data[0]));
+        // save actual frame, a late picture leaves the asked one pending
+        m_lastFrame = m_isFile ? m_grabbed : actFrame;
+        if (m_hardware) {
+          av_frame_unref(m_frameCurrent);
+          av_frame_ref(m_frameCurrent, frame);
+          m_serial++;
+          m_gpuAvail = true;
+          // size of the picture, there is no CPU buffer
+          m_orgSize[0] = m_size[0] = short(frameWidth());
+          m_orgSize[1] = m_size[1] = short(frameHeight());
+        }
+        else {
+          // init image, if needed
+          init(short(frameWidth()), short(frameHeight()));
+          // process image
+          process((BYTE *)(frame->data[0]));
+        }
         // finished with the frame, release it so that cache can reuse it
         releaseFrame(frame);
         // in case it is an image, automatically stop reading it
@@ -873,26 +988,44 @@ void VideoFFmpeg::setPositions(void)
 // position pointer in file, position in second
 AVFrame *VideoFFmpeg::grabFrame(long position)
 {
-  AVPacket packet;
-  int frameFinished;
-  int posFound = 1;
-  bool frameLoaded = false;
-  int64_t targetTs = 0;
   CacheFrame *frame;
-  int64_t dts = 0;
+
+  /* An actuator can ask for a time before the start, the first picture is shown then. A negative
+   * position would also be taken as the end of the file mark of the cache. */
+  position = std::max(position, 0L);
+  m_grabbed = position;
 
   if (m_cacheStarted) {
     // when cache is active, we must not read the file directly
     do {
       pthread_mutex_lock(&m_cacheMutex);
+      m_wanted = position;
       frame = m_frameCacheBase.first();
+      while (frame != nullptr && frame->generation != m_generation) {
+        if (m_hardware) {
+          av_frame_unref(frame->frame);
+        }
+        BLI_remlink(&m_frameCacheBase, frame);
+        BLI_addtail(&m_frameCacheFree, frame);
+        frame = m_frameCacheBase.first();
+      }
+      /* A camera shows the newest frame, the older ones go back to the thread. */
+      while (frame != nullptr && !m_isFile && !m_isStreaming && frame->link.next != nullptr) {
+        CacheFrame *next = reinterpret_cast<CacheFrame *>(frame->link.next);
+        if (m_hardware) {
+          av_frame_unref(frame->frame);
+        }
+        BLI_remlink(&m_frameCacheBase, frame);
+        BLI_addtail(&m_frameCacheFree, frame);
+        frame = next;
+      }
       pthread_mutex_unlock(&m_cacheMutex);
       // no need to remove the frame from the queue: the cache thread does not touch the head, only
       // the tail
       if (frame == nullptr) {
-        // no frame in cache, in case of file it is an abnormal situation
-        if (m_isFile) {
-          // go back to no threaded reading
+        /* The thread is late, keep showing the last picture: reading from this thread would stop
+         * the game and put the decoder further behind. */
+        if (m_isFile && m_readNow) {
           stopCache();
           break;
         }
@@ -906,93 +1039,31 @@ AVFrame *VideoFFmpeg::grabFrame(long position)
       }
       // for streaming, always return the next frame,
       // that's what grabFrame does in non cache mode anyway.
-      if (m_isStreaming || frame->framePosition == position) {
+      if (!m_isFile || frame->framePosition == position) {
         return frame->frame;
       }
-      // for cam, skip old frames to keep image realtime.
-      // There should be no risk of clock drift since it all happens on the same CPU
       if (frame->framePosition > position) {
         // this can happen after rewind if the seek didn't find the first frame
         // the frame in the buffer is ahead of time, just leave it there
         return nullptr;
       }
+      /* A late picture is better than none, when there is no newer one. */
+      if (frame->link.next == nullptr && !m_readNow && frame->framePosition > m_lastFrame) {
+        m_grabbed = frame->framePosition;
+        return frame->frame;
+      }
       // this frame is not useful, release it
+      if (m_hardware) {
+        av_frame_unref(frame->frame);
+      }
       pthread_mutex_lock(&m_cacheMutex);
       BLI_remlink(&m_frameCacheBase, frame);
       BLI_addtail(&m_frameCacheFree, frame);
       pthread_mutex_unlock(&m_cacheMutex);
     } while (true);
   }
-  double timeBase = av_q2d(m_formatCtx->streams[m_videoStream]->time_base);
-  int64_t startTs = m_formatCtx->streams[m_videoStream]->start_time;
-  if (startTs == AV_NOPTS_VALUE)
-    startTs = 0;
-
   // come here when there is no cache or cache has been stopped
-  // locate the frame, by seeking if necessary (seeking is only possible for files)
-  if (m_isFile) {
-    // first check if the position that we are looking for is in the preseek range
-    // if so, just read the frame until we get there
-    if (position > m_curPosition + 1 && m_preseek && position - (m_curPosition + 1) < m_preseek) {
-      while (av_read_frame(m_formatCtx, &packet) >= 0) {
-        if (packet.stream_index == m_videoStream) {
-          avcodec_send_packet(m_codecCtx, &packet);
-          frameFinished = avcodec_receive_frame(m_codecCtx, m_frame) == 0;
-
-          if (frameFinished) {
-            m_curPosition = (long)((packet.dts - startTs) * (m_baseFrameRate * timeBase) + 0.5);
-            av_frame_unref(m_frame);
-          }
-        }
-        av_packet_unref(&packet);
-        if (position == m_curPosition + 1)
-          break;
-      }
-    }
-    // if the position is not in preseek, do a direct jump
-    if (position != m_curPosition + 1) {
-      int64_t pos = (int64_t)((position - m_preseek) / (m_baseFrameRate * timeBase));
-
-      if (pos < 0)
-        pos = 0;
-
-      pos += startTs;
-
-      if (position <= m_curPosition || !m_eof) {
-#  if 0
-				// Tried to make this work but couldn't: seeking on byte is ignored by the
-				// format plugin and it will generally continue to read from last timestamp.
-				// Too bad because frame seek is not always able to get the first frame
-				// of the file.
-				if (position <= m_preseek)
-				{
-					// we can safely go the beginning of the file
-					if (av_seek_frame(m_formatCtx, m_videoStream, 0, AVSEEK_FLAG_BYTE) >= 0)
-					{
-						// binary seek does not reset the timestamp, must do it now
-						av_update_cur_dts(m_formatCtx, m_formatCtx->streams[m_videoStream], startTs);
-						m_curPosition = 0;
-					}
-				}
-				else
-#  endif
-        {
-          // current position is now lost, guess a value.
-          if (av_seek_frame(m_formatCtx, m_videoStream, pos, AVSEEK_FLAG_BACKWARD) >= 0) {
-            // current position is now lost, guess a value.
-            // It's not important because it will be set at this end of this function
-            m_curPosition = position - m_preseek - 1;
-          }
-        }
-      }
-      // this is the timestamp of the frame we're looking for
-      targetTs = (int64_t)(position / (m_baseFrameRate * timeBase)) + startTs;
-
-      posFound = 0;
-      avcodec_flush_buffers(m_codecCtx);
-    }
-  }
-  else if (m_isThreaded) {
+  if (!m_isFile && m_isThreaded) {
     // cache is not started but threading is possible
     // better not read the stream => make take some time, better start caching
     if (startCache())
@@ -1001,85 +1072,411 @@ AVFrame *VideoFFmpeg::grabFrame(long position)
     m_isThreaded = false;
   }
 
-  // find the correct frame, in case of streaming and no cache, it means just
-  // return the next frame. This is not quite correct, may need more work
-  while (av_read_frame(m_formatCtx, &packet) >= 0) {
-    if (packet.stream_index == m_videoStream) {
-      AVFrame *input = m_frame;
-      short counter = 0;
-
-      /* If m_isImage, while the data is not read properly (png, tiffs, etc formats may need
-       * several pass), else don't need while loop*/
-      do {
-        avcodec_send_packet(m_codecCtx, &packet);
-        frameFinished = avcodec_receive_frame(m_codecCtx, m_frame) == 0;
-
-        counter++;
-      } while ((input->data[0] == 0 && input->data[1] == 0 && input->data[2] == 0 &&
-                input->data[3] == 0) &&
-               counter < 10 && m_isImage);
-
-      // remember dts to compute exact frame number
-      dts = packet.dts;
-      if (frameFinished && !posFound) {
-        if (dts >= targetTs) {
-          posFound = 1;
-        }
-      }
-
-      if (frameFinished && posFound == 1) {
-        AVFrame *input = m_frame;
-
-        /* This means the data wasnt read properly,
-         * this check stops crashing */
-        if (input->data[0] == 0 && input->data[1] == 0 && input->data[2] == 0 &&
-            input->data[3] == 0) {
-          av_packet_unref(&packet);
-          av_frame_unref(m_frame);
-          break;
-        }
-
-        if (m_deinterlace) {
-          if (ffmpeg_deinterlace((AVFrame *)m_frameDeinterlaced,
-                                   (const AVFrame *)m_frame,
-                                   m_codecCtx->pix_fmt,
-                                   m_codecCtx->width,
-                                   m_codecCtx->height) >= 0) {
-            input = m_frameDeinterlaced;
-          }
-        }
-        // convert to RGB24
-        sws_scale(m_imgConvertCtx,
-                  input->data,
-                  input->linesize,
-                  0,
-                  m_codecCtx->height,
-                  m_frameRGB->data,
-                  m_frameRGB->linesize);
-        av_packet_unref(&packet);
-        av_frame_unref(m_frame);
-        frameLoaded = true;
-        break;
-      }
-      else if (frameFinished) {
-        av_frame_unref(m_frame);
-      }
-    }
-    av_packet_unref(&packet);
+  /* The movie module seeks when the position does not follow the last one. */
+  AVFrame *target = m_hardware ? m_frameHW : m_frameRGB;
+  if (!readFrame(position, target)) {
+    m_eof = m_isFile;
+    return nullptr;
   }
-  m_eof = m_isFile && !frameLoaded;
-  if (frameLoaded) {
-    m_curPosition = (long)((dts - startTs) * (m_baseFrameRate * timeBase) + 0.5);
-    if (m_isThreaded) {
-      // normal case for file: first locate, then start cache
-      if (!startCache()) {
-        // Abnormal!! could not start cache, return to non-cache mode
-        m_isThreaded = false;
-      }
-    }
-    return m_frameRGB;
+  m_eof = false;
+  m_curPosition = position;
+  m_readerNext = position + 1;
+  // normal case for file: first locate, then start cache
+  if (m_isThreaded && !startCache()) {
+    // Abnormal!! could not start cache, return to non-cache mode
+    m_isThreaded = false;
   }
-  return nullptr;
+  return target;
+}
+
+/* -------------------------------------------------------------------- */
+/* Sound. */
+
+/* Beyond this difference in seconds the clocks are matched at once, below it gradually, the
+ * position of a sound advances in steps of the size of the audio buffer. */
+static constexpr double SYNC_JUMP = 0.25;
+static constexpr double SYNC_STEP = 0.1;
+
+void VideoFFmpeg::setAudio(bool enable)
+{
+  m_audioEnabled = enable;
+#  ifdef WITH_AUDASPACE
+  if (!enable && m_sound) {
+    delete m_sound;
+    m_sound = nullptr;
+  }
+#  endif
+}
+
+void VideoFFmpeg::setActuator(PyObject *actuator)
+{
+  if (actuator == Py_None) {
+    actuator = nullptr;
+  }
+  Py_XINCREF(actuator);
+  Py_XDECREF(m_actuator);
+  m_actuator = actuator;
+#  ifdef WITH_AUDASPACE
+  /* The actuator plays the sound. */
+  if (actuator && m_sound) {
+    delete m_sound;
+    m_sound = nullptr;
+  }
+#  endif
+}
+
+VideoFFmpeg::SyncMode VideoFFmpeg::getSyncMode()
+{
+  if (m_actuator) {
+    return SyncActuator;
+  }
+  return (m_audioEnabled && m_isFile) ? SyncAudio : SyncNone;
+}
+
+void VideoFFmpeg::pauseSound()
+{
+#  ifdef WITH_AUDASPACE
+  if (m_sound) {
+    m_sound->pause();
+  }
+#  endif
+}
+
+void VideoFFmpeg::forceSeek()
+{
+  stopCache();
+  m_curPosition = -1000;
+  m_eof = false;
+}
+
+void VideoFFmpeg::synchronize(double &actTime, bool externalTime)
+{
+#  ifdef WITH_AUDASPACE
+  if (!m_isFile || m_frameRate <= 0.0f) {
+    pauseSound();
+    return;
+  }
+  /* Position in the file, in seconds. */
+  const double videoTime = actTime * m_frameRate;
+  auto correctClock = [&](const double correction) {
+    if (m_clock) {
+      m_clock->correct(correction / m_frameRate);
+    }
+    m_startTime -= correction / m_frameRate;
+    actTime += correction / m_frameRate;
+  };
+
+  if (m_actuator) {
+    /* A script that gives the time is the clock. */
+    EXP_PyObjectPlus *ref = EXP_PROXY_REF(m_actuator);
+    double position;
+    if (externalTime || !ref ||
+        !static_cast<SCA_SoundActuator *>(ref)->GetPlaybackPosition(position))
+    {
+      return;
+    }
+    const double target = position + m_audioDelay;
+    if (target >= m_range[1]) {
+      return;
+    }
+    const double error = target - videoTime;
+    if (std::fabs(error) > SYNC_JUMP) {
+      const long frame = long(target * m_baseFrameRate);
+      if (frame < m_lastFrame || frame - m_lastFrame > m_preseek) {
+        forceSeek();
+      }
+      correctClock(error);
+    }
+    else {
+      correctClock(error * SYNC_STEP);
+    }
+    return;
+  }
+
+  if (!m_audioEnabled) {
+    return;
+  }
+  if (!m_sound) {
+    m_sound = VideoAudio::create(m_fileName);
+    if (!m_sound) {
+      m_audioEnabled = false;
+      return;
+    }
+    engineVideos.insert(this);
+  }
+  m_sound->setVolume(m_audioVolume);
+  m_sound->setPitch(m_frameRate);
+
+  const double now = BLI_time_now_seconds();
+  if (std::fabs(videoTime - m_soundTime) > 1e-4) {
+    m_soundTime = videoTime;
+    m_soundWall = now;
+  }
+  /* The sound waits while a script holds the picture. */
+  const bool held = externalTime && now - m_soundWall > 0.2;
+  const double target = videoTime - m_audioDelay;
+  if (held || target < 0.0 || !m_clockStarted) {
+    m_sound->pause();
+  }
+  else if (!m_sound->isPlaying()) {
+    m_sound->start(target);
+  }
+  else {
+    const double error = m_sound->position() + m_audioDelay - videoTime;
+    if (std::fabs(error) > SYNC_JUMP) {
+      /* The picture jumped: seek, loop or new range. */
+      m_sound->seek(target);
+    }
+    else if (!externalTime || (m_clock && m_clock->followsSound(this))) {
+      correctClock(error * SYNC_STEP);
+    }
+  }
+#  else
+  (void)actTime;
+  (void)externalTime;
+#  endif
+}
+
+/* -------------------------------------------------------------------- */
+/* GPU decoding. */
+
+int VideoFFmpeg::cacheSize() const
+{
+  if (!m_hardware) {
+    return CACHE_FRAME_SIZE;
+  }
+  return HW_CACHE_FRAME_SIZE;
+}
+
+void VideoFFmpeg::freeReader()
+{
+  if (m_frameHW) {
+    av_frame_free(&m_frameHW);
+  }
+  if (m_frameCurrent) {
+    av_frame_free(&m_frameCurrent);
+  }
+  /* Before the device, the decoder of the reader holds frames of it. */
+  MOV_close(m_reader);
+  m_reader = nullptr;
+  delete m_hardware;
+  m_hardware = nullptr;
+  m_gpuAvail = false;
+}
+
+void VideoFFmpeg::releaseEngineResources()
+{
+  /* release() removes the video from the set. */
+  const std::set<VideoFFmpeg *> videos = engineVideos;
+  for (VideoFFmpeg *video : videos) {
+    video->release();
+    video->m_status = SourceEmpty;
+  }
+  VideoHardware::releaseDevice();
+}
+
+void VideoFFmpeg::switchToSoftware()
+{
+  stopCache();
+  av_frame_unref(m_frameHW);
+  av_frame_unref(m_frameCurrent);
+  MOV_close(m_reader);
+  delete m_hardware;
+  m_hardware = nullptr;
+  m_gpuAvail = false;
+  /* The CPU buffer has not been allocated. */
+  m_size[0] = m_size[1] = 0;
+
+  MovieDecodeParams params;
+  params.ib_flags = m_deinterlace ? ImBufFlags::Deinterlace : ImBufFlags::Zero;
+  m_reader = MOV_open_decoder(m_fileName.c_str(), params);
+  if (m_reader == nullptr) {
+    m_status = SourceError;
+    return;
+  }
+  if (m_isStreaming) {
+    MOV_set_nonblocking(m_reader);
+  }
+  /* Force a seek to the current time. */
+  m_curPosition = -1000;
+  m_lastFrame = -1;
+  m_eof = false;
+}
+
+bool VideoFFmpeg::usesGPUFrames(short r_size[2])
+{
+  if (!finishOpening() || !m_hardware || m_pyfilter || m_deinterlace) {
+    return false;
+  }
+  r_size[0] = short(frameWidth());
+  r_size[1] = short(frameHeight());
+  return true;
+}
+
+bool VideoFFmpeg::updateGPUFrame(double ts, blender::gpu::Texture *target, unsigned int &serial)
+{
+  if (!m_hardware) {
+    return false;
+  }
+  if (!m_gpuAvail) {
+    m_gpuRequest = true;
+    calcImage(0, ts);
+    m_gpuRequest = false;
+  }
+  if (m_hardware && serial != m_serial && m_frameCurrent->data[0]) {
+    if (m_hardware->convert(m_frameCurrent, target, m_flip)) {
+      serial = m_serial;
+    }
+    else {
+      switchToSoftware();
+      return false;
+    }
+  }
+  return serial != 0;
+}
+
+/* -------------------------------------------------------------------- */
+/* Start without a wait, events and groups. */
+
+bool VideoFFmpeg::preroll()
+{
+  if (!finishOpening() || !m_reader) {
+    return false;
+  }
+  if (!m_isThreaded || (m_status == SourcePlaying && m_lastFrame >= 0)) {
+    return true;
+  }
+  if (m_lastFrame >= 0 || (!m_cacheStarted && m_curPosition != -1)) {
+    /* It was used, go back to the beginning. */
+    stopCache();
+    /* The thread starts at the first frame, the module seeks. */
+    m_readerNext = 0;
+    m_curPosition = -1;
+    m_lastFrame = -1;
+    m_eof = false;
+  }
+  if (!startCache()) {
+    return true;
+  }
+  pthread_mutex_lock(&m_cacheMutex);
+  const bool ready = m_frameCacheBase.first() != nullptr;
+  pthread_mutex_unlock(&m_cacheMutex);
+  return ready;
+}
+
+void VideoFFmpeg::rewind()
+{
+  stopCache();
+  m_lastFrame = -1;
+}
+
+void VideoFFmpeg::playPrerolled()
+{
+  m_status = SourcePlaying;
+  m_startTime = BLI_time_now_seconds() - m_range[0];
+  m_lastFrame = -1;
+  m_ended = false;
+  m_cueTime = -1.0;
+}
+
+void VideoFFmpeg::setOnEnd(PyObject *callback)
+{
+  Py_XINCREF(callback);
+  Py_XDECREF(m_onEnd);
+  m_onEnd = callback;
+}
+
+void VideoFFmpeg::addCue(double time, PyObject *callback)
+{
+  Py_INCREF(callback);
+  m_cues.emplace_back(time, callback);
+  engineVideos.insert(this);
+}
+
+void VideoFFmpeg::clearCues()
+{
+  for (const std::pair<double, PyObject *> &cue : m_cues) {
+    Py_DECREF(cue.second);
+  }
+  m_cues.clear();
+}
+
+void VideoFFmpeg::queueEvent(PyObject *callback)
+{
+  if (callback) {
+    Py_INCREF(callback);
+    m_events.push_back(callback);
+  }
+}
+
+void VideoFFmpeg::passCues(double time)
+{
+  if (time < m_cueTime - 0.001) {
+    /* The video went back, only the cues from here on count. */
+    m_cueTime = time - 1e-6;
+  }
+  for (const std::pair<double, PyObject *> &cue : m_cues) {
+    if (cue.first > m_cueTime && cue.first <= time) {
+      queueEvent(cue.second);
+    }
+  }
+  m_cueTime = time;
+}
+
+void VideoFFmpeg::dispatchEvents(PyObject *self)
+{
+  /* A callback can queue new events or close the video. */
+  std::vector<PyObject *> events;
+  events.swap(m_events);
+  for (PyObject *callback : events) {
+    PyObject *result = PyObject_CallOneArg(callback, self);
+    if (result == nullptr) {
+      PyErr_Print();
+    }
+    Py_XDECREF(result);
+    Py_DECREF(callback);
+  }
+}
+
+void VideoFFmpeg::setClock(std::shared_ptr<VideoClock> clock)
+{
+  if (m_clock) {
+    m_clock->remove(this);
+  }
+  m_clock = std::move(clock);
+  if (m_clock) {
+    m_clock->add(this);
+    m_clockCycle = m_clock->cycle();
+  }
+}
+
+double VideoFFmpeg::clockTime()
+{
+  if (m_clock->cycle() != m_clockCycle) {
+    /* The group started over. */
+    m_clockCycle = m_clock->cycle();
+    if (!m_ended) {
+      passCues(m_range[1]);
+      queueEvent(m_onEnd);
+    }
+    m_ended = false;
+    m_cueTime = -1.0;
+  }
+  /* A video shorter than its group holds its last picture. */
+  const double last = m_range[1] - 1.0 / m_baseFrameRate;
+  double time = m_range[0] + m_clock->position() * m_frameRate;
+  if (time < last) {
+    m_ended = false;
+  }
+  else {
+    time = last;
+    if (!m_ended && m_clock->position() > 0.0) {
+      m_ended = true;
+      passCues(m_range[1]);
+      queueEvent(m_onEnd);
+    }
+  }
+  return time / m_frameRate;
 }
 
 // python methods
@@ -1106,18 +1503,23 @@ static int VideoFFmpeg_init(PyObject *pySelf, PyObject *args, PyObject *kwds)
   // capture rate, only if capt is >= 0
   float rate = 25.f;
 
-  static const char *kwlist[] = {"file", "capture", "rate", "width", "height", nullptr};
+  // open the file in a thread
+  int background = 0;
+
+  static const char *kwlist[] = {
+      "file", "capture", "rate", "width", "height", "background", nullptr};
 
   // get parameters
   if (!PyArg_ParseTupleAndKeywords(args,
                                    kwds,
-                                   "s|hfhh",
+                                   "s|hfhhp",
                                    const_cast<char **>(kwlist),
                                    &file,
                                    &capt,
                                    &rate,
                                    &width,
-                                   &height)) {
+                                   &height,
+                                   &background)) {
     return -1;
   }
 
@@ -1129,7 +1531,12 @@ static int VideoFFmpeg_init(PyObject *pySelf, PyObject *args, PyObject *kwds)
     getVideoFFmpeg(self)->initParams(width, height, rate);
 
     // open video source
-    Video_open(getVideo(self), file, capt);
+    if (background && capt < 0) {
+      getVideoFFmpeg(self)->openFileInBackground(file);
+    }
+    else {
+      Video_open(getVideo(self), file, capt);
+    }
   }
   catch (Exception &exp) {
     exp.report();
@@ -1181,15 +1588,185 @@ static int VideoFFmpeg_setDeinterlace(PyImage *self, PyObject *value, void *clos
   return 0;
 }
 
+static PyObject *VideoFFmpeg_getReady(PyImage *self, void *closure)
+{
+  return PyBool_FromLong(getFFmpeg(self)->isReady());
+}
+
+static PyObject *VideoFFmpeg_getOnEnd(PyImage *self, void *closure)
+{
+  PyObject *callback = getFFmpeg(self)->getOnEnd();
+  if (callback == nullptr) {
+    Py_RETURN_NONE;
+  }
+  Py_INCREF(callback);
+  return callback;
+}
+
+static int VideoFFmpeg_setOnEnd(PyImage *self, PyObject *value, void *closure)
+{
+  if (value != nullptr && value != Py_None && !PyCallable_Check(value)) {
+    PyErr_SetString(PyExc_TypeError, "The value must be a function or None");
+    return -1;
+  }
+  getFFmpeg(self)->setOnEnd(value == Py_None ? nullptr : value);
+  return 0;
+}
+
+static PyObject *VideoFFmpeg_addCue(PyImage *self, PyObject *args)
+{
+  double time;
+  PyObject *callback;
+  if (!PyArg_ParseTuple(args, "dO:addCue", &time, &callback)) {
+    return nullptr;
+  }
+  if (!PyCallable_Check(callback)) {
+    PyErr_SetString(PyExc_TypeError, "The second value must be a function");
+    return nullptr;
+  }
+  getFFmpeg(self)->addCue(time, callback);
+  Py_RETURN_NONE;
+}
+
+static PyObject *VideoFFmpeg_clearCues(PyImage *self)
+{
+  getFFmpeg(self)->clearCues();
+  Py_RETURN_NONE;
+}
+
 // methods structure
 static PyMethodDef videoMethods[] = {  // methods from VideoBase class
     {"play", (PyCFunction)Video_play, METH_NOARGS, "Play (restart) video"},
     {"pause", (PyCFunction)Video_pause, METH_NOARGS, "pause video"},
     {"stop", (PyCFunction)Video_stop, METH_NOARGS, "stop video (play will replay it from start)"},
     {"refresh", (PyCFunction)Video_refresh, METH_VARARGS, "Refresh video - get its status"},
+    {"addCue",
+     (PyCFunction)VideoFFmpeg_addCue,
+     METH_VARARGS,
+     "addCue(seconds, function): call function(video) when the video passes that time"},
+    {"clearCues", (PyCFunction)VideoFFmpeg_clearCues, METH_NOARGS, "remove all the cues"},
     {nullptr}};
+static PyObject *VideoFFmpeg_getHardwareDecode(PyImage *self, void *closure)
+{
+  return PyBool_FromLong(getFFmpeg(self)->isHardwareDecoded());
+}
+
+static PyObject *VideoFFmpeg_getAudio(PyImage *self, void *closure)
+{
+  return PyBool_FromLong(getFFmpeg(self)->getAudio());
+}
+
+static int VideoFFmpeg_setAudio(PyImage *self, PyObject *value, void *closure)
+{
+  if (value == nullptr || !PyBool_Check(value)) {
+    PyErr_SetString(PyExc_TypeError, "The value must be a bool");
+    return -1;
+  }
+  getFFmpeg(self)->setAudio(value == Py_True);
+  return 0;
+}
+
+static PyObject *VideoFFmpeg_getAudioVolume(PyImage *self, void *closure)
+{
+  return PyFloat_FromDouble(getFFmpeg(self)->getAudioVolume());
+}
+
+static int VideoFFmpeg_setAudioVolume(PyImage *self, PyObject *value, void *closure)
+{
+  const double volume = value ? PyFloat_AsDouble(value) : -1.0;
+  if (PyErr_Occurred() || volume < 0.0 || volume > 1.0) {
+    PyErr_SetString(PyExc_ValueError, "The value must be a float between 0 and 1");
+    return -1;
+  }
+  getFFmpeg(self)->setAudioVolume(float(volume));
+  return 0;
+}
+
+static PyObject *VideoFFmpeg_getAudioDelay(PyImage *self, void *closure)
+{
+  return PyFloat_FromDouble(getFFmpeg(self)->getAudioDelay());
+}
+
+static int VideoFFmpeg_setAudioDelay(PyImage *self, PyObject *value, void *closure)
+{
+  const double delay = value ? PyFloat_AsDouble(value) : 0.0;
+  if (value == nullptr || PyErr_Occurred()) {
+    PyErr_SetString(PyExc_TypeError, "The value must be a float");
+    return -1;
+  }
+  getFFmpeg(self)->setAudioDelay(float(delay));
+  return 0;
+}
+
+static PyObject *VideoFFmpeg_getAudioHandle(PyImage *self, void *closure)
+{
+  PyObject *actuator = getFFmpeg(self)->getActuator();
+  if (actuator == nullptr) {
+    Py_RETURN_NONE;
+  }
+  Py_INCREF(actuator);
+  return actuator;
+}
+
+static int VideoFFmpeg_setAudioHandle(PyImage *self, PyObject *value, void *closure)
+{
+  if (value == nullptr ||
+      (value != Py_None && !PyObject_TypeCheck(value, &SCA_SoundActuator::Type)))
+  {
+    PyErr_SetString(PyExc_TypeError, "The value must be a sound actuator or None");
+    return -1;
+  }
+  getFFmpeg(self)->setActuator(value);
+  return 0;
+}
+
+static PyObject *VideoFFmpeg_getSyncMode(PyImage *self, void *closure)
+{
+  return PyLong_FromLong(getFFmpeg(self)->getSyncMode());
+}
+
 // attributes structure
-static PyGetSetDef videoGetSets[] = {  // methods from VideoBase class
+static PyGetSetDef videoGetSets[] = {
+    {(char *)"ready",
+     (getter)VideoFFmpeg_getReady,
+     nullptr,
+     (char *)"the file is open, to check after background=True",
+     nullptr},
+    {(char *)"onEnd",
+     (getter)VideoFFmpeg_getOnEnd,
+     (setter)VideoFFmpeg_setOnEnd,
+     (char *)"function(video) called when the video reaches its end",
+     nullptr},
+    {(char *)"audio",
+     (getter)VideoFFmpeg_getAudio,
+     (setter)VideoFFmpeg_setAudio,
+     (char *)"play the sound of the file",
+     nullptr},
+    {(char *)"audioVolume",
+     (getter)VideoFFmpeg_getAudioVolume,
+     (setter)VideoFFmpeg_setAudioVolume,
+     (char *)"volume of the sound, from 0 to 1",
+     nullptr},
+    {(char *)"audioDelay",
+     (getter)VideoFFmpeg_getAudioDelay,
+     (setter)VideoFFmpeg_setAudioDelay,
+     (char *)"seconds the sound is delayed with respect to the picture",
+     nullptr},
+    {(char *)"audioHandle",
+     (getter)VideoFFmpeg_getAudioHandle,
+     (setter)VideoFFmpeg_setAudioHandle,
+     (char *)"sound actuator whose clock the video follows",
+     nullptr},
+    {(char *)"syncMode",
+     (getter)VideoFFmpeg_getSyncMode,
+     nullptr,
+     (char *)"SYNC_NONE, SYNC_AUDIO or SYNC_ACTUATOR",
+     nullptr},
+    {(char *)"hardwareDecode",
+     (getter)VideoFFmpeg_getHardwareDecode,
+     nullptr,
+     (char *)"the video is decoded on the GPU",
+     nullptr},  // methods from VideoBase class
     {(char *)"status", (getter)Video_getStatus, nullptr, (char *)"video status", nullptr},
     {(char *)"range",
      (getter)Video_getRange,

@@ -10,13 +10,16 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include "IMB_imbuf_enums.h"
 
 struct AVFormatContext;
 struct AVCodecContext;
 struct AVCodec;
+struct AVDictionary;
 struct AVFrame;
+struct AVInputFormat;
 struct AVPacket;
 struct SwsContext;
 
@@ -84,6 +87,17 @@ struct MovieReader {
    * ffmpeg crashes/aborts when trying to seek within them
    * (https://trac.ffmpeg.org/ticket/10755). */
   bool never_seek_decode_one_frame = false;
+
+  /* Set by #MOV_open_decoder. */
+  void (*configure_decoder)(AVCodecContext *codec_ctx, void *user_data) = nullptr;
+  void *configure_user_data = nullptr;
+  /** Convert to 8 bits per channel whatever the depth of the movie. */
+  bool byte_output = false;
+  /** Demuxer and options of a capture device, only set while it is opened. */
+  const AVInputFormat *input_format = nullptr;
+  AVDictionary *input_options = nullptr;
+  /** Reason of a failed opening, only set while it is opened. */
+  std::string *r_error = nullptr;
 #endif
 
   char proxy_dir[768] = {};
