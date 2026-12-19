@@ -544,7 +544,7 @@ static int startffmpeg(MovieReader *anim)
   int video_stream_index;
   const AVCodec *codec = nullptr;
   AVFormatContext *format_ctx = init_format_context_vpx_workarounds(
-  -      anim->filepath, anim->streamindex, video_stream_index, codec,
+         anim->filepath, anim->streamindex, video_stream_index, codec,
          anim->input_format, anim->input_options, anim->r_error);
   if (format_ctx == nullptr || codec == nullptr) {
     if (format_ctx != nullptr && anim->r_error != nullptr) {
