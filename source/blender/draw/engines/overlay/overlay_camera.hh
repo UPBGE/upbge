@@ -10,6 +10,7 @@
 
 #include "BKE_camera.h"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_render.hh"
 #include "BKE_tracking.hh"
 #include "BLI_math_color_c.hh"
 #include "BLI_math_matrix_c.hh"
@@ -726,6 +727,8 @@ class Cameras : Overlay {
           scene_iuser = bgpic->iuser;
           scene_iuser.layer = 0;
           scene_iuser.pass = 0;
+          scene_iuser.layer_name[0] = '\0';
+          scene_iuser.pass_name[0] = '\0';
           scene_iuser.render_stage = IMA_RENDER_STAGE_COMPOSITOR;
           iuser = &scene_iuser;
         }
@@ -734,7 +737,7 @@ class Cameras : Overlay {
           return nullptr;
         }
         r_use_alpha_premult = (image->alpha_mode == IMA_ALPHA_PREMUL);
-        r_use_view_transform = (image->flag & IMA_VIEW_AS_RENDER) != 0;
+        r_use_view_transform = BKE_image_view_as_render(image, iuser);
 
         /* Match the depsgraph, which keeps the stored frame without Auto Refresh. */
         if (iuser->flag & (IMA_ANIM_ALWAYS | IMA_NEED_FRAME_RECALC)) {

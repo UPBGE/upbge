@@ -25,6 +25,9 @@
 #include "BKE_context.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_pack.hh"
+#include "BKE_image_render.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_node.hh"
 #include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
@@ -56,73 +59,10 @@ namespace blender {
 
 /* ********************* callbacks for standard image buttons *************** */
 
-static void ui_imageuser_slot_menu(bContext * /*C*/, ui::Layout *layout, void *image_p)
-{
-  ui::Block *block = layout->block();
-  Image *image = static_cast<Image *>(image_p);
-  Scene *scene = BKE_image_owner_scene(image);
-  if (scene == nullptr) {
-    return;
-  }
-
-  /* It's OK if `has_active_render` is false. */
-  bool has_active_render = RE_GetSceneRender(scene) != nullptr;
-
-  for (const auto [slot_id, slot] : scene->render_slots.enumerate()) {
-    char str[64];
-    if (slot.name[0] != '\0') {
-      STRNCPY_UTF8(str, slot.name);
-    }
-    else {
-      SNPRINTF_UTF8(str, IFACE_("Slot %d"), slot_id + 1);
-    }
-    /* Default to "blank" for nicer alignment. */
-    int icon = ICON_BLANK1;
-    if (slot_id == scene->last_render_slot) {
-      if (has_active_render) {
-        icon = ICON_RENDER_RESULT;
-      }
-    }
-    else if (slot.render != nullptr) {
-      icon = ICON_DOT;
-    }
-    ui::Button *but = uiDefIconTextBut(
-        block, ui::ButtonType::ButMenu, icon, str, 0, 0, UI_UNIT_X * 5, UI_UNIT_X, nullptr, "");
-    button_func_set(
-        but, [scene, slot_id = slot_id](bContext & /*C*/) { scene->render_slot = slot_id; });
-  }
-
-  layout->separator();
-  uiDefBut(block,
-           ui::ButtonType::Label,
-           IFACE_("Slot"),
-           0,
-           0,
-           UI_UNIT_X * 5,
-           UI_UNIT_Y,
-           nullptr,
-           0.0,
-           0.0,
-           "");
-}
-
-static bool ui_imageuser_slot_menu_step(bContext *C, int direction, void *image_p)
-{
-  Image *image = static_cast<Image *>(image_p);
-  Scene *scene = BKE_image_owner_scene(image);
-
-  if (scene && ED_image_slot_cycle(scene, direction)) {
-    WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
-    return true;
-  }
-  return true;
-}
-
 /* workaround for passing many args */
 struct ImageUI_Data {
   Image *image;
   ImageUser *iuser;
-  int rpass_index;
 };
 
 static ImageUI_Data *ui_imageuser_data_copy(const ImageUI_Data *rnd_pt_src)
@@ -132,6 +72,16 @@ static ImageUI_Data *ui_imageuser_data_copy(const ImageUI_Data *rnd_pt_src)
   return rnd_pt_dst;
 }
 
+static bool ui_image_layer_show_passes_menu(const ImageLayer *layer)
+{
+  for (const ImagePass &pass : layer->passes) {
+    if (!STREQ(pass.name, RE_PASSNAME_COMBINED)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void ui_imageuser_layer_menu(bContext * /*C*/, ui::Layout *layout, void *rnd_pt)
 {
   ImageUI_Data *rnd_data = static_cast<ImageUI_Data *>(rnd_pt);
@@ -139,29 +89,29 @@ static void ui_imageuser_layer_menu(bContext * /*C*/, ui::Layout *layout, void *
   Image *image = rnd_data->image;
   ImageUser *iuser = rnd_data->iuser;
 
-  /* May have been freed since drawing. */
-  RenderResult *rr = BKE_image_acquire_renderresult(image);
-  if (rr == nullptr) [[unlikely]] {
-    BKE_image_release_renderresult(image, rr);
+  const ListBaseT<ImageLayer> &layers = BKE_image_layers(image);
+  if (layers.is_empty()) [[unlikely]] {
     return;
   }
 
   layout->column(false);
 
-  int nr = 0;
-  for (RenderLayer *rl = rr->layers.first(); rl; rl = rl->next, nr++) {
-    ui::Button *but = uiDefButV(block,
-                                ui::ButtonType::ButMenu,
-                                rl->name,
-                                0,
-                                0,
-                                UI_UNIT_X * 5,
-                                UI_UNIT_X,
-                                &iuser->layer,
-                                0.0,
-                                0.0,
-                                "");
-    button_enum_prop_value_set(but, nr);
+  for (const ImageLayer &layer : layers) {
+    ui::Button *but = uiDefBut(block,
+                               ui::ButtonType::ButMenu,
+                               layer.name,
+                               0,
+                               0,
+                               UI_UNIT_X * 5,
+                               UI_UNIT_X,
+                               nullptr,
+                               0.0,
+                               0.0,
+                               "");
+    /* Copy the name, render results may replace the layers while the menu is open. */
+    button_func_set(but, [image, iuser, name = std::string(layer.name)](bContext & /*C*/) {
+      BKE_image_user_layer_set(image, iuser, name);
+    });
   }
 
   layout->separator();
@@ -176,8 +126,6 @@ static void ui_imageuser_layer_menu(bContext * /*C*/, ui::Layout *layout, void *
            0.0,
            0.0,
            "");
-
-  BKE_image_release_renderresult(image, rr);
 }
 
 static void ui_imageuser_pass_menu(bContext * /*C*/, ui::Layout *layout, void *rnd_pt)
@@ -186,50 +134,30 @@ static void ui_imageuser_pass_menu(bContext * /*C*/, ui::Layout *layout, void *r
   ui::Block *block = layout->block();
   Image *image = rnd_data->image;
   ImageUser *iuser = rnd_data->iuser;
-  /* Render layer index. */
-  const int rpass_index = rnd_data->rpass_index;
-  RenderResult *rr;
-  RenderLayer *rl;
-  RenderPass *rpass;
-  int nr;
 
-  /* may have been freed since drawing */
-  rr = BKE_image_acquire_renderresult(image);
-  if (rr == nullptr) [[unlikely]] {
-    BKE_image_release_renderresult(image, rr);
+  const ImageLayer *layer = BKE_image_user_layer(image, iuser);
+  if (layer == nullptr) [[unlikely]] {
     return;
   }
 
-  rl = static_cast<RenderLayer *>(BLI_findlink(&rr->layers, rpass_index));
-
   layout->column(false);
 
-  nr = (rl == nullptr) ? 1 : 0;
-
-  ListBaseT<LinkData> added_passes;
-  added_passes.clear_no_delete();
-
-  /* rendered results don't have a Combined pass */
-  /* multiview: the ordering must be ascending, so the left-most pass is always the one picked */
-  for (rpass = rl ? rl->passes.first() : nullptr; rpass; rpass = rpass->next, nr++) {
-    /* just show one pass of each kind */
-    if (BLI_findstring_ptr(&added_passes, rpass->name, offsetof(LinkData, data))) {
-      continue;
-    }
-    BLI_addtail(&added_passes, BLI_genericNodeN(rpass->name));
-
-    ui::Button *but = uiDefButV(block,
-                                ui::ButtonType::ButMenu,
-                                IFACE_(rpass->name),
-                                0,
-                                0,
-                                UI_UNIT_X * 5,
-                                UI_UNIT_X,
-                                &iuser->pass,
-                                0.0,
-                                0.0,
-                                "");
-    button_enum_prop_value_set(but, nr);
+  for (const ImagePass &pass : layer->passes) {
+    ui::Button *but = uiDefBut(block,
+                               ui::ButtonType::ButMenu,
+                               IFACE_(pass.name),
+                               0,
+                               0,
+                               UI_UNIT_X * 5,
+                               UI_UNIT_X,
+                               nullptr,
+                               0.0,
+                               0.0,
+                               "");
+    /* Copy the name, render results may replace the layers while the menu is open. */
+    button_func_set(but, [image, iuser, name = std::string(pass.name)](bContext & /*C*/) {
+      BKE_image_user_pass_set(image, iuser, name);
+    });
   }
 
   layout->separator();
@@ -244,10 +172,6 @@ static void ui_imageuser_pass_menu(bContext * /*C*/, ui::Layout *layout, void *r
            0.0,
            0.0,
            "");
-
-  added_passes.free_no_destruct();
-
-  BKE_image_release_renderresult(image, rr);
 }
 
 /**************************** view menus *****************************/
@@ -257,14 +181,9 @@ static void ui_imageuser_view_menu_rr(bContext * /*C*/, ui::Layout *layout, void
   ui::Block *block = layout->block();
   Image *image = rnd_data->image;
   ImageUser *iuser = rnd_data->iuser;
-  RenderResult *rr;
-  RenderView *rview;
-  int nr;
 
-  /* may have been freed since drawing */
-  rr = BKE_image_acquire_renderresult(image);
-  if (rr == nullptr) [[unlikely]] {
-    BKE_image_release_renderresult(image, rr);
+  const ListBaseT<ImageLayer> &layers = BKE_image_layers(image);
+  if (layers.is_empty()) [[unlikely]] {
     return;
   }
 
@@ -284,11 +203,13 @@ static void ui_imageuser_view_menu_rr(bContext * /*C*/, ui::Layout *layout, void
 
   layout->separator();
 
-  nr = (rr ? rr->views.count() : 0) - 1;
-  for (rview = rr ? rr->views.last() : nullptr; rview; rview = rview->prev, nr--) {
+  /* Image.views is kept in sync with the render result. The ordering must be
+   * ascending, so walk the list back to front. */
+  int nr = image->views.count() - 1;
+  for (const ImageView *iview = image->views.last(); iview; iview = iview->prev, nr--) {
     ui::Button *but = uiDefButV(block,
                                 ui::ButtonType::ButMenu,
-                                IFACE_(rview->name),
+                                IFACE_(iview->name),
                                 0,
                                 0,
                                 UI_UNIT_X * 5,
@@ -299,8 +220,6 @@ static void ui_imageuser_view_menu_rr(bContext * /*C*/, ui::Layout *layout, void
                                 "");
     button_enum_prop_value_set(but, nr);
   }
-
-  BKE_image_release_renderresult(image, rr);
 }
 
 static void ui_imageuser_view_menu_multiview(bContext * /*C*/, ui::Layout *layout, void *rnd_pt)
@@ -346,16 +265,8 @@ static void ui_imageuser_view_menu_multiview(bContext * /*C*/, ui::Layout *layou
 }
 
 /* 5 layer button callbacks... */
-static void image_multi_cb(bContext *C, void *rnd_pt, void * /*unused*/)
+static void image_multi_cb(bContext *C, void * /*rnd_pt*/, void * /*unused*/)
 {
-  ImageUI_Data *rnd_data = static_cast<ImageUI_Data *>(rnd_pt);
-  Image *image = rnd_data->image;
-  ImageUser *iuser = rnd_data->iuser;
-
-  RenderResult *rr = BKE_image_acquire_renderresult(image);
-  BKE_image_multilayer_index(rr, iuser);
-  BKE_image_release_renderresult(image, rr);
-
   WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
 }
 
@@ -364,40 +275,21 @@ static bool ui_imageuser_layer_menu_step(bContext *C, int direction, void *rnd_p
   ImageUI_Data *rnd_data = static_cast<ImageUI_Data *>(rnd_pt);
   Image *image = rnd_data->image;
   ImageUser *iuser = rnd_data->iuser;
-  RenderResult *rr;
-  bool changed = false;
 
-  rr = BKE_image_acquire_renderresult(image);
-  if (rr == nullptr) [[unlikely]] {
-    BKE_image_release_renderresult(image, rr);
+  const ImageLayer *layer = BKE_image_user_layer(image, iuser);
+  if (layer == nullptr) [[unlikely]] {
     return false;
   }
 
-  if (direction == -1) {
-    if (iuser->layer > 0) {
-      iuser->layer--;
-      changed = true;
-    }
-  }
-  else if (direction == 1) {
-    const int tot = rr->layers.count();
-    if (iuser->layer < tot - 1) {
-      iuser->layer++;
-      changed = true;
-    }
-  }
-  else {
-    BLI_assert(0);
+  BLI_assert(ELEM(direction, -1, 1));
+  const ImageLayer *new_layer = (direction == 1) ? layer->next : layer->prev;
+  if (new_layer == nullptr) {
+    return false;
   }
 
-  if (changed) {
-    BKE_image_multilayer_index(rr, iuser);
-    WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
-  }
-
-  BKE_image_release_renderresult(image, rr);
-
-  return changed;
+  BKE_image_user_layer_set(image, iuser, new_layer->name);
+  WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
+  return true;
 }
 
 static bool ui_imageuser_pass_menu_step(bContext *C, int direction, void *rnd_pt)
@@ -405,96 +297,35 @@ static bool ui_imageuser_pass_menu_step(bContext *C, int direction, void *rnd_pt
   ImageUI_Data *rnd_data = static_cast<ImageUI_Data *>(rnd_pt);
   Image *image = rnd_data->image;
   ImageUser *iuser = rnd_data->iuser;
-  RenderResult *rr;
-  bool changed = false;
-  int layer = iuser->layer;
-  RenderLayer *rl;
-  RenderPass *rpass;
 
-  rr = BKE_image_acquire_renderresult(image);
-  if (rr == nullptr) [[unlikely]] {
-    BKE_image_release_renderresult(image, rr);
+  const ImagePass *pass = BKE_image_user_pass(image, iuser);
+  if (pass == nullptr) [[unlikely]] {
     return false;
   }
 
-  rl = static_cast<RenderLayer *>(BLI_findlink(&rr->layers, layer));
-  if (rl == nullptr) {
-    BKE_image_release_renderresult(image, rr);
+  BLI_assert(ELEM(direction, -1, 1));
+  const ImagePass *new_pass = (direction == 1) ? pass->next : pass->prev;
+  if (new_pass == nullptr) {
     return false;
   }
 
-  rpass = static_cast<RenderPass *>(BLI_findlink(&rl->passes, iuser->pass));
-  if (rpass == nullptr) {
-    BKE_image_release_renderresult(image, rr);
-    return false;
-  }
-
-  if (direction == 1) {
-    RenderPass *rp;
-    int rp_index = iuser->pass + 1;
-
-    for (rp = rpass->next; rp; rp = rp->next, rp_index++) {
-      if (!STREQ(rp->name, rpass->name)) {
-        iuser->pass = rp_index;
-        changed = true;
-        break;
-      }
-    }
-  }
-  else if (direction == -1) {
-    RenderPass *rp;
-    int rp_index = 0;
-
-    if (iuser->pass == 0) {
-      BKE_image_release_renderresult(image, rr);
-      return false;
-    }
-
-    for (rp = rl->passes.first(); rp; rp = rp->next, rp_index++) {
-      if (STREQ(rp->name, rpass->name)) {
-        iuser->pass = rp_index - 1;
-        changed = true;
-        break;
-      }
-    }
-  }
-  else {
-    BLI_assert(0);
-  }
-
-  if (changed) {
-    BKE_image_multilayer_index(rr, iuser);
-    WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
-  }
-
-  BKE_image_release_renderresult(image, rr);
-
-  return changed;
+  BKE_image_user_pass_set(image, iuser, new_pass->name);
+  WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
+  return true;
 }
 
 /* 5 view button callbacks... */
-static void image_multiview_cb(bContext *C, void *rnd_pt, void * /*arg_v*/)
+static void image_multiview_cb(bContext *C, void * /*rnd_pt*/, void * /*arg_v*/)
 {
-  ImageUI_Data *rnd_data = static_cast<ImageUI_Data *>(rnd_pt);
-  Image *ima = rnd_data->image;
-  ImageUser *iuser = rnd_data->iuser;
-
-  BKE_image_multiview_index(ima, iuser);
   WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
 }
 
-static void uiblock_layer_pass_buttons(ui::Layout &layout,
-                                       Image *image,
-                                       RenderResult *rr,
-                                       ImageUser *iuser,
-                                       int w,
-                                       Scene *render_slot_scene,
-                                       const bool is_render_viewer = false)
+static void uiblock_layer_pass_buttons(
+    ui::Layout &layout, Image *image, ImageUser *iuser, int w, const bool is_render_viewer = false)
 {
   ImageUI_Data rnd_pt_local, *rnd_pt = nullptr;
   ui::Block *block = layout.block();
   ui::Button *but;
-  RenderLayer *rl = nullptr;
   int wmenu1, wmenu2, wmenu3, wmenu4;
   const char *display_name = "";
   const bool show_stereo = (iuser->flag & IMA_SHOW_STEREO) != 0;
@@ -509,45 +340,20 @@ static void uiblock_layer_pass_buttons(ui::Layout &layout,
 
   rnd_pt_local.image = image;
   rnd_pt_local.iuser = iuser;
-  rnd_pt_local.rpass_index = 0;
 
-  /* menu buts */
-  if (render_slot_scene) {
-    const int render_slot = render_slot_scene->render_slot;
-    RenderSlot *slot = BKE_image_get_renderslot(render_slot_scene, render_slot);
-    char str[sizeof(slot->name)];
-    if (slot && slot->name[0] != '\0') {
-      STRNCPY_UTF8(str, slot->name);
-    }
-    else {
-      SNPRINTF_UTF8(str, IFACE_("Slot %d"), render_slot + 1);
-    }
+  /* May rebuild the views of a render result, look up the view after. */
+  const ListBaseT<ImageLayer> &layers = BKE_image_layers(image);
+  const ImageView *iview = BKE_image_user_view(image, iuser);
 
-    rnd_pt = ui_imageuser_data_copy(&rnd_pt_local);
-    but = uiDefMenuBut(
-        block, ui_imageuser_slot_menu, image, str, 0, 0, wmenu1, UI_UNIT_Y, TIP_("Select Slot"));
-    button_func_menu_step_set(but, ui_imageuser_slot_menu_step);
-    button_funcN_set(but, image_multi_cb, rnd_pt, nullptr);
-    button_type_set_menu_from_pulldown(but);
-    rnd_pt = nullptr;
-  }
-
-  if (rr) {
-    RenderPass *rpass;
-    RenderView *rview;
-    int rpass_index;
-
+  if (!layers.is_empty()) {
     /* Render result outputs have no layer and pass. */
     const bool show_layers = image->type != IMA_TYPE_R_RESULT ||
                              BKE_image_user_render_stage(image, iuser) == IMA_RENDER_STAGE_LAYERS;
 
     /* layer */
-    rpass_index = iuser->layer;
-    rl = show_layers ? static_cast<RenderLayer *>(BLI_findlink(&rr->layers, rpass_index)) :
-                       nullptr;
-    rnd_pt_local.rpass_index = rpass_index;
+    const ImageLayer *rl = show_layers ? BKE_image_user_layer(image, iuser) : nullptr;
 
-    if (show_layers && RE_layers_have_name(rr)) {
+    if (show_layers && BKE_image_layers_have_name(image)) {
       display_name = rl ? rl->name : "";
       rnd_pt = ui_imageuser_data_copy(&rnd_pt_local);
       but = uiDefMenuBut(block,
@@ -566,9 +372,9 @@ static void uiblock_layer_pass_buttons(ui::Layout &layout,
     }
 
     /* pass */
-    rpass = static_cast<RenderPass *>(rl ? BLI_findlink(&rl->passes, iuser->pass) : nullptr);
+    const ImagePass *rpass = rl ? BKE_image_user_pass(image, iuser) : nullptr;
 
-    if (rl && (is_render_viewer || RE_passes_have_name(rl))) {
+    if (rl && (is_render_viewer || ui_image_layer_show_passes_menu(rl))) {
       display_name = rpass ? rpass->name : "";
       rnd_pt = ui_imageuser_data_copy(&rnd_pt_local);
       but = uiDefMenuBut(block,
@@ -587,11 +393,10 @@ static void uiblock_layer_pass_buttons(ui::Layout &layout,
     }
 
     /* view */
-    if (BLI_listbase_count_at_most(&rr->views, 2) > 1 &&
-        ((!show_stereo) || !RE_RenderResult_is_stereo(rr)))
+    if (BLI_listbase_count_at_most(&image->views, 2) > 1 &&
+        ((!show_stereo) || !BKE_image_is_stereo(image)))
     {
-      rview = static_cast<RenderView *>(BLI_findlink(&rr->views, iuser->view));
-      display_name = rview ? rview->name : "";
+      display_name = iview ? iview->name : "";
 
       rnd_pt = ui_imageuser_data_copy(&rnd_pt_local);
       but = uiDefMenuBut(block,
@@ -613,14 +418,7 @@ static void uiblock_layer_pass_buttons(ui::Layout &layout,
   else if ((BKE_image_is_stereo(image) && (!show_stereo)) ||
            (BKE_image_is_multiview(image) && !BKE_image_is_stereo(image)))
   {
-    int nr = 0;
-
-    for (ImageView &iv : image->views) {
-      if (nr++ == iuser->view) {
-        display_name = iv.name;
-        break;
-      }
-    }
+    display_name = iview ? iview->name : "";
 
     rnd_pt = ui_imageuser_data_copy(&rnd_pt_local);
     but = uiDefMenuBut(block,
@@ -721,14 +519,10 @@ void uiTemplateImage(ui::Layout *layout,
     }
     else if (ima->type == IMA_TYPE_R_RESULT) {
       /* browse layer/passes */
-      RenderResult *rr;
       const float dpi_fac = UI_SCALE_FAC;
       const int menus_width = 230 * dpi_fac;
 
-      /* Use #BKE_image_acquire_renderresult so we get the correct slot in the menu. */
-      rr = BKE_image_acquire_renderresult(ima);
-      uiblock_layer_pass_buttons(*layout, ima, rr, iuser, menus_width, BKE_image_owner_scene(ima));
-      BKE_image_release_renderresult(ima, rr);
+      uiblock_layer_pass_buttons(*layout, ima, iuser, menus_width);
     }
 
     return;
@@ -802,7 +596,7 @@ void uiTemplateImage(ui::Layout *layout,
     col.separator();
 
     col.prop(&imaptr, "generated_type", ui::ITEM_R_EXPAND, IFACE_("Type"), ICON_NONE);
-    ImageTile *base_tile = BKE_image_get_tile(ima, 0);
+    ImageTile *base_tile = BKE_image_tile_get(ima, 0);
     if (base_tile->gen_type == IMA_GENTYPE_BLANK) {
       col.prop(&imaptr, "generated_color", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     }
@@ -810,11 +604,11 @@ void uiTemplateImage(ui::Layout *layout,
   else if (compact == 0) {
     uiTemplateImageInfo(layout, C, ima, iuser);
   }
-  if (ima->type == IMA_TYPE_MULTILAYER && ima->rr) {
+  if (ima->type == IMA_TYPE_MULTILAYER && BKE_image_has_layers(ima)) {
     layout->separator();
 
     const float dpi_fac = UI_SCALE_FAC;
-    uiblock_layer_pass_buttons(*layout, ima, ima->rr, iuser, 230 * dpi_fac, nullptr);
+    uiblock_layer_pass_buttons(*layout, ima, iuser, 230 * dpi_fac);
   }
 
   if (BKE_image_is_animated(ima)) {
@@ -1114,17 +908,13 @@ void uiTemplateImageLayers(ui::Layout *layout, bContext * /*C*/, Image *ima, Ima
 {
   /* render layers and passes */
   if (ima && iuser) {
-    RenderResult *rr;
     const float dpi_fac = UI_SCALE_FAC;
     /* Render results are only displayed in the Render Viewer, which shows the slot separately. */
     const bool is_render_viewer = (ima->type == IMA_TYPE_R_RESULT);
     /* This width in the Render Viewer matches compositor stages buttons. */
     const int menus_width = is_render_viewer ? 13 * UI_UNIT_X : int(160 * dpi_fac);
 
-    /* Use BKE_image_acquire_renderresult so we get the correct slot in the menu. */
-    rr = BKE_image_acquire_renderresult(ima);
-    uiblock_layer_pass_buttons(*layout, ima, rr, iuser, menus_width, nullptr, is_render_viewer);
-    BKE_image_release_renderresult(ima, rr);
+    uiblock_layer_pass_buttons(*layout, ima, iuser, menus_width, is_render_viewer);
   }
 }
 

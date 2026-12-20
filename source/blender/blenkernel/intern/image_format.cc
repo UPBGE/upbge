@@ -1,4 +1,5 @@
 /* SPDX-FileCopyrightText: 2001-2002 NaN Holding BV. All rights reserved.
+ * SPDX-FileCopyrightText: 2003-2026 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
@@ -19,9 +20,12 @@
 
 #include "MOV_util.hh"
 
+#include "BKE_blender_project.hh"
 #include "BKE_colortools.hh"
 #include "BKE_image_format.hh"
+#include "BKE_main.hh"
 #include "BKE_path_templates.hh"
+#include "BKE_report.hh"
 
 #include "BLT_translation.hh"
 
@@ -40,6 +44,15 @@ void BKE_image_format_init(ImageFormatData *imf)
   BKE_color_managed_view_settings_init(&imf->view_settings, &imf->display_settings, "AgX");
 
   BKE_color_managed_colorspace_settings_init(&imf->linear_colorspace_settings);
+}
+
+void BKE_image_format_init_for_render_cache(ImageFormatData *imf)
+{
+  BKE_image_format_init(imf);
+  imf->imtype = R_IMF_IMTYPE_MULTILAYER;
+  imf->depth = R_IMF_CHAN_DEPTH_32;
+  imf->exr_codec = R_IMF_EXR_CODEC_ZIP;
+  imf->views_format = R_IMF_VIEWS_MULTIVIEW;
 }
 
 void BKE_image_format_copy(ImageFormatData *imf_dst, const ImageFormatData *imf_src)
@@ -626,11 +639,6 @@ int BKE_image_path_ext_from_imformat(const ImageFormatData *im_format,
   return image_path_ext_from_imformat_impl(im_format->imtype, im_format, r_ext);
 }
 
-int BKE_image_path_ext_from_imtype(const char imtype, const char *r_ext[BKE_IMAGE_PATH_EXT_MAX])
-{
-  return image_path_ext_from_imformat_impl(imtype, nullptr, r_ext);
-}
-
 static bool do_ensure_image_extension(MutableCStr filepath,
                                       const char imtype,
                                       const ImageFormatData *im_format)
@@ -753,6 +761,54 @@ Vector<path_templates::Error> BKE_image_path_from_imtype(
                           use_ext,
                           use_frames,
                           suffix);
+}
+
+bool BKE_image_path_from_render_output(const Main *bmain,
+                                       const Scene *scene,
+                                       const RenderData *rd,
+                                       const int frame,
+                                       const ImageFormatData *format,
+                                       const bool use_frames,
+                                       const char *suffix,
+                                       ReportList *reports,
+                                       char *r_filepath)
+{
+  return BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
+    return BKE_image_path_from_render_output_ex(
+        bmain, project, scene, rd, frame, format, use_frames, suffix, reports, r_filepath);
+  });
+}
+
+bool BKE_image_path_from_render_output_ex(const Main *bmain,
+                                          const bke::BlenderProject *project,
+                                          const Scene *scene,
+                                          const RenderData *rd,
+                                          const int frame,
+                                          const ImageFormatData *format,
+                                          const bool use_frames,
+                                          const char *suffix,
+                                          ReportList *reports,
+                                          char *r_filepath)
+{
+  path_templates::VariableMap template_variables;
+  BKE_add_template_variables_general(template_variables, &scene->id, project);
+  BKE_add_template_variables_for_render_path(template_variables, *scene);
+
+  const Vector<path_templates::Error> errors = BKE_image_path_from_imformat(
+      r_filepath,
+      rd->pic,
+      BKE_main_blendfile_path(bmain),
+      &template_variables,
+      frame,
+      format,
+      (rd->scemode & R_EXTENSION) != 0,
+      use_frames,
+      suffix);
+  if (!errors.is_empty()) {
+    BKE_report_path_template_errors(reports, RPT_ERROR, rd->pic, errors);
+    return false;
+  }
+  return true;
 }
 
 /* ImBuf Conversion */
@@ -1120,16 +1176,6 @@ bool BKE_image_format_is_byte(const ImageFormatData *imf)
 }
 
 /* Color Management */
-
-void BKE_image_format_color_management_copy(ImageFormatData *imf, const ImageFormatData *imf_src)
-{
-  BKE_color_managed_view_settings_free(&imf->view_settings);
-
-  BKE_color_managed_display_settings_copy(&imf->display_settings, &imf_src->display_settings);
-  BKE_color_managed_view_settings_copy(&imf->view_settings, &imf_src->view_settings);
-  BKE_color_managed_colorspace_settings_copy(&imf->linear_colorspace_settings,
-                                             &imf_src->linear_colorspace_settings);
-}
 
 void BKE_image_format_color_management_copy_from_scene(ImageFormatData *imf, const Scene *scene)
 {

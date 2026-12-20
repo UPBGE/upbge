@@ -56,6 +56,7 @@
 #include "BKE_idtype.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_render.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_node.hh"
@@ -712,7 +713,7 @@ void IMB_colormanagement_display_settings_from_ctx(
 
   const Image *image = (sima) ? BKE_image_space_image_get(sima) : nullptr;
   if (image) {
-    if ((image->flag & IMA_VIEW_AS_RENDER) == 0) {
+    if (!BKE_image_view_as_render(image, &sima->iuser)) {
       *r_view_settings = nullptr;
     }
   }

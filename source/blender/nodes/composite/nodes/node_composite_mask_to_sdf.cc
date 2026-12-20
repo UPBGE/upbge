@@ -58,7 +58,7 @@ class MaskToSDFOperation : public NodeOperation {
     Result flooded_boundary = this->context().create_result(ResultType::Int2,
                                                             ResultPrecision::Half);
     jump_flooding(this->context(), mask_boundary, flooded_boundary);
-    mask_boundary.release();
+    mask_boundary.reset();
 
     if (this->is_result_needed("SDF"_ustr)) {
       this->compute_signed_distance(flooded_boundary);
@@ -67,8 +67,6 @@ class MaskToSDFOperation : public NodeOperation {
     if (this->is_result_needed("Nearest Pixel"_ustr)) {
       nearest_pixel_output.share_data(flooded_boundary);
     }
-
-    flooded_boundary.release();
   }
 
   /* Compute an image that marks the boundary pixels of the mask region as seed pixels for

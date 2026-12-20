@@ -1,4 +1,5 @@
 /* SPDX-FileCopyrightText: 2001-2002 NaN Holding BV. All rights reserved.
+ * SPDX-FileCopyrightText: 2003-2026 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
@@ -12,6 +13,7 @@ namespace blender {
  */
 
 struct Image;
+struct ImBuf;
 struct ImageUser;
 struct Main;
 struct RenderResult;
@@ -57,20 +59,40 @@ void BKE_image_save_options_free(ImageSaveOptions *opts);
 bool BKE_image_save(
     ReportList *reports, Main *bmain, Image *ima, ImageUser *iuser, const ImageSaveOptions *opts);
 
+/* Image buffer saving. */
+
+bool BKE_imbuf_alpha_test(ImBuf *ibuf);
+/**
+ * \note imf->planes is ignored here, its assumed the image channels are already set.
+ */
+bool BKE_imbuf_write(ImBuf *ibuf, const char *filepath, const ImageFormatData *imf);
+/**
+ * Same as #BKE_imbuf_write() but crappy workaround not to permanently modify _some_,
+ * values in the imbuf.
+ */
+bool BKE_imbuf_write_as(ImBuf *ibuf,
+                        const char *filepath,
+                        const ImageFormatData *imf,
+                        bool save_copy);
+bool BKE_imbuf_write_stamp(const Scene *scene,
+                           const RenderResult *rr,
+                           ImBuf *ibuf,
+                           const char *filepath,
+                           const ImageFormatData *imf);
+
 /* Render saving. */
 
 /**
  * Save single or multi-layer OpenEXR files from the render result.
- * Optionally saves only a specific view. Single layer EXR saves the render layer with index
- * \a layer, or the compositing result for -1.
+ * Optionally saves only a specific view. Single layer EXR saves the render layer named
+ * \a single_layer_name, or the compositing result for null.
  */
 bool BKE_image_render_write_exr(ReportList *reports,
                                 const RenderResult *rr,
                                 const char *filepath,
                                 const ImageFormatData *imf,
-                                bool save_as_render,
                                 const char *view,
-                                int layer);
+                                const char *single_layer_name);
 
 /**
  * \param filepath_basis: May be used as-is, or used as a basis for multi-view images.

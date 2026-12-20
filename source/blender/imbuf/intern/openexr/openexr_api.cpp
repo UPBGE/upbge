@@ -93,6 +93,7 @@
 #include "BKE_blender_version.h"
 #include "BKE_idprop.hh"
 #include "BKE_image.hh"
+#include "BKE_image_metadata.hh"
 
 #include "CLG_log.h"
 
@@ -1409,6 +1410,14 @@ int2 IMB_exr_get_size(ExrReadHandle *handle)
 /* Stamp ppm + display window from the EXR file header onto the ImBuf. */
 static void imb_exr_set_ibuf_display_window(MultiPartInputFile &file, ImBuf *ibuf);
 
+/** Half only if all channels are half. */
+static bool exr_pass_is_half_float(const ExrPass &pass)
+{
+  return std::all_of(pass.chan, pass.chan + pass.totchan, [](const ExrChannel *echan) {
+    return echan->use_half_float;
+  });
+}
+
 Vector<ExrPassInfo> IMB_exr_get_passes(ExrReadHandle *handle)
 {
   imb_exr_multilayer_ensure_channels_parsed(handle);
@@ -1422,7 +1431,9 @@ Vector<ExrPassInfo> IMB_exr_get_passes(ExrReadHandle *handle)
                   .pass = pass.internal_name,
                   .view = pass.view,
                   .chan_id = StringRefNull(pass.chan_id, strnlen(pass.chan_id, EXR_PASS_MAXCHAN)),
-                  .channels = pass.totchan});
+                  .channels = pass.totchan,
+                  .half_float = exr_pass_is_half_float(pass),
+                  .part = pass.chan[0]->part_number});
     }
   }
   return out;
@@ -1476,6 +1487,10 @@ void IMB_exr_read_passes(ExrReadHandle *handle,
             entry.ibuf = nullptr;
             found = true;
             break;
+          }
+
+          if (exr_pass_is_half_float(pass)) {
+            entry.ibuf->foptions.flag |= OPENEXR_HALF;
           }
         }
         else {
@@ -1866,11 +1881,20 @@ static Vector<ExrChannel> exr_channels_in_multi_part_file(const MultiPartInputFi
 
       echan.part_number = p;
       echan.colorspace = colorspace;
+      echan.use_half_float = i.channel().type == HALF;
       channels.append(std::move(echan));
     }
   }
 
   return channels;
+}
+
+/** Truncate a view name to fit #EXR_VIEW_MAXNAME, like layer and pass names. */
+static std::string imb_exr_view_name_truncate(const std::string &view)
+{
+  char name[EXR_VIEW_MAXNAME];
+  STRNCPY_UTF8(name, view.c_str());
+  return name;
 }
 
 static bool imb_exr_multilayer_ensure_channels_parsed(ExrReadHandle *handle)
@@ -1883,6 +1907,9 @@ static bool imb_exr_multilayer_ensure_channels_parsed(ExrReadHandle *handle)
   try {
     handle->views = imb_exr_get_views(*handle->ifile);
     handle->channels = exr_channels_in_multi_part_file(*handle->ifile);
+    for (std::string &view : handle->views) {
+      view = imb_exr_view_name_truncate(view);
+    }
   }
   catch (const std::exception &exc) {
     CLOG_ERROR(&LOG, "%s: %s", __func__, exc.what());
@@ -1904,12 +1931,12 @@ static bool imb_exr_multilayer_ensure_channels_parsed(ExrReadHandle *handle)
   for (ExrChannel &echan : handle->channels) {
     char layname[EXR_TOT_MAXNAME], passname[EXR_TOT_MAXNAME];
     if (imb_exr_split_channel_name(echan, layname, passname, has_xyz_channels)) {
-      const char *view = echan.view.c_str();
+      const std::string view = imb_exr_view_name_truncate(echan.view);
       std::string internal_name = passname;
 
-      if (view[0] != '\0') {
+      if (!view.empty()) {
         char tmp_pass[EXR_PASS_MAXNAME];
-        SNPRINTF_UTF8(tmp_pass, "%s.%s", passname, view);
+        SNPRINTF_UTF8(tmp_pass, "%s.%s", passname, view.c_str());
         STRNCPY_UTF8(passname, tmp_pass);
       }
 

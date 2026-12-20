@@ -185,8 +185,7 @@ int main(int argc, char **argv)
   if (language == Language::BSL) {
     /* Until the new BSL compiler is fully working, use the legacy one. */
     if (/* Add non-ported files here. */
-        filename.ends_with("gpu_shader_material_radial_tiling.bsl.hh") ||
-        filename.ends_with("gpu_shader_material_tex_voronoi.bsl.hh") ||
+        // ...None yet.
         /* Need new compiler. */
         (filename.find("gpu/shaders/") == std::string::npos &&
          /* UPBGE: the game engine's shaders. */
@@ -204,7 +203,15 @@ int main(int argc, char **argv)
     external_symbols = scan_external_symbols(file_list, visited_files, buffer.str(), filename);
   }
 
-  SourceProcessor processor(buffer.str(), input_file_name, language, file_list);
+  /* The shader source minification is a build-time option of the tool only. */
+#ifdef WITH_GPU_SHADER_SOURCE_MINIFICATION
+  const bool use_source_minification = true;
+#else
+  const bool use_source_minification = false;
+#endif
+
+  SourceProcessor processor(
+      buffer.str(), input_file_name, language, file_list, use_source_minification);
 
   auto [result, metadata, error] = processor.convert(external_symbols);
 

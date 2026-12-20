@@ -11,6 +11,7 @@
 
 #include "BKE_image.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_node.hh"
 #include "BKE_node_legacy_types.hh"
@@ -136,7 +137,7 @@ LookdevWorld::LookdevWorld()
   image = BKE_id_new_nomain<blender::Image>("Lookdev");
   image->type = IMA_TYPE_IMAGE;
   image->source = IMA_SRC_GENERATED;
-  ImageTile *base_tile = BKE_image_get_tile(image, 0);
+  ImageTile *base_tile = BKE_image_tile_get(image, 0);
   base_tile->gen_x = 1;
   base_tile->gen_y = 1;
   base_tile->gen_type = IMA_GENTYPE_BLANK;

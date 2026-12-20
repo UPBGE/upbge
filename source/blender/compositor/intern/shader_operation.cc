@@ -470,21 +470,20 @@ void ShaderOperation::link_node_input_external(const bNodeSocket &input_socket,
   GPUNodeStack &stack = node.get_input(input_socket.identifier);
 
   /* The output is a single value, so create an internal constant link instead of declaring an
-   * input for it, it follows that the result needs to be released since it will no longer be
-   * referenced by the operation. */
-  Result &result = node_tree_evaluator_.get_result_from_output_socket(output_socket);
+   * input for it. */
+  const Result &result = node_tree_evaluator_.get_result_from_output_socket(output_socket);
   if (result.is_single_value()) {
+    single_value_source_outputs_.append(&output_socket);
+
     /* Single only types do not support GPU code path. */
     if (Result::is_single_value_only_type(result.type())) {
       this->link_node_input_unavailable(input_socket);
-      result.release();
       return;
     }
 
     GPUNodeLink *link = get_result_single_value_link(result);
     const char *function_name = get_set_function_name(result.type());
     GPU_link(material_, function_name, link, &stack.link);
-    result.release();
     return;
   }
 
@@ -515,7 +514,7 @@ ResultType ShaderOperation::get_source_output_type(const bNodeSocket &input,
   /* Otherwise, it is an external input and we know its result, so get the type from the result
    * directly. An exception is when the output is a single value only type, which is not supported
    * on GPU, so we assume the input type. */
-  Result &result = node_tree_evaluator_.get_result_from_output_socket(output);
+  const Result &result = node_tree_evaluator_.get_result_from_output_socket(output);
   if (Result::is_single_value_only_type(result.type())) {
     return get_node_socket_result_type(&input);
   }
@@ -776,14 +775,8 @@ void ShaderOperation::generate_code(void *thunk,
 
   std::string generated_resource_header = shader_create_info.typedef_source_generated;
   /* Insert resource declaration after types declaration. */
-  generated_resource_header += "#ifdef CREATE_INFO_RES_PASS_compositor_nodetrees\n";
-  generated_resource_header += "CREATE_INFO_RES_PASS_compositor_nodetrees\n";
-  generated_resource_header += "#endif\n";
-  generated_resource_header += "#ifdef CREATE_INFO_RES_BATCH_compositor_nodetrees\n";
-  generated_resource_header += "CREATE_INFO_RES_BATCH_compositor_nodetrees\n";
-  generated_resource_header += "#endif\n";
-  generated_resource_header += "#ifdef CREATE_INFO_RES_GEOMETRY_compositor_nodetrees\n";
-  generated_resource_header += "CREATE_INFO_RES_GEOMETRY_compositor_nodetrees\n";
+  generated_resource_header += "#ifdef CREATE_INFO_RES_compositor_nodetrees\n";
+  generated_resource_header += "CREATE_INFO_RES_compositor_nodetrees\n";
   generated_resource_header += "#endif\n";
   generated_resource_header += "\n";
 

@@ -85,8 +85,6 @@ static wmGizmoType *wm_gizmotype_append__begin()
 }
 static void wm_gizmotype_append__end(wmGizmoType *gzt)
 {
-  BLI_assert(gzt->struct_size >= sizeof(wmGizmo));
-
   rna::StructBuilder(gzt->srna).identifier(RNA_blender_rna_get(), gzt->idname);
 
   get_gizmo_type_map().add(gzt);
@@ -113,7 +111,10 @@ void WM_gizmotype_free_ptr(wmGizmoType *gzt)
     MEM_delete(gzt->idname);
   }
 
-  gzt->target_property_defs.free_no_destruct();
+  for (wmGizmoPropertyType &prop_type : gzt->target_property_defs.items_mutable()) {
+    MEM_delete(&prop_type);
+  }
+  gzt->target_property_defs.clear_no_delete();
   MEM_delete(gzt);
 }
 

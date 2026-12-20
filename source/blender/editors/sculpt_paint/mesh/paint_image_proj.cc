@@ -798,7 +798,7 @@ static bool project_paint_PickColor(
   }
   /* XXX get appropriate ImageUser instead */
   ImageUser iuser;
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
   iuser.tile = tile_number;
   iuser.framenr = ima->lastframe;
   ibuf = BKE_image_acquire_ibuf(ima, &iuser, nullptr);
@@ -4498,7 +4498,7 @@ static int project_paint_prepare_image_index(ProjPaintState *ps,
   if (image_index == ps->image_tot) {
     /* XXX get appropriate ImageUser instead */
     ImageUser iuser;
-    BKE_imageuser_default(&iuser);
+    BKE_image_user_default(&iuser);
     iuser.tile = tile;
     iuser.framenr = tpage->lastframe;
     if (BKE_image_has_ibuf(tpage, &iuser)) {
@@ -5446,7 +5446,7 @@ static void do_projectpaint_thread(TaskPool *__restrict /*pool*/, void *ph_v)
   LinkNode *node;
   ProjPixel *projPixel;
   Brush *brush = ps->brush;
-  const MTex *mtex = BKE_brush_mask_texture_get(brush, PaintMode::Texture3D);
+  const MTex &mtex = BKE_brush_mask_texture_get(*brush, PaintMode::Texture3D);
 
   int last_index = -1;
   ProjPaintImage *last_projIma = nullptr;
@@ -5686,8 +5686,9 @@ static void do_projectpaint_thread(TaskPool *__restrict /*pool*/, void *ph_v)
 
             /* Mask texture. */
             if (ps->is_maskbrush) {
-              float texmask = BKE_brush_sample_masktex(ps->paint,
-                                                       ps->brush,
+              BLI_assert(mtex.tex);
+              float texmask = BKE_brush_sample_masktex(*ps->paint,
+                                                       *ps->brush,
                                                        mtex,
                                                        projPixel->projCoSS,
                                                        ps->pressure,
@@ -5699,13 +5700,12 @@ static void do_projectpaint_thread(TaskPool *__restrict /*pool*/, void *ph_v)
 
             /* Color texture (alpha used as mask). */
             if (ps->is_texbrush) {
-              const MTex *mtex = BKE_brush_color_texture_get(brush, PaintMode::Texture3D);
+              const MTex &mtex = BKE_brush_color_texture_get(*brush, PaintMode::Texture3D);
               float3 samplecos;
-              float4 texrgba;
 
               /* taking 3d copy to account for 3D mapping too.
                * It gets concatenated during sampling */
-              if (mtex->brush_map_mode == MTEX_MAP_MODE_3D) {
+              if (mtex.brush_map_mode == MTEX_MAP_MODE_3D) {
                 copy_v3_v3(samplecos, projPixel->worldCoSS);
               }
               else {
@@ -5715,11 +5715,12 @@ static void do_projectpaint_thread(TaskPool *__restrict /*pool*/, void *ph_v)
 
               /* NOTE: for clone and smear,
                * we only use the alpha, could be a special function */
-              BKE_brush_sample_tex_3d(
-                  ps->paint, brush, mtex, samplecos, thread_index, pool, texrgba);
+              BLI_assert(mtex.tex);
+              TextureSampleResult result = BKE_brush_sample_tex_3d(
+                  *ps->paint, *brush, mtex, samplecos, thread_index, pool);
 
-              copy_v3_v3(texrgb, texrgba);
-              custom_mask *= texrgba[3];
+              copy_v3_v3(texrgb, result.rgba);
+              custom_mask *= result.rgba[3];
             }
             else {
               zero_v3(texrgb);

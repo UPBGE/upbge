@@ -2798,10 +2798,13 @@ struct SceneDisplay {
   float matcap_ssao_attenuation = 1.0f;
   int matcap_ssao_samples = 16;
 
+  /** Edge angle threshold for the wireframe overlay (1.0 displays all edges). */
+  float wireframe_threshold = 1.0f;
+
   /** Method of AA for viewport rendering and image rendering. */
   eSceneDisplay_AA viewport_aa = SCE_DISPLAY_AA_FXAA;
   eSceneDisplay_AA render_aa = SCE_DISPLAY_AA_SAMPLES_8;
-  char _pad[6] = {};
+  char _pad[2] = {};
 
   /** OpenGL render engine settings. */
   View3DShading shading;
@@ -3201,6 +3204,7 @@ enum eScene_Flag : int {
   SCE_KEYS_NO_SELONLY = 1 << 4,
   SCE_READFILE_LIBLINK_NEED_SETSCENE_CHECK = 1 << 5,
   SCE_CUSTOM_SIMULATION_RANGE = 1 << 6,
+  SCE_RENDER_SLOT_SHOW_ANIMATION = 1 << 7,
 
   SCE_INTERACTIVE = 1 << 11,
   SCE_IS_BLENDERPLAYER = 1 << 12,
@@ -3284,9 +3288,6 @@ struct Scene {
   /** First is the [scene, translate, rotate, scale]. */
   TransformOrientationSlot orientation_slots[4];
 
-  /** (runtime) info/cache used for presenting playback frame-rate info to the user. */
-  void *fps_info = nullptr;
-
   /** None of the dependency graph vars is mean to be saved. */
   SceneDepsgraphsMap *depsgraph_hash = nullptr;
   void *_pad6 = nullptr;
@@ -3341,13 +3342,9 @@ struct Scene {
   ListBaseT<ViewLayer> view_layers = {nullptr, nullptr};
   /** Not an actual data-block, but memory owned by scene. */
   struct Collection *master_collection = nullptr;
-  /** Render slots holding render results, created with the render result image. */
-  ListBaseT<RenderSlot> render_slots = {nullptr, nullptr};
-  /** Render slot that is displayed and rendered to. */
-  short render_slot = 0;
-  /** Render slot with the result of the last render, which the renderer holds. */
-  short last_render_slot = 0;
-  char _pad_render_slot[4] = {};
+  /** Number of previous still renders to keep in render slots, besides snapshots. */
+  short render_keep_previous = 0;
+  char _pad_render_slot[6] = {};
 
   /** Settings to be override by work-spaces. */
   IDProperty *layer_properties = nullptr;
@@ -3366,7 +3363,6 @@ struct Scene {
 
   /** Pointer to the Scene-level active dynamic override ID. */
   DynamicOverride *dynamic_override = nullptr;
-  void *_pad4 = nullptr;
 
   bke::SceneRuntime *runtime = nullptr;
 

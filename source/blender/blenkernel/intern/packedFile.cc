@@ -39,6 +39,8 @@
 #include "BKE_bake_geometry_nodes_modifier_pack.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_pack.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_packedFile.hh"
@@ -281,7 +283,7 @@ void BKE_packedfile_pack_all(Main *bmain, ReportList *reports, bool verbose)
   for (ima = bmain->images.first(); ima; ima = static_cast<Image *>(ima->id.next)) {
     if (BKE_image_has_packedfile(ima) == false && ID_IS_EDITABLE(ima)) {
       if (ELEM(ima->source, IMA_SRC_FILE, IMA_SRC_TILED)) {
-        BKE_image_packfiles(reports, ima, ID_BLEND_PATH(bmain, &ima->id));
+        BKE_image_pack_files(reports, ima, ID_BLEND_PATH(bmain, &ima->id));
         tot++;
       }
       else if (ELEM(ima->source, IMA_SRC_MOVIE, IMA_SRC_SEQUENCE) && verbose) {
@@ -701,7 +703,7 @@ int BKE_packedfile_unpack_image(Main *bmain,
           STRNCPY(ima->filepath, new_file_path);
           if (ima->source == IMA_SRC_TILED) {
             /* Ensure that the Image filepath is kept in a tokenized format. */
-            BKE_image_ensure_tile_token(ima->filepath);
+            BKE_image_tile_token_ensure(ima->filepath);
           }
         }
         MEM_delete(new_file_path);

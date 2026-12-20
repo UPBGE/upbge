@@ -23,7 +23,7 @@ namespace nodes::node_shader_tex_environment_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Vector>("Vector"_ustr).hide_value();
+  b.add_input<decl::Vector>("Vector"_ustr).default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD);
   b.add_output<decl::Color>("Color"_ustr).no_muted_links();
 }
 
@@ -33,7 +33,7 @@ static void node_shader_init_tex_environment(bNodeTree * /*ntree*/, bNode *node)
   BKE_texture_mapping_default(&tex->base.tex_mapping, TEXMAP_TYPE_POINT);
   BKE_texture_colormapping_default(&tex->base.color_mapping);
   tex->projection = SHD_PROJ_EQUIRECTANGULAR;
-  BKE_imageuser_default(&tex->iuser);
+  BKE_image_user_default(&tex->iuser);
 
   node->storage = tex;
 }

@@ -75,6 +75,7 @@
 #include "BKE_fcurve_driver.h"
 #include "BKE_idprop.hh"
 #include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_override.hh"
 #include "BKE_main.hh"
@@ -1268,7 +1269,7 @@ void do_versions_after_linking_300(FileData * /*fd*/, Main *bmain)
     /* Ensure tiled image sources contain a UDIM token. */
     for (Image &ima : bmain->images) {
       if (ima.source == IMA_SRC_TILED) {
-        BKE_image_ensure_tile_token(ima.filepath);
+        BKE_image_tile_token_ensure(ima.filepath);
       }
     }
   }

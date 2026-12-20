@@ -121,6 +121,16 @@ void MOV_set_paused(MovieReader *anim, bool paused);
 void MOV_set_deinterlace(MovieReader *anim, bool deinterlace);
 
 /**
+ * Open a movie file like #MOV_open_file, and check that it is valid by decoding its first frame.
+ * Returns null if it is not.
+ */
+MovieReader *MOV_open_valid_file(const char *filepath,
+                                 ImBufFlags ib_flags,
+                                 int streamindex,
+                                 bool keep_original_colorspace,
+                                 ColorManagedColorspaceSettings *colorspace_settings);
+
+/**
  * Release memory and other resources associated with movie playback.
  */
 void MOV_close(MovieReader *anim);

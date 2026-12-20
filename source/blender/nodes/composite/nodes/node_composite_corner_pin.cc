@@ -121,7 +121,7 @@ class CornerPinOperation : public NodeOperation {
       Result plane_mask = compute_plane_mask(homography_matrix);
       Result anti_aliased_plane_mask = context().create_result(ResultType::Float);
       smaa(context(), plane_mask, anti_aliased_plane_mask);
-      plane_mask.release();
+      plane_mask.reset();
 
       if (this->is_result_needed("Image"_ustr)) {
         this->compute_plane(homography_matrix, &anti_aliased_plane_mask);
@@ -131,8 +131,6 @@ class CornerPinOperation : public NodeOperation {
         Result &output_mask = this->get_result("Plane"_ustr);
         output_mask.share_data(anti_aliased_plane_mask);
       }
-
-      anti_aliased_plane_mask.release();
     }
     else {
       if (this->is_result_needed("Image"_ustr)) {
@@ -158,7 +156,7 @@ class CornerPinOperation : public NodeOperation {
 
     GPU_shader_uniform_mat3_as_mat4(shader, "homography_matrix", homography_matrix.ptr());
 
-    Result &input_image = get_input("Image"_ustr);
+    const Result &input_image = this->get_input("Image"_ustr);
     GPU_texture_mipmap_mode(input_image, true, true);
     /* The texture sampler should use bilinear interpolation for both the bilinear and bicubic
      * cases, as the logic used by the bicubic realization shader expects textures to use
@@ -196,7 +194,7 @@ class CornerPinOperation : public NodeOperation {
 
   void compute_plane_cpu(const float3x3 &homography_matrix, Result *plane_mask)
   {
-    Result &input = get_input("Image"_ustr);
+    const Result &input = this->get_input("Image"_ustr);
 
     const Domain domain = compute_domain();
     Result &output = get_result("Image"_ustr);

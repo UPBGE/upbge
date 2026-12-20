@@ -21,7 +21,6 @@ namespace bke {
 class BlenderProject;
 }
 
-struct ExrReadHandle;
 struct ImBuf;
 struct Image;
 struct ImageFormatData;
@@ -103,6 +102,12 @@ struct RenderLayer {
 struct RenderResult {
   struct RenderResult *next = nullptr, *prev = nullptr;
 
+  /**
+   * Changed when layers or passes are added or removed, to sync to the #Image. Unique among all
+   * render results, to detect a result was replaced.
+   */
+  uint64_t layers_version = 0;
+
   /* The number of users of this render result. Default value is 0. The result is freed when
    * #RE_FreeRenderResult is called with the render result with 0 users. In a way this is
    * off-by-one, but it is the easiest for the currently used zero-initialized state. The way to
@@ -134,7 +139,7 @@ struct RenderResult {
   /* Render layer to display. */
   RenderLayer *renlay = nullptr;
 
-  /* for render results in Image, verify validity for sequences */
+  /* Frame that was rendered, or that was read for image sequences. */
   int framenr = 0;
 
   /* Image output metadata, typically initialized from the render settings.
@@ -411,8 +416,20 @@ void RE_PreviewRender(struct Render *re, struct Main *bmain, struct Scene *scene
  */
 bool RE_ReadRenderResult(struct Scene *scene, struct Scene *scenode);
 
-struct RenderResult *RE_MultilayerConvert(
-    ExrReadHandle *exrhandle, const char *colorspace, bool predivide, int rectx, int recty);
+/** Layer of the compositing result in multilayer EXR files, with a #RE_PASSNAME_COMBINED pass. */
+#define RE_EXR_COMPOSITE_LAYER "Composite"
+
+/**
+ * Read a render result written as multilayer EXR, with the compositing result in the views.
+ * Returns null if the file can't be read.
+ *
+ * Pixels can be either read immediately, or loaded on demand with #RE_ReadRenderResultEXRPass.
+ */
+struct RenderResult *RE_ReadRenderResultEXR(const char *filepath, bool read_pixels = true);
+/**
+ * Read image buffer for a pass, \a ibuf should point to #RenderPass.ibuf or #RenderView.ibuf.
+ */
+void RE_ReadRenderResultEXRPass(const char *filepath, RenderResult *rr, ImBuf **ibuf);
 
 /*
  * Display, event callbacks and GPU contexts
@@ -447,6 +464,12 @@ bool RE_seq_render_active(struct Scene *scene, const struct RenderData *rd);
  */
 bool RE_layers_have_name(struct RenderResult *result);
 bool RE_passes_have_name(struct RenderLayer *rl);
+
+/**
+ * Compare pass names in the order of render result passes: known pass types first in pass type
+ * order, then other passes by name. Returns negative, zero or positive like `strcmp`.
+ */
+int RE_pass_name_compare(const char *name_a, const char *name_b);
 
 struct RenderPass *RE_pass_find_by_name(struct RenderLayer *rl,
                                         const char *name,

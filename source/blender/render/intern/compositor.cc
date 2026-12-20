@@ -25,6 +25,7 @@
 #include "BKE_compute_context_cache.hh"
 #include "BKE_cryptomatte.hh"
 #include "BKE_image.hh"
+#include "BKE_image_metadata.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_scene.hh"
@@ -250,13 +251,9 @@ class Context : public compositor::Context {
       return;
     }
 
-    Result realize_input = this->create_result(result.type(), result.precision());
-    realize_input.share_data(result);
-    realization_operation->map_input_to_result(&realize_input);
+    realization_operation->map_input_to_result(&result);
     realization_operation->evaluate();
-    Result &realized_result = realization_operation->get_result();
-    this->write_output_image(realized_result);
-    realized_result.release();
+    this->write_output_image(realization_operation->get_result());
     delete realization_operation;
   }
 
@@ -417,7 +414,7 @@ class Context : public compositor::Context {
     viewer_was_written_ = true;
   }
 
-  void write_viewer(compositor::Result &viewer_result) override
+  void write_viewer(const compositor::Result &viewer_result) override
   {
     using namespace compositor;
 
@@ -432,14 +429,10 @@ class Context : public compositor::Context {
       return;
     }
 
-    Result realize_input = this->create_result(ResultType::Color, viewer_result.precision());
-    realize_input.share_data(viewer_result);
-    realization_operation->map_input_to_result(&realize_input);
+    realization_operation->map_input_to_result(&viewer_result);
     realization_operation->evaluate();
 
-    Result &realized_viewer_result = realization_operation->get_result();
-    this->write_viewer_image(realized_viewer_result);
-    realized_viewer_result.release();
+    this->write_viewer_image(realization_operation->get_result());
     delete realization_operation;
   }
 
@@ -578,11 +571,9 @@ class Context : public compositor::Context {
       conversion_operation.map_input_to_result(&pass_data);
       conversion_operation.evaluate();
       pass.share_data(conversion_operation.get_result());
-      conversion_operation.get_result().release();
     }
     else {
       pass.share_data(pass_data);
-      pass_data.release();
     }
 
     pass.domain().pixel_size = compositing_domain.pixel_size;
@@ -786,7 +777,6 @@ class Context : public compositor::Context {
     });
 
     if (!operation.has_output()) {
-      operation.free_results();
       return;
     }
 
@@ -801,8 +791,6 @@ class Context : public compositor::Context {
     if (this->render_context()) {
       this->write_output(output_result);
     }
-
-    output_result.release();
   }
 };
 

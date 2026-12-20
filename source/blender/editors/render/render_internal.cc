@@ -6,13 +6,18 @@
  * \ingroup edrend
  */
 
+#include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <optional>
+#include <string>
 
 #include "MEM_guardedalloc.h"
 
 #include "BLI_listbase.hh"
 #include "BLI_math_base.hh"
+#include "BLI_mutex.hh"
+#include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_string_utils.hh"
 #include "BLI_time.hh"
@@ -34,11 +39,13 @@
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_render.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_node_tree_update.hh"
 #include "BKE_object.hh"
+#include "BKE_render_slots.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
@@ -82,13 +89,19 @@ struct RenderJob : public RenderJobBase {
   bool v3d_override;
   bool anim, write_still;
   ImageUser iuser;
+  /** Render updates were skipped while another render slot was displayed. */
   bool image_outdated;
+  /** Free image buffers of another displayed slot, on the main thread. */
+  std::atomic<bool> image_buffers_free = false;
   bool *stop;
   bool *do_update;
   float *progress;
   ReportList *reports;
-  int orig_layer;
-  int last_layer;
+  /** Original layer name before rendering started, to restore. */
+  std::string orig_layer_name;
+  /** Current layer being rendered, mutex to copy from render to main threaad. */
+  Mutex render_layer_name_mutex;
+  std::optional<std::string> render_layer_name;
   bool use_sequencer_scene;
   ScrArea *area;
   ColorManagedViewSettings view_settings;
@@ -240,7 +253,12 @@ static wmOperatorStatus screen_render_exec(bContext *C, wmOperator *op)
 
   ima = BKE_image_scene_render_get(scene);
   BKE_image_signal(mainp, ima, nullptr, IMA_SIGNAL_FREE);
-  BKE_image_backup_render(scene, true);
+
+  std::optional<RenderSlotAnimationRange> animation_range;
+  if (is_animation) {
+    animation_range = RenderSlotAnimationRange{frame_start, frame_end};
+  }
+  BKE_render_slots_begin_render(scene, animation_range);
 
   RE_SetReports(re, op->reports);
 
@@ -269,9 +287,10 @@ static wmOperatorStatus screen_render_exec(bContext *C, wmOperator *op)
 
   RE_SetReports(re, nullptr);
 
-  ED_render_view3d_auto_pause(mainp, false);
-
   const bool cancelled = G.is_break;
+  BKE_render_slots_end_render(scene, !cancelled);
+
+  ED_render_view3d_auto_pause(mainp, false);
 
   if (cancelled) {
     RenderResult *rr = RE_AcquireResultRead(re);
@@ -288,6 +307,8 @@ static wmOperatorStatus screen_render_exec(bContext *C, wmOperator *op)
   ED_update_for_newframe(mainp, CTX_data_depsgraph_pointer(C));
 
   WM_event_add_notifier(C, NC_SCENE | ND_RENDER_RESULT, scene);
+
+  BKE_image_free_old_render_layers(ima);
 
   if (cancelled) {
     return OPERATOR_CANCELLED;
@@ -462,7 +483,7 @@ static void render_progress_update(void *rjv, float progress)
  * for the whole render result is applied (which was already
  * happening already).
  */
-static void render_image_update_pass_and_layer(RenderJob *rj, RenderResult *rr, ImageUser *iuser)
+static void render_image_update_layer(RenderJob *rj, const char *layer_name)
 {
   ScrArea *first_area = nullptr, *matched_area = nullptr;
 
@@ -502,20 +523,29 @@ static void render_image_update_pass_and_layer(RenderJob *rj, RenderResult *rr, 
 
   if (matched_area) {
     SpaceImage *sima = matched_area->spacedata.first_as<SpaceImage>();
-    RenderResult *main_rr = RE_AcquireResultRead(rj->re);
+    STRNCPY(sima->iuser.layer_name, layer_name);
+  }
+}
 
-    /* TODO(sergey): is there faster way to get the layer index? */
-    if (rr->renlay) {
-      int layer = BLI_findstringindex(
-          &main_rr->layers, static_cast<char *>(rr->renlay->name), offsetof(RenderLayer, name));
-      sima->iuser.layer = layer;
-      rj->last_layer = layer;
+/* Show the layer being rendered in the image editor, on the main thread. */
+static void render_updatejob(void *rjv)
+{
+  RenderJob *rj = static_cast<RenderJob *>(rjv);
+
+  std::optional<std::string> layer_name;
+  {
+    std::scoped_lock lock(rj->render_layer_name_mutex);
+    std::swap(layer_name, rj->render_layer_name);
+  }
+
+  if (layer_name) {
+    render_image_update_layer(rj, layer_name->c_str());
+  }
+
+  if (rj->image_buffers_free.exchange(false)) {
+    if (Image *ima = BKE_image_scene_render_get(rj->scene)) {
+      BKE_image_free_buffers(ima);
     }
-
-    iuser->pass = sima->iuser.pass;
-    iuser->layer = sima->iuser.layer;
-
-    RE_ReleaseResult(rj->re);
   }
 }
 
@@ -528,18 +558,15 @@ static void image_rect_update(void *rjv, RenderResult *rr)
   }
 
   /* only update if we are displaying the slot being rendered */
-  if (rj->scene->render_slot != rj->scene->last_render_slot) {
+  if (!BKE_render_slot_active_in_renderer(rj->scene)) {
     rj->image_outdated = true;
     return;
   }
   if (rj->image_outdated) {
-    /* Free all render buffer caches when switching slots, with lock to ensure main
-     * thread is not drawing the buffer at the same time. */
+    /* Free all render buffer caches when switching slots. On the main thread,
+     * as switching slots there frees render results of other slots. */
     rj->image_outdated = false;
-    void *lock;
-    ImBuf *ibuf = BKE_image_acquire_ibuf(ima, &rj->iuser, &lock);
-    BKE_image_free_buffers(ima);
-    BKE_image_release_ibuf(ima, ibuf, lock);
+    rj->image_buffers_free = true;
     *(rj->do_update) = true;
     return;
   }
@@ -548,8 +575,11 @@ static void image_rect_update(void *rjv, RenderResult *rr)
     return;
   }
 
-  /* Update layer and pass to be displayed, and tag update to redraw. */
-  render_image_update_pass_and_layer(rj, rr, &rj->iuser);
+  /* Update layer to be displayed in #render_updatejob, and tag update to redraw. */
+  if (rr->renlay) {
+    std::scoped_lock lock(rj->render_layer_name_mutex);
+    rj->render_layer_name = rr->renlay->name;
+  }
   *(rj->do_update) = true;
 }
 
@@ -618,7 +648,7 @@ static void render_image_restore_scene_and_layer(RenderJob *rj)
             /* For single layer renders keep the rendered layer visible. For multiple layer
              * renders, set back the layer that was set at the start of rendering. */
             if (!RE_HasSingleLayer(rj->re)) {
-              sima->iuser.layer = rj->orig_layer;
+              STRNCPY(sima->iuser.layer_name, rj->orig_layer_name.c_str());
             }
           }
           return;
@@ -665,13 +695,21 @@ static void render_endjob(void *rjv)
     WM_main_add_notifier(NC_NODE | NA_EDITED, rj->scene);
   }
 
+  /* Apply the last rendered layer, the job may end before its last update. */
+  render_updatejob(rj);
+
   if (rj->area) {
     render_image_restore_scene_and_layer(rj);
   }
 
+  BKE_image_free_old_render_layers(BKE_image_scene_render_get(rj->scene));
+
   /* XXX render stability hack */
   G.is_rendering = false;
+  const bool cancelled = G.is_break || (rj->stop && *rj->stop);
+  BKE_render_slots_end_render(rj->scene, !cancelled);
   WM_main_add_notifier(NC_SCENE | ND_RENDER_RESULT, nullptr);
+  BKE_render_slots_animation_output_reload(rj->scene);
   DEG_id_tag_update(&rj->scene->id, ID_RECALC_COMPOSITOR);
 
   /* Finally unlock the user interface (if it was locked). */
@@ -908,8 +946,6 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
   rj->anim = is_animation;
   rj->write_still = is_write_still && !is_animation;
   rj->reports = op->reports;
-  rj->orig_layer = 0;
-  rj->last_layer = 0;
   rj->use_sequencer_scene = use_sequencer_scene;
   rj->area = area;
   rj->frame_start = frame_start;
@@ -920,7 +956,7 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
 
   if (area) {
     SpaceImage *sima = area->spacedata.first_as<SpaceImage>();
-    rj->orig_layer = sima->iuser.layer;
+    rj->orig_layer_name = sima->iuser.layer_name;
   }
 
   if (v3d) {
@@ -964,7 +1000,7 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
                        WM_JOB_TYPE_RENDER);
   WM_jobs_customdata_set(wm_job, rj, render_freejob);
   WM_jobs_timer(wm_job, 0.2, NC_SCENE | ND_RENDER_RESULT, 0);
-  WM_jobs_callbacks(wm_job, render_startjob, nullptr, nullptr, render_endjob);
+  WM_jobs_callbacks(wm_job, render_startjob, nullptr, render_updatejob, render_endjob);
 
   if (RNA_struct_property_is_set(op->ptr, "layer")) {
     WM_jobs_delay_start(wm_job, 0.2);
@@ -973,7 +1009,12 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
   /* get a render result image, and make sure it is empty */
   ima = BKE_image_scene_render_get(scene);
   BKE_image_signal(rj->main, ima, nullptr, IMA_SIGNAL_FREE);
-  BKE_image_backup_render(rj->scene, true);
+
+  std::optional<RenderSlotAnimationRange> animation_range;
+  if (is_animation) {
+    animation_range = RenderSlotAnimationRange{frame_start, frame_end};
+  }
+  BKE_render_slots_begin_render(rj->scene, animation_range);
 
   /* setup new render */
   re = RE_NewSceneRender(scene);
@@ -997,6 +1038,8 @@ static wmOperatorStatus screen_render_invoke(bContext *C, wmOperator *op, const 
 
   /* Pause viewport render engines for the duration of the final render. */
   ED_render_view3d_auto_pause(bmain, true);
+
+  BKE_render_slots_animation_output_reload(scene);
 
   WM_jobs_start(CTX_wm_manager(C), wm_job);
 

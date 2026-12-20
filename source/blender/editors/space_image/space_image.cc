@@ -24,6 +24,7 @@
 #include "BKE_colortools.hh"
 #include "BKE_context.hh"
 #include "BKE_image.hh"
+#include "BKE_image_render.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_lib_remap.hh"
@@ -131,7 +132,7 @@ static SpaceLink *image_create(const ScrArea * /*area*/, const Scene * /*scene*/
   simage->overlay.flag = SI_OVERLAY_SHOW_OVERLAYS | SI_OVERLAY_SHOW_GRID_BACKGROUND;
   simage->overlay.passepartout_alpha = 0.5f;
 
-  BKE_imageuser_default(&simage->iuser);
+  BKE_image_user_default(&simage->iuser);
   simage->iuser.flag = IMA_SHOW_STEREO | IMA_ANIM_ALWAYS;
 
   BKE_scopes_new(&simage->scopes);
@@ -264,7 +265,7 @@ static void image_operatortypes()
 
   WM_operatortype_append(IMAGE_OT_cycle_render_slot);
   WM_operatortype_append(IMAGE_OT_clear_render_slot);
-  WM_operatortype_append(IMAGE_OT_add_render_slot);
+  WM_operatortype_append(IMAGE_OT_snapshot_render_slot);
   WM_operatortype_append(IMAGE_OT_remove_render_slot);
 
   WM_operatortype_append(IMAGE_OT_sample);
@@ -351,7 +352,12 @@ static void image_listener(const wmSpaceTypeListenerParams *params)
       }
       break;
     case NC_IMAGE:
-      if (wmn->reference == ED_space_image(sima) || !wmn->reference) {
+      /* The Render Viewer may display another image than the render result, like
+       * a viewer, which still depends on the render result and its active slot. */
+      if (wmn->reference == ED_space_image(sima) || !wmn->reference ||
+          ((sima->flag & SI_RENDER_VIEWER) && sima->iuser_scene &&
+           wmn->reference == BKE_image_scene_render_get(sima->iuser_scene)))
+      {
         if (wmn->action != NA_PAINTING) {
           image_scopes_tag_refresh(area);
           ED_area_tag_refresh(area);
@@ -1070,7 +1076,7 @@ static void image_buttons_region_draw(const bContext *C, ARegion *region)
         BKE_histogram_update_sample_line(
             &sima->sample_line_hist, ibuf, &scene->view_settings, &scene->display_settings);
       }
-      if (ED_space_image(sima)->flag & IMA_VIEW_AS_RENDER) {
+      if (BKE_image_view_as_render(ED_space_image(sima), &sima->iuser)) {
         ED_space_image_scopes_update(C, sima, ibuf, true);
       }
       else {
@@ -1232,6 +1238,12 @@ static void image_header_region_listener(const wmRegionListenerParams *params)
         case ND_MODE:
         case ND_TOOLSETTINGS:
           ED_region_tag_redraw(region);
+          break;
+        case ND_RENDER_RESULT:
+          /* Render progress in the Render Viewer status. */
+          if (params->area->spacedata.first_as<SpaceImage>()->flag & SI_RENDER_VIEWER) {
+            ED_region_tag_redraw(region);
+          }
           break;
       }
       break;

@@ -72,6 +72,7 @@
 #include "BKE_idtype.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_render.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
@@ -84,6 +85,7 @@
 #include "BKE_paint_types.hh"
 #include "BKE_pointcache.h"
 #include "BKE_preview_image.hh"
+#include "BKE_render_slots.hh"
 #include "BKE_rigidbody.h"
 #include "BKE_scene.hh"
 #include "BKE_scene_runtime.hh"
@@ -196,8 +198,6 @@ static void scene_init_data(ID *id)
 
   STRNCPY(scene->r.bake.filepath, U.renderdir);
 
-  BKE_image_ensure_renderslots(scene);
-
   mblur_shutter_curve = &scene->r.mblur_shutter_curve;
   BKE_curvemapping_set_defaults(mblur_shutter_curve, 1, 0.0f, 0.0f, 1.0f, 1.0f, HD_AUTO);
   BKE_curvemapping_init(mblur_shutter_curve);
@@ -296,6 +296,7 @@ static void scene_init_data(ID *id)
 
   scene->runtime = MEM_new<SceneRuntime>(__func__);
   BKE_image_scene_images_create(scene);
+  BKE_render_slots_ensure(scene);
 }
 
 static void scene_copy_data(Main *bmain,
@@ -313,7 +314,6 @@ static void scene_copy_data(Main *bmain,
 
   scene_dst->ed = nullptr;
   scene_dst->depsgraph_hash = nullptr;
-  scene_dst->fps_info = nullptr;
 
   /* Master Collection */
   if (scene_src->master_collection) {
@@ -325,14 +325,8 @@ static void scene_copy_data(Main *bmain,
                        flag_embedded_id_data);
   }
 
-  /* Render slots without their render results, not needed for evaluated scenes. */
-  scene_dst->render_slots = {};
-  if ((flag & LIB_ID_COPY_SET_COPIED_ON_WRITE) == 0) {
-    BLI_duplicatelist(&scene_dst->render_slots, &scene_src->render_slots);
-    for (RenderSlot &slot : scene_dst->render_slots) {
-      slot.render = nullptr;
-    }
-  }
+  /* Render slots are not copied, show the last render. */
+  scene_dst->flag &= ~SCE_RENDER_SLOT_SHOW_ANIMATION;
 
   /* View Layers */
   if (bmain) {
@@ -414,6 +408,7 @@ static void scene_copy_data(Main *bmain,
   /* Scene images are shown and used through the original scene only. */
   if ((flag & LIB_ID_COPY_SET_COPIED_ON_WRITE) == 0) {
     BKE_image_scene_images_create(scene_dst);
+    BKE_render_slots_ensure(scene_dst);
   }
 }
 
@@ -447,8 +442,6 @@ static void scene_free_data(ID *id)
 
   BKE_scene_free_depsgraph_hash(scene);
 
-  MEM_SAFE_DELETE_VOID(scene->fps_info);
-
   BKE_sound_destroy_scene(scene);
 
   BKE_color_managed_view_settings_free(&scene->view_settings);
@@ -474,13 +467,6 @@ static void scene_free_data(ID *id)
     MEM_delete(scene->master_collection);
     scene->master_collection = nullptr;
   }
-
-  for (RenderSlot &slot : scene->render_slots) {
-    if (slot.render) {
-      RE_FreeRenderResult(slot.render);
-    }
-  }
-  scene->render_slots.free_no_destruct();
 
   if (scene->display.shading.prop) {
     IDP_FreeProperty(scene->display.shading.prop);
@@ -1386,8 +1372,6 @@ static void scene_blend_write(BlendWriter *writer, ID *id, const void *id_addres
     BKE_collection_blend_write_nolib(writer, temp_collection);
   }
 
-  writer->write_struct_list(&sce->render_slots);
-
   BKE_screen_view3d_shading_blend_write(writer, &sce->display.shading);
 
   bke::compositor::write_effects(*sce, *writer);
@@ -1434,7 +1418,6 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   }
 
   sce->depsgraph_hash = nullptr;
-  sce->fps_info = nullptr;
 
   sce->customdata_mask = CustomData_MeshMasks{};
   sce->customdata_mask_modal = CustomData_MeshMasks{};
@@ -1445,13 +1428,12 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   sce->runtime = MEM_new<SceneRuntime>(__func__);
   BKE_image_scene_images_create(sce);
 
-  /* Render results are not saved. On undo, the render slots are kept from before the undo, see
+  /* Render slots are runtime data. On undo, they are kept from before the undo, see
    * #scene_undo_preserve. */
-  BLO_read_struct_list(reader, RenderSlot, &sce->render_slots);
-  for (RenderSlot &slot : sce->render_slots) {
-    slot.render = nullptr;
+  BKE_render_slots_ensure(sce);
+  if (sce->flag & SCE_RENDER_SLOT_SHOW_ANIMATION) {
+    BKE_render_slot_set_active_animation(sce);
   }
-  sce->last_render_slot = sce->render_slot;
 
   BLO_read_struct_list(reader, Base, &(sce->base));
 
@@ -1693,6 +1675,21 @@ static void scene_blend_read_after_liblink(BlendLibReader *reader, ID *id)
   }
 }
 
+void BKE_scene_render_images_swap(Scene &scene_a, Scene &scene_b)
+{
+  scene_a.runtime->render_slots.swap(scene_b.runtime->render_slots);
+  const bool show_animation_a = scene_a.flag & SCE_RENDER_SLOT_SHOW_ANIMATION;
+  const bool show_animation_b = scene_b.flag & SCE_RENDER_SLOT_SHOW_ANIMATION;
+  SET_FLAG_FROM_TEST(scene_a.flag, show_animation_b, SCE_RENDER_SLOT_SHOW_ANIMATION);
+  SET_FLAG_FROM_TEST(scene_b.flag, show_animation_a, SCE_RENDER_SLOT_SHOW_ANIMATION);
+  std::swap(scene_a.runtime->render_image, scene_b.runtime->render_image);
+  std::swap(scene_a.runtime->viewer_image, scene_b.runtime->viewer_image);
+  for (Scene *scene : {&scene_a, &scene_b}) {
+    scene->runtime->render_image->runtime->owner_scene = scene;
+    scene->runtime->viewer_image->runtime->owner_scene = scene;
+  }
+}
+
 static void scene_undo_preserve(BlendLibReader *reader, ID *id_new, ID *id_old)
 {
   Scene *scene_new = id_cast<Scene *>(id_new);
@@ -1709,17 +1706,9 @@ static void scene_undo_preserve(BlendLibReader *reader, ID *id_new, ID *id_old)
   }
 
   /* Render results and the images showing them are runtime data that undo does not restore. Keep
-   * the render slots along with them, so #Scene.last_render_slot stays the slot whose result the
-   * scene's render holds. */
-  std::swap(scene_old->render_slots, scene_new->render_slots);
-  std::swap(scene_old->render_slot, scene_new->render_slot);
-  std::swap(scene_old->last_render_slot, scene_new->last_render_slot);
-  std::swap(scene_old->runtime->render_image, scene_new->runtime->render_image);
-  std::swap(scene_old->runtime->viewer_image, scene_new->runtime->viewer_image);
-  for (Scene *scene : {scene_old, scene_new}) {
-    scene->runtime->render_image->runtime->owner_scene = scene;
-    scene->runtime->viewer_image->runtime->owner_scene = scene;
-  }
+   * the render slots along with them, so the slot whose result the scene's render holds stays
+   * the same. */
+  BKE_scene_render_images_swap(*scene_old, *scene_new);
 }
 
 static void scene_lib_override_apply_post(ID *id_dst, ID * /*id_src*/)

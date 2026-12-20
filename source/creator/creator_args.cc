@@ -43,6 +43,8 @@
 #  include "BKE_blender_version.h"
 #  include "BKE_blendfile.hh"
 #  include "BKE_context.hh"
+#  include "BKE_image.hh"
+#  include "BKE_image_render.hh"
 
 #  include "BKE_global.hh"
 #  include "BKE_image_format.hh"
@@ -2630,6 +2632,7 @@ static int arg_handle_render_frame(int argc, const char **argv, void *data)
 
       re = RE_NewSceneRender(scene);
       RE_SetReports(re, &reports);
+      Image *render_image = BKE_image_scene_render_get(scene);
 
       for (int i = 0; i < frames_range_len; i++) {
         /* We could pass in frame ranges,
@@ -2642,6 +2645,7 @@ static int arg_handle_render_frame(int argc, const char **argv, void *data)
           RE_RenderAnim(re, bmain, scene, nullptr, nullptr, frame, frame, scene->r.frame_step);
         }
       }
+      BKE_image_free_old_render_layers(render_image);
       RE_SetReports(re, nullptr);
       BKE_reports_free(&reports);
       MEM_delete(frame_range_arr);
@@ -2681,9 +2685,11 @@ static int arg_handle_render_animation(int /*argc*/, const char ** /*argv*/, voi
 
     Render *re = RE_NewSceneRender(scene);
     RE_SetReports(re, &reports);
+    Image *render_image = BKE_image_scene_render_get(scene);
 
     RE_RenderAnim(
         re, bmain, scene, nullptr, nullptr, scene->r.sfra, scene->r.efra, scene->r.frame_step);
+    BKE_image_free_old_render_layers(render_image);
     RE_SetReports(re, nullptr);
     BKE_reports_free(&reports);
   }

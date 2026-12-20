@@ -233,7 +233,6 @@ class SeparateBundleOperation : public NodeOperation {
       }
 
       Result bundle_result = BundleItem::get_result(this->context(), *item_value);
-      BLI_SCOPED_DEFER([&]() { bundle_result.release(); });
       if (result.type() == bundle_result.type()) {
         result.share_data(bundle_result);
         continue;
@@ -253,13 +252,9 @@ class SeparateBundleOperation : public NodeOperation {
 
       ConversionOperation conversion_operation(
           this->context(), bundle_result.type(), result.type());
-      Result conversion_input = this->context().create_result(bundle_result.type(),
-                                                              bundle_result.precision());
-      conversion_input.share_data(bundle_result);
-      conversion_operation.map_input_to_result(&conversion_input);
+      conversion_operation.map_input_to_result(&bundle_result);
       conversion_operation.evaluate();
       result.share_data(conversion_operation.get_result());
-      conversion_operation.get_result().release();
 
       this->add_warning(
           NodeWarningType::Info,

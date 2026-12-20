@@ -799,6 +799,7 @@ if(WITH_BLENDER OR WITH_PLAYER)
       renderlayers
       render_animation
       render_result
+      render_snapshot
       render_still
       render_swap_dimensions
       restrict_color_off

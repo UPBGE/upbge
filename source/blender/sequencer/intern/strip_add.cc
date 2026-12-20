@@ -230,10 +230,10 @@ void add_image_init_alpha_mode(Main *bmain, Scene *scene, Strip *strip)
 
       /* Byte images are default to straight alpha, however sequencer
        * works in pre-multiply space, so mark strip to be pre-multiplied first. */
-      strip->alpha_mode = SEQ_ALPHA_STRAIGHT;
+      strip->alpha_mode = IMA_ALPHA_STRAIGHT;
       if (ibuf) {
         if (flag_is_set(ibuf->flags, ImBufFlags::AlphaPremul)) {
-          strip->alpha_mode = SEQ_ALPHA_PREMUL;
+          strip->alpha_mode = IMA_ALPHA_PREMUL;
         }
 
         IMB_freeImBuf(ibuf);
@@ -420,8 +420,8 @@ Strip *add_movie_strip(Main *bmain, Scene *scene, ListBaseT<Strip> *seqbase, Loa
         seq_multiview_name(scene, i, prefix, ext, filepath_view);
         /* Sequencer takes care of colorspace conversion of the result. The input is the best to be
          * kept unchanged for the performance reasons. */
-        anim_arr[j].reset(
-            openanim(filepath_view, ImBufFlags::PoolPixels, 0, true, &colorspace_settings));
+        anim_arr[j].reset(MOV_open_valid_file(
+            filepath_view, ImBufFlags::PoolPixels, 0, true, &colorspace_settings));
 
         if (anim_arr[j]) {
           seq_anim_add_suffix(scene, anim_arr[j].get(), i);
@@ -435,7 +435,7 @@ Strip *add_movie_strip(Main *bmain, Scene *scene, ListBaseT<Strip> *seqbase, Loa
   if (is_multiview_loaded == false) {
     /* Sequencer takes care of colorspace conversion of the result. The input is the best to be
      * kept unchanged for the performance reasons. */
-    anim_arr[0].reset(openanim(
+    anim_arr[0].reset(MOV_open_valid_file(
         filepath, ImBufFlags::PoolPixels, load_data->stream_index, true, &colorspace_settings));
   }
 

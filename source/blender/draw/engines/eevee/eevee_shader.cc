@@ -307,9 +307,9 @@ bool ShaderModule::request_specializations(bool block_until_ready,
             set_value("use_transmission", use_transmission);
             set_value("shadow_ray_count", shadow_ray_count);
             set_value("shadow_ray_step_count", shadow_ray_step_count);
-          }
 
-          handles.append(GPU_shader_async_specialization(specialization));
+            handles.append(GPU_shader_async_specialization(specialization));
+          }
         }
 
         return handles;
@@ -1357,14 +1357,8 @@ void ShaderModule::material_create_info_amend(GPUMaterial *gpumat, GPUCodegenOut
 
   std::string generated_resource_header = info.typedef_source_generated;
   /* Insert resource declaration after types declaration. */
-  generated_resource_header += "#ifdef CREATE_INFO_RES_PASS_eevee_node_tree\n";
-  generated_resource_header += "CREATE_INFO_RES_PASS_eevee_node_tree\n";
-  generated_resource_header += "#endif\n";
-  generated_resource_header += "#ifdef CREATE_INFO_RES_BATCH_eevee_node_tree\n";
-  generated_resource_header += "CREATE_INFO_RES_BATCH_eevee_node_tree\n";
-  generated_resource_header += "#endif\n";
-  generated_resource_header += "#ifdef CREATE_INFO_RES_GEOMETRY_eevee_node_tree\n";
-  generated_resource_header += "CREATE_INFO_RES_GEOMETRY_eevee_node_tree\n";
+  generated_resource_header += "#ifdef CREATE_INFO_RES_eevee_node_tree\n";
+  generated_resource_header += "CREATE_INFO_RES_eevee_node_tree\n";
   generated_resource_header += "#endif\n";
   generated_resource_header += "\n";
 

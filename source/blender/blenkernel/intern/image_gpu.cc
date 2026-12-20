@@ -1,4 +1,5 @@
 /* SPDX-FileCopyrightText: 2001-2002 NaN Holding BV. All rights reserved.
+ * SPDX-FileCopyrightText: 2003-2026 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
@@ -28,6 +29,8 @@
 
 #include "BKE_image.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_pack.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_main.hh"
 
 #include "IMB_partial_update.hh"
@@ -72,7 +75,7 @@ static ImBuf *image_udim_gpu_ibuf_ensure(Image *ima, const ImageUDIMTexture udim
   ImBuf *ibuf = image_udim_gpu_cache_get(ima, key);
   if (ibuf == nullptr) {
     ibuf = IMB_allocImBuf(1, 1, ImBufFlags::Zero);
-    imagecache_put(ima, key, ibuf);
+    image_cache_put(ima, key, ibuf);
   }
   return ibuf;
 }
@@ -91,27 +94,6 @@ static void image_udim_gpu_ibuf_remove(Image *ima, const ImageUDIMTexture udim_t
 /* -------------------------------------------------------------------- */
 /** \name Query State
  * \{ */
-
-bool BKE_image_has_gpu_texture(Image *ima)
-{
-  if (ima->runtime->cache == nullptr) {
-    return false;
-  }
-
-  std::scoped_lock lock(ima->runtime->cache_mutex);
-  ImBufCacheIter *iter = IMB_cacheIter_new(ima->runtime->cache);
-  bool found = false;
-  while (!IMB_cacheIter_done(iter)) {
-    ImBuf *ibuf = IMB_cacheIter_getImBuf(iter);
-    if (ibuf != nullptr && ibuf->gpu.texture != nullptr) {
-      found = true;
-      break;
-    }
-    IMB_cacheIter_step(iter);
-  }
-  IMB_cacheIter_free(iter);
-  return found;
-}
 
 bool BKE_image_has_gpu_texture_premultiplied_alpha(Image *image, ImBuf *ibuf)
 {
@@ -161,7 +143,7 @@ static gpu::Texture *gpu_texture_create_tile_mapping(Image *ima, gpu::Texture *t
   float array_h = GPU_texture_height(tilearray);
 
   /* Determine maximum tile number. */
-  BKE_image_sort_tiles(ima);
+  BKE_image_tiles_sort(ima);
   ImageTile *last_tile = ima->tiles.last();
   int max_tile = last_tile->tile_number - 1001;
 
@@ -222,7 +204,7 @@ static gpu::Texture *gpu_texture_create_tile_array(Image *ima, ImBuf *main_ibuf)
 
   for (ImageTile &tile : ima->tiles) {
     ImageUser iuser;
-    BKE_imageuser_default(&iuser);
+    BKE_image_user_default(&iuser);
     iuser.tile = tile.tile_number;
     ImBuf *ibuf = BKE_image_acquire_ibuf(ima, &iuser, nullptr);
 
@@ -307,7 +289,7 @@ static gpu::Texture *gpu_texture_create_tile_array(Image *ima, ImBuf *main_ibuf)
     }
 
     ImageUser iuser;
-    BKE_imageuser_default(&iuser);
+    BKE_image_user_default(&iuser);
     iuser.tile = tile.tile_number;
     ImBuf *ibuf = BKE_image_acquire_ibuf(ima, &iuser, nullptr);
 
@@ -780,42 +762,6 @@ ImageGPUTextures BKE_image_acquire_gpu_material_texture(Image *image,
   return image_get_gpu_texture(image, iuser, false, false, use_tile_mapping, try_only);
 }
 
-bool BKE_image_has_gpu_material_texture(Image *image,
-                                        ImageUser *iuser,
-                                        const bool use_tile_mapping)
-{
-  const bool try_only = true;
-  ImageGPUTextures result = image_get_gpu_texture(
-      image, iuser, false, false, use_tile_mapping, try_only);
-  const bool has_texture = result.texture != nullptr;
-
-  /* Release reference, stays owned by the image buffer. */
-  if (result.texture) {
-    GPU_texture_free(result.texture);
-  }
-  if (result.tile_mapping) {
-    GPU_texture_free(result.tile_mapping);
-  }
-
-  return has_texture;
-}
-
-void BKE_image_ensure_gpu_material_texture(Image *image,
-                                           ImageUser *iuser,
-                                           const bool use_tile_mapping)
-{
-  ImageGPUTextures result = image_get_gpu_texture(
-      image, iuser, false, false, use_tile_mapping, false);
-
-  /* Release reference, stays owned by the image buffer. */
-  if (result.texture) {
-    GPU_texture_free(result.texture);
-  }
-  if (result.tile_mapping) {
-    GPU_texture_free(result.tile_mapping);
-  }
-}
-
 /** \} */
 
 /* -------------------------------------------------------------------- */
@@ -878,7 +824,7 @@ void BKE_image_free_anim_gpu_texture_caches(Main *bmain)
 int64_t BKE_image_partial_update_flush(Image *ima, const ImageUser *iuser)
 {
   ImageUser tile_user;
-  BKE_imageuser_default(&tile_user);
+  BKE_image_user_default(&tile_user);
   if (iuser != nullptr) {
     tile_user = *iuser;
   }

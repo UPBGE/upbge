@@ -27,6 +27,8 @@
 #include "BKE_context.hh"
 #include "BKE_image.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_pack.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
 #include "BKE_report.hh"
@@ -234,7 +236,8 @@ static ushort *brush_painter_mask_ibuf_new(BrushPainter *painter,
                                            const float pressure)
 {
   Brush *brush = painter->brush;
-  const MTex *mtex = BKE_brush_mask_texture_get(brush, PaintMode::Texture2D);
+  const MTex &mtex = BKE_brush_mask_texture_get(*brush, PaintMode::Texture2D);
+  BLI_assert(mtex.tex);
   rctf mask_mapping = painter->mask_mapping;
   ImagePool *pool = painter->pool;
 
@@ -249,7 +252,7 @@ static ushort *brush_painter_mask_ibuf_new(BrushPainter *painter,
     for (x = 0; x < size; x++, m++) {
       float res;
       brush_imbuf_tex_co(&mask_mapping, x, y, texco);
-      res = BKE_brush_sample_masktex(painter->paint, brush, mtex, texco, pressure, thread, pool);
+      res = BKE_brush_sample_masktex(*painter->paint, *brush, mtex, texco, pressure, thread, pool);
       *m = ushort(65535.0f * res);
     }
   }
@@ -271,7 +274,8 @@ static void brush_painter_mask_imbuf_update(BrushPainter *painter,
                                             const float pressure)
 {
   Brush *brush = painter->brush;
-  const MTex *mtex = BKE_brush_mask_texture_get(brush, PaintMode::Texture2D);
+  const MTex &mtex = BKE_brush_mask_texture_get(*brush, PaintMode::Texture2D);
+  BLI_assert(mtex.tex);
   BrushPainterCache *cache = &tile->cache;
   rctf tex_mapping = painter->mask_mapping;
   ImagePool *pool = painter->pool;
@@ -297,7 +301,7 @@ static void brush_painter_mask_imbuf_update(BrushPainter *painter,
       if (!use_texture_old) {
         brush_imbuf_tex_co(&tex_mapping, x, y, texco);
         res = ushort(65535.0f * BKE_brush_sample_masktex(
-                                    painter->paint, brush, mtex, texco, pressure, thread, pool));
+                                    *painter->paint, *brush, mtex, texco, pressure, thread, pool));
       }
 
       /* read from old texture buffer */
@@ -449,7 +453,8 @@ static ImBuf *brush_painter_imbuf_new(
       if (is_texbrush) {
         brush_imbuf_tex_co(&tex_mapping, x, y, texco);
         const MTex *mtex = &brush->mtex;
-        BKE_brush_sample_tex_3d(painter->paint, brush, mtex, texco, thread, pool, rgba);
+        BLI_assert(mtex->tex);
+        BKE_brush_sample_tex_3d(*painter->paint, *brush, *mtex, texco, thread, pool);
         if (cache->is_srgb) {
           IMB_colormanagement_scene_linear_to_srgb_v3(rgba, rgba);
         }
@@ -546,7 +551,8 @@ static void brush_painter_imbuf_update(BrushPainter *painter,
       if (!use_texture_old) {
         if (is_texbrush) {
           brush_imbuf_tex_co(&tex_mapping, x, y, texco);
-          BKE_brush_sample_tex_3d(painter->paint, brush, mtex, texco, thread, pool, rgba);
+          BLI_assert(mtex->tex);
+          BKE_brush_sample_tex_3d(*painter->paint, *brush, *mtex, texco, thread, pool);
           if (cache->is_srgb) {
             IMB_colormanagement_scene_linear_to_srgb_v3(rgba, rgba);
           }
@@ -1683,7 +1689,7 @@ void *paint_2d_new_stroke(bContext *C, wmOperator *op, const BrushStrokeMode mod
     MEM_delete(s);
     return nullptr;
   }
-  if (BKE_image_has_packedfile(s->image) && s->image->rr != nullptr) {
+  if (BKE_image_has_packedfile(s->image) && s->image->type == IMA_TYPE_MULTILAYER) {
     BKE_report(op->reports, RPT_WARNING, "Packed MultiLayer files cannot be painted");
     MEM_delete(s);
     return nullptr;
@@ -1908,7 +1914,7 @@ void paint_2d_bucket_fill(const bContext *C,
   float image_init[2];
   paint_2d_transform_mouse(v2d, mouse_init, image_init);
 
-  int tile_number = BKE_image_get_tile_from_pos(ima, image_init, image_init, uv_origin);
+  int tile_number = BKE_image_tile_from_uv(ima, image_init, image_init, uv_origin);
 
   ImageUser local_iuser, *iuser;
   if (s != nullptr) {
@@ -1919,7 +1925,7 @@ void paint_2d_bucket_fill(const bContext *C,
   }
   else {
     iuser = &local_iuser;
-    BKE_imageuser_default(iuser);
+    BKE_image_user_default(iuser);
     iuser->tile = tile_number;
   }
 
@@ -2103,7 +2109,7 @@ void paint_2d_gradient_fill(
   }
 
   float uv_origin[2];
-  int tile_number = BKE_image_get_tile_from_pos(ima, image_init, image_init, uv_origin);
+  int tile_number = BKE_image_tile_from_uv(ima, image_init, image_init, uv_origin);
   ImageUser *iuser = paint_2d_get_tile_iuser(s, tile_number);
   if (!iuser) {
     return;

@@ -114,11 +114,6 @@ struct U {
 };
 #line 9
 U U_ctor_() {U r;r._pad=0;return r;}
-
-#ifndef GPU_METAL
-void _f(U this_);
-#endif
-#line 10
   void _f(U this_) {
 #line 10
             }
@@ -129,11 +124,6 @@ void _f(U this_);
 };
 #line 2
 ATU ATU_ctor_() {ATU r;r._pad=0;return r;}
-
-#ifndef GPU_METAL
-void _f(ATU this_, U t);
-#endif
-#line 3
   void _f(ATU this_, U t)
   {
     _f(t);
@@ -256,18 +246,13 @@ int bar()
 )";
     string expect = R"(
 
-#define E char
-#line 2
-static constexpr char A = 0;
-#line 2
-static constexpr char B  = 1;
                                int fooT17T2T_3() {
 #line 3
                                            return int(17 + 2 + -3);
 #line 3
                                                                   }
 
-                           E fT1T2() {
+                           char fT1T2() {
 #line 5
                                    return 1; }
 
@@ -631,10 +616,6 @@ template struct A<float>;
 #line 2
 ATfloat ATfloat_ctor_() {ATfloat r;r.a=0.0f;return r;}
 
-#ifndef GPU_METAL
-ATfloat _method(ATfloat this_, float b);
-#endif
-#line 4
   ATfloat _method(ATfloat this_, float b)
   {
     ATfloat a;

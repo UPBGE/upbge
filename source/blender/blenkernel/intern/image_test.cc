@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BLI_index_range.hh"
 #include "BLI_listbase.hh"
 #include "BLI_path_utils.hh"
 #include "BLI_string.hh"
@@ -13,6 +14,7 @@
 #include "BKE_gtest_base.hh"
 #include "BKE_idtype.hh"
 #include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_main.hh"
 
 #include "MEM_guardedalloc.h"
@@ -40,7 +42,7 @@ TEST_F(UdimTest, image_ensure_tile_token)
     char result[FILE_MAX];
 
     STRNCPY(result, original);
-    BKE_image_ensure_tile_token_filename_only(result);
+    BKE_image_tile_token_ensure_filename_only(result);
     EXPECT_STREQ(result, expected);
   };
 
@@ -101,27 +103,27 @@ TEST_F(UdimTest, image_get_tile_strformat)
   char *udim_pattern;
 
   /* Parameter validation. */
-  udim_pattern = BKE_image_get_tile_strformat(nullptr, &tile_format);
+  udim_pattern = BKE_image_tile_strformat(nullptr, &tile_format);
   EXPECT_EQ(udim_pattern, nullptr);
 
-  udim_pattern = BKE_image_get_tile_strformat("", nullptr);
+  udim_pattern = BKE_image_tile_strformat("", nullptr);
   EXPECT_EQ(udim_pattern, nullptr);
 
   /* Typical usage. */
-  udim_pattern = BKE_image_get_tile_strformat("", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_NONE);
   EXPECT_EQ(udim_pattern, nullptr);
 
-  udim_pattern = BKE_image_get_tile_strformat("test.<UNKNOWN>.png", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("test.<UNKNOWN>.png", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_NONE);
   EXPECT_EQ(udim_pattern, nullptr);
 
-  udim_pattern = BKE_image_get_tile_strformat("test.<UDIM>.png", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("test.<UDIM>.png", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_UDIM);
   EXPECT_STREQ(udim_pattern, "test.%d.png");
   MEM_delete(udim_pattern);
 
-  udim_pattern = BKE_image_get_tile_strformat("test.<UVTILE>.png", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("test.<UVTILE>.png", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_UVTILE);
   EXPECT_STREQ(udim_pattern, "test.u%d_v%d.png");
   MEM_delete(udim_pattern);
@@ -133,50 +135,50 @@ TEST_F(UdimTest, image_get_tile_number_from_filepath)
   char *udim_pattern;
   int tile_number;
 
-  udim_pattern = BKE_image_get_tile_strformat("test.<UDIM>.png", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("test.<UDIM>.png", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_UDIM);
   EXPECT_NE(udim_pattern, nullptr);
 
   /* Parameter validation. */
   EXPECT_FALSE(
-      BKE_image_get_tile_number_from_filepath(nullptr, udim_pattern, tile_format, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
-      "test.1004.png", nullptr, tile_format, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
+      BKE_image_tile_number_from_filepath(nullptr, udim_pattern, tile_format, &tile_number));
+  EXPECT_FALSE(
+      BKE_image_tile_number_from_filepath("test.1004.png", nullptr, tile_format, &tile_number));
+  EXPECT_FALSE(BKE_image_tile_number_from_filepath(
       "test.1004.png", udim_pattern, UDIM_TILE_FORMAT_NONE, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
-      "test.1004.png", udim_pattern, tile_format, nullptr));
+  EXPECT_FALSE(
+      BKE_image_tile_number_from_filepath("test.1004.png", udim_pattern, tile_format, nullptr));
 
   /* UDIM tile format tests. */
-  EXPECT_TRUE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_TRUE(BKE_image_tile_number_from_filepath(
       "test.1004.png", udim_pattern, tile_format, &tile_number));
   EXPECT_EQ(tile_number, 1004);
 
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_FALSE(BKE_image_tile_number_from_filepath(
       "has_no_number.png", udim_pattern, tile_format, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
-      "test.X.png", udim_pattern, tile_format, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_FALSE(
+      BKE_image_tile_number_from_filepath("test.X.png", udim_pattern, tile_format, &tile_number));
+  EXPECT_FALSE(BKE_image_tile_number_from_filepath(
       "wrong.1004.png", udim_pattern, tile_format, &tile_number));
 
   MEM_delete(udim_pattern);
 
   /* UVTILE tile format tests. */
-  udim_pattern = BKE_image_get_tile_strformat("test.<UVTILE>.png", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("test.<UVTILE>.png", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_UVTILE);
   EXPECT_NE(udim_pattern, nullptr);
 
-  EXPECT_TRUE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_TRUE(BKE_image_tile_number_from_filepath(
       "test.u2_v2.png", udim_pattern, tile_format, &tile_number));
   EXPECT_EQ(tile_number, 1012);
 
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_FALSE(BKE_image_tile_number_from_filepath(
       "has_no_number.png", udim_pattern, tile_format, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_FALSE(BKE_image_tile_number_from_filepath(
       "test.u1_vX.png", udim_pattern, tile_format, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_FALSE(BKE_image_tile_number_from_filepath(
       "test.uX_v1.png", udim_pattern, tile_format, &tile_number));
-  EXPECT_FALSE(BKE_image_get_tile_number_from_filepath(
+  EXPECT_FALSE(BKE_image_tile_number_from_filepath(
       "wrong.u2_v2.png", udim_pattern, tile_format, &tile_number));
 
   MEM_delete(udim_pattern);
@@ -187,7 +189,7 @@ TEST_F(UdimTest, image_set_filepath_from_tile_number)
   eUDIM_TILE_FORMAT tile_format;
   char *udim_pattern;
 
-  udim_pattern = BKE_image_get_tile_strformat("test.<UDIM>.png", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("test.<UDIM>.png", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_UDIM);
   EXPECT_NE(udim_pattern, nullptr);
 
@@ -196,23 +198,23 @@ TEST_F(UdimTest, image_set_filepath_from_tile_number)
   /* Parameter validation. */
   STRNCPY(filepath, "xxxx");
 
-  BKE_image_set_filepath_from_tile_number(nullptr, udim_pattern, tile_format, 1028);
-  BKE_image_set_filepath_from_tile_number(filepath, nullptr, tile_format, 1028);
+  BKE_image_tile_filepath_from_number(nullptr, udim_pattern, tile_format, 1028);
+  BKE_image_tile_filepath_from_number(filepath, nullptr, tile_format, 1028);
   EXPECT_STREQ(filepath, "xxxx");
-  BKE_image_set_filepath_from_tile_number(filepath, udim_pattern, UDIM_TILE_FORMAT_NONE, 1028);
+  BKE_image_tile_filepath_from_number(filepath, udim_pattern, UDIM_TILE_FORMAT_NONE, 1028);
   EXPECT_STREQ(filepath, "xxxx");
 
   /* UDIM tile format tests. */
-  BKE_image_set_filepath_from_tile_number(filepath, udim_pattern, tile_format, 1028);
+  BKE_image_tile_filepath_from_number(filepath, udim_pattern, tile_format, 1028);
   EXPECT_STREQ(filepath, "test.1028.png");
   MEM_delete(udim_pattern);
 
   /* UVTILE tile format tests. */
-  udim_pattern = BKE_image_get_tile_strformat("test.<UVTILE>.png", &tile_format);
+  udim_pattern = BKE_image_tile_strformat("test.<UVTILE>.png", &tile_format);
   EXPECT_EQ(tile_format, UDIM_TILE_FORMAT_UVTILE);
   EXPECT_NE(udim_pattern, nullptr);
 
-  BKE_image_set_filepath_from_tile_number(filepath, udim_pattern, tile_format, 1028);
+  BKE_image_tile_filepath_from_number(filepath, udim_pattern, tile_format, 1028);
   EXPECT_STREQ(filepath, "test.u8_v3.png");
   MEM_delete(udim_pattern);
 }
@@ -220,15 +222,15 @@ TEST_F(UdimTest, image_set_filepath_from_tile_number)
 class ImageTest : public BlenderGTestBase {
   Main *bmain_ = nullptr;
 
-  RenderResult *get_image_render_result(Image &image)
+  const ListBaseT<ImageLayer> &get_image_layers(Image &image)
   {
     ImageUser iuser{};
-    BKE_imageuser_default(&iuser);
+    BKE_image_user_default(&iuser);
 
     ImBuf *temp_ibuf = BKE_image_acquire_ibuf(&image, &iuser, nullptr);
     BKE_image_release_ibuf(&image, temp_ibuf, nullptr);
 
-    return image.rr;
+    return BKE_image_layers(&image);
   }
 
  protected:
@@ -252,14 +254,10 @@ class ImageTest : public BlenderGTestBase {
 
   Vector<std::string> get_image_layer_names(Image &image)
   {
-    RenderResult *render_result = get_image_render_result(image);
-    if (!render_result) {
-      ADD_FAILURE() << "Missing image RenderResult";
-      return {};
-    }
+    const ListBaseT<ImageLayer> &layers = get_image_layers(image);
 
     Vector<std::string> layer_names;
-    for (const RenderLayer &layer : render_result->layers) {
+    for (const ImageLayer &layer : layers) {
       layer_names.append(layer.name);
     }
 
@@ -268,16 +266,12 @@ class ImageTest : public BlenderGTestBase {
 
   Vector<std::string> get_image_pass_names_for_layer(Image &image, StringRefNull layer_name)
   {
-    RenderResult *render_result = get_image_render_result(image);
-    if (!render_result) {
-      ADD_FAILURE() << "Missing image RenderResult";
-      return {};
-    }
+    const ListBaseT<ImageLayer> &layers = get_image_layers(image);
 
-    for (const RenderLayer &layer : render_result->layers) {
+    for (const ImageLayer &layer : layers) {
       if (layer.name == layer_name) {
         Vector<std::string> pass_names;
-        for (const RenderPass &pass : layer.passes) {
+        for (const ImagePass &pass : layer.passes) {
           pass_names.append(pass.name);
         }
         return pass_names;
@@ -319,8 +313,9 @@ TEST_F(ImageTest, multilayer)
   }
 
   /* Multi-layer file from another DCC originally reported as #124217.
-   * The expected passes are obtained from Blender 4.2 Beta f069692caf8, with the
-   * !118867 reverted. File test.exr from the report was used. */
+   * Passes follow the layer/pass order stored in the EXR file itself, since the
+   * #Image.layers is built directly from the file (the passes of an
+   * arbitrary multi-layer EXR need not map to render passes). */
   {
     Image *image = load_image("multilayer" SEP_STR "124217.exr");
     ASSERT_NE(image, nullptr);
@@ -329,9 +324,9 @@ TEST_F(ImageTest, multilayer)
     EXPECT_THAT(get_image_pass_names_for_layer(*image, ""),
                 Pointwise(Eq(),
                           {"Combined",
-                           "Depth",
                            "AO",
                            "ID",
+                           "Depth",
                            "crypto_material",
                            "crypto_material00",
                            "crypto_material01",
@@ -355,15 +350,14 @@ TEST_F(ImageTest, multilayer)
   }
 
   /* Multi-part file from another DCC, originally reported as #101227.
-   * The expected passes are obtained from Blender 4.2 Beta f069692caf8, with the
-   * !118867 landed. */
+   * Passes follow the EXR file's own part order (see #124217 note above). */
   {
     Image *image = load_image("multilayer" SEP_STR "101227.exr");
     ASSERT_NE(image, nullptr);
 
     EXPECT_THAT(get_image_layer_names(*image), Pointwise(Eq(), {""}));
     EXPECT_THAT(get_image_pass_names_for_layer(*image, ""),
-                Pointwise(Eq(), {"C", "N", "albedo", "depth"}));
+                Pointwise(Eq(), {"C", "albedo", "depth", "N"}));
   }
 }
 

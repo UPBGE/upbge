@@ -25,6 +25,7 @@
 #include "BKE_subdiv_modifier.hh"
 
 #include "BLI_linklist.hh"
+#include "BLI_math_matrix_types.hh"
 #include "BLI_mutex.hh"
 #include "BLI_task.hh"
 #include "BLI_virtual_array.hh"
@@ -38,6 +39,8 @@
 #include "GPU_state.hh"
 #include "GPU_uniform_buffer.hh"
 #include "GPU_vertex_buffer.hh"
+
+#include "IMB_colormanagement.hh"
 
 #include "opensubdiv_capi_type.hh"
 #include "opensubdiv_evaluator_capi.hh"
@@ -259,6 +262,7 @@ void draw_subdiv_cache_free(DRWSubdivCache &cache)
   MEM_SAFE_DELETE(cache.subdiv_loop_subdiv_edge_index);
   MEM_SAFE_DELETE(cache.subdiv_loop_face_index);
   cache.subdiv_face_offset = {};
+  GPU_VERTBUF_DISCARD_SAFE(cache.subdiv_corner_verts);
   GPU_VERTBUF_DISCARD_SAFE(cache.subdiv_vert_face_adjacency_offsets);
   GPU_VERTBUF_DISCARD_SAFE(cache.subdiv_vert_face_adjacency);
   cache.resolution = 0;
@@ -779,6 +783,9 @@ static bool draw_subdiv_build_cache(DRWSubdivCache &cache,
 
     cache.face_ptex_offset_buffer = draw_subdiv_build_origindex_buffer(cache.face_ptex_offset);
 
+    cache.subdiv_corner_verts = draw_subdiv_build_origindex_buffer(
+        cache.subdiv_loop_subdiv_vert_index, cache.num_subdiv_loops);
+
     build_vert_face_adjacency_maps(cache);
   }
 
@@ -1063,6 +1070,16 @@ void draw_subdiv_interp_custom_data(const DRWSubdivCache &cache,
   gpu::Shader *shader = DRW_shader_subdiv_custom_data_get(comp_type, dimensions);
   GPU_shader_bind(shader);
 
+  if (comp_type == GPU_COMP_U16) {
+    /* Byte colors are converted to scene linear after interpolation. */
+    float4x4 rec709_to_scene_linear = float4x4::identity();
+    for (const int i : IndexRange(3)) {
+      IMB_colormanagement_rec709_to_scene_linear(rec709_to_scene_linear[i],
+                                                 float4x4::identity()[i]);
+    }
+    GPU_shader_uniform_mat4(shader, "rec709_to_scene_linear", rec709_to_scene_linear.ptr());
+  }
+
   /* subdiv_face_offset is always at binding point 0 for each shader using it. */
   GPU_vertbuf_bind_as_ssbo(cache.subdiv_face_offset_buffer, SUBDIV_FACE_OFFSET_BUF_SLOT);
   GPU_vertbuf_bind_as_ssbo(&src_data, CUSTOM_DATA_SOURCE_DATA_BUF_SLOT);
@@ -1302,24 +1319,29 @@ void draw_subdiv_build_lines_loose_buffer(const DRWSubdivCache &cache,
   GPU_shader_unbind();
 }
 
-void draw_subdiv_build_edge_fac_buffer(const DRWSubdivCache &cache,
-                                       gpu::VertBuf *pos,
-                                       gpu::VertBuf *edge_draw_flag,
-                                       gpu::VertBuf *poly_other_map,
-                                       gpu::VertBuf *edge_fac)
+void draw_subdiv_build_lines_threshold_buffer(const DRWSubdivCache &cache,
+                                              gpu::VertBuf *pos,
+                                              const float cos_threshold,
+                                              gpu::IndexBuf *lines_indices)
 {
-  gpu::Shader *shader = DRW_shader_subdiv_get(SubdivShaderType::BUFFER_EDGE_FAC);
+  gpu::Shader *shader = DRW_shader_subdiv_get(SubdivShaderType::BUFFER_LINES_THRESHOLD);
   GPU_shader_bind(shader);
 
-  GPU_vertbuf_bind_as_ssbo(pos, EDGE_FAC_POS_BUF_SLOT);
-  GPU_vertbuf_bind_as_ssbo(edge_draw_flag, EDGE_FAC_EDGE_DRAW_FLAG_BUF_SLOT);
-  GPU_vertbuf_bind_as_ssbo(poly_other_map, EDGE_FAC_POLY_OTHER_MAP_BUF_SLOT);
-  GPU_vertbuf_bind_as_ssbo(edge_fac, EDGE_FAC_EDGE_FAC_BUF_SLOT);
+  GPU_vertbuf_bind_as_ssbo(cache.subdiv_face_offset_buffer, SUBDIV_FACE_OFFSET_BUF_SLOT);
+  GPU_vertbuf_bind_as_ssbo(cache.edges_draw_flag, LINES_INPUT_EDGE_DRAW_FLAG_BUF_SLOT);
+  GPU_vertbuf_bind_as_ssbo(cache.extra_coarse_face_data, LINES_EXTRA_COARSE_FACE_DATA_BUF_SLOT);
+  GPU_indexbuf_bind_as_ssbo(lines_indices, LINES_OUTPUT_LINES_BUF_SLOT);
+  GPU_vertbuf_bind_as_ssbo(pos, LINES_POS_BUF_SLOT);
+  GPU_vertbuf_bind_as_ssbo(cache.subdiv_corner_verts, LINES_CORNER_VERTS_BUF_SLOT);
+  GPU_vertbuf_bind_as_ssbo(cache.subdiv_vert_face_adjacency_offsets,
+                           LINES_FACE_ADJACENCY_OFFSETS_BUF_SLOT);
+  GPU_vertbuf_bind_as_ssbo(cache.subdiv_vert_face_adjacency, LINES_FACE_ADJACENCY_LISTS_BUF_SLOT);
+  GPU_shader_uniform_1f(shader, "cos_threshold", cos_threshold);
 
   drw_subdiv_compute_dispatch(cache, shader, 0, 0, cache.num_subdiv_quads);
 
-  /* This generates a vertex buffer, so we need to put a barrier on the vertex attribute array. */
-  GPU_memory_barrier(GPU_BARRIER_VERTEX_ATTRIB_ARRAY);
+  /* This generates an index buffer, so we need to put a barrier on the element array. */
+  GPU_memory_barrier(GPU_BARRIER_ELEMENT_ARRAY);
 
   /* Cleanup. */
   GPU_shader_unbind();
@@ -1551,20 +1573,22 @@ static uint64_t g_subdiv_evaluator_users = 0;
 /* The evaluator cache is global, so we cannot allow concurrent usage and need synchronization. */
 static Mutex g_subdiv_eval_mutex;
 
-static bool draw_subdiv_create_requested_buffers(Object &ob,
-                                                 Mesh &mesh,
-                                                 const Scene &scene,
-                                                 MeshBatchCache &batch_cache,
-                                                 MeshBufferCache &mbc,
-                                                 const Span<IBOType> ibo_requests,
-                                                 const Span<VBOType> vbo_requests,
-                                                 const bool is_editmode,
-                                                 const bool is_paint_mode,
-                                                 const bool do_final,
-                                                 const bool do_uvedit,
-                                                 const bool do_cage,
-                                                 const ToolSettings *ts,
-                                                 const bool use_hide)
+static bool draw_subdiv_create_requested_buffers(
+    Object &ob,
+    Mesh &mesh,
+    const Scene &scene,
+    MeshBatchCache &batch_cache,
+    MeshBufferCache &mbc,
+    const Span<IBOType> ibo_requests,
+    const Span<VBOType> vbo_requests,
+    const Span<WireframeThreshold> lines_threshold_requests,
+    const bool is_editmode,
+    const bool is_paint_mode,
+    const bool do_final,
+    const bool do_uvedit,
+    const bool do_cage,
+    const ToolSettings *ts,
+    const bool use_hide)
 {
   SubsurfRuntimeData *runtime_data = mesh.runtime->subsurf_runtime_data;
   BLI_assert(runtime_data && runtime_data->has_gpu_subdiv);
@@ -1669,8 +1693,15 @@ static bool draw_subdiv_create_requested_buffers(Object &ob,
 
   draw_subdiv_cache_update_extra_coarse_face_data(draw_cache, mesh_eval, mr, edit_mapping_valid);
 
-  mesh_buffer_cache_create_requested_subdiv(
-      batch_cache, mbc, scene, ibo_requests, vbo_requests, draw_cache, mr);
+  mesh_buffer_cache_create_requested_subdiv(batch_cache,
+                                            mbc,
+                                            ob,
+                                            scene,
+                                            ibo_requests,
+                                            vbo_requests,
+                                            lines_threshold_requests,
+                                            draw_cache,
+                                            mr);
 
   maybe_increment_cache_ref(subdiv);
   return true;
@@ -1736,6 +1767,7 @@ void DRW_create_subdivision(Object &ob,
                             MeshBufferCache &mbc,
                             const Span<IBOType> ibo_requests,
                             const Span<VBOType> vbo_requests,
+                            const Span<WireframeThreshold> lines_threshold_requests,
                             const bool is_editmode,
                             const bool is_paint_mode,
                             const bool do_final,
@@ -1758,6 +1790,7 @@ void DRW_create_subdivision(Object &ob,
                                             mbc,
                                             ibo_requests,
                                             vbo_requests,
+                                            lines_threshold_requests,
                                             is_editmode,
                                             is_paint_mode,
                                             do_final,

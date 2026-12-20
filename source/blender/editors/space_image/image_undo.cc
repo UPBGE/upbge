@@ -55,6 +55,7 @@
 #include "BKE_context.hh"
 #include "BKE_image.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
 #include "BKE_undo_system.hh"
@@ -1080,7 +1081,7 @@ void ED_image_undosys_type(UndoType *ut)
    * current code. */
   ut->flags = UNDOTYPE_FLAG_DECODE_ACTIVE_STEP;
 
-  ut->step_size = sizeof(ImageUndoStep);
+  ut->set_step_type<ImageUndoStep>();
 }
 
 /** \} */
@@ -1175,7 +1176,7 @@ void ED_image_undo_push_begin_with_image_all_udims(const char *name,
 
 void ED_image_undo_push(Image *image, ImBuf *ibuf, ImageUser *iuser, ImageUndoStep *us)
 {
-  BLI_assert(BKE_image_get_tile(image, iuser->tile));
+  BLI_assert(BKE_image_tile_get(image, iuser->tile));
   UndoImageHandle *uh = uhandle_ensure(&us->handles, image, iuser);
   UndoImageBuf *ubuf_pre = uhandle_ensure_ubuf(uh, image, ibuf);
   BLI_assert(ubuf_pre->post == nullptr);

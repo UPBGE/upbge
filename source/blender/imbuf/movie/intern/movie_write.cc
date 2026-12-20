@@ -17,6 +17,7 @@
 
 #include "MOV_write.hh"
 
+#include "BKE_image_metadata.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 
@@ -1740,6 +1741,10 @@ static bool start_ffmpeg_impl(MovieWriter *context,
   {
     return false;
   }
+  if (!BLI_file_ensure_parent_dir_exists(filepath)) {
+    CLOG_ERROR(&LOG, "Couldn't create directory for file %s: %s", filepath, std::strerror(errno));
+    return false;
+  }
   CLOG_INFO(&LOG,
             "ffmpeg: starting output to %s:\n"
             "  type=%d, codec=%d, audio_codec=%d,\n"
@@ -2028,11 +2033,6 @@ static bool ffmpeg_filepath_get(MovieWriter *context,
 
   BLI_path_abs(filepath, BKE_main_blendfile_path_from_global());
 
-  if (!BLI_file_ensure_parent_dir_exists(filepath)) {
-    CLOG_ERROR(&LOG, "Couldn't create directory for file %s: %s", filepath, std::strerror(errno));
-    return false;
-  }
-
   autosplit[0] = '\0';
 
   if ((rd->ffcodecdata.flags & FFMPEG_AUTOSPLIT_OUTPUT) != 0) {
@@ -2082,7 +2082,9 @@ static void ffmpeg_get_filepath(char filepath[/*FILE_MAX*/ 1024],
                                 const char *suffix,
                                 ReportList *reports)
 {
-  ffmpeg_filepath_get(nullptr, filepath, scene, project, rd, preview, suffix, reports);
+  if (!ffmpeg_filepath_get(nullptr, filepath, scene, project, rd, preview, suffix, reports)) {
+    filepath[0] = '\0';
+  }
 }
 
 static MovieWriter *ffmpeg_movie_open(const Scene *scene,

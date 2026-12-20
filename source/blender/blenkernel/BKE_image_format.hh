@@ -1,4 +1,5 @@
 /* SPDX-FileCopyrightText: 2001-2002 NaN Holding BV. All rights reserved.
+ * SPDX-FileCopyrightText: 2003-2026 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
@@ -22,13 +23,19 @@ struct ID;
 struct ImbFormatOptions;
 struct ImageFormatData;
 struct ImBuf;
+struct Main;
+struct ReportList;
 struct Scene;
 struct RenderData;
 enum eImbFileType : int8_t;
+namespace bke {
+class BlenderProject;
+}
 
 /* Init/Copy/Free */
 
 void BKE_image_format_init(ImageFormatData *imf);
+void BKE_image_format_init_for_render_cache(ImageFormatData *imf);
 void BKE_image_format_copy(ImageFormatData *imf_dst, const ImageFormatData *imf_src);
 void BKE_image_format_free(ImageFormatData *imf);
 
@@ -76,6 +83,32 @@ Vector<bke::path_templates::Error> BKE_image_path_from_imtype(
     bool use_ext,
     bool use_frames,
     const char *suffix);
+/**
+ * Path of the render output image for \a frame, from \a rd and \a format, with the view
+ * \a suffix if not null. \a rd may be a copy of the scene render settings. Without \a use_frames,
+ * there is only a frame number where the path has `#`. \a r_filepath must be #FILE_MAX in size.
+ * Returns false and reports errors if the path is invalid.
+ */
+bool BKE_image_path_from_render_output(const Main *bmain,
+                                       const Scene *scene,
+                                       const RenderData *rd,
+                                       int frame,
+                                       const ImageFormatData *format,
+                                       bool use_frames,
+                                       const char *suffix,
+                                       ReportList *reports,
+                                       char *r_filepath);
+/** Same, for callers that hold the project read lock, see #BKE_blender_project_read_callback. */
+bool BKE_image_path_from_render_output_ex(const Main *bmain,
+                                          const bke::BlenderProject *project,
+                                          const Scene *scene,
+                                          const RenderData *rd,
+                                          int frame,
+                                          const ImageFormatData *format,
+                                          bool use_frames,
+                                          const char *suffix,
+                                          ReportList *reports,
+                                          char *r_filepath);
 
 /**
  * The number of extensions an image may have (`.jpg`, `.jpeg` for example).
@@ -91,7 +124,6 @@ Vector<bke::path_templates::Error> BKE_image_path_from_imtype(
  */
 int BKE_image_path_ext_from_imformat(const ImageFormatData *im_format,
                                      const char *r_ext[BKE_IMAGE_PATH_EXT_MAX]);
-int BKE_image_path_ext_from_imtype(const char imtype, const char *r_ext[BKE_IMAGE_PATH_EXT_MAX]);
 
 int BKE_image_path_ext_from_imformat_ensure(MutableCStr filepath,
                                             const ImageFormatData *im_format);
@@ -136,7 +168,6 @@ bool BKE_image_format_is_byte(const ImageFormatData *imf);
 
 /* Color Management */
 
-void BKE_image_format_color_management_copy(ImageFormatData *imf, const ImageFormatData *imf_src);
 void BKE_image_format_color_management_copy_from_scene(ImageFormatData *imf, const Scene *scene);
 
 /* Image Output

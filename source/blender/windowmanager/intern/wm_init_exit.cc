@@ -51,6 +51,7 @@
 #include "BKE_preferences.h"
 #include "BKE_preview_image.hh"
 #include "BKE_recents.hh"
+#include "BKE_render_slots.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
@@ -640,6 +641,10 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
     /* Run `exit_pre` Python handlers. */
     BKE_callback_exec_boolean(CTX_data_main(C), do_user_exit_actions, BKE_CB_EVT_EXIT_PRE);
   }
+
+  /* Before killing jobs, as otherwise a render slot would still cache
+   * an unnecessary frame to disk. */
+  BKE_render_slots_exit();
 
   /* First wrap up running stuff, we assume only the active WM is running. */
   /* Modal handlers are on window level freed, others too? */

@@ -112,14 +112,54 @@ static gpu::VertBufPtr copy_to_corners_gpu(const MeshRenderData &mr,
   return vbo;
 }
 
+/**
+ * Byte colors are interpolated in sRGB space by CPU subdivision. To match, GPU subdivision gets
+ * the sRGB values and converts them to scene linear after interpolation.
+ */
+template<typename T> struct SubdivAttributeConverter : AttributeConverter<T> {};
+template<> struct SubdivAttributeConverter<ColorGeometry4b> : AttributeConverter<ColorGeometry4b> {
+  static VBOType convert(const ColorGeometry4b &value)
+  {
+    return {ushort(value.r * 257),
+            ushort(value.g * 257),
+            ushort(value.b * 257),
+            ushort(value.a * 257)};
+  }
+};
+
+/** Convert mesh attribute values to the GPU format. */
+template<template<typename> typename ConverterT>
+static void extract_data_mesh(const GSpan attribute, gpu::VertBuf &vbo)
+{
+  bke::attribute_math::to_static_type(attribute.type(), [&]<typename T>() {
+    using Converter = ConverterT<T>;
+    using VBOType = typename Converter::VBOType;
+    if constexpr (!std::is_void_v<VBOType>) {
+      const Span<T> src = attribute.typed<T>();
+      MutableSpan<VBOType> data = vbo.data<VBOType>();
+      if constexpr (std::is_same_v<T, VBOType>) {
+        array_utils::copy(src, data);
+      }
+      else {
+        threading::parallel_for(src.index_range(), 8192, [&](const IndexRange range) {
+          for (const int i : range) {
+            data[i] = Converter::convert(src[i]);
+          }
+        });
+      }
+    }
+  });
+}
+
 /** Convert BMesh attribute values to the GPU format, in the index order of their domain. */
+template<template<typename> typename ConverterT>
 static void extract_data_bmesh(const MeshRenderData &mr,
                                const BMDataLayerLookup &attr,
                                gpu::VertBuf &vbo)
 {
   BMesh &bm = *mr.bm;
   bke::attribute_math::to_static_type(attr.type, [&]<typename T>() {
-    using Converter = AttributeConverter<T>;
+    using Converter = ConverterT<T>;
     using VBOType = typename Converter::VBOType;
     if constexpr (!std::is_void_v<VBOType>) {
       MutableSpan data = vbo.data<VBOType>();
@@ -167,19 +207,21 @@ static void extract_data_bmesh(const MeshRenderData &mr,
   });
 }
 
+template<template<typename> typename ConverterT = AttributeConverter>
 static gpu::VertBufPtr extract_attribute_data(const MeshRenderData &mr,
                                               MeshBufferCache &cache,
                                               const BMDataLayerLookup &attr,
                                               const GPUVertFormat &format)
 {
   gpu::VertBufPtr src = vbo_create(format, domain_size(mr, attr.domain));
-  extract_data_bmesh(mr, attr, *src);
+  extract_data_bmesh<ConverterT>(mr, attr, *src);
   if (attr.domain == bke::AttrDomain::Corner) {
     return src;
   }
   return copy_to_corners_gpu(mr, cache, attr.domain, *src, format);
 }
 
+template<template<typename> typename ConverterT = AttributeConverter>
 static gpu::VertBufPtr extract_attribute_data(const MeshRenderData &mr,
                                               MeshBufferCache &cache,
                                               const bke::GAttributeReader &attr,
@@ -189,8 +231,8 @@ static gpu::VertBufPtr extract_attribute_data(const MeshRenderData &mr,
     gpu::VertBufPtr vbo = vbo_create(format, mr.corners_num);
     bke::attribute_math::to_static_type(attr.varray.type(), [&]<typename T>() {
       const VArray<T> &src = attr.varray.typed<T>();
-      if constexpr (!std::is_void_v<typename AttributeConverter<T>::VBOType>) {
-        using Converter = AttributeConverter<T>;
+      if constexpr (!std::is_void_v<typename ConverterT<T>::VBOType>) {
+        using Converter = ConverterT<T>;
         using VBOType = typename Converter::VBOType;
         MutableSpan data = vbo->data<VBOType>();
         data.fill(Converter::convert(src.get_internal_single()));
@@ -199,7 +241,7 @@ static gpu::VertBufPtr extract_attribute_data(const MeshRenderData &mr,
     return vbo;
   }
   gpu::VertBufPtr src = vbo_create(format, domain_size(mr, attr.domain));
-  vertbuf_data_extract_direct(GVArraySpan(*attr), *src);
+  extract_data_mesh<ConverterT>(GVArraySpan(*attr), *src);
   if (attr.domain == bke::AttrDomain::Corner) {
     return src;
   }
@@ -226,6 +268,41 @@ gpu::VertBufPtr extract_attribute(const MeshRenderData &mr,
   return extract_attribute_data(mr, cache, attr, attribute_vbo_format(mr, name, type));
 }
 
+/**
+ * Edge attributes are not interpolated. Like CPU subdivision, subdivided edges along base mesh
+ * edges use the base edge's value, and edges inside base mesh faces use the default value.
+ */
+static gpu::VertBufPtr gather_edge_to_subdiv_corners(const MeshRenderData &mr,
+                                                     const DRWSubdivCache &subdiv_cache,
+                                                     const bke::AttrType type,
+                                                     gpu::VertBuf &coarse_vbo,
+                                                     const GPUVertFormat &format)
+{
+  gpu::VertBufPtr vbo = vbo_create(format, subdiv_cache.num_subdiv_loops);
+  const Span<int> corner_edges(subdiv_cache.subdiv_loop_subdiv_edge_index,
+                               subdiv_cache.num_subdiv_loops);
+  const int edges_per_base_edge = subdiv_cache.resolution - 1;
+  const int base_edge_edges_num = mr.edges_num * edges_per_base_edge;
+
+  bke::attribute_math::to_static_type(type, [&]<typename T>() {
+    using Converter = AttributeConverter<T>;
+    using VBOType = typename Converter::VBOType;
+    if constexpr (!std::is_void_v<VBOType>) {
+      const Span<VBOType> src = coarse_vbo.data<VBOType>();
+      MutableSpan<VBOType> dst = vbo->data<VBOType>();
+      const VBOType default_value = Converter::convert(
+          *static_cast<const T *>(CPPType::get<T>().default_value()));
+      threading::parallel_for(corner_edges.index_range(), 8192, [&](const IndexRange range) {
+        for (const int i : range) {
+          const int edge = corner_edges[i];
+          dst[i] = edge < base_edge_edges_num ? src[edge / edges_per_base_edge] : default_value;
+        }
+      });
+    }
+  });
+  return vbo;
+}
+
 gpu::VertBufPtr extract_attribute_subdiv(const MeshRenderData &mr,
                                          MeshBufferCache &cache,
                                          const DRWSubdivCache &subdiv_cache,
@@ -243,7 +320,14 @@ gpu::VertBufPtr extract_attribute_subdiv(const MeshRenderData &mr,
       return {};
     }
     type = attr.type;
-    coarse_vbo = extract_attribute_data(mr, cache, attr, init_format_for_attribute(type, "data"));
+    if (attr.domain == bke::AttrDomain::Edge) {
+      const GPUVertFormat format = attribute_vbo_format(mr, name, type);
+      gpu::VertBufPtr edge_vbo = vbo_create(format, mr.edges_num);
+      extract_data_bmesh<AttributeConverter>(mr, attr, *edge_vbo);
+      return gather_edge_to_subdiv_corners(mr, subdiv_cache, type, *edge_vbo, format);
+    }
+    coarse_vbo = extract_attribute_data<SubdivAttributeConverter>(
+        mr, cache, attr, init_format_for_attribute(type, "data"));
   }
   else {
     const bke::AttributeAccessor attributes = mr.mesh->attributes();
@@ -252,7 +336,14 @@ gpu::VertBufPtr extract_attribute_subdiv(const MeshRenderData &mr,
       return {};
     }
     type = bke::cpp_type_to_attribute_type(attr.varray.type());
-    coarse_vbo = extract_attribute_data(mr, cache, attr, init_format_for_attribute(type, "data"));
+    if (attr.domain == bke::AttrDomain::Edge) {
+      const GPUVertFormat format = attribute_vbo_format(mr, name, type);
+      gpu::VertBufPtr edge_vbo = vbo_create(format, mr.edges_num);
+      extract_data_mesh<AttributeConverter>(GVArraySpan(*attr), *edge_vbo);
+      return gather_edge_to_subdiv_corners(mr, subdiv_cache, type, *edge_vbo, format);
+    }
+    coarse_vbo = extract_attribute_data<SubdivAttributeConverter>(
+        mr, cache, attr, init_format_for_attribute(type, "data"));
   }
 
   gpu::VertBufPtr vbo = gpu::VertBufPtr(GPU_vertbuf_create_on_device(

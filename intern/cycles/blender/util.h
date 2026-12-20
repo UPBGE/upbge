@@ -31,6 +31,8 @@
 
 #include "BKE_global.hh"
 #include "BKE_image.hh"
+#include "BKE_image_metadata.hh"
+#include "BKE_image_pack.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_mesh.h"
 #include "BKE_mesh_types.hh"
@@ -125,7 +127,9 @@ static inline void free_object_to_mesh(BObjectInfo &b_ob_info, blender::Mesh &me
   /* Free mesh if we didn't just use the existing one. */
   blender::Object *object = b_ob_info.real_object;
   if (object_get_data(*object, b_ob_info.use_adaptive_subdivision) != &mesh.id) {
-    BKE_id_free(nullptr, &mesh.id);
+    /* Skip UI callbacks that access global data, as this runs in parallel. The mesh was never
+     * referenced by the UI. */
+    BKE_id_free_ex(nullptr, &mesh.id, blender::LIB_ID_FREE_NO_UI_USER, true);
   }
 }
 
@@ -623,7 +627,11 @@ static inline blender::FluidDomainSettings *object_fluid_gas_domain_find(blender
 static blender::SubsurfModifierData *object_subdivision_modifier(blender::Object &b_ob,
                                                                  const bool preview)
 {
+  /* Skip particle systems, they do not modify the mesh. */
   blender::ModifierData *md = b_ob.modifiers.last();
+  while (md && md->type == blender::eModifierType_ParticleSystem) {
+    md = md->prev;
+  }
   if (!md) {
     return nullptr;
   }

@@ -44,8 +44,8 @@ class DoubleEdgeMaskOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &inner_mask = get_input("Inner Mask"_ustr);
-    Result &outer_mask = get_input("Outer Mask"_ustr);
+    const Result &inner_mask = get_input("Inner Mask"_ustr);
+    const Result &outer_mask = get_input("Outer Mask"_ustr);
     if (inner_mask.is_single_value() || outer_mask.is_single_value()) {
       this->allocate_default_remaining_outputs();
       return;
@@ -65,13 +65,11 @@ class DoubleEdgeMaskOperation : public NodeOperation {
                                                             ResultPrecision::Half);
     jump_flooding(context(), inner_boundary, flooded_inner_boundary);
     jump_flooding(context(), outer_boundary, flooded_outer_boundary);
-    inner_boundary.release();
-    outer_boundary.release();
+    inner_boundary.reset();
+    outer_boundary.reset();
 
     /* Compute the gradient based on the jump flooding table. */
     compute_gradient(flooded_inner_boundary, flooded_outer_boundary);
-    flooded_inner_boundary.release();
-    flooded_outer_boundary.release();
   }
 
   void compute_boundary(Result &inner_boundary, Result &outer_boundary)

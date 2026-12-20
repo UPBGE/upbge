@@ -224,18 +224,10 @@ DistortionGrid::DistortionGrid(Context &context,
   if (context.use_gpu()) {
     Result distortion_grid_gpu = distortion_grid_cpu.upload_to_gpu(false);
     this->result.share_data(distortion_grid_gpu);
-    distortion_grid_gpu.release();
   }
   else {
     this->result.share_data(distortion_grid_cpu);
   }
-
-  distortion_grid_cpu.release();
-}
-
-DistortionGrid::~DistortionGrid()
-{
-  this->result.release();
 }
 
 /* --------------------------------------------------------------------

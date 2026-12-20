@@ -153,10 +153,20 @@ set(SRC
   intern/idprop_utils.cc
   intern/idtype.cc
   intern/image.cc
+  intern/image_cache.cc
   intern/image_format.cc
   intern/image_gen.cc
   intern/image_gpu.cc
+  intern/image_layers.cc
+  intern/image_load.cc
+  intern/image_metadata.cc
+  intern/image_pack.cc
+  intern/image_render.cc
   intern/image_save.cc
+  intern/image_texture_cache.cc
+  intern/image_tiles.cc
+  intern/image_user.cc
+  intern/image_views.cc
   intern/instances.cc
   intern/instances_attributes.cc
   intern/kelvinlet.cc
@@ -272,6 +282,7 @@ set(SRC
   intern/property.cc
   intern/python_proxy.cc
   intern/recents.cc
+  intern/render_slots.cc
   intern/report.cc
   intern/rigidbody.cc
   intern/sca.cc
@@ -445,7 +456,11 @@ set(SRC
   BKE_image.hh
   BKE_image_format.hh
   BKE_image_gpu.hh
+  BKE_image_metadata.hh
+  BKE_image_pack.hh
+  BKE_image_render.hh
   BKE_image_save.hh
+  BKE_image_tiles.hh
   BKE_image_wrappers.hh
   BKE_instances.hh
   BKE_kelvinlet.h
@@ -527,6 +542,7 @@ set(SRC
   BKE_property.hh
   BKE_python_proxy.hh
   BKE_recents.hh
+  BKE_render_slots.hh
   BKE_report.hh
   BKE_rigidbody.h
   BKE_sca.hh

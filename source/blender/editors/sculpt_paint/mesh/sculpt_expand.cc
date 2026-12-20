@@ -196,16 +196,15 @@ static float falloff_value_vertex_get(const SculptSession &ss,
     return expand_cache.vert_falloff[vert];
   }
   const Brush *brush = expand_cache.brush;
-  const MTex *mtex = BKE_brush_mask_texture_get(brush, PaintMode::Sculpt);
-  if (!mtex->tex) {
+  const MTex &mtex = BKE_brush_mask_texture_get(*brush, PaintMode::Sculpt);
+  if (!mtex.tex) {
     return expand_cache.vert_falloff[vert];
   }
 
-  float4 rgba;
-  const float avg = BKE_brush_sample_tex_3d(
-      expand_cache.paint, brush, mtex, position, 0, ss.tex_pool, rgba);
+  const TextureSampleResult result = BKE_brush_sample_tex_3d(
+      *expand_cache.paint, *brush, mtex, position, 0, ss.tex_pool);
 
-  const float distortion = (avg - 0.5f) * expand_cache.texture_distortion_strength *
+  const float distortion = (result.intensity - 0.5f) * expand_cache.texture_distortion_strength *
                            expand_cache.max_vert_falloff;
   return expand_cache.vert_falloff[vert] + distortion;
 }
@@ -220,8 +219,8 @@ static float max_vert_falloff_get(const Cache &expand_cache)
     return expand_cache.max_vert_falloff;
   }
 
-  const MTex *mask_tex = BKE_brush_mask_texture_get(expand_cache.brush, PaintMode::Sculpt);
-  if (!mask_tex->tex) {
+  const MTex &mask_tex = BKE_brush_mask_texture_get(*expand_cache.brush, PaintMode::Sculpt);
+  if (!mask_tex.tex) {
     return expand_cache.max_vert_falloff;
   }
 
@@ -2522,8 +2521,8 @@ static void sculpt_expand_status(bContext *C, wmOperator *op, Cache *expand_cach
   status.opmodal(IFACE_("Topology Step"), op->type, SCULPT_EXPAND_MODAL_RECURSION_STEP_TOPOLOGY);
 
   if (expand_cache->brush) {
-    const MTex *mask_tex = BKE_brush_mask_texture_get(expand_cache->brush, PaintMode::Sculpt);
-    if (mask_tex->tex) {
+    const MTex &mask_tex = BKE_brush_mask_texture_get(*expand_cache->brush, PaintMode::Sculpt);
+    if (mask_tex.tex) {
       status.opmodal({}, op->type, SCULPT_EXPAND_MODAL_TEXTURE_DISTORTION_INCREASE);
       status.opmodal(
           IFACE_("Texture Distortion"), op->type, SCULPT_EXPAND_MODAL_TEXTURE_DISTORTION_DECREASE);
@@ -2682,14 +2681,15 @@ static wmOperatorStatus sculpt_expand_modal(bContext *C, wmOperator *op, const w
           break;
         }
         if (expand_cache.texture_distortion_strength == 0.0f) {
-          const MTex *mask_tex = BKE_brush_mask_texture_get(expand_cache.brush, PaintMode::Sculpt);
-          if (mask_tex->tex == nullptr) {
+          const MTex &mask_tex = BKE_brush_mask_texture_get(*expand_cache.brush,
+                                                            PaintMode::Sculpt);
+          if (mask_tex.tex == nullptr) {
             BKE_report(op->reports,
                        RPT_WARNING,
                        "Active brush does not contain any texture to distort the expand boundary");
             break;
           }
-          if (mask_tex->brush_map_mode != MTEX_MAP_MODE_3D) {
+          if (mask_tex.brush_map_mode != MTEX_MAP_MODE_3D) {
             BKE_report(op->reports,
                        RPT_WARNING,
                        "Texture mapping not set to 3D, results may be unpredictable");

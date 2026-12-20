@@ -116,8 +116,6 @@ class DefocusOperation : public NodeOperation {
     else {
       this->execute_cpu(input, radius, bokeh_kernel, output, maximum_defocus_radius);
     }
-
-    radius.release();
   }
 
   void execute_gpu(const Result &input,
@@ -228,7 +226,7 @@ class DefocusOperation : public NodeOperation {
 
   Result compute_defocus_radius_from_scale()
   {
-    Result &input_depth = get_input("Z"_ustr);
+    const Result &input_depth = get_input("Z"_ustr);
     if (this->context().use_gpu() && !input_depth.is_single_value()) {
       return compute_defocus_radius_from_scale_gpu();
     }
@@ -243,7 +241,7 @@ class DefocusOperation : public NodeOperation {
     GPU_shader_uniform_1f(shader, "scale", node_storage(node()).scale);
     GPU_shader_uniform_1f(shader, "max_radius", node_storage(node()).maxblur);
 
-    Result &input_depth = get_input("Z"_ustr);
+    const Result &input_depth = get_input("Z"_ustr);
     input_depth.bind_as_texture(shader, "radius_tx");
 
     Result output_radius = context().create_result(ResultType::Float);
@@ -265,7 +263,7 @@ class DefocusOperation : public NodeOperation {
     const float scale = node_storage(node()).scale;
     const float max_radius = node_storage(node()).maxblur;
 
-    Result &input_depth = get_input("Z"_ustr);
+    const Result &input_depth = get_input("Z"_ustr);
 
     Result output_radius = context().create_result(ResultType::Float);
 
@@ -292,7 +290,7 @@ class DefocusOperation : public NodeOperation {
 
   Result compute_defocus_radius_from_depth()
   {
-    Result &input_depth = get_input("Z"_ustr);
+    const Result &input_depth = get_input("Z"_ustr);
     Result output_radius = context().create_result(ResultType::Float);
     if (this->context().use_gpu() && !input_depth.is_single_value()) {
       compute_defocus_radius_from_depth_gpu(output_radius);
@@ -312,7 +310,6 @@ class DefocusOperation : public NodeOperation {
     const float morphological_radius = compute_maximum_defocus_radius();
     Result eroded_radius = context().create_result(ResultType::Float);
     morphological_blur(context(), output_radius, eroded_radius, float2(morphological_radius));
-    output_radius.release();
 
     return eroded_radius;
   }
@@ -329,7 +326,7 @@ class DefocusOperation : public NodeOperation {
     GPU_shader_uniform_1f(shader, "pixels_per_meter", compute_pixels_per_meter());
     GPU_shader_uniform_1f(shader, "distance_to_image_of_focus", distance_to_image_of_focus);
 
-    Result &input_depth = get_input("Z"_ustr);
+    const Result &input_depth = get_input("Z"_ustr);
     input_depth.bind_as_texture(shader, "depth_tx");
 
     const Domain domain = input_depth.domain();
@@ -351,7 +348,7 @@ class DefocusOperation : public NodeOperation {
     const float pixels_per_meter = this->compute_pixels_per_meter();
     const float distance_to_image_of_focus = this->compute_distance_to_image_of_focus();
 
-    Result &input_depth = get_input("Z"_ustr);
+    const Result &input_depth = get_input("Z"_ustr);
 
     /* Given a depth value, compute the radius of the circle of confusion in pixels based on
      * equation (8) of the paper:

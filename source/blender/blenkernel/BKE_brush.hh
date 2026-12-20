@@ -130,6 +130,10 @@ float BKE_brush_curve_strength(eBrushCurvePreset preset,
 float BKE_brush_curve_strength(const Brush *br, float p, float len);
 
 /* Sampling. */
+struct TextureSampleResult {
+  float intensity;
+  float4 rgba;
+};
 
 /**
  * Generic texture sampler for 3D painting systems.
@@ -138,16 +142,15 @@ float BKE_brush_curve_strength(const Brush *br, float p, float len);
  *
  * RGBA outputs straight alpha.
  */
-float BKE_brush_sample_tex_3d(const Paint *paint,
-                              const Brush *br,
-                              const MTex *mtex,
-                              const float3 &point,
-                              int thread,
-                              ImagePool *pool,
-                              float4 &r_rgba);
-float BKE_brush_sample_masktex(const Paint *paint,
-                               Brush *br,
-                               const MTex *mtex,
+TextureSampleResult BKE_brush_sample_tex_3d(const Paint &paint,
+                                            const Brush &br,
+                                            const MTex &mtex,
+                                            const float3 &point,
+                                            int thread,
+                                            ImagePool *pool);
+float BKE_brush_sample_masktex(const Paint &paint,
+                               const Brush &br,
+                               const MTex &mtex,
                                const float2 &point,
                                float pressure,
                                int thread,
@@ -157,17 +160,17 @@ float BKE_brush_sample_masktex(const Paint *paint,
  * Get the mask texture for this given object mode.
  *
  * This is preferred above using mtex/mask_mtex attributes directly as due to legacy these
- * attributes got switched in sculpt mode and subsequently vertex paint.
+ * attributes got switched in sculpt mode.
  */
-const MTex *BKE_brush_mask_texture_get(const Brush *brush, PaintMode paint_mode);
+const MTex &BKE_brush_mask_texture_get(const Brush &brush, PaintMode paint_mode);
 
 /**
  * Get the color texture for this given object mode.
  *
  * This is preferred above using mtex/mask_mtex attributes directly as due to legacy these
- * attributes got switched in sculpt mode and subsequently vertex paint.
+ * attributes got switched in sculpt mode.
  */
-const MTex *BKE_brush_color_texture_get(const Brush *brush, PaintMode paint_mode);
+const MTex &BKE_brush_color_texture_get(const Brush &brush, PaintMode paint_mode);
 
 /**
  * Radial control.

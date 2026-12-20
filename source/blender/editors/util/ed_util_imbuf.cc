@@ -16,6 +16,8 @@
 #include "BKE_colortools.hh"
 #include "BKE_context.hh"
 #include "BKE_image.hh"
+#include "BKE_image_render.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_screen.hh"
 
 #include "ED_image.hh"
@@ -163,7 +165,7 @@ static void image_sample_apply(bContext *C, wmOperator *op, const wmEvent *event
 
   float uv[2];
   ui::view2d_region_to_view(&region->v2d, event->mval[0], event->mval[1], &uv[0], &uv[1]);
-  int tile = BKE_image_get_tile_from_pos(ED_space_image(sima), uv, uv, nullptr);
+  int tile = BKE_image_tile_from_uv(ED_space_image(sima), uv, uv, nullptr);
 
   void *lock;
   ImBuf *ibuf = ED_space_image_acquire_buffer(sima, &lock, tile, true);
@@ -196,7 +198,7 @@ static void image_sample_apply(bContext *C, wmOperator *op, const wmEvent *event
     info->zp = nullptr;
     info->zfp = nullptr;
 
-    info->use_default_view = (image->flag & IMA_VIEW_AS_RENDER) ? false : true;
+    info->use_default_view = !BKE_image_view_as_render(image, &sima->iuser);
 
     rcti sample_rect;
     sample_rect.xmin = max_ii(0, x - offset[0] - info->sample_size / 2);

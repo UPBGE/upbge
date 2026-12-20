@@ -162,8 +162,6 @@ class BlurOperation : public NodeOperation {
       else {
         this->execute_constant_size_cpu(padded_input, output);
       }
-
-      padded_input.release();
     }
     else {
       if (this->context().use_gpu()) {
@@ -279,9 +277,6 @@ class BlurOperation : public NodeOperation {
       else {
         this->execute_variable_size_cpu(padded_input, padded_size, output);
       }
-
-      padded_input.release();
-      padded_size.release();
     }
     else {
       if (this->context().use_gpu()) {

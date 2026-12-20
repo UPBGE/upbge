@@ -236,7 +236,9 @@ class IMAGE_MT_image(Menu):
         if ima:
             layout.operator("image.save", text="Save", icon='FILE_TICK')
             layout.operator("image.save_as", text="Save As...")
-            layout.operator("image.save_as", text="Save a Copy...").copy = True
+            # Render results are always saved as a copy.
+            if not show_render:
+                layout.operator("image.save_as", text="Save a Copy...").copy = True
 
         if ima and ima.source == 'SEQUENCE':
             layout.operator("image.save_sequence")
@@ -969,23 +971,33 @@ class IMAGE_HT_header(Header):
     def draw_render_viewer_select(layout, sima, ima, iuser):
         render_scene = sima.render_scene
         stage = sima.render_stage
+        slot = ima.render_slots.active if ima else None
 
         # Fixed width to keep centered buttons from moving.
         row = layout.row(align=True)
-        if render_scene:
-            row.prop(sima, "render_slot", text="")
         if sima.has_render_stages:
             sub = row.row(align=True)
             sub.ui_units_x = 5.5
             sub.prop(sima, "render_stage", text="")
 
-        if stage == 'COMPOSITOR':
+        # Snapshot and animation slots show their render result, not viewers.
+        if stage == 'COMPOSITOR' and not (sima.show_render_snapshot or (slot and slot.is_animation)):
             sub = row.row(align=True)
             sub.ui_units_x = 6.5
             sub.prop(sima, "render_display_compositor", text="")
 
         if ima:
             row.template_image_layers(ima, iuser)
+
+        if render_scene:
+            # Status of the displayed render, with render slots.
+            # As wide as the pass menu, including the gap before it.
+            sub = row.row()
+            sub.ui_units_x = 6.5
+            sub.alignment = 'RIGHT'
+            sub = sub.row()
+            sub.ui_units_x = 6
+            sub.template_render_status()
 
 
 class IMAGE_MT_editor_menus(Menu):
@@ -1189,43 +1201,19 @@ class IMAGE_PT_view_display(Panel):
 
 
 class IMAGE_UL_render_slots(UIList):
-    def draw_item(self, _context, layout, _data, item, _icon, _active_data, _active_propname, _index):
+    def draw_item(self, _context, layout, _data, item, _icon, _active_data, _active_propname, index):
         slot = item
-        layout.prop(slot, "name", text="", emboss=False)
+        # Gray out empty slots, like the animation slot when render output is not saved.
+        layout.active = slot.has_result
+        if slot.is_snapshot:
+            layout.prop(slot, "name", text="", emboss=False, icon='RENDER_SNAPSHOT')
+        else:
+            icon = 'RENDER_ANIMATION' if slot.is_animation else 'RENDER_STILL'
+            layout.label(text=slot.name, icon=icon)
 
-
-class IMAGE_PT_render_slots(Panel):
-    bl_space_type = 'IMAGE_EDITOR'
-    bl_region_type = 'UI'
-    bl_category = "Image"
-    bl_label = "Render Slots"
-
-    @classmethod
-    def poll(cls, context):
-        sima = context.space_data
-        return (sima and sima.image and sima.show_render)
-
-    def draw(self, context):
-        layout = self.layout
-
-        sima = context.space_data
-        ima = sima.image
-
-        row = layout.row()
-
-        col = row.column()
-        col.template_list(
-            "IMAGE_UL_render_slots", "render_slots", ima,
-            "render_slots", ima.render_slots, "active_index", rows=3,
-        )
-
-        col = row.column(align=True)
-        col.operator("image.add_render_slot", icon='ADD', text="")
-        col.operator("image.remove_render_slot", icon='REMOVE', text="")
-
-        col.separator()
-
-        col.operator("image.clear_render_slot", icon='X', text="")
+        # Last Render is always first, and can't be removed like the animation slot.
+        if index != 0 and not slot.is_animation:
+            layout.operator("image.remove_render_slot", text="", icon='X', emboss=False).index = index
 
 
 class IMAGE_UL_udim_tiles(UIList):
@@ -1644,6 +1632,40 @@ class IMAGE_PT_gizmo_display(Panel):
             colsub.prop(view, "show_gizmo_active_node")
 
 
+class IMAGE_PT_render_status(Panel):
+    bl_space_type = 'IMAGE_EDITOR'
+    bl_region_type = 'HEADER'
+    bl_label = "Render Status"
+    bl_ui_units_x = 13
+
+    def draw(self, context):
+        layout = self.layout
+
+        sima = context.space_data
+        scene = sima.render_scene or context.scene
+        ima = scene.render_image
+        if not ima:
+            return
+
+        # Show all slots without scrolling.
+        slots = ima.render_slots
+        layout.template_list(
+            "IMAGE_UL_render_slots", "render_slots", ima,
+            "render_slots", slots, "active_index", rows=len(slots), maxrows=len(slots),
+        )
+
+        col = layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+
+        col.prop(scene, "render_keep_previous", text="Keep Previous")
+
+        # Aligned with the property value above.
+        split = col.split(factor=0.4)
+        split.label()
+        split.operator("image.snapshot_render_slot")
+
+
 class IMAGE_PT_overlay(Panel):
     bl_space_type = 'IMAGE_EDITOR'
     bl_region_type = 'HEADER'
@@ -1902,7 +1924,6 @@ classes = (
     IMAGE_PT_proportional_edit,
     IMAGE_PT_image_properties,
     IMAGE_UL_render_slots,
-    IMAGE_PT_render_slots,
     IMAGE_UL_udim_tiles,
     IMAGE_PT_udim_tiles,
     IMAGE_PT_view_display,
@@ -1929,6 +1950,7 @@ classes = (
     IMAGE_PT_uv_cursor,
     IMAGE_PT_annotation,
     IMAGE_PT_gizmo_display,
+    IMAGE_PT_render_status,
     IMAGE_PT_overlay,
     IMAGE_PT_overlay_guides,
     IMAGE_PT_overlay_uv_stretch,

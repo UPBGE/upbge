@@ -22,6 +22,39 @@ void add_newell_cross_v3_v3v3(float3 &n, float3 v_prev, float3 v_curr)
   n[2] += (v_prev[0] - v_curr[0]) * (v_prev[1] + v_curr[1]);
 }
 
+/* Same as #math::normalize on the CPU, returning zero for zero length vectors. */
+float3 normalize_or_zero(float3 v)
+{
+  const float length_squared = dot(v, v);
+  return (length_squared > 1.0e-35f) ? v * inversesqrt(length_squared) : float3(0.0f);
+}
+
+/* Same as #normal_calc_ngon on the CPU, for a quad. */
+float3 quad_normal(float3 v0, float3 v1, float3 v2, float3 v3)
+{
+  float3 normal = float3(0.0f);
+  add_newell_cross_v3_v3v3(normal, v3, v0);
+  add_newell_cross_v3_v3v3(normal, v0, v1);
+  add_newell_cross_v3_v3v3(normal, v1, v2);
+  add_newell_cross_v3_v3v3(normal, v2, v3);
+
+  normal = normalize_or_zero(normal);
+  if (all(equal(normal, float3(0.0f)))) {
+    normal.z = 1.0f;
+  }
+  return normal;
+}
+
+/* Same as #math::safe_acos_approx on the CPU. */
+float safe_acos_approx(float x)
+{
+  const float f = abs(x);
+  const float m = (f < 1.0f) ? 1.0f - (1.0f - f) : 1.0f;
+  const float a = sqrt(1.0f - m) *
+                  (1.5707963267f + m * (-0.213300989f + m * (0.077980478f + m * -0.02164095f)));
+  return (x < 0.0f) ? M_PI - a : a;
+}
+
 /* Adapted from BLI_math_vector_c.hh */
 float angle_normalized_v3v3(float3 v1, float3 v2)
 {
@@ -90,122 +123,37 @@ void normals_accumulate_main([[resource_table]] const SubdivResources &srt,
     uint adjacent_face = accum.face_adjacency_lists[first_adjacent_face_offset + i];
     uint start_loop_index = adjacent_face * 4;
 
-    /* Compute the face normal using Newell's method. */
     float3 verts[4];
     for (uint j = 0; j < 4; j++) [[unroll]] {
       StoredFloat3 data = accum.positions[start_loop_index + j];
       verts[j] = load_data(data);
     }
 
-    float3 face_normal = float3(0.0f);
-    add_newell_cross_v3_v3v3(face_normal, verts[0], verts[1]);
-    add_newell_cross_v3_v3v3(face_normal, verts[1], verts[2]);
-    add_newell_cross_v3_v3v3(face_normal, verts[2], verts[3]);
-    add_newell_cross_v3_v3v3(face_normal, verts[3], verts[0]);
+    const float3 face_normal = quad_normal(verts[0], verts[1], verts[2], verts[3]);
 
-    /* Accumulate angle weighted normal. */
+    /* Accumulate angle weighted normal, the same way as #normals_calc_verts on the CPU. */
     uint curr_vert = 0;
     uint next_vert = 0;
     uint prev_vert = 0;
     accum.find_prev_and_next_vertex_on_face(
         adjacent_face, vertex_index, curr_vert, next_vert, prev_vert);
 
-    float3 curr_co = verts[curr_vert];
-    float3 prev_co = verts[next_vert];
-    float3 next_co = verts[prev_vert];
+    const float3 curr_co = verts[curr_vert];
+    const float3 dir_prev = normalize_or_zero(verts[prev_vert] - curr_co);
+    const float3 dir_next = normalize_or_zero(verts[next_vert] - curr_co);
 
-    float3 edvec_prev = normalize(prev_co - curr_co);
-    float3 edvec_next = normalize(curr_co - next_co);
-
-    float fac = acos(-dot(edvec_prev, edvec_next));
+    const float fac = safe_acos_approx(dot(dir_prev, dir_next));
 
     accumulated_normal += face_normal * fac;
   }
 
-  accumulated_normal = normalize(accumulated_normal);
+  accumulated_normal = normalize_or_zero(accumulated_normal);
   if (accum.use_hq) {
     accum.vert_normals[vertex_index * 2 + 0] = packSnorm2x16(accumulated_normal.xy);
     accum.vert_normals[vertex_index * 2 + 1] = packSnorm2x16(accumulated_normal.zz);
   }
   else {
     accum.vert_normals[vertex_index] = packSnorm3x10_1x2(accumulated_normal.xyzz);
-  }
-}
-
-/** \} */
-
-/* -------------------------------------------------------------------- */
-/** \name Edge data for object mode wireframe
- * \{ */
-
-/* From extract_mesh_vbo_edge_fac.cc, keep in sync! */
-float loop_edge_factor_get(float3 fa_no, float3 fb_no)
-{
-  float cosine = dot(fa_no, fb_no);
-  /* Re-scale to the slider range. */
-  float fac = (200 * (cosine - 1.0f)) + 1.0f;
-  /* The maximum value (255) is unreachable through the UI. */
-  return clamp(fac, 0.0f, 1.0f) * (254.0f / 255.0f);
-}
-
-struct EdgeFac {
-  [[storage(EDGE_FAC_POS_BUF_SLOT, read)]] StoredFloat3 (&positions)[];
-  [[storage(EDGE_FAC_EDGE_DRAW_FLAG_BUF_SLOT, read)]] uint (&input_edge_draw_flag)[];
-  [[storage(EDGE_FAC_POLY_OTHER_MAP_BUF_SLOT, read)]] int (&input_poly_other_map)[];
-  [[storage(EDGE_FAC_EDGE_FAC_BUF_SLOT, write)]] float (&output_edge_fac)[];
-
-  float compute_line_factor(uint corner_index, float3 face_normal)
-  {
-    if (input_edge_draw_flag[corner_index] == 0) {
-      return 1.0f;
-    }
-
-    int quad_other = input_poly_other_map[corner_index];
-    if (quad_other == -1) {
-      /* Boundary edge or non-manifold. */
-      return 0.0f;
-    }
-
-    const uint start_corner_index_other = uint(quad_other * 4);
-    const StoredFloat3 f0 = positions[start_corner_index_other + 0];
-    const StoredFloat3 f1 = positions[start_corner_index_other + 1];
-    const StoredFloat3 f2 = positions[start_corner_index_other + 2];
-    const float3 v0 = load_data(f0);
-    const float3 v1 = load_data(f1);
-    const float3 v2 = load_data(f2);
-    const float3 face_normal_other = normalize(cross(v1 - v0, v2 - v0));
-
-    return loop_edge_factor_get(face_normal, face_normal_other);
-  }
-};
-
-[[compute, local_size(SUBDIV_GROUP_SIZE)]]
-void edge_fac_main([[resource_table]] const SubdivResources &srt,
-                   [[resource_table]] EdgeFac &edges,
-                   [[global_invocation_id]] const uint3 global_id,
-                   [[num_work_groups]] const uint3 num_work_groups)
-{
-  /* We execute for each quad. */
-  const uint quad_index = srt.get_global_invocation_index(global_id, num_work_groups);
-  if (quad_index >= srt.shader_data.total_dispatch_size) {
-    return;
-  }
-
-  /* The start index of the loop is quad_index * 4. */
-  const uint start_loop_index = quad_index * 4;
-
-  /* First compute the face normal, we need it to compute the bihedral edge angle. */
-  StoredFloat3 f0 = edges.positions[start_loop_index + 0];
-  StoredFloat3 f1 = edges.positions[start_loop_index + 1];
-  StoredFloat3 f2 = edges.positions[start_loop_index + 2];
-  float3 v0 = load_data(f0);
-  float3 v1 = load_data(f1);
-  float3 v2 = load_data(f2);
-  float3 face_normal = normalize(cross(v1 - v0, v2 - v0));
-
-  for (uint i = 0; i < 4; i++) {
-    edges.output_edge_fac[start_loop_index + i] = edges.compute_line_factor(start_loop_index + i,
-                                                                            face_normal);
   }
 }
 
@@ -373,13 +321,7 @@ void loop_normals_main([[resource_table]] const SubdivResources &srt,
     float3 v2 = load_data(f2);
     float3 v3 = load_data(f3);
 
-    float3 face_normal = float3(0.0f);
-    add_newell_cross_v3_v3v3(face_normal, v0, v1);
-    add_newell_cross_v3_v3v3(face_normal, v1, v2);
-    add_newell_cross_v3_v3v3(face_normal, v2, v3);
-    add_newell_cross_v3_v3v3(face_normal, v3, v0);
-
-    float3 normal = normalize(face_normal);
+    float3 normal = quad_normal(v0, v1, v2, v3);
 
     for (uint i = 0; i < 4; i++) [[unroll]] {
       lnors.write_output(start_loop_index + i, normal);
@@ -496,7 +438,6 @@ void sculpt_data_main([[resource_table]] const SubdivResources &srt,
 
 /** \} */
 
-PipelineCompute edge_fac(edge_fac_main);
 PipelineCompute edituv_stretch_angle(edituv_stretch_angle_main);
 PipelineCompute edituv_stretch_area(edituv_stretch_area_main);
 PipelineCompute normals_accumulate(normals_accumulate_main);

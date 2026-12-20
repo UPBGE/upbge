@@ -20,6 +20,7 @@
 #include "RNA_access.hh"
 
 #include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 
 #include "ED_image.hh"
 
@@ -121,7 +122,7 @@ static void image_detect_frame_range(ImageFrameRange *range, const bool detect_u
   /* UDIM */
   if (detect_udim) {
     int udim_start, udim_range;
-    range->udims_detected = BKE_image_get_tile_info(
+    range->udims_detected = BKE_image_tiles_info(
         range->filepath, &range->udim_tiles, &udim_start, &udim_range);
 
     if (range->udims_detected) {

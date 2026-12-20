@@ -976,9 +976,15 @@ Globally enable in-shader asserts.
   OFF
 )
 
+option(WITH_GPU_SHADER_SOURCE_MINIFICATION "\
+Reduce amount of whitespaces and mangle identifiers to reduce shader size."
+  ON
+)
+
 mark_as_advanced(
   WITH_RENDERDOC
   WITH_GPU_SHADER_ASSERT
+  WITH_GPU_SHADER_SOURCE_MINIFICATION
 )
 
 option(WITH_GPU_SHADER_CPP_COMPILATION "\
@@ -1960,7 +1966,7 @@ Keep at '0' to automatically compute optimal values for each build."
     #       allows for a more optimal usage of available RAM & CPU resources.
     set(_compile_mem 500)
     if(WITH_COMPILER_ASAN)
-     if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.2.0")
+      if(CMAKE_VERSION VERSION_GREATER_EQUAL "4.2.0")
         set(_compile_mem 1000)
       else()
         set(_compile_mem 4000)

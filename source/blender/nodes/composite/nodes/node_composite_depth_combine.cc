@@ -235,7 +235,7 @@ class ZCombineOperation : public NodeOperation {
 
     Result anti_aliased_mask = this->context().create_result(ResultType::Float);
     smaa(this->context(), mask, anti_aliased_mask);
-    mask.release();
+    mask.reset();
 
     if (this->context().use_gpu()) {
       this->execute_anti_aliased_gpu(anti_aliased_mask);
@@ -243,8 +243,6 @@ class ZCombineOperation : public NodeOperation {
     else {
       this->execute_anti_aliased_cpu(anti_aliased_mask);
     }
-
-    anti_aliased_mask.release();
   }
 
   void execute_anti_aliased_gpu(const Result &mask)

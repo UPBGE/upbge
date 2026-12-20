@@ -1371,7 +1371,7 @@ static wmOperatorStatus gizmo_cage2d_modal(bContext *C,
 
 static void gizmo_cage2d_property_update(wmGizmo *gz, wmGizmoProperty *gz_prop)
 {
-  if (STREQ(gz_prop->type->idname, "matrix")) {
+  if (gz_prop->type->idname == "matrix") {
     if (WM_gizmo_target_property_array_length(gz, gz_prop) == 16) {
       WM_gizmo_target_property_float_get_array(gz, gz_prop, &gz->matrix_offset[0][0]);
     }
@@ -1429,8 +1429,6 @@ static void GIZMO_GT_cage_2d(wmGizmoType *gzt)
   gzt->modal = gizmo_cage2d_modal;
   gzt->exit = gizmo_cage2d_exit;
   gzt->cursor_get = gizmo_cage2d_get_cursor;
-
-  gzt->struct_size = sizeof(wmGizmo);
 
   /* rna */
   static const EnumPropertyItem rna_enum_draw_style[] = {

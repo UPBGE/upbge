@@ -29,6 +29,7 @@
 #include "BLI_utildefines.hh"
 
 #include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 
 #include "RE_texture.h"
 
@@ -115,7 +116,7 @@ int imagewrap(Tex *tex,
     iuser = &local_iuser;
 
     float new_uv[2];
-    iuser->tile = BKE_image_get_tile_from_pos(ima, texvec, new_uv, nullptr);
+    iuser->tile = BKE_image_tile_from_uv(ima, texvec, new_uv, nullptr);
     fx = new_uv[0];
     fy = new_uv[1];
   }

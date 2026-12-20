@@ -146,18 +146,10 @@ CachedMask::CachedMask(Context &context,
   if (context.use_gpu()) {
     Result result_gpu = result_cpu.upload_to_gpu(false);
     this->result.share_data(result_gpu);
-    result_gpu.release();
   }
   else {
     this->result.share_data(result_cpu);
   }
-
-  result_cpu.release();
-}
-
-CachedMask::~CachedMask()
-{
-  this->result.release();
 }
 
 /* --------------------------------------------------------------------

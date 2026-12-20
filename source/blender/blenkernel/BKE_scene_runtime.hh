@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -15,15 +16,20 @@
 #include "BKE_compositor.hh"
 #include "BKE_sound_types.hh"
 
+#include "BLI_array.hh"
 #include "BLI_bounds_types.hh"
+#include "BLI_mutex.hh"
 #include "BLI_set.hh"
 #include "BLI_utility_mixins.hh"
 #include "BLI_vector.hh"
+
+#include "DNA_listBase.h"
 
 namespace blender {
 
 struct Depsgraph;
 struct Image;
+struct RenderSlot;
 
 namespace nodes::eval_log {
 class NodesEvalLog;
@@ -53,6 +59,36 @@ class SequencerRuntime {
   Depsgraph *depsgraph = nullptr;
 
   ~SequencerRuntime();
+};
+
+struct RenderSlotCacheWrite;
+struct RenderSlotOutputSettings;
+
+/* Render slots shown in the Render Viewer, see #BKE_render_slots.hh. */
+class RenderSlots {
+ public:
+  ListBaseT<RenderSlot> list;
+  int active = 0;
+  /* The renderer holds the result of the active slot, for render threads to test. */
+  std::atomic<bool> active_in_renderer = false;
+  /* Cache file of the renderer's result, written in the background. */
+  std::shared_ptr<RenderSlotCacheWrite> renderer_cache_write;
+  /* Lock for reading pass pixels of cached slots on demand. */
+  Mutex read_pass_buffer_mutex;
+
+  /* Settings to show animation output files. Some scene settings are cached here after an
+   * animation render, so that even if you e.g. change the output path it continues reading
+   * from the old path until another animation render is done. */
+  std::unique_ptr<RenderSlotOutputSettings> output_settings;
+
+  /* Show animation output slot after the current render completes. */
+  bool show_animation_after_render = false;
+
+  RenderSlots();
+  ~RenderSlots();
+
+  /* Swap all slots and their state, except the mutex. */
+  void swap(RenderSlots &other);
 };
 
 /* Audio runtime data. */
@@ -97,15 +133,43 @@ struct SceneAudioRuntime {
   std::weak_ptr<SoundAnimationUse> animation_use;
 };
 
+/**
+ * Ring buffer of recent frame timestamps, used to display the playback frame-rate.
+ * FPS is `(samples - 1) / (newest - oldest)`, see #ED_scene_fps_average_calc.
+ *
+ * \note Stores timestamps rather than per-sample rates on purpose: averaging `1/interval`
+ * is biased by short intervals and spikes during uneven timer cadence.
+ */
+struct SceneFrameRateInfo {
+  /** When the target FPS is not a whole number. */
+  bool fps_target_is_fractional = false;
+
+  /** The target FPS, use to reset on change. */
+  float fps_target = 0.0f;
+  /** Final result, ignore when -1.0. */
+  float fps_average = -1.0f;
+
+  int times_index = 0;
+  /** Number of `times` set, never exceeds `times.size()`. */
+  int times_num_set = 0;
+
+  Array<double, 8> times;
+};
+
 class SceneRuntime : NonCopyable, NonMovable {
  public:
   CompositorRuntime compositor;
   SequencerRuntime sequencer;
   SceneAudioRuntime audio;
 
+  RenderSlots render_slots;
+
   /* Images shown in Render Viewer editor, runtime only and not in Main. */
   Image *render_image = nullptr;
   Image *viewer_image = nullptr;
+
+  /** Info used for presenting playback frame-rate info to the user. */
+  std::unique_ptr<SceneFrameRateInfo> fps_info;
 
   ~SceneRuntime();
 };

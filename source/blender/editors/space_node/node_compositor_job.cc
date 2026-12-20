@@ -17,6 +17,7 @@
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_image.hh"
+#include "BKE_image_render.hh"
 #include "BKE_main.hh"
 #include "BKE_scene.hh"
 #include "BKE_scene_runtime.hh"
@@ -282,8 +283,6 @@ void ED_node_compositor_job(Main *bmain,
   if (needed_side_effect_outputs == compositor::SideEffectOutputTypes::None) {
     return;
   }
-
-  BKE_image_backup_render(scene, false);
 
   Image *viewer_image = nullptr;
   if (flag_is_set(needed_side_effect_outputs, compositor::SideEffectOutputTypes::ViewerNode)) {

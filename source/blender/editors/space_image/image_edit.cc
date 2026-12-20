@@ -21,11 +21,13 @@
 #include "BKE_editmesh.hh"
 #include "BKE_global.hh"
 #include "BKE_image.hh"
+#include "BKE_image_render.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_mesh.hh"
 #include "BKE_paint.hh"
+#include "BKE_render_slots.hh"
 #include "BKE_scene.hh"
 
 #include "DEG_depsgraph.hh"
@@ -148,6 +150,10 @@ void ED_space_image_viewer_activate(Main *bmain, Scene &scene)
   for (wmWindow &win : wm->windows) {
     /* The compositor is only computed for the window scene. */
     if (WM_window_get_active_scene(&win) != &scene) {
+      continue;
+    }
+    /* Keep the render window showing the render result. */
+    if (WM_window_is_temp_screen(&win)) {
       continue;
     }
 
@@ -528,35 +534,21 @@ void ED_image_point_pos__reverse(SpaceImage *sima,
   r_co[1] = (co[1] * height * zoomy) + float(sy);
 }
 
-bool ED_image_slot_cycle(Scene *scene, int direction)
+bool ED_image_slot_cycle(Scene *scene, const int direction)
 {
-  const int cur = scene->render_slot;
-  int i, slot;
-
   BLI_assert(ELEM(direction, -1, 1));
 
-  int num_slots = scene->render_slots.count();
-  for (i = 1; i < num_slots; i++) {
-    slot = (cur + ((direction == -1) ? -i : i)) % num_slots;
-    if (slot < 0) {
-      slot += num_slots;
-    }
-
-    RenderSlot *render_slot = BKE_image_get_renderslot(scene, slot);
-    if ((render_slot && render_slot->render) || slot == scene->last_render_slot) {
-      scene->render_slot = slot;
-      break;
+  /* Cycle through render slots with a result. */
+  const int cur = BKE_render_slot_active_index(scene);
+  const int num_slots = BKE_render_slots_num(scene);
+  for (int i = 1; i < num_slots; i++) {
+    const int slot = (cur + direction * i + num_slots) % num_slots;
+    if (BKE_render_slot_has_result(scene, slot)) {
+      BKE_render_slot_set_active(scene, slot);
+      return true;
     }
   }
-
-  if (num_slots == 1) {
-    scene->render_slot = 0;
-  }
-  else if (i == num_slots) {
-    scene->render_slot = ((cur == 1) ? 0 : 1);
-  }
-
-  return (cur != scene->render_slot);
+  return false;
 }
 
 void ED_space_image_scopes_update(const bContext *C,
