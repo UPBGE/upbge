@@ -12,7 +12,7 @@
 #include "BLI_hash_c.hh"
 
 #include "BKE_deform.hh"
-#include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 
 #include "DNA_scene_types.h"
 #include "DNA_texture_types.h"
@@ -289,7 +289,7 @@ uint32_t DisplaceManager::compute_displace_hash(const Mesh *mesh_orig,
       else {
         hash = BLI_hash_int_2d(hash, 0);
       }
-      ImageTile *tile = BKE_image_get_tile(dmd->texture->ima, dmd->texture->iuser.tile);
+      ImageTile *tile = BKE_image_tile_get(dmd->texture->ima, dmd->texture->iuser.tile);
       if (tile) {
         /* Tile generation color may be a small array/value; mix the numeric
          * flags/types/depth which indicate tile changes. */

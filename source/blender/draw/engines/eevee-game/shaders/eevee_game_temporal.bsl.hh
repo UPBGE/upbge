@@ -65,8 +65,6 @@ void reactive_main([[resource_table]] Reactive &srt,
 /** \name Store
  * \{ */
 
-#define STORE_GROUP_LEN (TEMPORAL_GROUP_SIZE * TEMPORAL_GROUP_SIZE)
-
 struct Store {
   [[sampler(0)]] sampler2D color_tx;
   [[sampler(1)]] sampler2D depth_tx;
@@ -111,6 +109,7 @@ void store_main([[resource_table]] Store &srt,
    * one for 36 threads; the others load a valid texel and drop it), this texel's depth and id. */
   const int2 tile_origin = int2(group_id.xy) * TEMPORAL_GROUP_SIZE - 1;
   const int i_0 = int(local_index);
+  const int STORE_GROUP_LEN = TEMPORAL_GROUP_SIZE * TEMPORAL_GROUP_SIZE;
   const int i_1 = min(i_0 + STORE_GROUP_LEN, STORE_TILE_LEN - 1);
   const float3 color_0 = texelFetch(srt.color_tx, srt.tile_texel(tile_origin, i_0), 0).rgb;
   const float3 color_1 = texelFetch(srt.color_tx, srt.tile_texel(tile_origin, i_1), 0).rgb;

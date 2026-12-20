@@ -5,6 +5,7 @@
 #include "BLI_time.hh"
 
 #include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_image_gpu.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_material.hh"
@@ -154,7 +155,7 @@ void MaterialModule::end_sync()
     for (auto i : range) {
       GPUMaterialTexture *tex = texture_loading_queue_[i];
       ImageUser *iuser = tex->iuser_available ? &tex->iuser : nullptr;
-      BKE_image_get_tile(tex->ima, 0);
+      BKE_image_tile_get(tex->ima, 0);
       threading::isolate_task([&]() {
         ImBuf *ibuf = BKE_image_acquire_ibuf(tex->ima, iuser, nullptr);
         BKE_image_release_ibuf(tex->ima, ibuf, nullptr);

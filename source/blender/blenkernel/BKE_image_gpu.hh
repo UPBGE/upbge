@@ -95,4 +95,14 @@ void BKE_image_free_anim_gpu_texture_caches(Main *bmain);
  */
 int64_t BKE_image_partial_update_flush(Image *ima, const ImageUser *iuser);
 
+/* Return whether the material GPU texture of an image is already loaded, without creating it. */
+bool BKE_image_has_gpu_material_texture(Image *image,
+                                        ImageUser *iuser,
+                                        const bool use_tile_mapping);
+
+/* Ensure the material GPU texture of an image is created, without returning it. */
+void BKE_image_ensure_gpu_material_texture(Image *image,
+                                           ImageUser *iuser,
+                                           const bool use_tile_mapping);
+
 }  // namespace blender

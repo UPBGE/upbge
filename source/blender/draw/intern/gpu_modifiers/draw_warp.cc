@@ -19,7 +19,7 @@
 #include "BKE_action.hh"
 #include "BKE_colortools.hh"
 #include "BKE_deform.hh"
-#include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_gpu.hh"
 
@@ -304,7 +304,7 @@ uint32_t WarpManager::compute_warp_hash(const Mesh *mesh_orig, const WarpModifie
         hash = BLI_hash_int_2d(hash, 0);
       }
 
-      ImageTile *tile = BKE_image_get_tile(ima, wmd->texture->iuser.tile);
+      ImageTile *tile = BKE_image_tile_get(ima, wmd->texture->iuser.tile);
       if (tile) {
         hash = BLI_hash_int_2d(hash, uint32_t(tile->gen_flag));
         hash = BLI_hash_int_2d(hash, uint32_t(tile->gen_type));

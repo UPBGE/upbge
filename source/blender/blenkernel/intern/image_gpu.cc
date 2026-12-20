@@ -842,6 +842,39 @@ int64_t BKE_image_partial_update_flush(Image *ima, const ImageUser *iuser)
   return IMB_partial_update_changeset_id_current();
 }
 
+bool BKE_image_has_gpu_material_texture(Image *image,
+                                        ImageUser *iuser,
+                                        const bool use_tile_mapping)
+{
+  const bool try_only = true;
+  ImageGPUTextures result = image_get_gpu_texture(
+      image, iuser, false, false, use_tile_mapping, try_only);
+  const bool has_texture = result.texture != nullptr;
+  /* Release reference, stays owned by the image buffer. */
+  if (result.texture) {
+    GPU_texture_free(result.texture);
+  }
+  if (result.tile_mapping) {
+    GPU_texture_free(result.tile_mapping);
+  }
+  return has_texture;
+}
+
+void BKE_image_ensure_gpu_material_texture(Image *image,
+                                           ImageUser *iuser,
+                                           const bool use_tile_mapping)
+{
+  ImageGPUTextures result = image_get_gpu_texture(
+      image, iuser, false, false, use_tile_mapping, false);
+  /* Release reference, stays owned by the image buffer. */
+  if (result.texture) {
+    GPU_texture_free(result.texture);
+  }
+  if (result.tile_mapping) {
+    GPU_texture_free(result.tile_mapping);
+  }
+}
+
 /* -------------------------------------------------------------------- */
 /** \name GPU Texture Override
  * \{ */

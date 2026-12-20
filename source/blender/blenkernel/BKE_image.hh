@@ -45,6 +45,10 @@ struct Scene;
 enum eImageAlphaMode : char;
 enum eImbFileType : int8_t;
 
+namespace gpu {
+class Texture;
+} // namespace gpu
+
 #define IMA_MAX_SPACE 64
 
 /* -------------------------------------------------------------------- */
