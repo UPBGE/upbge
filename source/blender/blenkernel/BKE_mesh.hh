@@ -396,14 +396,6 @@ bool is_color_attribute(const std::optional<AttributeMetaData> &meta_data);
 /** Create a mesh with no built-in attributes. */
 Mesh *mesh_new_no_attributes(int verts_num, int edges_num, int faces_num, int corners_num);
 
-/** Calculate edges from faces. */
-void mesh_calc_edges(Mesh &mesh, bool keep_existing_edges, bool select_new_edges);
-
-void mesh_calc_edges(Mesh &mesh,
-                     bool keep_existing_edges,
-                     bool select_new_edges,
-                     const AttributeFilter &attribute_filter);
-
 void mesh_translate(Mesh &mesh, const float3 &translation, bool do_shape_keys);
 
 void mesh_transform(Mesh &mesh, const float4x4 &transform, bool do_shape_keys);

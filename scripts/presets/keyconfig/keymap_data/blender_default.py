@@ -4879,7 +4879,7 @@ def radial_control_properties(
 ):
     brush_path = "tool_settings.{:s}.brush".format(paint)
     unified_path = "tool_settings.{:s}.unified_paint_settings".format(paint)
-    rotation = "mask_texture_slot.angle" if secondary_rotation else "texture_slot.angle"
+    rotation = "tip_settings.angle"
     return {
         "properties": [
             ("data_path_primary", "{:s}.{:s}".format(brush_path, prop)),
@@ -4924,7 +4924,7 @@ def _template_paint_radial_control(paint, rotation=False, secondary_rotation=Fal
         items.extend([
             ("wm.radial_control", {"type": 'F', "value": 'PRESS', "ctrl": True},
              radial_control_properties(
-                 paint, "texture_slot.angle",
+                 paint, "tip_settings.angle",
                  secondary_prop=None,
                  color=color,
             )),
@@ -4934,7 +4934,7 @@ def _template_paint_radial_control(paint, rotation=False, secondary_rotation=Fal
         items.extend([
             ("wm.radial_control", {"type": 'F', "value": 'PRESS', "ctrl": True, "alt": True},
              radial_control_properties(
-                 paint, "mask_texture_slot.angle",
+                 paint, "tip_settings.angle",
                  secondary_prop=None,
                  secondary_rotation=secondary_rotation,
                  color=color,

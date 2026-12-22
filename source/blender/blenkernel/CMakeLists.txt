@@ -489,6 +489,7 @@ set(SRC
   BKE_mball_tessellate.hh
   BKE_mesh.h
   BKE_mesh.hh
+  BKE_mesh_edges.hh
   BKE_mesh_fair.hh
   BKE_mesh_gpu.hh
   BKE_mesh_iterators.hh
