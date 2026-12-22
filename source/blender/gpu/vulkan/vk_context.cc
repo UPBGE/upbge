@@ -190,6 +190,10 @@ TimelineValue VKContext::flush_render_graph(RenderGraphFlushFlags flags,
       wait_semaphore,
       signal_semaphore,
       signal_fence);
+  if (current_graph_timeline_) {
+    current_graph_timeline_->store(timeline, std::memory_order_release);
+    current_graph_timeline_.reset();
+  }
   render_graph_.reset();
   streaming_buffers_.clear();
   if (bool(flags & RenderGraphFlushFlags::RENEW_RENDER_GRAPH)) {

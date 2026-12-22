@@ -14,6 +14,7 @@
 #include "vk_common.hh"
 #include "vk_staging_buffer.hh"
 #include <atomic>
+#include <memory>
 
 namespace blender::gpu {
 
@@ -25,8 +26,8 @@ class VKVertexBuffer : public VertBuf {
   bool data_uploaded_ = false;
   /** When true, allocate the vertex buffer as host-visible and persistently mapped. */
   bool use_host_visible_allocation_ = false;
-  /** Timeline value from the previous read_if_ready submission, 0 if none pending. */
-  TimelineValue read_if_ready_timeline_ = 0;
+  /** Timeline reference from the previous read_if_ready render graph submission. */
+  std::shared_ptr<std::atomic<TimelineValue>> read_if_ready_timeline_ref_;
   /** Dedicated host-visible staging buffer for async readback. */
   VKStagingBuffer *read_if_ready_buffer_ = nullptr;
   /** Indicates the mapped read buffer is currently the target of an async copy. */
