@@ -9,8 +9,11 @@
 
 #include "BLI_hash_c.hh"
 
+#include "BKE_deform.hh"
 #include "BKE_key.hh"
 #include "BKE_mesh_gpu.hh"
+
+#include "DNA_meshdata_types.h"
 
 #include "draw_cache_extract.hh"
 #include "DRW_render.hh"
@@ -97,7 +100,16 @@ uint32_t ShapeKeySkinningManager::compute_shapekey_hash(const Mesh *mesh)
 
     /* Hash data pointer (detects Edit Mode changes in ShapeKey geometry) */
     hash = BLI_hash_int_2d(hash, uint32_t(reinterpret_cast<uintptr_t>(kb->data)));
+
+    /* Hash per-key vertex group mask name (detects mask changes) */
+    if (kb->vgroup[0] != '\0') {
+      hash = BLI_hash_int_2d(hash, BLI_hash_string(kb->vgroup));
+    }
   }
+
+  /* Hash deform_verts pointer so weight-paint or vertex-group changes invalidate deltas */
+  blender::Span<MDeformVert> dverts = mesh->deform_verts();
+  hash = BLI_hash_int_2d(hash, uint32_t(reinterpret_cast<uintptr_t>(dverts.data())));
 
   return hash;
 }
@@ -239,18 +251,28 @@ void ShapeKeySkinningManager::ensure_static_resources(Mesh *orig_mesh, uint32_t 
       kidx++;
       continue;
     }
-    /* Compute delta from the correct reference key */
+    /* Optional per-KeyBlock vertex group mask (matches CPU key.cc key_evaluate_relative). */
+    const int defgrp_index = (kb->vgroup[0] != '\0') ?
+                                 BKE_id_defgroup_name_index(&orig_mesh->id, kb->vgroup) :
+                                 -1;
+    const blender::Span<MDeformVert> dverts = (defgrp_index != -1) ? orig_mesh->deform_verts() :
+                                                                     blender::Span<MDeformVert>();
+
+    /* Compute delta from the correct reference key, pre-multiplied by optional vertex group */
     for (int v = 0; v < verts; ++v) {
       size_t base = (size_t(kidx) * size_t(verts) + size_t(v)) * 4u;
+      const float vg_w = (defgrp_index != -1 && !dverts.is_empty()) ?
+                             BKE_defvert_find_weight(&dverts[v], defgrp_index) :
+                             1.0f;
       float rx = ref_data[size_t(v) * 3 + 0];
       float ry = ref_data[size_t(v) * 3 + 1];
       float rz = ref_data[size_t(v) * 3 + 2];
       float kx = kbdata[size_t(v) * 3 + 0];
       float ky = kbdata[size_t(v) * 3 + 1];
       float kz = kbdata[size_t(v) * 3 + 2];
-      msd.deltas[base + 0] = kx - rx;
-      msd.deltas[base + 1] = ky - ry;
-      msd.deltas[base + 2] = kz - rz;
+      msd.deltas[base + 0] = (kx - rx) * vg_w;
+      msd.deltas[base + 1] = (ky - ry) * vg_w;
+      msd.deltas[base + 2] = (kz - rz) * vg_w;
       msd.deltas[base + 3] = 0.0f;
     }
     kidx++;
