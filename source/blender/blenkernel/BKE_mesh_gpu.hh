@@ -38,8 +38,13 @@ struct MeshGPUTopology {
   int corner_edges_offset = 0;
   int vert_to_face_offsets_offset = 0;
   int vert_to_face_offset = 0;
-  int corner_fan_offsets_offset = 0;
-  int corner_fan_faces_offset = 0;
+  int corner_to_fan_offset = 0;
+  int fan_vert_offset = 0;
+  int fan_face_offsets_offset = 0;
+  int fan_faces_offset = 0;
+
+  /* Number of unique multi-face smooth fans (Corner normal domain) */
+  int fans_num = 0;
 
   /* Total size of packed data */
   int total_size = 0;
