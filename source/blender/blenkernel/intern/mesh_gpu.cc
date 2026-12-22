@@ -181,8 +181,9 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   const RankedBitSpan corner_to_face_rbs = mesh_eval->corner_to_face_map();
 
   Vector<int> corner_to_face_vec;
-  corner_to_face_vec.reserve(corner_to_face_rbs.size());
-  for (int i = 0; i < corner_to_face_rbs.size(); i++) {
+  const int corners_num = corner_to_face_rbs.bits().size();
+  corner_to_face_vec.reserve(corners_num);
+  for (int i = 0; i < corners_num; i++) {
     corner_to_face_vec.append(corner_to_face_rbs.rank(i));
   }
 
