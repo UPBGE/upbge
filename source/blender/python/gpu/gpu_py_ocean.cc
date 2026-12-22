@@ -9,6 +9,7 @@
 
 #include "BKE_global.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_mesh_edges.hh"
 
 #include "BLI_task_c.hh"
 
