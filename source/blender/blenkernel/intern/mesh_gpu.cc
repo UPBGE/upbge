@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <cstdio>
 
+#include "BKE_attribute.hh"
 #include "BKE_mesh.hh"
 #include "BKE_scene.hh"
 #include "BKE_mesh_mapping.hh"
@@ -224,6 +225,126 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   Vector<int> v2f_offsets(rebuilt_offsets.begin(), rebuilt_offsets.end());
   Vector<int> v2f_indices(rebuilt_indices.begin(), rebuilt_indices.end());
 
+  /* Build per-corner smooth-fan face lists when mesh uses Corner normal domain
+   * (mixed sharp_face / sharp_edge). Precomputing smooth fans once on CPU lets
+   * the GPU scatter shader evaluate exact split normals in O(fan_size). */
+  Vector<int> corner_fan_offsets;
+  Vector<int> corner_fan_faces;
+  if (mesh_eval->normals_domain() == bke::MeshNormalDomain::Corner) {
+    const bke::AttributeAccessor attributes = mesh_eval->attributes();
+    const VArraySpan<bool> sharp_faces = *attributes.lookup<bool>("sharp_face",
+                                                                  bke::AttrDomain::Face);
+    const VArraySpan<bool> sharp_edges = *attributes.lookup<bool>("sharp_edge",
+                                                                  bke::AttrDomain::Edge);
+
+    /* Count how many corners reference each edge so non-manifold edges (>2) act as sharp,
+     * matching CPU mesh_normals.cc. */
+    Array<int> edge_corner_count(mesh_eval->edges_num, 0);
+    for (int e : corner_edges_span) {
+      if (e >= 0 && e < mesh_eval->edges_num) {
+        edge_corner_count[e]++;
+      }
+    }
+
+    auto face_is_smooth = [&](int f) -> bool {
+      return sharp_faces.is_empty() || !sharp_faces[f];
+    };
+    auto edge_is_smooth = [&](int e) -> bool {
+      if (e < 0 || e >= mesh_eval->edges_num) {
+        return false;
+      }
+      if (edge_corner_count[e] != 2) {
+        return false;
+      }
+      return sharp_edges.is_empty() || !sharp_edges[e];
+    };
+
+    /* For each corner c, find the two incident edges (prev_edge, next_edge) at its vertex. */
+    Array<int> corner_prev_edge(corners_num, -1);
+    for (int f = 0; f < mesh_eval->faces_num; ++f) {
+      const int beg = face_offsets[f];
+      const int end = face_offsets[f + 1];
+      for (int c = beg; c < end; ++c) {
+        const int prev_c = (c == beg) ? (end - 1) : (c - 1);
+        corner_prev_edge[c] = corner_edges_span[prev_c];
+      }
+    }
+
+    /* Map vertex -> list of its corners (parallel to v2f). */
+    Array<int> v2c_offsets(mesh_eval->verts_num + 1, 0);
+    for (int c = 0; c < corners_num; ++c) {
+      v2c_offsets[corner_verts_span[c] + 1]++;
+    }
+    for (int v = 0; v < mesh_eval->verts_num; ++v) {
+      v2c_offsets[v + 1] += v2c_offsets[v];
+    }
+    Array<int> v2c_write = v2c_offsets;
+    Array<int> v2c_corners(corners_num);
+    for (int c = 0; c < corners_num; ++c) {
+      const int v = corner_verts_span[c];
+      v2c_corners[v2c_write[v]++] = c;
+    }
+
+    corner_fan_offsets.reserve(corners_num + 1);
+    corner_fan_faces.reserve(corners_num * 4);
+
+    Vector<int, 16> stack;
+    Vector<int, 16> visited_corners;
+    for (int c = 0; c < corners_num; ++c) {
+      corner_fan_offsets.append(int(corner_fan_faces.size()));
+      const int f0 = corner_to_face_vec[c];
+      if (!face_is_smooth(f0)) {
+        corner_fan_faces.append(f0);
+        continue;
+      }
+
+      const int v = corner_verts_span[c];
+      const int c_beg = v2c_offsets[v];
+      const int c_end = v2c_offsets[v + 1];
+      const int valence = c_end - c_beg;
+      if (valence <= 1) {
+        corner_fan_faces.append(f0);
+        continue;
+      }
+
+      /* BFS over corners at vertex v connected across smooth manifold edges with
+       * consistent winding (next_edge of one == prev_edge of the other). */
+      stack.clear();
+      visited_corners.clear();
+      stack.append(c);
+      visited_corners.append(c);
+      while (!stack.is_empty()) {
+        const int cur_c = stack.pop_last();
+        const int e_next = corner_edges_span[cur_c];
+        const int e_prev = corner_prev_edge[cur_c];
+
+        for (int idx = c_beg; idx < c_end; ++idx) {
+          const int nb_c = v2c_corners[idx];
+          if (visited_corners.contains(nb_c)) {
+            continue;
+          }
+          const int nb_f = corner_to_face_vec[nb_c];
+          if (!face_is_smooth(nb_f)) {
+            continue;
+          }
+          const int nb_next = corner_edges_span[nb_c];
+          const int nb_prev = corner_prev_edge[nb_c];
+          const bool conn_a = (e_next == nb_prev) && edge_is_smooth(e_next);
+          const bool conn_b = (e_prev == nb_next) && edge_is_smooth(e_prev);
+          if (conn_a || conn_b) {
+            visited_corners.append(nb_c);
+            stack.append(nb_c);
+          }
+        }
+      }
+
+      for (int vc : visited_corners) {
+        corner_fan_faces.append(corner_to_face_vec[vc]);
+      }
+    }
+    corner_fan_offsets.append(int(corner_fan_faces.size()));
+  }
+
   /* Compute offsets for packed buffer */
   topology.face_offsets_offset = 0;
   topology.corner_to_face_offset = topology.face_offsets_offset + int(face_offsets.size());
@@ -235,7 +356,10 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   topology.vert_to_face_offsets_offset = topology.corner_edges_offset +
                                          int(corner_edges_vec.size());
   topology.vert_to_face_offset = topology.vert_to_face_offsets_offset + int(v2f_offsets.size());
-  topology.total_size = topology.vert_to_face_offset + int(v2f_indices.size());
+  topology.corner_fan_offsets_offset = topology.vert_to_face_offset + int(v2f_indices.size());
+  topology.corner_fan_faces_offset = topology.corner_fan_offsets_offset +
+                                     int(corner_fan_offsets.size());
+  topology.total_size = topology.corner_fan_faces_offset + int(corner_fan_faces.size());
 
   /* Pack into single int vector */
   topology.data.clear();
@@ -249,6 +373,8 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   topology.data.extend(corner_edges_vec);
   topology.data.extend(v2f_offsets);
   topology.data.extend(v2f_indices);
+  topology.data.extend(corner_fan_offsets);
+  topology.data.extend(corner_fan_faces);
 
   return true;
 }
@@ -315,9 +441,34 @@ void main() {
   // 2) Calculate and scatter normal
   if (valid) {
     vec3 n_mesh;
-    if (normals_domain == 1) { // Face
+    if (normals_domain == 1) { // Face (all flat)
       int f = corner_to_face(int(c));
       n_mesh = face_normal_object(f);
+    }
+    else if (normals_domain == 2) { // Corner (mixed sharp_face / sharp_edge smooth fans)
+      int f_beg = corner_fan_offsets(int(c));
+      int f_end = corner_fan_offsets(int(c) + 1);
+      if (f_end - f_beg <= 1) {
+        int f = corner_to_face(int(c));
+        n_mesh = face_normal_object(f);
+      }
+      else {
+        vec3 n_accum = vec3(0.0);
+        vec3 v_pos = positions_in[v].xyz;
+        for (int i = f_beg; i < f_end; ++i) {
+          int f = corner_fan_faces(i);
+          vec3 fn = face_normal_object(f);
+          int2 adj = face_find_adjacent_verts(f, v);
+          vec3 dir_prev = math_normalize(positions_in[adj.x].xyz - v_pos);
+          vec3 dir_next = math_normalize(positions_in[adj.y].xyz - v_pos);
+          float angle = safe_acos_approx(dot(dir_prev, dir_next));
+          if (!isnan(angle) && angle >= 1e-10) {
+            n_accum += fn * angle;
+          }
+        }
+        float nlen = length(n_accum);
+        n_mesh = (nlen >= 1e-35) ? (n_accum / nlen) : face_normal_object(corner_to_face(int(c)));
+      }
     }
     else { // Point (smooth) - angle-weighted like CPU
       n_mesh = compute_vertex_normal_smooth(v);
@@ -388,6 +539,8 @@ int2 edges(int i) {{ return int2(topo[{} + i * 2], topo[{} + i * 2 + 1]); }}
 int corner_edges(int i) {{ return topo[{} + i]; }}
 int vert_to_face_offsets(int i) {{ return topo[{} + i]; }}
 int vert_to_face(int i) {{ return topo[{} + i]; }}
+int corner_fan_offsets(int i) {{ return topo[{} + i]; }}
+int corner_fan_faces(int i) {{ return topo[{} + i]; }}
 )GLSL",
                      topology.face_offsets_offset,
                      topology.corner_to_face_offset,
@@ -398,7 +551,9 @@ int vert_to_face(int i) {{ return topo[{} + i]; }}
                      topology.edges_offset,
                      topology.corner_edges_offset,
                      topology.vert_to_face_offsets_offset,
-                     topology.vert_to_face_offset);
+                     topology.vert_to_face_offset,
+                     topology.corner_fan_offsets_offset,
+                     topology.corner_fan_faces_offset);
 }
 
 void BKE_mesh_gpu_topology_add_specialization_constants(
@@ -416,7 +571,12 @@ void BKE_mesh_gpu_topology_add_specialization_constants(
   info.specialization_constant(Type::int_t, "corner_edges_offset", topology.corner_edges_offset);
   info.specialization_constant(
       Type::int_t, "vert_to_face_offsets_offset", topology.vert_to_face_offsets_offset);
-  info.specialization_constant(Type::int_t, "vert_to_face_offset", topology.vert_to_face_offset);
+  info.specialization_constant(
+      Type::int_t, "vert_to_face_offset", topology.vert_to_face_offset);
+  info.specialization_constant(
+      Type::int_t, "corner_fan_offsets_offset", topology.corner_fan_offsets_offset);
+  info.specialization_constant(
+      Type::int_t, "corner_fan_faces_offset", topology.corner_fan_faces_offset);
 }
 
 #define MESH_GPU_BOUNDS_BINDING 14
@@ -717,9 +877,10 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
   }
   /* Build shader identifier */
   Scene *scene = DEG_get_input_scene(depsgraph);
-  int normals_domain_val = (mesh_eval->normals_domain() == bke::MeshNormalDomain::Face) ?
-                               1 :
-                               0;
+  const bke::MeshNormalDomain nd = mesh_eval->normals_domain();
+  int normals_domain_val = (nd == bke::MeshNormalDomain::Face)   ? 1 :
+                           (nd == bke::MeshNormalDomain::Corner) ? 2 :
+                                                                   0;
   int normals_hq_val = int(bool(scene->r.perf_flag & SCE_PERF_HQ_NORMALS) ||
                            GPU_use_hq_normals_workaround());
 
@@ -755,10 +916,10 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
 
     /* Builtin Specialization constants */
     Scene *scene = DEG_get_input_scene(depsgraph);
-    int normals_domain_val = (mesh_eval->normals_domain() ==
-                              bke::MeshNormalDomain::Face) ?
-                                 1 :
-                                 0;
+    const bke::MeshNormalDomain nd = mesh_eval->normals_domain();
+    int normals_domain_val = (nd == bke::MeshNormalDomain::Face)   ? 1 :
+                             (nd == bke::MeshNormalDomain::Corner) ? 2 :
+                                                                     0;
     int normals_hq_val = int(bool(scene->r.perf_flag & SCE_PERF_HQ_NORMALS) ||
                              GPU_use_hq_normals_workaround());
 

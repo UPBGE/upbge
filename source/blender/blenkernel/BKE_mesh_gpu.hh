@@ -38,6 +38,8 @@ struct MeshGPUTopology {
   int corner_edges_offset = 0;
   int vert_to_face_offsets_offset = 0;
   int vert_to_face_offset = 0;
+  int corner_fan_offsets_offset = 0;
+  int corner_fan_faces_offset = 0;
 
   /* Total size of packed data */
   int total_size = 0;
