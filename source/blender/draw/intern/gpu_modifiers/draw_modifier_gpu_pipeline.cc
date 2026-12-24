@@ -310,8 +310,10 @@ gpu::StorageBuf *GPUModifierPipeline::execute(
     }
   }
 
-  /* Chain stages: output of stage N becomes input of stage N+1 */
+  /* Chain stages: output of stage N becomes input of stage N+1.
+   * Also track the input of the previous stage for Armature Multi-Modifier blending. */
   gpu::StorageBuf *current_buffer = input_pipeline_buffer_;
+  gpu::StorageBuf *prev_stage_input = nullptr;
 
   for (int stage_idx : stages_.index_range()) {
     const ModifierGPUStage &stage = stages_[stage_idx];
@@ -319,14 +321,16 @@ gpu::StorageBuf *GPUModifierPipeline::execute(
     /* Dispatch stage: manager reads from current_buffer and returns its output buffer.
      * Pass pipeline_hash_ to allow manager to detect changes without recomputing hash. */
     gpu::StorageBuf *result = stage.dispatch_fn(
-        mesh, ob, stage.modifier_data, current_buffer, pipeline_hash_);
+        mesh, ob, stage.modifier_data, current_buffer, prev_stage_input, pipeline_hash_);
 
     if (!result) {
       /* Stage failed, abort pipeline */
       return nullptr;
     }
 
-    /* Use the result as input for the next stage */
+    /* Record this stage's input before advancing so the next stage (e.g. Multi-Modifier)
+     * can read the pre-previous-stage coordinates, matching CPU MOD_previous_vcos_store. */
+    prev_stage_input = current_buffer;
     current_buffer = result;
   }
   return current_buffer;
@@ -353,6 +357,7 @@ static gpu::StorageBuf *dispatch_shapekeys_stage(Mesh *mesh_orig,
                                                  Object *ob_eval,
                                                  void * /*modifier_data*/,
                                                  gpu::StorageBuf * /*input*/,
+                                                 gpu::StorageBuf * /*prev_input*/,
                                                  uint32_t pipeline_hash)
 {
   /* ShapeKeys are always first, so they don't need input buffer.
@@ -376,6 +381,7 @@ static gpu::StorageBuf *dispatch_armature_stage(Mesh *mesh_orig,
                                                 Object *ob_eval,
                                                 void *modifier_data,
                                                 gpu::StorageBuf *input,
+                                                gpu::StorageBuf *prev_input,
                                                 uint32_t pipeline_hash)
 {
   ArmatureModifierData *amd = static_cast<ArmatureModifierData *>(modifier_data);
@@ -401,14 +407,16 @@ static gpu::StorageBuf *dispatch_armature_stage(Mesh *mesh_orig,
   /* Pass amd (original) for settings extraction */
   arm_mgr.ensure_static_resources(amd, orig_arma, ob_eval, mesh_orig, pipeline_hash);
 
+  gpu::StorageBuf *multi_prev = (amd->multi != 0) ? prev_input : nullptr;
   return arm_mgr.dispatch_skinning(
-      amd, DRW_context_get()->depsgraph, eval_arma, ob_eval, cache, input);
+      amd, DRW_context_get()->depsgraph, eval_arma, ob_eval, cache, input, multi_prev);
 }
 
 static gpu::StorageBuf *dispatch_lattice_stage(Mesh *mesh_orig,
                                                Object *ob_eval,
                                                void *modifier_data,
                                                gpu::StorageBuf *input,
+                                               gpu::StorageBuf * /*prev_input*/,
                                                uint32_t pipeline_hash)
 {
   LatticeModifierData *lmd = static_cast<LatticeModifierData *>(modifier_data);
@@ -442,6 +450,7 @@ static gpu::StorageBuf *dispatch_simpledeform_stage(Mesh *mesh_orig,
                                                     Object *ob_eval,
                                                     void *modifier_data,
                                                     gpu::StorageBuf *input,
+                                                    gpu::StorageBuf * /*prev_input*/,
                                                     uint32_t pipeline_hash)
 {
   SimpleDeformModifierData *smd = static_cast<SimpleDeformModifierData *>(modifier_data);
@@ -467,6 +476,7 @@ static gpu::StorageBuf *dispatch_hook_stage(Mesh *mesh_orig,
                                             Object *ob_eval,
                                             void *modifier_data,
                                             gpu::StorageBuf *input,
+                                            gpu::StorageBuf * /*prev_input*/,
                                             uint32_t pipeline_hash)
 {
   HookModifierData *hmd = static_cast<HookModifierData *>(modifier_data);
@@ -498,6 +508,7 @@ static gpu::StorageBuf *dispatch_displace_stage(Mesh *mesh_orig,
                                                 Object *ob_eval,
                                                 void *modifier_data,
                                                 gpu::StorageBuf *input,
+                                                gpu::StorageBuf * /*prev_input*/,
                                                 uint32_t pipeline_hash)
 {
   DisplaceModifierData *dmd = static_cast<DisplaceModifierData *>(modifier_data);
@@ -523,6 +534,7 @@ static gpu::StorageBuf *dispatch_wave_stage(Mesh *mesh_orig,
                                                Object *ob_eval,
                                                void *modifier_data,
                                                gpu::StorageBuf *input,
+                                               gpu::StorageBuf * /*prev_input*/,
                                                uint32_t pipeline_hash)
 {
   WaveModifierData *wmd = static_cast<WaveModifierData *>(modifier_data);
@@ -548,6 +560,7 @@ static gpu::StorageBuf *dispatch_warp_stage(Mesh *mesh_orig,
                                              Object *ob_eval,
                                              void *modifier_data,
                                              gpu::StorageBuf *input,
+                                             gpu::StorageBuf * /*prev_input*/,
                                              uint32_t pipeline_hash)
 {
   WarpModifierData *wmd = static_cast<WarpModifierData *>(modifier_data);

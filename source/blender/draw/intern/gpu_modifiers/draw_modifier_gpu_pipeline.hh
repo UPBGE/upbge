@@ -53,6 +53,7 @@ typedef struct ModifierGPUStage {
                                             Object *ob,
                                             void *modifier_data,
                                             gpu::StorageBuf *input_positions,
+                                            gpu::StorageBuf *prev_input_positions,
                                             uint32_t pipeline_hash);  // Hash from pipeline
 
   DispatchFunc dispatch_fn;

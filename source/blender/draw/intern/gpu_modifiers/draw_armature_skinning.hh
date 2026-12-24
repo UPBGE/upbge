@@ -65,11 +65,12 @@ class ArmatureSkinningManager {
    * @param amd The specific ArmatureModifierData to extract settings from
    */
   gpu::StorageBuf *dispatch_skinning(const ArmatureModifierData *amd,
-                                              Depsgraph *depsgraph,
-                                              Object *eval_armature,
-                                              Object *deformed_eval,
-                                              MeshBatchCache *cache,
-                                              gpu::StorageBuf *ssbo_in = nullptr);
+                                     Depsgraph *depsgraph,
+                                     Object *eval_armature,
+                                     Object *deformed_eval,
+                                     MeshBatchCache *cache,
+                                     gpu::StorageBuf *ssbo_in = nullptr,
+                                     gpu::StorageBuf *ssbo_prev_in = nullptr);
 
   /* Free resources associated to a specific mesh. */
   void free_resources_for_mesh(Mesh *mesh);

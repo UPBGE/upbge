@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <cstdio>
 
+#include "BKE_attribute.hh"
 #include "BKE_mesh.hh"
 #include "BKE_scene.hh"
 #include "BKE_mesh_mapping.hh"
@@ -178,14 +179,17 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
 
   /* Get mesh topology data */
   const auto face_offsets = mesh_eval->face_offsets();
-  const RankedBitSpan corner_to_face_rbs = mesh_eval->corner_to_face_map();
-
-  Vector<int> corner_to_face_vec;
-  const int corners_num = corner_to_face_rbs.bits().size();
-  corner_to_face_vec.reserve(corners_num);
-  for (int i = 0; i < corners_num; i++) {
-    corner_to_face_vec.append(corner_to_face_rbs.rank(i));
-  }
+  const int corners_num = mesh_eval->corners_num;
+  Vector<int> corner_to_face_vec(corners_num);
+  threading::parallel_for(IndexRange(mesh_eval->faces_num), 4096, [&](IndexRange range) {
+    for (int f : range) {
+      const int beg = face_offsets[f];
+      const int end = face_offsets[f + 1];
+      for (int c = beg; c < end; ++c) {
+        corner_to_face_vec[c] = f;
+      }
+    }
+  });
 
   const auto corner_verts_span = mesh_eval->corner_verts();
   const auto corner_tris = mesh_eval->corner_tris();
@@ -224,6 +228,228 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   Vector<int> v2f_offsets(rebuilt_offsets.begin(), rebuilt_offsets.end());
   Vector<int> v2f_indices(rebuilt_indices.begin(), rebuilt_indices.end());
 
+  /* Build deduplicated smooth-fan lookup tables when mesh uses Corner normal domain
+   * (mixed sharp_face / sharp_edge). Each multi-face smooth fan at a vertex gets a
+   * unique fan_id evaluated once in Pass 2; flat and single-face corners store -(face + 1)
+   * and read the precomputed face normal directly. */
+  Array<int> corner_to_fan;
+  Array<int> fan_vert;
+  Array<int> fan_face_offsets;
+  Array<int> fan_faces;
+  topology.fans_num = 0;
+
+  if (mesh_eval->normals_domain() == bke::MeshNormalDomain::Corner) {
+    const bke::AttributeAccessor attributes = mesh_eval->attributes();
+    const VArraySpan<bool> sharp_faces = *attributes.lookup<bool>("sharp_face",
+                                                                  bke::AttrDomain::Face);
+    const VArraySpan<bool> sharp_edges = *attributes.lookup<bool>("sharp_edge",
+                                                                  bke::AttrDomain::Edge);
+
+    /* Count how many corners reference each edge so non-manifold edges (!= 2) act as sharp,
+     * matching CPU mesh_normals.cc. */
+    Array<int> edge_corner_count(mesh_eval->edges_num, 0);
+    for (int e : corner_edges_span) {
+      if (e >= 0 && e < mesh_eval->edges_num) {
+        edge_corner_count[e]++;
+      }
+    }
+
+    auto face_is_smooth = [&](int f) -> bool {
+      return sharp_faces.is_empty() || !sharp_faces[f];
+    };
+    auto edge_is_smooth = [&](int e) -> bool {
+      if (e < 0 || e >= mesh_eval->edges_num) {
+        return false;
+      }
+      if (edge_corner_count[e] != 2) {
+        return false;
+      }
+      return sharp_edges.is_empty() || !sharp_edges[e];
+    };
+
+    /* For each corner c, find the previous incident edge at its vertex. */
+    Array<int> corner_prev_edge(corners_num, -1);
+    threading::parallel_for(IndexRange(mesh_eval->faces_num), 4096, [&](IndexRange range) {
+      for (int f : range) {
+        const int beg = face_offsets[f];
+        const int end = face_offsets[f + 1];
+        for (int c = beg; c < end; ++c) {
+          const int prev_c = (c == beg) ? (end - 1) : (c - 1);
+          corner_prev_edge[c] = corner_edges_span[prev_c];
+        }
+      }
+    });
+
+    /* Map vertex -> list of its corners. */
+    const int verts_num = mesh_eval->verts_num;
+    Array<int> v2c_offsets(verts_num + 1, 0);
+    for (int c = 0; c < corners_num; ++c) {
+      v2c_offsets[corner_verts_span[c] + 1]++;
+    }
+    for (int v = 0; v < verts_num; ++v) {
+      v2c_offsets[v + 1] += v2c_offsets[v];
+    }
+    Array<int> v2c_write = v2c_offsets;
+    Array<int> v2c_corners(corners_num);
+    for (int c = 0; c < corners_num; ++c) {
+      const int v = corner_verts_span[c];
+      v2c_corners[v2c_write[v]++] = c;
+    }
+
+    corner_to_fan.reinitialize(corners_num);
+    Array<int> vert_fan_offsets(verts_num + 1, 0);
+    Array<int> vert_fan_face_offsets(verts_num + 1, 0);
+
+    /* Pass A: Partition each vertex's incident corners into disjoint smooth fans in parallel.
+     * Single-face / flat corners get -(face + 1); multi-face smooth fans get local IDs >= 0. */
+    threading::parallel_for(IndexRange(verts_num), 2048, [&](IndexRange range) {
+      Vector<int, 16> stack;
+      Vector<int, 16> fan_corners;
+      Vector<uint8_t, 16> visited;
+
+      for (int v : range) {
+        const int c_beg = v2c_offsets[v];
+        const int c_end = v2c_offsets[v + 1];
+        const int valence = c_end - c_beg;
+        if (valence == 0) {
+          continue;
+        }
+        if (valence == 1) {
+          const int c0 = v2c_corners[c_beg];
+          corner_to_fan[c0] = -(corner_to_face_vec[c0] + 1);
+          continue;
+        }
+
+        visited.resize(valence);
+        std::fill(visited.begin(), visited.end(), uint8_t(0));
+
+        int local_fans = 0;
+        int local_fan_faces = 0;
+
+        for (int i = 0; i < valence; ++i) {
+          if (visited[i]) {
+            continue;
+          }
+          const int c0 = v2c_corners[c_beg + i];
+          const int f0 = corner_to_face_vec[c0];
+          if (!face_is_smooth(f0)) {
+            visited[i] = 1;
+            corner_to_fan[c0] = -(f0 + 1);
+            continue;
+          }
+
+          /* BFS across smooth manifold edges with consistent winding. */
+          stack.clear();
+          fan_corners.clear();
+          visited[i] = 1;
+          stack.append(i);
+          fan_corners.append(c0);
+
+          while (!stack.is_empty()) {
+            const int cur_i = stack.pop_last();
+            const int cur_c = v2c_corners[c_beg + cur_i];
+            const int e_next = corner_edges_span[cur_c];
+            const int e_prev = corner_prev_edge[cur_c];
+
+            for (int j = 0; j < valence; ++j) {
+              if (visited[j]) {
+                continue;
+              }
+              const int nb_c = v2c_corners[c_beg + j];
+              const int nb_f = corner_to_face_vec[nb_c];
+              if (!face_is_smooth(nb_f)) {
+                continue;
+              }
+              const int nb_next = corner_edges_span[nb_c];
+              const int nb_prev = corner_prev_edge[nb_c];
+              const bool conn_a = (e_next == nb_prev) && edge_is_smooth(e_next);
+              const bool conn_b = (e_prev == nb_next) && edge_is_smooth(e_prev);
+              if (conn_a || conn_b) {
+                visited[j] = 1;
+                stack.append(j);
+                fan_corners.append(nb_c);
+              }
+            }
+          }
+
+          if (fan_corners.size() <= 1) {
+            corner_to_fan[c0] = -(f0 + 1);
+          }
+          else {
+            const int local_fid = local_fans++;
+            for (int fc : fan_corners) {
+              corner_to_fan[fc] = local_fid;
+            }
+            local_fan_faces += int(fan_corners.size());
+          }
+        }
+
+        vert_fan_offsets[v + 1] = local_fans;
+        vert_fan_face_offsets[v + 1] = local_fan_faces;
+      }
+    });
+
+    /* Prefix sums for global fan IDs and fan face storage offsets. */
+    for (int v = 0; v < verts_num; ++v) {
+      vert_fan_offsets[v + 1] += vert_fan_offsets[v];
+      vert_fan_face_offsets[v + 1] += vert_fan_face_offsets[v];
+    }
+
+    const int fans_num = vert_fan_offsets[verts_num];
+    const int total_fan_faces = vert_fan_face_offsets[verts_num];
+    topology.fans_num = fans_num;
+
+    fan_vert.reinitialize(fans_num);
+    fan_face_offsets.reinitialize(fans_num + 1);
+    fan_faces.reinitialize(total_fan_faces);
+    fan_face_offsets[fans_num] = total_fan_faces;
+
+    /* Pass B: Scatter deduplicated fan metadata and remap corner_to_fan to global IDs. */
+    if (fans_num > 0) {
+      threading::parallel_for(IndexRange(verts_num), 2048, [&](IndexRange range) {
+        Vector<int, 8> local_counts;
+        Vector<int, 8> local_write;
+
+        for (int v : range) {
+          const int fan_base = vert_fan_offsets[v];
+          const int num_local = vert_fan_offsets[v + 1] - fan_base;
+          if (num_local == 0) {
+            continue;
+          }
+          const int c_beg = v2c_offsets[v];
+          const int c_end = v2c_offsets[v + 1];
+
+          local_counts.resize(num_local);
+          std::fill(local_counts.begin(), local_counts.end(), 0);
+          for (int idx = c_beg; idx < c_end; ++idx) {
+            const int lf = corner_to_fan[v2c_corners[idx]];
+            if (lf >= 0) {
+              local_counts[lf]++;
+            }
+          }
+
+          local_write.resize(num_local);
+          int cur_off = vert_fan_face_offsets[v];
+          for (int lf = 0; lf < num_local; ++lf) {
+            fan_vert[fan_base + lf] = v;
+            fan_face_offsets[fan_base + lf] = cur_off;
+            local_write[lf] = cur_off;
+            cur_off += local_counts[lf];
+          }
+
+          for (int idx = c_beg; idx < c_end; ++idx) {
+            const int c = v2c_corners[idx];
+            const int lf = corner_to_fan[c];
+            if (lf >= 0) {
+              fan_faces[local_write[lf]++] = corner_to_face_vec[c];
+              corner_to_fan[c] = fan_base + lf;
+            }
+          }
+        }
+      });
+    }
+  }
+
   /* Compute offsets for packed buffer */
   topology.face_offsets_offset = 0;
   topology.corner_to_face_offset = topology.face_offsets_offset + int(face_offsets.size());
@@ -235,7 +461,11 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   topology.vert_to_face_offsets_offset = topology.corner_edges_offset +
                                          int(corner_edges_vec.size());
   topology.vert_to_face_offset = topology.vert_to_face_offsets_offset + int(v2f_offsets.size());
-  topology.total_size = topology.vert_to_face_offset + int(v2f_indices.size());
+  topology.corner_to_fan_offset = topology.vert_to_face_offset + int(v2f_indices.size());
+  topology.fan_vert_offset = topology.corner_to_fan_offset + int(corner_to_fan.size());
+  topology.fan_face_offsets_offset = topology.fan_vert_offset + int(fan_vert.size());
+  topology.fan_faces_offset = topology.fan_face_offsets_offset + int(fan_face_offsets.size());
+  topology.total_size = topology.fan_faces_offset + int(fan_faces.size());
 
   /* Pack into single int vector */
   topology.data.clear();
@@ -249,6 +479,10 @@ bool BKE_mesh_gpu_topology_create(const Mesh *mesh_eval, bke::MeshGPUTopology &t
   topology.data.extend(corner_edges_vec);
   topology.data.extend(v2f_offsets);
   topology.data.extend(v2f_indices);
+  topology.data.extend(corner_to_fan.as_span());
+  topology.data.extend(fan_vert.as_span());
+  topology.data.extend(fan_face_offsets.as_span());
+  topology.data.extend(fan_faces.as_span());
 
   return true;
 }
@@ -290,7 +524,116 @@ void BKE_mesh_gpu_topology_free(bke::MeshGPUTopology &topology)
   }
   topology.data.clear();
   topology.total_size = 0;
+  topology.fans_num = 0;
 }
+
+/* Globally cached shared shaders for multi-pass scatter normals (compiled once across all meshes). */
+static gpu::Shader *g_scatter_face_shader = nullptr;
+static gpu::Shader *g_scatter_vert_shader = nullptr;
+static gpu::Shader *g_scatter_fan_shader = nullptr;
+
+static const char *scatter_face_normals_accessors_glsl = R"GLSL(
+int face_offsets(int i) { return topo[u_face_offsets_off + i]; }
+int corner_verts(int i) { return topo[u_corner_verts_off + i]; }
+int vert_to_face_offsets(int i) { return 0; }
+int vert_to_face(int i) { return 0; }
+)GLSL";
+
+static const char *scatter_face_normals_main_glsl = R"GLSL(
+void main() {
+  uint f = gl_GlobalInvocationID.x;
+  if (int(f) >= u_faces_num) {
+    return;
+  }
+  face_normals[f] = vec4(face_normal_object(int(f)), 0.0);
+}
+)GLSL";
+
+static const char *scatter_vert_normals_accessors_glsl = R"GLSL(
+int face_offsets(int i) { return topo[u_face_offsets_off + i]; }
+int corner_verts(int i) { return topo[u_corner_verts_off + i]; }
+int vert_to_face_offsets(int i) { return topo[u_v2f_offsets_off + i]; }
+int vert_to_face(int i) { return topo[u_v2f_off + i]; }
+)GLSL";
+
+static const char *scatter_vert_normals_main_glsl = R"GLSL(
+void main() {
+  uint v_u = gl_GlobalInvocationID.x;
+  if (int(v_u) >= u_unit_count) {
+    return;
+  }
+  int v = int(v_u);
+  int beg = vert_to_face_offsets(v);
+  int end = vert_to_face_offsets(v + 1);
+  int face_count = end - beg;
+
+  vec3 n_out;
+  if (face_count == 1) {
+    n_out = face_normals[vert_to_face(beg)].xyz;
+  }
+  else if (face_count == 0) {
+    n_out = math_normalize(positions_in[v].xyz);
+  }
+  else {
+    vec3 n_accum = vec3(0.0);
+    vec3 v_pos = positions_in[v].xyz;
+    for (int i = beg; i < end; ++i) {
+      int f = vert_to_face(i);
+      vec3 fn = face_normals[f].xyz;
+      int2 adj = face_find_adjacent_verts(f, v);
+      vec3 dir_prev = math_normalize(positions_in[adj.x].xyz - v_pos);
+      vec3 dir_next = math_normalize(positions_in[adj.y].xyz - v_pos);
+      float angle = safe_acos_approx(dot(dir_prev, dir_next));
+      if (!isnan(angle) && angle >= 1e-10) {
+        n_accum += fn * angle;
+      }
+    }
+    float nlen = length(n_accum);
+    n_out = (nlen >= 1e-35) ? (n_accum / nlen) : vec3(0.0, 0.0, 1.0);
+  }
+  unit_normals[v_u] = vec4(n_out, 0.0);
+}
+)GLSL";
+
+static const char *scatter_fan_normals_accessors_glsl = R"GLSL(
+int face_offsets(int i) { return topo[u_face_offsets_off + i]; }
+int corner_verts(int i) { return topo[u_corner_verts_off + i]; }
+int vert_to_face_offsets(int i) { return 0; }
+int vert_to_face(int i) { return 0; }
+int fan_vert(int i) { return topo[u_fan_vert_off + i]; }
+int fan_face_offsets(int i) { return topo[u_fan_face_offsets_off + i]; }
+int fan_faces(int i) { return topo[u_fan_faces_off + i]; }
+)GLSL";
+
+static const char *scatter_fan_normals_main_glsl = R"GLSL(
+void main() {
+  uint fid_u = gl_GlobalInvocationID.x;
+  if (int(fid_u) >= u_unit_count) {
+    return;
+  }
+  int fid = int(fid_u);
+  int v = fan_vert(fid);
+  int f_beg = fan_face_offsets(fid);
+  int f_end = fan_face_offsets(fid + 1);
+
+  vec3 n_accum = vec3(0.0);
+  vec3 v_pos = positions_in[v].xyz;
+  for (int i = f_beg; i < f_end; ++i) {
+    int f = fan_faces(i);
+    vec3 fn = face_normals[f].xyz;
+    int2 adj = face_find_adjacent_verts(f, v);
+    vec3 dir_prev = math_normalize(positions_in[adj.x].xyz - v_pos);
+    vec3 dir_next = math_normalize(positions_in[adj.y].xyz - v_pos);
+    float angle = safe_acos_approx(dot(dir_prev, dir_next));
+    if (!isnan(angle) && angle >= 1e-10) {
+      n_accum += fn * angle;
+    }
+  }
+  float nlen = length(n_accum);
+  vec3 n_out = (nlen >= 1e-35) ? (n_accum / nlen) : face_normals[fan_faces(f_beg)].xyz;
+  unit_normals[fid_u] = vec4(n_out, 0.0);
+}
+)GLSL";
 
 static const char *scatter_to_corners_main_glsl = R"GLSL(
 /* --- Bounds helpers --- */
@@ -312,15 +655,18 @@ void main() {
     positions_out[c] = p_mesh;
   }
 
-  // 2) Calculate and scatter normal
+  // 2) Scatter precomputed normal (Pass 1 face normals + Pass 2 smooth vertex/fan normals)
   if (valid) {
     vec3 n_mesh;
-    if (normals_domain == 1) { // Face
-      int f = corner_to_face(int(c));
-      n_mesh = face_normal_object(f);
+    if (normals_domain == 1) { // Face (all flat)
+      n_mesh = face_normals[corner_to_face(int(c))].xyz;
     }
-    else { // Point (smooth) - angle-weighted like CPU
-      n_mesh = compute_vertex_normal_smooth(v);
+    else if (normals_domain == 2) { // Corner (deduplicated smooth fans + flat faces)
+      int fid = corner_to_fan(int(c));
+      n_mesh = (fid < 0) ? face_normals[-fid - 1].xyz : unit_normals[fid].xyz;
+    }
+    else { // Point (smooth)
+      n_mesh = unit_normals[v].xyz;
     }
 
     if (normals_hq == 0) {
@@ -388,6 +734,10 @@ int2 edges(int i) {{ return int2(topo[{} + i * 2], topo[{} + i * 2 + 1]); }}
 int corner_edges(int i) {{ return topo[{} + i]; }}
 int vert_to_face_offsets(int i) {{ return topo[{} + i]; }}
 int vert_to_face(int i) {{ return topo[{} + i]; }}
+int corner_to_fan(int i) {{ return topo[{} + i]; }}
+int fan_vert(int i) {{ return topo[{} + i]; }}
+int fan_face_offsets(int i) {{ return topo[{} + i]; }}
+int fan_faces(int i) {{ return topo[{} + i]; }}
 )GLSL",
                      topology.face_offsets_offset,
                      topology.corner_to_face_offset,
@@ -398,7 +748,11 @@ int vert_to_face(int i) {{ return topo[{} + i]; }}
                      topology.edges_offset,
                      topology.corner_edges_offset,
                      topology.vert_to_face_offsets_offset,
-                     topology.vert_to_face_offset);
+                     topology.vert_to_face_offset,
+                     topology.corner_to_fan_offset,
+                     topology.fan_vert_offset,
+                     topology.fan_face_offsets_offset,
+                     topology.fan_faces_offset);
 }
 
 void BKE_mesh_gpu_topology_add_specialization_constants(
@@ -416,7 +770,16 @@ void BKE_mesh_gpu_topology_add_specialization_constants(
   info.specialization_constant(Type::int_t, "corner_edges_offset", topology.corner_edges_offset);
   info.specialization_constant(
       Type::int_t, "vert_to_face_offsets_offset", topology.vert_to_face_offsets_offset);
-  info.specialization_constant(Type::int_t, "vert_to_face_offset", topology.vert_to_face_offset);
+  info.specialization_constant(
+      Type::int_t, "vert_to_face_offset", topology.vert_to_face_offset);
+  info.specialization_constant(
+      Type::int_t, "corner_to_fan_offset", topology.corner_to_fan_offset);
+  info.specialization_constant(
+      Type::int_t, "fan_vert_offset", topology.fan_vert_offset);
+  info.specialization_constant(
+      Type::int_t, "fan_face_offsets_offset", topology.fan_face_offsets_offset);
+  info.specialization_constant(
+      Type::int_t, "fan_faces_offset", topology.fan_faces_offset);
 }
 
 #define MESH_GPU_BOUNDS_BINDING 14
@@ -445,7 +808,7 @@ static bool has_bind_name(const char *name,
   return false;
 }
 
-/* Find next free binding index (avoid MESH_GPU_TOPOLOGY_BINDING). */
+/* Find next free binding index (avoid reserved bounds and topology bindings). */
 static int find_free_binding(Span<bke::GpuMeshComputeBinding> local_bindings,
                              int start = 0)
 {
@@ -458,7 +821,7 @@ static int find_free_binding(Span<bke::GpuMeshComputeBinding> local_bindings,
         break;
       }
     }
-    if (candidate == MESH_GPU_TOPOLOGY_BINDING) {
+    if (candidate == MESH_GPU_BOUNDS_BINDING || candidate == MESH_GPU_TOPOLOGY_BINDING) {
       used = true;
     }
     if (!used) {
@@ -466,6 +829,55 @@ static int find_free_binding(Span<bke::GpuMeshComputeBinding> local_bindings,
     }
     ++candidate;
   }
+}
+
+static const bke::GpuMeshComputeBinding *find_binding_by_name(
+    const char *name, Span<bke::GpuMeshComputeBinding> local_bindings)
+{
+  if (!name) {
+    return nullptr;
+  }
+  const std::string arr_name = std::string(name) + "[]";
+  for (const auto &b : local_bindings) {
+    if (b.bind_name && (STR_ELEM(b.bind_name, name) || arr_name == b.bind_name)) {
+      return &b;
+    }
+  }
+  return nullptr;
+}
+
+static void bind_compute_resource(const bke::GpuMeshComputeBinding &binding, int slot)
+{
+  std::visit(
+      [&](auto &&arg) {
+        using T = std::decay_t<decltype(arg)>;
+        if constexpr (std::is_same_v<T, gpu::StorageBuf *>) {
+          if (arg) {
+            GPU_storagebuf_bind(arg, slot);
+          }
+        }
+        else if constexpr (std::is_same_v<T, gpu::VertBuf *>) {
+          if (arg) {
+            arg->bind_as_ssbo(slot);
+          }
+        }
+        else if constexpr (std::is_same_v<T, gpu::UniformBuf *>) {
+          if (arg) {
+            GPU_uniformbuf_bind_as_ssbo(arg, slot);
+          }
+        }
+        else if constexpr (std::is_same_v<T, gpu::IndexBuf *>) {
+          if (arg) {
+            GPU_indexbuf_bind_as_ssbo(arg, slot);
+          }
+        }
+        else if constexpr (std::is_same_v<T, gpu::Texture *>) {
+          if (arg) {
+            GPU_texture_bind(arg, slot);
+          }
+        }
+      },
+      binding.buffer);
 }
 
 bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
@@ -551,10 +963,9 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
     local_bindings.append(b);
   }
 
-  /* Only special-case the scatter shader. If called via scatter_to_corners, ensure we have
-   * `positions_in` and `transform_mat` SSBOs available and declared. */
-  const std::string scatter_shader_src = get_scatter_shader_source();
-  if (main_glsl && (main_glsl == scatter_to_corners_main_glsl)) {
+  /* --- prepared scatter buffers --- */
+  const bool is_scatter = (main_glsl && main_glsl == scatter_to_corners_main_glsl);
+  if (is_scatter) {
     const bool has_positions_in = has_bind_name("positions_in", local_bindings);
     const bool has_transform_mat = has_bind_name("transform_mat", local_bindings);
 
@@ -683,7 +1094,6 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
   }
 
   /* --- Bounds SSBO injection for scatter shader --- */
-  const bool is_scatter = (main_glsl && main_glsl == scatter_to_corners_main_glsl);
   /* Check if mesh has bounds computation enabled via its flag.
    * Disabled on Metal backend where GPU_storagebuf_read_if_ready is not implemented. */
   const bool bounds_enabled = is_scatter && (mesh_orig->is_running_gpu_animation_playback != 0) &&
@@ -704,37 +1114,216 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
     local_bindings.append(gb);
   }
 
-  std::string glsl_accessors = BKE_mesh_gpu_topology_glsl_accessors_string(mesh_data.topology);
-  /* Use concatenated shader source for scatter shader, otherwise use main_glsl as-is */
+  /* Normal domain & precision settings */
+  Scene *scene = DEG_get_input_scene(depsgraph);
+  const bke::MeshNormalDomain nd = mesh_eval->normals_domain();
+  const int normals_domain_val = (nd == bke::MeshNormalDomain::Face)   ? 1 :
+                                 (nd == bke::MeshNormalDomain::Corner) ? 2 :
+                                                                         0;
+  const int normals_hq_val = int(bool(scene->r.perf_flag & SCE_PERF_HQ_NORMALS) ||
+                                 GPU_use_hq_normals_workaround());
+
+  /* --- Multi-pass GPU normals for scatter_to_corners ---
+   * Pass 1: Compute each face normal once (faces_num threads).
+   * Pass 2: Compute each smooth vertex normal (Point) or unique smooth-fan normal (Corner)
+   *         using Pass 1's precomputed face normals (skipped for flat Face domain).
+   * Pass 3 (below): Scatter positions & look up precomputed normals per corner. */
+  if (is_scatter) {
+    const bke::GpuMeshComputeBinding *pos_in_binding = find_binding_by_name("positions_in",
+                                                                            local_bindings);
+    const int faces_num = mesh_eval->faces_num;
+    const std::string face_ssbo_key = "scatter_face_normals_" + std::to_string(faces_num);
+    gpu::StorageBuf *face_normals_ssbo = bke::BKE_mesh_gpu_internal_ssbo_get(mesh_orig,
+                                                                             face_ssbo_key);
+    if (!face_normals_ssbo) {
+      face_normals_ssbo = bke::BKE_mesh_gpu_internal_ssbo_ensure(
+          mesh_orig,
+          const_cast<Object *>(ob_eval),
+          face_ssbo_key,
+          sizeof(float) * 4 * size_t(std::max(faces_num, 1)));
+    }
+
+    const bool need_vert_normals = (normals_domain_val == 0) && (mesh_eval->verts_num > 0);
+    const bool need_fan_normals = (normals_domain_val == 2) && (mesh_data.topology.fans_num > 0);
+    const int unit_count = need_vert_normals ? mesh_eval->verts_num :
+                           need_fan_normals  ? mesh_data.topology.fans_num :
+                                               0;
+    const std::string unit_ssbo_key = need_vert_normals ?
+                                          ("scatter_unit_normals_p_" + std::to_string(unit_count)) :
+                                      need_fan_normals ?
+                                          ("scatter_unit_normals_c_" + std::to_string(unit_count)) :
+                                          "scatter_unit_normals_dummy";
+    gpu::StorageBuf *unit_normals_ssbo = bke::BKE_mesh_gpu_internal_ssbo_get(mesh_orig,
+                                                                             unit_ssbo_key);
+    if (!unit_normals_ssbo) {
+      unit_normals_ssbo = bke::BKE_mesh_gpu_internal_ssbo_ensure(
+          mesh_orig,
+          const_cast<Object *>(ob_eval),
+          unit_ssbo_key,
+          sizeof(float) * 4 * size_t(std::max(unit_count, 1)));
+    }
+
+    if (!pos_in_binding || !face_normals_ssbo || !unit_normals_ssbo) {
+      return bke::GpuComputeStatus::Error;
+    }
+
+    /* Pass 1: Face normals (globally cached shader with push-constant topology offsets) */
+    if (faces_num > 0) {
+      if (!g_scatter_face_shader) {
+        using namespace gpu::shader;
+        ShaderCreateInfo info("pyGPU_Shader");
+        info.local_group_size(256, 1, 1);
+        info.compute_source_generated =
+            std::string(scatter_face_normals_accessors_glsl) +
+            "#define POSITION_BUFFER positions_in\n" +
+            blender::gpu::get_common_normal_lib_glsl() + scatter_face_normals_main_glsl;
+        info.storage_buf(0, Qualifier::read, "vec4", "positions_in[]");
+        info.storage_buf(1, Qualifier::write, "vec4", "face_normals[]");
+        info.storage_buf(MESH_GPU_TOPOLOGY_BINDING, Qualifier::read, "int", "topo[]");
+        info.push_constant(Type::int_t, "u_faces_num");
+        info.push_constant(Type::int_t, "u_face_offsets_off");
+        info.push_constant(Type::int_t, "u_corner_verts_off");
+        g_scatter_face_shader = GPU_shader_create_from_info_python((GPUShaderCreateInfo *)&info,
+                                                                   false);
+      }
+      if (!g_scatter_face_shader) {
+        return bke::GpuComputeStatus::Error;
+      }
+      const gpu::shader::SpecializationConstants *face_constants =
+          &GPU_shader_get_default_constant_state(g_scatter_face_shader);
+      GPU_shader_bind(g_scatter_face_shader, face_constants);
+      bind_compute_resource(*pos_in_binding, 0);
+      GPU_storagebuf_bind(face_normals_ssbo, 1);
+      GPU_storagebuf_bind(mesh_data.topology.ssbo, MESH_GPU_TOPOLOGY_BINDING);
+      GPU_shader_uniform_1i(g_scatter_face_shader, "u_faces_num", faces_num);
+      GPU_shader_uniform_1i(
+          g_scatter_face_shader, "u_face_offsets_off", mesh_data.topology.face_offsets_offset);
+      GPU_shader_uniform_1i(
+          g_scatter_face_shader, "u_corner_verts_off", mesh_data.topology.corner_verts_offset);
+      const int face_groups = (faces_num + 255) / 256;
+      GPU_compute_dispatch(g_scatter_face_shader, face_groups, 1, 1, face_constants);
+      GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+      GPU_shader_unbind();
+    }
+
+    /* Pass 2: Smooth vertex normals (Point) or deduplicated smooth-fan normals (Corner)
+     * using globally cached shaders with push-constant topology offsets. */
+    if (need_vert_normals || need_fan_normals) {
+      gpu::Shader *&unit_shader = need_vert_normals ? g_scatter_vert_shader :
+                                                      g_scatter_fan_shader;
+      if (!unit_shader) {
+        using namespace gpu::shader;
+        ShaderCreateInfo info("pyGPU_Shader");
+        info.local_group_size(256, 1, 1);
+        info.compute_source_generated =
+            std::string(need_vert_normals ? scatter_vert_normals_accessors_glsl :
+                                            scatter_fan_normals_accessors_glsl) +
+            "#define POSITION_BUFFER positions_in\n" +
+            blender::gpu::get_common_normal_lib_glsl() +
+            (need_vert_normals ? scatter_vert_normals_main_glsl : scatter_fan_normals_main_glsl);
+        info.storage_buf(0, Qualifier::read, "vec4", "positions_in[]");
+        info.storage_buf(1, Qualifier::read, "vec4", "face_normals[]");
+        info.storage_buf(2, Qualifier::write, "vec4", "unit_normals[]");
+        info.storage_buf(MESH_GPU_TOPOLOGY_BINDING, Qualifier::read, "int", "topo[]");
+        info.push_constant(Type::int_t, "u_unit_count");
+        info.push_constant(Type::int_t, "u_face_offsets_off");
+        info.push_constant(Type::int_t, "u_corner_verts_off");
+        if (need_vert_normals) {
+          info.push_constant(Type::int_t, "u_v2f_offsets_off");
+          info.push_constant(Type::int_t, "u_v2f_off");
+        }
+        else {
+          info.push_constant(Type::int_t, "u_fan_vert_off");
+          info.push_constant(Type::int_t, "u_fan_face_offsets_off");
+          info.push_constant(Type::int_t, "u_fan_faces_off");
+        }
+        unit_shader = GPU_shader_create_from_info_python((GPUShaderCreateInfo *)&info, false);
+      }
+      if (!unit_shader) {
+        return bke::GpuComputeStatus::Error;
+      }
+      const gpu::shader::SpecializationConstants *unit_constants =
+          &GPU_shader_get_default_constant_state(unit_shader);
+      GPU_shader_bind(unit_shader, unit_constants);
+      bind_compute_resource(*pos_in_binding, 0);
+      GPU_storagebuf_bind(face_normals_ssbo, 1);
+      GPU_storagebuf_bind(unit_normals_ssbo, 2);
+      GPU_storagebuf_bind(mesh_data.topology.ssbo, MESH_GPU_TOPOLOGY_BINDING);
+      GPU_shader_uniform_1i(unit_shader, "u_unit_count", unit_count);
+      GPU_shader_uniform_1i(
+          unit_shader, "u_face_offsets_off", mesh_data.topology.face_offsets_offset);
+      GPU_shader_uniform_1i(
+          unit_shader, "u_corner_verts_off", mesh_data.topology.corner_verts_offset);
+      if (need_vert_normals) {
+        GPU_shader_uniform_1i(
+            unit_shader, "u_v2f_offsets_off", mesh_data.topology.vert_to_face_offsets_offset);
+        GPU_shader_uniform_1i(unit_shader, "u_v2f_off", mesh_data.topology.vert_to_face_offset);
+      }
+      else {
+        GPU_shader_uniform_1i(unit_shader, "u_fan_vert_off", mesh_data.topology.fan_vert_offset);
+        GPU_shader_uniform_1i(
+            unit_shader, "u_fan_face_offsets_off", mesh_data.topology.fan_face_offsets_offset);
+        GPU_shader_uniform_1i(unit_shader, "u_fan_faces_off", mesh_data.topology.fan_faces_offset);
+      }
+      const int unit_groups = (unit_count + 255) / 256;
+      GPU_compute_dispatch(unit_shader, unit_groups, 1, 1, unit_constants);
+      GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+      GPU_shader_unbind();
+    }
+
+    /* Bind precomputed normal buffers for Pass 3 (scatter_to_corners) */
+    {
+      bke::GpuMeshComputeBinding gb = {};
+      gb.binding = find_free_binding(local_bindings, 0);
+      gb.buffer = face_normals_ssbo;
+      gb.qualifiers = gpu::shader::Qualifier::read;
+      gb.type_name = "vec4";
+      gb.bind_name = "face_normals[]";
+      local_bindings.append(gb);
+    }
+    {
+      bke::GpuMeshComputeBinding gb = {};
+      gb.binding = find_free_binding(local_bindings, 0);
+      gb.buffer = unit_normals_ssbo;
+      gb.qualifiers = gpu::shader::Qualifier::read;
+      gb.type_name = "vec4";
+      gb.bind_name = "unit_normals[]";
+      local_bindings.append(gb);
+    }
+  }
+
+  /* Build shader cache key (avoid formatting/hashing full GLSL source on hot scatter path). */
+  std::string shader_key;
   std::string shader_source;
-  if (main_glsl == scatter_to_corners_main_glsl) {
-    /* For the scatter shader include the generated accessors and the scatter
-     * main. Do not enable precomputation defines by default in this fork. */
-    shader_source = glsl_accessors + scatter_shader_src;
+  if (is_scatter) {
+    shader_key = "scatter_p3|nd=" + std::to_string(normals_domain_val) +
+                 "|nhq=" + std::to_string(normals_hq_val) +
+                 "|b=" + std::to_string(int(bounds_enabled)) +
+                 "|t=" + std::to_string(mesh_data.topology.total_size);
+    for (const auto &b : local_bindings) {
+      shader_key += "|" + std::to_string(b.binding) + ":" + (b.bind_name ? b.bind_name : "");
+    }
   }
   else {
+    std::string glsl_accessors = BKE_mesh_gpu_topology_glsl_accessors_string(mesh_data.topology);
     shader_source = glsl_accessors + main_glsl;
+    std::string shader_key_src;
+    shader_key_src.reserve(shader_source.size() + 128);
+    shader_key_src = shader_source;
+    shader_key_src += "|nd=" + std::to_string(normals_domain_val);
+    shader_key_src += "|nhq=" + std::to_string(normals_hq_val);
+    shader_key_src += "|bounds=" + std::to_string(int(bounds_enabled));
+    const size_t shader_hash = std::hash<std::string>()(shader_key_src);
+    shader_key = std::to_string(shader_hash);
   }
-  /* Build shader identifier */
-  Scene *scene = DEG_get_input_scene(depsgraph);
-  int normals_domain_val = (mesh_eval->normals_domain() == bke::MeshNormalDomain::Face) ?
-                               1 :
-                               0;
-  int normals_hq_val = int(bool(scene->r.perf_flag & SCE_PERF_HQ_NORMALS) ||
-                           GPU_use_hq_normals_workaround());
-
-  std::string shader_key_src;
-  shader_key_src.reserve(shader_source.size() + 128);
-  shader_key_src = shader_source;
-  shader_key_src += "|nd=" + std::to_string(normals_domain_val);
-  shader_key_src += "|nhq=" + std::to_string(normals_hq_val);
-  shader_key_src += "|bounds=" + std::to_string(int(bounds_enabled));
-  const size_t shader_hash = std::hash<std::string>()(shader_key_src);
-  const std::string shader_key = std::to_string(shader_hash);
 
   /* Lookup existing shader for this mesh + variant in internal resources. */
   gpu::Shader *shader = BKE_mesh_gpu_internal_shader_get(mesh_orig, shader_key);
   if (!shader) {
+    if (is_scatter) {
+      shader_source = BKE_mesh_gpu_topology_glsl_accessors_string(mesh_data.topology) +
+                      get_scatter_shader_source();
+    }
     using namespace gpu::shader;
     ShaderCreateInfo info("pyGPU_Shader");
     info.local_group_size(256, 1, 1);
@@ -752,15 +1341,6 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
 
     /* Topology buffer binding */
     info.storage_buf(MESH_GPU_TOPOLOGY_BINDING, Qualifier::read, "int", "topo[]");
-
-    /* Builtin Specialization constants */
-    Scene *scene = DEG_get_input_scene(depsgraph);
-    int normals_domain_val = (mesh_eval->normals_domain() ==
-                              bke::MeshNormalDomain::Face) ?
-                                 1 :
-                                 0;
-    int normals_hq_val = int(bool(scene->r.perf_flag & SCE_PERF_HQ_NORMALS) ||
-                             GPU_use_hq_normals_workaround());
 
     info.specialization_constant(Type::int_t, "normals_domain", normals_domain_val);
     info.specialization_constant(Type::int_t, "normals_hq", normals_hq_val);
@@ -791,36 +1371,7 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
 
   /* Use local_bindings for actual binding as well. */
   for (const auto &binding : local_bindings) {
-    std::visit(
-        [&](auto &&arg) {
-          using T = std::decay_t<decltype(arg)>;
-          if constexpr (std::is_same_v<T, gpu::StorageBuf *>) {
-            if (arg) {
-              GPU_storagebuf_bind(arg, binding.binding);
-            }
-          }
-          else if constexpr (std::is_same_v<T, gpu::VertBuf *>) {
-            if (arg) {
-              arg->bind_as_ssbo(binding.binding);
-            }
-          }
-          else if constexpr (std::is_same_v<T, gpu::UniformBuf *>) {
-            if (arg) {
-              GPU_uniformbuf_bind_as_ssbo(arg, binding.binding);
-            }
-          }
-          else if constexpr (std::is_same_v<T, gpu::IndexBuf *>) {
-            if (arg) {
-              GPU_indexbuf_bind_as_ssbo(arg, binding.binding);
-            }
-          }
-          else if constexpr (std::is_same_v<T, gpu::Texture *>) {
-            if (arg) {
-              GPU_texture_bind(arg, binding.binding);
-            }
-          }
-        },
-        binding.buffer);
+    bind_compute_resource(binding, binding.binding);
   }
 
   GPU_storagebuf_bind(mesh_data.topology.ssbo, MESH_GPU_TOPOLOGY_BINDING);
@@ -831,7 +1382,9 @@ bke::GpuComputeStatus BKE_mesh_gpu_run_compute(
   }
   const int group_size = 256;
   const int num_groups = (dispatch_count + group_size - 1) / group_size;
-  GPU_compute_dispatch(shader, num_groups, 1, 1, constants);
+  if (num_groups > 0) {
+    GPU_compute_dispatch(shader, num_groups, 1, 1, constants);
+  }
 
   GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_VERTEX_ATTRIB_ARRAY);
   GPU_shader_unbind();
@@ -1382,6 +1935,19 @@ void BKE_mesh_gpu_free_all_caches()
   /* Call free functions that may lock g_mesh_cache_mutex. Do this outside the previous lock scope
    * to avoid deadlocks. */
   if (has_ctx) {
+    /* Free shared multi-pass normal shaders */
+    if (g_scatter_face_shader) {
+      GPU_shader_free(g_scatter_face_shader);
+      g_scatter_face_shader = nullptr;
+    }
+    if (g_scatter_vert_shader) {
+      GPU_shader_free(g_scatter_vert_shader);
+      g_scatter_vert_shader = nullptr;
+    }
+    if (g_scatter_fan_shader) {
+      GPU_shader_free(g_scatter_fan_shader);
+      g_scatter_fan_shader = nullptr;
+    }
     /* Flush orphans now that context is active. */
     MeshGPUCacheManager::get().flush_orphans();
   }

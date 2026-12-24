@@ -247,68 +247,46 @@ void VKStorageBuffer::read(void *data)
 bool VKStorageBuffer::read_if_ready(void *data)
 {
   VKContext &context = *VKContext::get();
-  /* If the backing buffer is host-visible and persistently mapped we can avoid the
-   * staging buffer entirely: wait for the previous timeline, invalidate the mapped range
-   * and memcpy from the mapped memory. This is Vulkan-only zero-copy path (no staging). */
-  void *mapped = mapped_ptr_get();
-  if (mapped != nullptr) {
-    bool has_result = false;
-    if (read_if_ready_timeline_ != 0) {
-      VKDevice &device = VKBackend::get().device;
-      device.wait_for_timeline(read_if_ready_timeline_);
-      read_if_ready_timeline_ = 0;
+  VKDevice &device = VKBackend::get().device;
 
-      /* Make device writes visible to the host. */
-      buffer_.invalidate_mapped_range(0, size_in_bytes_);
-      memcpy(data, mapped, size_in_bytes_);
-      /* Consumed the mapped data produced by the previous async submission. */
-      read_if_ready_in_use_.store(false, std::memory_order_release);
-      has_result = true;
+  /* Step 1: If a previous async readback is pending, poll its timeline non-blocking.
+   * Never stall the CPU or flush per buffer. */
+  bool has_result = false;
+  if (read_if_ready_timeline_ref_) {
+    const TimelineValue submitted_timeline = read_if_ready_timeline_ref_->load(
+        std::memory_order_acquire);
+    if (submitted_timeline == 0 ||
+        device.submission_finished_timeline_get() < submitted_timeline)
+    {
+      return false;
     }
 
-    /* Ensure rendering is flushed so the next frame's data will be available. */
-    context.rendering_end();
-    read_if_ready_timeline_ = context.flush_render_graph(RenderGraphFlushFlags::SUBMIT |
-                                                     RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
-    /* Mark that the mapped buffer will be the target of the new async submission. */
-    read_if_ready_in_use_.store(true, std::memory_order_release);
-
-    return has_result;
-  }
-
-  /* Fallback to existing staging-based implementation. */
-  /* Create a dedicated host-visible staging buffer that persists across frames. */
-  if (read_if_ready_buffer_ == nullptr) {
-    read_if_ready_buffer_ = MEM_new<VKStagingBuffer>(
-        __func__, buffer_, VKStagingBuffer::Direction::DeviceToHost);
-  }
-
-  bool has_result = false;
-
-  /* Step 1: If a previous submission is pending, check if it has completed.
-   * After a full frame of rendering, the timeline should have advanced past our value. */
-  if (read_if_ready_timeline_ != 0) {
-    VKDevice &device = VKBackend::get().device;
-    /* Non-blocking check: timeline should already be past this value after a full frame. */
-    device.wait_for_timeline(read_if_ready_timeline_);
-    read_if_ready_timeline_ = 0;
-
-    /* The staging buffer is mapped — just memcpy. */
-    BLI_assert(read_if_ready_buffer_->host_buffer_get().is_mapped());
-    memcpy(data, read_if_ready_buffer_->host_buffer_get().mapped_memory_get(), size_in_bytes_);
-    has_result = true;
-    /* Consumed the mapped data produced by the previous async submission. */
+    void *mapped = mapped_ptr_get();
+    if (mapped != nullptr) {
+      buffer_.invalidate_mapped_range(0, size_in_bytes_);
+      memcpy(data, mapped, size_in_bytes_);
+    }
+    else {
+      BLI_assert(read_if_ready_buffer_ && read_if_ready_buffer_->host_buffer_get().is_mapped());
+      read_if_ready_buffer_->host_buffer_get().invalidate_mapped_range(0, size_in_bytes_);
+      memcpy(data, read_if_ready_buffer_->host_buffer_get().mapped_memory_get(), size_in_bytes_);
+    }
+    read_if_ready_timeline_ref_.reset();
     read_if_ready_in_use_.store(false, std::memory_order_release);
+    has_result = true;
   }
 
-  /* Step 2: Submit a new async copy for the next call to pick up. */
-  read_if_ready_buffer_->copy_from_device(context);
-
-  /* Flush the render graph to actually submit the copy command, but do NOT wait. */
-  context.rendering_end();
-  read_if_ready_timeline_ = context.flush_render_graph(RenderGraphFlushFlags::SUBMIT |
-                                                   RenderGraphFlushFlags::RENEW_RENDER_GRAPH);
-  /* Mark that the staging buffer's mapped memory will be targeted by the async submission. */
+  /* Step 2: Enqueue a copy into the current render graph without forcing an immediate
+   * flush/submission. It will execute with the regular frame submission. */
+  if (mapped_ptr_get() == nullptr) {
+    if (read_if_ready_buffer_ == nullptr) {
+      read_if_ready_buffer_ = MEM_new<VKStagingBuffer>(
+          __func__, buffer_, VKStagingBuffer::Direction::DeviceToHost);
+    }
+    context.rendering_end();
+    read_if_ready_buffer_->copy_from_device(context);
+  }
+  read_if_ready_timeline_ref_ = context.current_render_graph_timeline_get();
   read_if_ready_in_use_.store(true, std::memory_order_release);
 
   return has_result;
