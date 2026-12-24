@@ -417,12 +417,19 @@ void VKVertexBuffer::allocate()
 
   VmaMemoryUsage vma_usage = VMA_MEMORY_USAGE_AUTO;
   VmaAllocationCreateFlags alloc_flags = VmaAllocationCreateFlags(0);
+
+  /* UPBGE. */
   if (use_host_visible_allocation_) {
+    /* Prefer host visible memory and request mapping flags for VMA. */
     vma_usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
-    /* Prefer host-visible memory suitable for random host access (reads). */
     alloc_flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
   }
+  else if (size_alloc_get() <= 256) {
+    //alloc_flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+  }
+  /* End of UPBGE. */
   else {
+    /* Blender's optimal flags with ReBAR support. */
     alloc_flags |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                      VMA_ALLOCATION_CREATE_HOST_ACCESS_ALLOW_TRANSFER_INSTEAD_BIT;
   }
