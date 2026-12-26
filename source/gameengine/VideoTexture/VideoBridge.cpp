@@ -549,9 +549,12 @@ bool VideoBridge::Impl::copy(AVHWFramesContext *ctx, AVVkFrame *vkf, BridgeSlot 
     submit.pCommandBuffers = &command;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &vkf->sem[0];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     vk->lock_queue(device_ctx, family, 0);
     ok = vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS;
     vk->unlock_queue(device_ctx, family, 0);
+#pragma clang diagnostic pop
     if (ok) {
       vkf->sem_value[0] = signal_value;
       vkf->layout[0] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;

@@ -36,7 +36,7 @@ using namespace blender;
 using namespace blender::gpu::shader;
 
 RAS_Shader::RAS_Uniform::RAS_Uniform(int data_size)
-    : m_loc(-1), m_count(1), m_dirty(true), m_type(UNI_NONE), m_transpose(0), m_dataLen(data_size)
+    : m_loc(-1), m_count(1), m_dirty(true), m_type(UNI_NONE), m_dataLen(data_size)
 {
 #ifdef SORT_UNIFORMS
   m_data = (void *)MEM_new_uninitialized(m_dataLen, "shader-uniform-alloc");

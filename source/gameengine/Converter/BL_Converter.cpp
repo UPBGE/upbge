@@ -394,13 +394,11 @@ static void load_datablocks(blender::Main *main_tmp, BlendHandle *bpy_openlib, c
   int totnames_dummy;
   names = BLO_blendhandle_get_datablock_names(bpy_openlib, idcode, false, &totnames_dummy);
 
-  int i = 0;
   LinkNode *n = names;
   while (n) {
     struct LibraryLink_Params liblink_params;
     BLO_library_link_named_part(main_tmp, &bpy_openlib, idcode, (char *)n->link, &liblink_params);
     n = (LinkNode *)n->next;
-    i++;
   }
   BLI_linklist_free(names, free);  // free linklist *and* each node's data
 }

@@ -923,7 +923,7 @@ static void draw_sensor_collision(blender::ui::Layout *layout, PointerRNA *ptr, 
   row->prop(ptr, "use_pulse", ITEM_R_TOGGLE, std::nullopt, ICON_NONE);
   row->prop(ptr, "use_material", ITEM_R_TOGGLE, std::nullopt, ICON_NONE);
 
-  switch (RNA_boolean_get(ptr, "use_material")) {
+  switch (static_cast<int>(RNA_boolean_get(ptr, "use_material"))) {
     case SENS_COLLISION_PROPERTY:
       split->prop(ptr, "property", UI_ITEM_NONE, std::nullopt, ICON_NONE);
       break;

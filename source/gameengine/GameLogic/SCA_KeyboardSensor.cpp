@@ -32,8 +32,7 @@
 
 #include "SCA_KeyboardSensor.h"
 
-#include <codecvt>
-#include <locale>
+#include "utfconv.hh"
 
 #include "EXP_StringValue.h"
 #include "SCA_KeyboardManager.h"
@@ -217,9 +216,15 @@ void SCA_KeyboardSensor::LogKeystrokes()
 
   SCA_IInputDevice *inputdev = ((SCA_KeyboardManager *)m_eventmgr)->GetInputDevice();
 
-  std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;
   const std::wstring typedtext = inputdev->GetText();
-  std::wstring proptext = converter.from_bytes(tprop->GetText());
+
+  /* Convert property text from UTF-8 to wstring using utfconv */
+  std::string prop_text_utf8 = tprop->GetText();
+  wchar_t *proptext_buf = alloc_utf16_from_8(prop_text_utf8.c_str(), 0);
+  std::wstring proptext(proptext_buf ? proptext_buf : L"");
+  if (proptext_buf) {
+    free(proptext_buf);
+  }
 
   /* Convert all typed key in the prop string, if the key are del or
    * backspace we remove the last string item.
@@ -238,7 +243,14 @@ void SCA_KeyboardSensor::LogKeystrokes()
     }
   }
 
-  EXP_StringValue *newstringprop = new EXP_StringValue(converter.to_bytes(proptext), m_targetprop);
+  /* Convert result wstring to UTF-8 using utfconv */
+  char *result_utf8 = alloc_utf_8_from_16(proptext.c_str(), 0);
+  std::string result_str(result_utf8 ? result_utf8 : "");
+  if (result_utf8) {
+    free(result_utf8);
+  }
+
+  EXP_StringValue *newstringprop = new EXP_StringValue(result_str, m_targetprop);
   GetParent()->SetProperty(m_targetprop, newstringprop);
   newstringprop->Release();
 }

@@ -1525,7 +1525,6 @@ static ListBaseT<wmEvent> events_queue_back;
 static void game_engine_save_state(bContext *C, wmWindow *win)
 {
   Object *obact = CTX_data_active_object(C);
-  Main *bmain = CTX_data_main(C);
 
   /*gpuPushAttr(GPU_DEPTH_BUFFER_BIT | GPU_ENABLE_BIT | GPU_SCISSOR_BIT | GPU_VIEWPORT_BIT |
               GPU_BLEND_BIT);*/
@@ -1542,7 +1541,6 @@ static void game_engine_save_state(bContext *C, wmWindow *win)
 static void game_engine_restore_state(bContext *C, wmWindow *win)
 {
   Object *obact = CTX_data_active_object(C);
-  Main *bmain = CTX_data_main(C);
 
   if (obact && obact->mode & OB_MODE_TEXTURE_PAINT) {
     //BKE_image_paint_set_mipmap(bmain, 0);

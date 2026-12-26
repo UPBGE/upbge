@@ -43,7 +43,7 @@
 
 using namespace blender;
 
-RAS_OpenGLRasterizer::RAS_OpenGLRasterizer(RAS_Rasterizer *rasterizer) : m_rasterizer(rasterizer)
+RAS_OpenGLRasterizer::RAS_OpenGLRasterizer(RAS_Rasterizer * /*rasterizer*/)
 {
 }
 

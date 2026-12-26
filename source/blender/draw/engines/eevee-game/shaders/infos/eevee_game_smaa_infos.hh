@@ -17,6 +17,7 @@
 #  define SMAA_STAGE 1
 #  define SMAA_GLSL_3
 #  define SMAA_PRESET_HIGH
+#  undef SMAA_RT_METRICS
 #  define SMAA_RT_METRICS smaa_rt_metrics
 #  define SMAA_LUMA_WEIGHT float4(0.2126f, 0.7152f, 0.0722f, 0.0f)
 #endif

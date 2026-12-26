@@ -128,7 +128,6 @@ KX_KetsjiEngine::KX_KetsjiEngine(KX_ISystem *system,
       m_shadingTypeRuntime(shadingTypeRuntime),  // eevee
       m_canvas(nullptr),
       m_rasterizer(nullptr),
-      m_kxsystem(system),
       m_converter(nullptr),
       m_inputDevice(nullptr),
       m_bInitialized(false),
@@ -1167,11 +1166,11 @@ void KX_KetsjiEngine::RenderDebugProperties()
     case 0: // Change nothing to default values
       break;
     case 1:
-      title_y_top_margin = 0.5;
-      title_y_bottom_margin = -0.5;
+      title_y_top_margin = 0;
+      title_y_bottom_margin = 0;
       const_ysize = 21;
       xcoord = 18;
-      ycoord = 25.5;
+      ycoord = 25;
       profile_indent = 108;
       break;
     case 2: {

@@ -104,11 +104,9 @@ void BL_ConvertActuators(const char *maggiename,
 {
 
   int uniqueint = 0;
-  int actcount = 0;
   int executePriority = 0;
   blender::bActuator *bact = blenderobject->actuators.first();
   while (bact) {
-    actcount++;
     bact = bact->next;
   }
   bact = blenderobject->actuators.first();

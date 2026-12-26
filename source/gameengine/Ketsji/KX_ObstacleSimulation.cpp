@@ -45,10 +45,6 @@ inline float sqr(float x)
 {
   return x * x;
 }
-inline float lerp(float a, float b, float t)
-{
-  return a + (b - a) * t;
-}
 inline float clamp(float a, float mn, float mx)
 {
   return a < mn ? mn : (a > mx ? mx : a);

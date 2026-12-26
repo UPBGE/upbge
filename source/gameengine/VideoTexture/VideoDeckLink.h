@@ -214,6 +214,7 @@ class CaptureDelegate : public IDeckLinkInputCallback {
 
  public:
   CaptureDelegate(VideoDeckLink *pOwner);
+  virtual ~CaptureDelegate() = default;
 
   // IUnknown needs only a dummy implementation
   virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, LPVOID *ppv)

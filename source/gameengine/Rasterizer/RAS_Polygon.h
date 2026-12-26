@@ -42,7 +42,6 @@ class RAS_Polygon {
   RAS_IDisplayArray *m_darray;
   unsigned int m_offset[3];
   unsigned short m_numvert;
-  unsigned short m_polyflags;
 
  public:
   RAS_Polygon(RAS_MaterialBucket *bucket, RAS_IDisplayArray *darray, int numvert);

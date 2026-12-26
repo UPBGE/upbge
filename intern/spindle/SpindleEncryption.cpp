@@ -330,7 +330,7 @@ static void spindle_decrypt_hex_64(char *data, int dataSize, const char *key)
 	spindle_decrypt(data, dataSize, realKey);
 }
 
-#if defined( __GNUC__ )
+#if defined( __GNUC__ ) || defined( __clang__ )
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #endif
@@ -358,7 +358,7 @@ static void spindle_encrypt_hex(char *data, int dataSize, const char *key)
 		}
 	}
 }
-#if defined( __GNUC__ )
+#if defined( __GNUC__ ) || defined( __clang__ )
 #pragma GCC diagnostic pop
 #endif
 

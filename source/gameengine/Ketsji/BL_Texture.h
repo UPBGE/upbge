@@ -42,7 +42,6 @@ class BL_Texture : public EXP_Value {
   Py_Header private : bool m_isCubeMap;
 
   blender::Image *m_ima;
-  blender::bNode *m_node;
   std::string m_name;
 
  public:

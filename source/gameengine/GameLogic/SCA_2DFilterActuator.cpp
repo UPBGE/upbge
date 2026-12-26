@@ -49,7 +49,6 @@ SCA_2DFilterActuator::SCA_2DFilterActuator(SCA_IObject *gameobj,
       m_float_arg(float_arg),
       m_int_arg(int_arg),
       m_mipmap(mipmap),
-      m_rasterizer(rasterizer),
       m_filterManager(filterManager),
       m_scene(scene)
 {

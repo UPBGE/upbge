@@ -81,8 +81,8 @@ class GHOST_SystemWin32 : public GHOST_System {
    * \param settings: requested display settings (resolution).
    * \return Indication of success.
    */
-  GHOST_TSuccess setDisplaySettings(const GHOST_DisplaySettings &settings);
-  GHOST_TSuccess restorePreviousDisplaySettings();
+   GHOST_TSuccess setDisplaySettings(const GHOST_DisplaySettings &settings) override;
+   GHOST_TSuccess restorePreviousDisplaySettings() override;
 
   /**
    * Returns the dimensions of the main display on this system.

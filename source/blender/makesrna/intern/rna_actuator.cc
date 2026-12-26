@@ -536,6 +536,10 @@ Span<EnumPropertyItem> rna_Actuator_type_itemf(bContext *C,
   return r_items;
 }
 
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 static void rna_Actuator_Armature_update(Main */*bmain*/,
                                          Scene */*scene*/,
                                          PointerRNA *ptr)
@@ -571,6 +575,10 @@ static void rna_Actuator_Armature_update(Main */*bmain*/,
   posechannel[0] = 0;
   constraint[0] = 0;
 }
+
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 /* The file property is shared by modes: only game loading wants the browser limited to
  * blend-files, the screenshot mode writes images. */

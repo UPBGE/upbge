@@ -43,8 +43,6 @@
 class RAS_OpenGLRasterizer {
  private:
 
-  RAS_Rasterizer *m_rasterizer;
-
  public:
   RAS_OpenGLRasterizer(RAS_Rasterizer *rasterizer);
   virtual ~RAS_OpenGLRasterizer();

@@ -49,12 +49,9 @@ namespace blender { struct wmWindowManager; }
 
 class KX_BlenderCanvas : public RAS_ICanvas {
  private:
-  int m_viewport[4];
-
   blender::wmWindowManager *m_wm;
   blender::wmWindow *m_win;
   RAS_Rect m_area_rect;
-  blender::ARegion *m_ar;
 
   bool m_useViewportRender;
 

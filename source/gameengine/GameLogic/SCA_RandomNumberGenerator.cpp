@@ -53,6 +53,9 @@
 #define TEMPERING_SHIFT_T(y) (y << 15)
 #define TEMPERING_SHIFT_L(y) (y >> 18)
 
+/* Maximum value for 32-bit unsigned integer (0xffffffff) */
+static const float MAX_UINT32 = 4294967295.0f;
+
 SCA_RandomNumberGenerator::SCA_RandomNumberGenerator(long seed)
 {
   // int mti = N + 1; /*unused*/
@@ -129,7 +132,7 @@ unsigned long SCA_RandomNumberGenerator::Draw()
 
 float SCA_RandomNumberGenerator::DrawFloat()
 {
-  return ((float)Draw() / (unsigned long)0xffffffff);
+  return ((float)Draw() / MAX_UINT32);
 }
 
 /* eof */

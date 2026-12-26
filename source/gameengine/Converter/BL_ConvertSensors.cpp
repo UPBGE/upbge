@@ -85,7 +85,6 @@ void BL_ConvertSensors(blender::Object *blenderobject,
 
   int executePriority = 0;
   int uniqueint = 0;
-  int count = 0;
   blender::bSensor *sens = blenderobject->sensors.first();
   bool pos_pulsemode = false;
   bool neg_pulsemode = false;
@@ -96,7 +95,6 @@ void BL_ConvertSensors(blender::Object *blenderobject,
 
   while (sens) {
     sens = sens->next;
-    count++;
   }
   sens = blenderobject->sensors.first();
 

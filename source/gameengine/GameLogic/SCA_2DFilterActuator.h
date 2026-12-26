@@ -47,7 +47,6 @@ class SCA_2DFilterActuator : public SCA_IActuator {
   int m_int_arg;
   bool m_mipmap;
   std::string m_shaderText;
-  RAS_Rasterizer *m_rasterizer;
   RAS_2DFilterManager *m_filterManager;
   SCA_IScene *m_scene;
 

@@ -1136,11 +1136,9 @@ void ArmatureSkinningManager::ensure_static_resources(const ArmatureModifierData
       std::vector<Influence> influences;
       influences.reserve(bone_weight_map.size());
 
-      float total_weight = 0.0f;
       for (const auto &kv : bone_weight_map) {
         if (kv.second > kContribThreshold) {
           influences.push_back({kv.first, kv.second});
-          total_weight += kv.second;
         }
       }
 

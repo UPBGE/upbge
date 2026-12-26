@@ -49,7 +49,7 @@ using namespace blender;
 
 KX_BlenderCanvas::KX_BlenderCanvas(
     RAS_Rasterizer *rasty, blender::wmWindowManager *wm, blender::wmWindow *win, blender::rcti *viewport, blender::ARegion *ar, bool useViewportRender)
-    : RAS_ICanvas(rasty), m_wm(wm), m_win(win), m_ar(ar), m_useViewportRender(useViewportRender)
+    : RAS_ICanvas(rasty), m_wm(wm), m_win(win), m_useViewportRender(useViewportRender)
 {
   m_frame = 1;
 

@@ -135,7 +135,6 @@ class KX_KetsjiEngine {
   RAS_ICanvas *m_canvas;
   /// 3D Rasterizer (3D Rendering)
   RAS_Rasterizer *m_rasterizer;
-  KX_ISystem *m_kxsystem;
   BL_Converter *m_converter;
   KX_NetworkMessageManager *m_networkMessageManager;
 #ifdef WITH_PYTHON
@@ -172,7 +171,6 @@ class KX_KetsjiEngine {
   double m_clockTime;
   /// game time when the animations were last updated
   double m_previousAnimTime;
-  double m_remainingTime;
   /// time scaling parameter. if > 1.0, time goes faster than real-time. If < 1.0, times goes
   /// slower than real-time.
   double m_timescale;

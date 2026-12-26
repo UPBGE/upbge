@@ -1322,7 +1322,6 @@ bool RadiositySystem::update(const FrameSettings &fs, FrameStats *r_stats)
     }
     st.active_list.clear();
     par(n_cand, 1024, [&](uint32_t k_begin, uint32_t k_end) {
-      uint32_t local = 0;
       std::vector<uint32_t> local_active;
       for (uint32_t k = k_begin; k < k_end; k++) {
         const uint32_t i = select_all ? k : st.touched_list[k];

@@ -80,12 +80,10 @@ void BL_ConvertControllers(blender::Object *blenderobject,
                            bool libloading)
 {
   int uniqueint = 0;
-  int count = 0;
   int executePriority = 0;
   blender::bController *bcontr = blenderobject->controllers.first();
   while (bcontr) {
     bcontr = bcontr->next;
-    count++;
   }
   bcontr = blenderobject->controllers.first();
   while (bcontr) {

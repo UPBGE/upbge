@@ -54,9 +54,8 @@ class RAS_VertexInfo {
   };
 
  private:
-  unsigned int m_origindex;  // 4
-  short m_softBodyIndex;     // 2
-  short m_flag;              // 2
+  unsigned int m_origindex;
+  short m_flag;
 
  public:
   RAS_VertexInfo(unsigned int origindex, bool flat);

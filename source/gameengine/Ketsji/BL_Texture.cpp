@@ -30,7 +30,7 @@
 using namespace blender;
 
 BL_Texture::BL_Texture(blender::Image *ima, bNode *node)
-    : EXP_Value(), m_isCubeMap(false), m_ima(ima), m_node(node), m_name(node->id->name + 2)
+    : EXP_Value(), m_isCubeMap(false), m_ima(ima), m_name(node->id->name + 2)
 {
   m_isCubeMap = false;
 }

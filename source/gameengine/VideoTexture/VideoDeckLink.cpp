@@ -185,7 +185,7 @@ class TextureTransferDvp : public TextureTransfer {
     // tell DVP that the old texture buffer will no longer be used
     dvpMapBufferEndAPI(mDvpTextureHandle);
     // do we need this?
-    mGpuSync->mReleaseValue++;
+    mGpuSync->mReleaseValue = mGpuSync->mReleaseValue + 1;
     dvpBegin();
     // Copy from system memory to GPU texture
     dvpMapBufferWaitDVP(mDvpTextureHandle);

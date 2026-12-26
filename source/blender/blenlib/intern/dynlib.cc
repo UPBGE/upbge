@@ -47,7 +47,7 @@ DynamicLibrary *BLI_dynlib_open(const char *name)
 
 void *BLI_dynlib_find_symbol(DynamicLibrary *lib, const char *symname)
 {
-  return GetProcAddress(HMODULE(lib->handle), symname);
+  return (void *)GetProcAddress(HMODULE(lib->handle), symname);
 }
 
 char *BLI_dynlib_get_error_as_string(DynamicLibrary *lib)

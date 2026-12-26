@@ -1181,11 +1181,6 @@ static std::chrono::steady_clock::time_point g_ocean_prof_last_frame_time =
     } \
   } while (0)
 
-static inline bool pygpu_is_power_of_two(int v)
-{
-  return (v > 0) && ((v & (v - 1)) == 0);
-}
-
 static blender::gpu::Shader *g_ocean_eval_shader = nullptr;
 
 // GLSL compute body (sans les `layout` et `uniform`, à injecter dans un R"GLSL(...)GLSL" string)
@@ -2536,11 +2531,10 @@ static PyObject *pygpu_ocean_debug_compare_spatial(PyObject * /*self*/, PyObject
 
   auto compute_stats =
       [&](const std::vector<double> &g, double &out_rms, double &out_max, double &out_fopt) {
-        double dot_cg = 0.0, dot_gg = 0.0, dot_cc = 0.0;
+        double dot_cg = 0.0, dot_gg = 0.0;
         for (size_t i = 0; i < full_count; ++i) {
           dot_cg += cpu_y[i] * g[i];
           dot_gg += g[i] * g[i];
-          dot_cc += cpu_y[i] * cpu_y[i];
         }
         double f_opt = 1.0;
         if (dot_gg > 1e-18)
