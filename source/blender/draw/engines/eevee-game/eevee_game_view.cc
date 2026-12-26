@@ -272,6 +272,12 @@ void ShadingView::render()
   inst_.pipelines.render(render_view_, combined_fb_);
   inst_.planar_probes.display_draw(render_view_, combined_fb_);
 
+  /* The G-Buffer is fully read by the end of pipelines.render(): release its pool textures, as
+   * EEVEE does after its deferred render (eevee_view.cc). Without this, the next frame's
+   * gbuffer.acquire() finds the same textures already acquired and bumps their pool user count,
+   * tripping the TexturePool::reset() assert. */
+  rbufs.gbuffer.release();
+
   /* ================================================================
    * Step 4: Post-Processing chain
    *

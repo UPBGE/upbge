@@ -46,7 +46,7 @@ private:
   /* Automatic exposure. See `eevee_game_exposure_adapt_comp.glsl` for the buffer layout. */
   bool use_auto_exposure_ = false;
   bool exposure_buf_initialized_ = false;
-  StorageArrayBuffer<uint, EXPOSURE_BUF_LEN, true> exposure_buf_ = {"Film.Exposure"};
+  StorageArrayBuffer<uint, EXPOSURE_BUF_LEN, false> exposure_buf_ = {"Film.Exposure"};
   PassSimple exposure_ps_{"Film.Exposure"};
   gpu::Texture *exposure_input_tx_ = nullptr;
   float exposure_delta_time_ = 0.0f;
