@@ -26,6 +26,9 @@
 
 #include "DEV_InputDevice.h"
 
+#include <string>
+
+#include "BLI_string_utf8.hh"
 #include "GHOST_Types.hh"
 
 using namespace blender;
@@ -203,7 +206,9 @@ void DEV_InputDevice::ConvertEvent(SCA_IInputDevice::SCA_EnumInputs type,
 
     // Avoid pushing nullptr string character.
     if (val > 0 && unicode != 0) {
-      m_text += (wchar_t)unicode;
+      char buf[BLI_UTF8_MAX];
+      const size_t written = BLI_str_utf8_from_unicode(unicode, MutableCStr(buf, sizeof(buf)));
+      m_text.append(buf, written);
     }
   }
 }

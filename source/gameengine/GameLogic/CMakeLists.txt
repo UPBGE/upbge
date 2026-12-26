@@ -39,7 +39,6 @@ set(INC
   ../../blender/python/generic
   ../../../intern/termcolor
   ../../../intern/ghost
-  ../../../intern/utfconv
   ../../blender/makesrna
 )
 
@@ -191,7 +190,6 @@ set(LIB
   PRIVATE bf::blenlib
   PRIVATE bf::dna
   PRIVATE bf::intern::guardedalloc
-  PRIVATE bf::intern::utfconv
   PRIVATE bf::windowmanager
   PRIVATE bf::dependencies::optional::sdl
   ge_expressions

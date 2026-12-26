@@ -32,6 +32,7 @@
 #pragma once
 
 #include <map>
+#include <string>
 
 #include "SCA_InputEvent.h"
 
@@ -207,8 +208,8 @@ class SCA_IInputDevice {
  protected:
   /// Table of all possible input.
   SCA_InputEvent m_inputsTable[SCA_IInputDevice::MAX_KEYS];
-  /// Typed text in unicode during a frame.
-  std::wstring m_text;
+  /// Typed text (UTF-8) during a frame.
+  std::string m_text;
 
   /// True when a sensor handle the same key as the exit key.
   bool m_hookExitKey;
@@ -236,8 +237,8 @@ class SCA_IInputDevice {
    */
   virtual void ReleaseMoveEvent();
 
-  /// Return typed unicode text during a frame.
-  const std::wstring &GetText() const;
+  /// Return typed text (UTF-8) during a frame.
+  const std::string &GetText() const;
 
   static const char ConvertKeyToChar(SCA_EnumInputs input, bool shifted);
 };

@@ -32,7 +32,9 @@
 
 #include "SCA_KeyboardSensor.h"
 
-#include "utfconv.hh"
+#include <string>
+
+#include "BLI_string_utf8.hh"
 
 #include "EXP_StringValue.h"
 #include "SCA_KeyboardManager.h"
@@ -216,41 +218,38 @@ void SCA_KeyboardSensor::LogKeystrokes()
 
   SCA_IInputDevice *inputdev = ((SCA_KeyboardManager *)m_eventmgr)->GetInputDevice();
 
-  const std::wstring typedtext = inputdev->GetText();
+  const std::string typedtext = inputdev->GetText();
 
-  /* Convert property text from UTF-8 to wstring using utfconv */
-  std::string prop_text_utf8 = tprop->GetText();
-  wchar_t *proptext_buf = alloc_utf16_from_8(prop_text_utf8.c_str(), 0);
-  std::wstring proptext(proptext_buf ? proptext_buf : L"");
-  if (proptext_buf) {
-    free(proptext_buf);
-  }
+  /* Work on the property text as UTF-8. */
+  std::string proptext = tprop->GetText();
 
   /* Convert all typed key in the prop string, if the key are del or
    * backspace we remove the last string item.
    */
-  for (const wchar_t item : typedtext) {
-    if (item == '\b' || item == 127) {
+  size_t index = 0;
+  const size_t len = typedtext.size();
+  while (index < len) {
+    const unsigned int cp = BLI_str_utf8_as_unicode_step_safe(typedtext.c_str(), len, &index);
+
+    if (cp == '\b' || cp == 127) {
+      /* Remove the last UTF-8 character. */
       if (!proptext.empty()) {
-        proptext.resize(proptext.size() - 1);
+        const char *start = proptext.data();
+        const char *prev = BLI_str_find_prev_char_utf8(start + proptext.size(), start);
+        proptext.resize(static_cast<size_t>(prev - start));
       }
     }
-    else if (item == '\r') {
+    else if (cp == '\r') {
       proptext.push_back('\n');
     }
     else {
-      proptext.push_back(item);
+      char buf[BLI_UTF8_MAX];
+      const size_t written = BLI_str_utf8_from_unicode(cp, MutableCStr(buf, sizeof(buf)));
+      proptext.append(buf, written);
     }
   }
 
-  /* Convert result wstring to UTF-8 using utfconv */
-  char *result_utf8 = alloc_utf_8_from_16(proptext.c_str(), 0);
-  std::string result_str(result_utf8 ? result_utf8 : "");
-  if (result_utf8) {
-    free(result_utf8);
-  }
-
-  EXP_StringValue *newstringprop = new EXP_StringValue(result_str, m_targetprop);
+  EXP_StringValue *newstringprop = new EXP_StringValue(proptext, m_targetprop);
   GetParent()->SetProperty(m_targetprop, newstringprop);
   newstringprop->Release();
 }

@@ -21,7 +21,6 @@ set(INC
   ../../blender/python/generic
   ../../../intern/decklink
   ../../../intern/gpudirect
-  ../../../intern/atomic
 )
 
 set(INC_SYS

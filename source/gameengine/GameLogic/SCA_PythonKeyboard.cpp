@@ -232,8 +232,8 @@ PyObject *SCA_PythonKeyboard::pyattr_get_text(EXP_PyObjectPlus *self_v,
 {
   SCA_PythonKeyboard *self = (SCA_PythonKeyboard *)self_v;
 
-  return PyUnicode_FromWideChar(self->m_keyboard->GetText().c_str(),
-                                self->m_keyboard->GetText().size());
+  return PyUnicode_FromStringAndSize(self->m_keyboard->GetText().c_str(),
+                                     self->m_keyboard->GetText().size());
 }
 
 #endif

@@ -166,7 +166,7 @@ void SCA_IInputDevice::ReleaseMoveEvent()
   }
 }
 
-const std::wstring &SCA_IInputDevice::GetText() const
+const std::string &SCA_IInputDevice::GetText() const
 {
   return m_text;
 }
