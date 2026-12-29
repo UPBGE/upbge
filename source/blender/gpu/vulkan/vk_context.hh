@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include <atomic>
+#include <memory>
+
 #include "BLI_enum_flags.hh"
 
 #include "gpu_context_private.hh"
@@ -58,6 +61,8 @@ class VKContext : public Context, NonCopyable {
   VkDescriptorPool vk_descriptor_pool_ = VK_NULL_HANDLE;
 
   std::optional<std::reference_wrapper<render_graph::VKRenderGraph>> render_graph_;
+  /** Shared timeline populated when the current render graph is submitted. */
+  std::shared_ptr<std::atomic<TimelineValue>> current_graph_timeline_;
 
   /* Active shader specialization constants state. */
   shader::SpecializationConstants constants_state_;
@@ -88,6 +93,13 @@ class VKContext : public Context, NonCopyable {
   render_graph::VKRenderGraph &render_graph()
   {
     return render_graph_.value().get();
+  }
+  std::shared_ptr<std::atomic<TimelineValue>> current_render_graph_timeline_get()
+  {
+    if (!current_graph_timeline_) {
+      current_graph_timeline_ = std::make_shared<std::atomic<TimelineValue>>(0);
+    }
+    return current_graph_timeline_;
   }
 
   VKContext(GHOST_IWindow *ghost_window, GHOST_IContext *ghost_context);
