@@ -15,6 +15,13 @@
 
 CCL_NAMESPACE_BEGIN
 
+#if defined(__KERNEL_GPU__)
+/* Strings are represented by their hashes on the GPU. */
+using DeviceString = size_t;
+#else
+using DeviceString = ustringhash;
+#endif
+
 /* On CPU this is ustring (interned string pointer) and on GPU this is the hash.
  *
  * We don't use OSL headers for GPU, so can't rely on the constexpr to compute the hash
