@@ -216,8 +216,17 @@ void Session::run_main_render_loop()
       /* update status and timing */
       update_status_time();
 
+      /* Skip outdated work if there was a reset after the scene update. */
+      bool do_render;
+      {
+        const thread_scoped_lock reset_lock(delayed_reset_.mutex);
+        do_render = !delayed_reset_.do_reset && path_trace_->render_begin();
+      }
+
       /* render */
-      path_trace_->render(render_work);
+      if (do_render) {
+        path_trace_->render(render_work);
+      }
 
       /* update status and timing */
       update_status_time();
@@ -318,7 +327,7 @@ RenderWork Session::run_update_for_next_iteration()
   const bool reset_buffers = delayed_reset_buffer_params();
 
   /* Update scene */
-  const bool reset_scene = update_scene(delayed_reset_.do_reset);
+  const bool reset_scene = update_scene(reset_buffers);
 
   /* Update buffers for new parameters. After scene update which influences the passes used. */
   bool have_tiles = true;

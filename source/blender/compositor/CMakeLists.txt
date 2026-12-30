@@ -216,7 +216,6 @@ set(GLSL_SRC
   shaders/infos/compositor_despeckle_infos.hh
   shaders/infos/compositor_directional_blur_infos.hh
   shaders/infos/compositor_displace_infos.hh
-  shaders/infos/compositor_double_edge_mask_infos.hh
   shaders/infos/compositor_edge_filter_infos.hh
   shaders/infos/compositor_ellipse_mask_infos.hh
   shaders/infos/compositor_filter_infos.hh
@@ -226,20 +225,11 @@ set(GLSL_SRC
   shaders/infos/compositor_id_mask_infos.hh
   shaders/infos/compositor_image_coordinates_infos.hh
   shaders/infos/compositor_image_crop_infos.hh
-  shaders/infos/compositor_inpaint_infos.hh
-  shaders/infos/compositor_jump_flooding_infos.hh
   shaders/infos/compositor_keying_infos.hh
   shaders/infos/compositor_keying_screen_infos.hh
   shaders/infos/compositor_kuwahara_infos.hh
   shaders/infos/compositor_lens_distortion_infos.hh
   shaders/infos/compositor_map_uv_infos.hh
-  shaders/infos/compositor_mask_to_sdf_infos.hh
-  shaders/infos/compositor_morphological_blur_infos.hh
-  shaders/infos/compositor_morphological_distance_feather_infos.hh
-  shaders/infos/compositor_morphological_distance_infos.hh
-  shaders/infos/compositor_morphological_distance_threshold_infos.hh
-  shaders/infos/compositor_morphological_step_infos.hh
-  shaders/infos/compositor_motion_blur_infos.hh
   shaders/infos/compositor_movie_distortion_infos.hh
   shaders/infos/compositor_normalize_infos.hh
   shaders/infos/compositor_ocio_infos.hh
@@ -254,18 +244,6 @@ set(GLSL_SRC
   shaders/infos/compositor_scale_variable_infos.hh
   shaders/infos/compositor_shader_operation_infos.hh
   shaders/infos/compositor_smaa_infos.hh
-  shaders/infos/compositor_split_infos.hh
-  shaders/infos/compositor_summed_area_table_infos.hh
-  shaders/infos/compositor_symmetric_blur_infos.hh
-  shaders/infos/compositor_symmetric_blur_variable_size_infos.hh
-  shaders/infos/compositor_symmetric_separable_blur_infos.hh
-  shaders/infos/compositor_symmetric_separable_blur_variable_size_infos.hh
-  shaders/infos/compositor_tone_map_photoreceptor_infos.hh
-  shaders/infos/compositor_tone_map_simple_infos.hh
-  shaders/infos/compositor_translate_wrapped_infos.hh
-  shaders/infos/compositor_van_vliet_gaussian_blur_infos.hh
-  shaders/infos/compositor_write_output_infos.hh
-  shaders/infos/compositor_z_combine_infos.hh
 
   shaders/compositor_alpha_crop.glsl
   shaders/compositor_bilateral_blur.glsl
@@ -287,8 +265,8 @@ set(GLSL_SRC
   shaders/compositor_directional_blur.glsl
   shaders/compositor_displace.glsl
   shaders/compositor_displace_anisotropic.glsl
-  shaders/compositor_double_edge_mask_compute_boundary.glsl
-  shaders/compositor_double_edge_mask_compute_gradient.glsl
+  shaders/compositor_double_edge_mask_compute_boundary.bsl.hh
+  shaders/compositor_double_edge_mask_compute_gradient.bsl.hh
   shaders/compositor_downsampled_gaussian_downsample.bsl.hh
   shaders/compositor_downsampled_gaussian_filter.bsl.hh
   shaders/compositor_downsampled_gaussian_reconstruct.bsl.hh
@@ -319,10 +297,10 @@ set(GLSL_SRC
   shaders/compositor_image_coordinates_pixel.glsl
   shaders/compositor_image_coordinates_uniform.glsl
   shaders/compositor_image_crop.glsl
-  shaders/compositor_inpaint_compute_boundary.glsl
-  shaders/compositor_inpaint_compute_region.glsl
-  shaders/compositor_inpaint_fill_region.glsl
-  shaders/compositor_jump_flooding.glsl
+  shaders/compositor_inpaint_compute_boundary.bsl.hh
+  shaders/compositor_inpaint_compute_region.bsl.hh
+  shaders/compositor_inpaint_fill_region.bsl.hh
+  shaders/compositor_jump_flooding.bsl.hh
   shaders/compositor_keying_compute_image.glsl
   shaders/compositor_keying_compute_matte.glsl
   shaders/compositor_keying_extract_chroma.glsl
@@ -334,16 +312,16 @@ set(GLSL_SRC
   shaders/compositor_kuwahara_classic.glsl
   shaders/compositor_map_uv.glsl
   shaders/compositor_map_uv_anisotropic.glsl
-  shaders/compositor_mask_to_sdf_compute_boundary.glsl
-  shaders/compositor_mask_to_sdf_compute_distance.glsl
-  shaders/compositor_morphological_blur.glsl
-  shaders/compositor_morphological_distance.glsl
-  shaders/compositor_morphological_distance_feather.glsl
-  shaders/compositor_morphological_distance_threshold.glsl
-  shaders/compositor_morphological_distance_threshold_seeds.glsl
-  shaders/compositor_morphological_step.glsl
-  shaders/compositor_motion_blur.glsl
-  shaders/compositor_motion_blur_max_velocity_dilate.glsl
+  shaders/compositor_mask_to_sdf_compute_boundary.bsl.hh
+  shaders/compositor_mask_to_sdf_compute_distance.bsl.hh
+  shaders/compositor_morphological_blur.bsl.hh
+  shaders/compositor_morphological_distance.bsl.hh
+  shaders/compositor_morphological_distance_feather.bsl.hh
+  shaders/compositor_morphological_distance_threshold.bsl.hh
+  shaders/compositor_morphological_distance_threshold_seeds.bsl.hh
+  shaders/compositor_morphological_step.bsl.hh
+  shaders/compositor_motion_blur.bsl.hh
+  shaders/compositor_motion_blur_max_velocity_dilate.bsl.hh
   shaders/compositor_movie_distortion.glsl
   shaders/compositor_normalize.glsl
   shaders/compositor_ocio_processor.glsl
@@ -367,26 +345,26 @@ set(GLSL_SRC
   shaders/compositor_smaa_blending_weight_calculation.glsl
   shaders/compositor_smaa_edge_detection.glsl
   shaders/compositor_smaa_neighborhood_blending.glsl
-  shaders/compositor_split.glsl
-  shaders/compositor_summed_area_table_compute_complete_blocks.glsl
-  shaders/compositor_summed_area_table_compute_complete_x_prologues.glsl
-  shaders/compositor_summed_area_table_compute_complete_y_prologues.glsl
-  shaders/compositor_summed_area_table_compute_incomplete_prologues.glsl
-  shaders/compositor_symmetric_blur.glsl
-  shaders/compositor_symmetric_blur_variable_size.glsl
-  shaders/compositor_symmetric_separable_blur.glsl
-  shaders/compositor_symmetric_separable_blur_variable_size.glsl
-  shaders/compositor_tone_map_photoreceptor.glsl
-  shaders/compositor_tone_map_simple.glsl
-  shaders/compositor_translate_wrapped.glsl
-  shaders/compositor_van_vliet_gaussian_blur.glsl
-  shaders/compositor_van_vliet_gaussian_blur_sum.glsl
-  shaders/compositor_write_output.glsl
-  shaders/compositor_z_combine_compute_mask.glsl
-  shaders/compositor_z_combine_from_mask_depth.glsl
-  shaders/compositor_z_combine_from_mask_image.glsl
-  shaders/compositor_z_combine_simple_depth.glsl
-  shaders/compositor_z_combine_simple_image.glsl
+  shaders/compositor_split.bsl.hh
+  shaders/compositor_summed_area_table_compute_complete_blocks.bsl.hh
+  shaders/compositor_summed_area_table_compute_complete_x_prologues.bsl.hh
+  shaders/compositor_summed_area_table_compute_complete_y_prologues.bsl.hh
+  shaders/compositor_summed_area_table_compute_incomplete_prologues.bsl.hh
+  shaders/compositor_symmetric_blur.bsl.hh
+  shaders/compositor_symmetric_blur_variable_size.bsl.hh
+  shaders/compositor_symmetric_separable_blur.bsl.hh
+  shaders/compositor_symmetric_separable_blur_variable_size.bsl.hh
+  shaders/compositor_tone_map_photoreceptor.bsl.hh
+  shaders/compositor_tone_map_simple.bsl.hh
+  shaders/compositor_translate_wrapped.bsl.hh
+  shaders/compositor_van_vliet_gaussian_blur.bsl.hh
+  shaders/compositor_van_vliet_gaussian_blur_sum.bsl.hh
+  shaders/compositor_write_output.bsl.hh
+  shaders/compositor_z_combine_compute_mask.bsl.hh
+  shaders/compositor_z_combine_from_mask_depth.bsl.hh
+  shaders/compositor_z_combine_from_mask_image.bsl.hh
+  shaders/compositor_z_combine_simple_depth.bsl.hh
+  shaders/compositor_z_combine_simple_image.bsl.hh
 
   shaders/library/gpu_shader_compositor_alpha_over.bsl.hh
   shaders/library/gpu_shader_compositor_bright_contrast.bsl.hh
@@ -435,7 +413,7 @@ set(GLSL_SRC
   shaders/library/gpu_shader_function_transpose_matrix.bsl.hh
 )
 
-set(GLSL_INC
+set(INC_GLSL
   ../gpu
   ../gpu/intern
   ../gpu/shaders
@@ -448,9 +426,17 @@ set(GLSL_INC
   shaders/library
 )
 
+set(SRC_BSL
+  shaders/bsl_shader_linting.cc
+)
+
+if(WITH_GPU_SHADER_CPP_COMPILATION)
+  compile_sources_as_cpp(comp_cppsh_bsl "${SRC_BSL}" "")
+endif()
+
 set(GLSL_C "")
 foreach(GLSL_FILE ${GLSL_SRC})
-  glsl_to_c(${GLSL_FILE} GLSL_C GLSL_INC)
+  glsl_to_c(${GLSL_FILE} GLSL_C INC_GLSL)
 endforeach()
 
 blender_add_lib(bf_compositor_shaders "${GLSL_C}" "" "" "")
