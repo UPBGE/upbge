@@ -7,8 +7,8 @@
 #include "BLI_array_utils.hh"
 #include "BLI_bit_span.hh"
 #include "BLI_bit_span_ops.hh"
-#include "BLI_bit_span_to_index_ranges.hh"
 #include "BLI_bit_vector.hh"
+#include "BLI_function_ref.hh"
 #include "BLI_offset_indices.hh"
 #include "BLI_rand.hh"
 #include "BLI_ranked_bit_span.hh"
@@ -275,6 +275,59 @@ TEST(bit_span, InPlaceAnd)
   }
 }
 
+TEST(bit_span, InPlaceUnaligned)
+{
+  RandomNumberGenerator rng(0);
+  BitVector<> src(400);
+  BitVector<> original(400);
+  for (const int64_t i : src.index_range()) {
+    src[i].set(rng.get_float() < 0.5f);
+    original[i].set(rng.get_float() < 0.5f);
+  }
+
+  auto test_op = [&](const IndexRange dst_range,
+                     const IndexRange src_range,
+                     const FunctionRef<void(MutableBitSpan dst, BitSpan src)> op,
+                     const FunctionRef<bool(bool dst, bool src)> expected_op) {
+    BitVector<> dst = original;
+    op(MutableBitSpan(dst).slice(dst_range), BitSpan(src).slice(src_range));
+    BitVector<> expected = original;
+    for (const int64_t i : dst_range.index_range()) {
+      expected[dst_range[i]].set(expected_op(original[dst_range[i]], src[src_range[i]]));
+    }
+    EXPECT_TRUE(spans_equal(dst, expected));
+  };
+
+  for (const int64_t dst_start : {0, 1, 7, 63, 64, 100}) {
+    for (const int64_t src_start : {0, 1, 7, 63, 64, 100}) {
+      for (const int64_t size : {0, 1, 10, 57, 63, 64, 65, 128, 200, 300}) {
+        const IndexRange dst_range(dst_start, size);
+        const IndexRange src_range(src_start, size);
+        test_op(
+            dst_range,
+            src_range,
+            [](MutableBitSpan dst, const BitSpan src) { dst.copy_from(src); },
+            [](const bool /*dst*/, const bool src) { return src; });
+        test_op(
+            dst_range,
+            src_range,
+            [](MutableBitSpan dst, const BitSpan src) { dst |= src; },
+            [](const bool dst, const bool src) { return dst || src; });
+        test_op(
+            dst_range,
+            src_range,
+            [](MutableBitSpan dst, const BitSpan src) { dst &= src; },
+            [](const bool dst, const bool src) { return dst && src; });
+        test_op(
+            dst_range,
+            src_range,
+            [](MutableBitSpan dst, const BitSpan /*src*/) { invert(dst); },
+            [](const bool dst, const bool /*src*/) { return !dst; });
+      }
+    }
+  }
+}
+
 TEST(bit_span, ForEach1)
 {
   std::array<uint64_t, 2> data{};
@@ -419,34 +472,23 @@ TEST(bit_span, or_bools_into_bits)
   }
 }
 
-TEST(bit_span, to_index_ranges_small)
+TEST(bit_span, or_bools_into_bits_unaligned)
 {
-  BitVector<> bits(10, false);
-  bits[2].set();
-  bits[3].set();
-  bits[4].set();
-  bits[6].set();
-  bits[7].set();
-
-  IndexRangesBuilderBuffer<int, 10> builder_buffer;
-  IndexRangesBuilder<int> builder(builder_buffer);
-  bits_to_index_ranges(bits, builder);
-
-  EXPECT_EQ(builder.size(), 2);
-  EXPECT_EQ(builder[0], IndexRange::from_begin_end_inclusive(2, 4));
-  EXPECT_EQ(builder[1], IndexRange::from_begin_end_inclusive(6, 7));
-}
-
-TEST(bit_span, to_index_ranges_all_ones)
-{
-  BitVector<> bits(10000, true);
-
-  IndexRangesBuilderBuffer<int, 10> builder_buffer;
-  IndexRangesBuilder<int> builder(builder_buffer);
-  bits_to_index_ranges(BitSpan(bits).take_back(8765), builder);
-
-  EXPECT_EQ(builder.size(), 1);
-  EXPECT_EQ(builder[0], IndexRange(8765));
+  Array<bool> bools(200);
+  for (const int64_t i : bools.index_range()) {
+    bools[i] = i % 3 == 0 || i % 7 == 0;
+  }
+  for (const int64_t offset : IndexRange(66)) {
+    for (const int64_t size : {0, 1, 10, 63, 64, 65, 128, 200}) {
+      BitVector<> bits(300, false);
+      bits::or_bools_into_bits(bools.as_span().take_front(size),
+                               MutableBitSpan(bits).slice(IndexRange(offset, size)));
+      for (const int64_t i : bits.index_range()) {
+        const bool expected = IndexRange(offset, size).contains(i) && bools[i - offset];
+        EXPECT_EQ(bits[i].test(), expected);
+      }
+    }
+  }
 }
 
 TEST(ranked_bit_span, FromGroupEnds)
