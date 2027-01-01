@@ -27,6 +27,9 @@
 
 template<class ItemType> class EXP_ListValue : public EXP_BaseListValue {
  public:
+  /* Re-expose the base class overloads hidden by SetValue(int, ItemType *). */
+  using EXP_BaseListValue::SetValue;
+
   class const_iterator {
    public:
     VectorTypeConstIterator m_it;

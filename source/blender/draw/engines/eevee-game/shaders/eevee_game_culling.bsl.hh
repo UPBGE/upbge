@@ -252,8 +252,15 @@ void light_cull_main([[resource_table]] LightCull &srt,
   uint mask = 0u;
   int first = word * 32;
   int last = min(first + 32, srt.game_lighting_buf.light_count);
+#ifdef __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
   for (int l = first; l < last; l++) {
     GameLightData light = srt.light_buf[l];
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif
     bool visible = true;
     if (light.type != LIGHT_TYPE_SUN) {
       float4 s = light_bound_view(view, light);

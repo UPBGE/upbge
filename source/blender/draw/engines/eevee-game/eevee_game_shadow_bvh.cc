@@ -183,9 +183,16 @@ template<typename BlasT> static void blas_build(BlasT &blas, Vector<tinybvh::bvh
   bvh.Build(verts.data(), tri_count);
   static_assert(sizeof(tinybvh::BVH_GPU::BVHNode) == 4 * sizeof(float4));
   blas.nodes.resize(int64_t(bvh.usedNodes) * 4);
+#ifdef __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wclass-memaccess"
+#endif
   memcpy(blas.nodes.data(), bvh.bvhNode, size_t(bvh.usedNodes) * 4 * sizeof(float4));
   blas.tris.resize(int64_t(bvh.orderedVerts.count));
   memcpy(blas.tris.data(), bvh.orderedVerts.data, size_t(bvh.orderedVerts.count) * sizeof(float4));
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif
 }
 
 static uint32_t float_bits(float f)

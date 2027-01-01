@@ -255,7 +255,8 @@ bool DEV_Joystick::CreateJoystickDevice(void)
 
     if (!joy_error) {
       m_private->m_sdl_joystick_id = SDL_GetJoystickID(joy);
-      if (m_private->m_sdl_joystick_id < 0) {
+      /* SDL_JoystickID is unsigned; SDL_GetJoystickID returns 0 on failure. */
+      if (m_private->m_sdl_joystick_id == 0) {
         joy_error = true;
         CM_Error("joystick instanced failed: " << SDL_GetError());
       }

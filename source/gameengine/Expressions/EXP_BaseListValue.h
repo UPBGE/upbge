@@ -45,6 +45,9 @@ class EXP_BaseListValue : public EXP_PropValue {
   EXP_BaseListValue();
   virtual ~EXP_BaseListValue();
 
+  /* Re-expose the base class overloads hidden by SetValue(int, EXP_Value *). */
+  using EXP_Value::SetValue;
+
   virtual int GetValueType();
   virtual EXP_Value *GetReplica() = 0;
   virtual std::string GetText();

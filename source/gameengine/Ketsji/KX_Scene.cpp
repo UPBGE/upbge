@@ -589,6 +589,9 @@ void KX_Scene::RequestTaaReset()
 }
 
 namespace blender {
+
+std::map<Object *, std::vector<DupliObject *>> bge_get_upbge_duplis(Depsgraph *depsgraph);
+
 std::map<Object *, std::vector<DupliObject *>> bge_get_upbge_duplis(Depsgraph *depsgraph)
 {
   std::map<Object *, std::vector<DupliObject *>> r_duplis;

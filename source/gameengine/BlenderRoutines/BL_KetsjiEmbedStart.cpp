@@ -55,16 +55,9 @@
 #include "KX_Globals.h"
 #include "intern/GHOST_System.hh" /* For #GHOST_System::getEventManager. */
 #include "LA_BlenderLauncher.h"
+#include "LA_SystemCommandLine.h"
 
 using namespace blender;
-
-extern "C" {
-
-void StartKetsjiShell(blender::bContext *C,
-                      blender::ARegion *ar,
-                      blender::rcti *cam_frame,
-                      int always_use_expand_framing);
-}
 
 static BlendFileData *load_game_data(const char *filename)
 {
