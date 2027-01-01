@@ -549,16 +549,20 @@ bool VideoBridge::Impl::copy(AVHWFramesContext *ctx, AVVkFrame *vkf, BridgeSlot 
     submit.pCommandBuffers = &command;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &vkf->sem[0];
+#ifdef __clang__
+#  pragma clang diagnostic push
+#  pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
 #ifdef __GNUC__
 #  pragma GCC diagnostic push
 #  pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     vk->lock_queue(device_ctx, family, 0);
     ok = vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS;
     vk->unlock_queue(device_ctx, family, 0);
-#pragma clang diagnostic pop
+#ifdef __clang__
+#  pragma clang diagnostic pop
+#endif
 #ifdef __GNUC__
 #  pragma GCC diagnostic pop
 #endif
