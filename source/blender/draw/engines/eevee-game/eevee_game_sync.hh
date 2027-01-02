@@ -32,6 +32,13 @@ struct ObjectHandle {
   unsigned int recalc = 0;
 };
 
+struct HairParticleInfo {
+  ModifierData &md;
+  ParticleSystem &psys;
+  uint recalc_flags;
+  uint sub_key;
+};
+
 class SyncModule {
  public:
   SyncModule(GameInstance &inst) : inst_(inst) {}

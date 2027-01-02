@@ -167,8 +167,7 @@ void SyncModule::sync_mesh(Object *ob, ObjectHandle &handle, const ObjectRef &ob
   }
   const bool has_motion = (inst_.upscale.is_initialized() || inst_.temporal.enabled() ||
                            inst_.motion_blur.enabled()) &&
-                          inst_.velocity.step_object_sync(
-                              handle.object_key, ob_ref, handle.recalc, res_handle);
+                          inst_.velocity.step_object_sync(ob_ref, handle.recalc, res_handle);
 
   /* Compile or retrieve GPUMaterials for all slots and assign them to the
    * correct pipeline sub-passes (prepass, gbuffer, shadow, forward). */
@@ -349,8 +348,11 @@ void SyncModule::surface_drawcalls(const ObjectRef &ob_ref,
 void SyncModule::sync_curves(Object *ob, ObjectHandle &handle, const ObjectRef &ob_ref)
 {
   ResourceHandleRange res_handle = inst_.manager->unique_handle(ob_ref);
+
+  bool has_motion = inst_.velocity.step_object_sync(ob_ref, handle.recalc, res_handle);
+
   Material &mat = inst_.materials.material_get(
-      ob, false, CURVES_MATERIAL_NR - 1, eevee::MAT_GEOM_CURVES);
+      ob, has_motion, CURVES_MATERIAL_NR - 1, eevee::MAT_GEOM_CURVES);
   const bool shadow_dynamic = inst_.shadows.sync_object(ob_ref, handle.object_key.hash());
   surface_drawcalls(ob_ref, mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
     const char *error = nullptr;
@@ -413,22 +415,43 @@ void SyncModule::sync_hair_particles(Object *ob,
                                      ResourceHandleRange res_handle,
                                      bool shadow_dynamic)
 {
+  uint sub_key = 1;
+
   for (ModifierData &md : ob->modifiers) {
     if (md.type != eModifierType_ParticleSystem) {
       continue;
     }
+
     ParticleSystem *psys = reinterpret_cast<ParticleSystemModifierData *>(&md)->psys;
     const ParticleSettings *part = psys->part;
-    /* What the viewport shows. */
-    const int draw_as = (part->draw_as == PART_DRAW_REND) ? part->ren_as : part->draw_as;
-    if (draw_as != PART_DRAW_PATH || !DRW_object_is_visible_psys_in_active_context(ob, psys)) {
+
+    if (part->ren_as != PART_DRAW_PATH ||
+        !DRW_object_is_visible_psys_in_active_context(ob, psys))
+    {
       continue;
     }
+
+    /* Create a unique resource handle for this hair particle system (same as EEVEE). */
+    ResourceHandleRange psys_res_handle = inst_.manager->resource_handle_for_psys(
+        ob_ref, ob_ref.object_to_world());
+
+    /* Create HairParticleInfo struct (same as EEVEE). */
+    HairParticleInfo hair_particle{md, *psys, uint(psys->recalc), sub_key};
+
+    /* Create ObjectRef with sub_key for this hair psys (same as EEVEE). */
+    ObjectRef hair_ob_ref(ob_ref, sub_key);
+
+    /* Sync velocity for this hair particle system. */
+    bool has_motion = inst_.velocity.step_hair_sync(
+        hair_ob_ref, &hair_particle, psys_res_handle);
+
     Material &mat = inst_.materials.material_get(
-        ob, false, part->omat - 1, eevee::MAT_GEOM_CURVES);
+        ob, has_motion, part->omat - 1, eevee::MAT_GEOM_CURVES);
     surface_drawcalls(ob_ref, mat, res_handle, shadow_dynamic, [&](PassMain::Sub &sub, GPUMaterial *gpumat) {
       return hair_sub_pass_setup(sub, inst_.scene, ob_ref, psys, &md, gpumat);
     });
+
+    sub_key++;
   }
 }
 

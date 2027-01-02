@@ -8,6 +8,7 @@
 #include "DRW_gpu_wrapper.hh"
 #include "DRW_render.hh"
 #include "draw_handle.hh"
+#include "eevee_game_sync.hh"
 
 /* eevee_velocity_shared.hh defines eVelocityStep, VelocityIndex, VelocityObjectIndex, etc.
  * We reuse these shared structs directly from the EEVEE module because they match the
@@ -50,15 +51,35 @@ class VelocityModule {
   /* Per-geometry tracking data for deforming objects. */
   struct VelocityGeometryData {
     /* The batch is requested during sync but only extracted at the end of
-     * it, so the position buffer must not be dereferenced before then. */
-    gpu::Batch *batch = nullptr;
+     * it, so the position buffer must not be dereferenced before then.
+     * For hair particles, we store the VertBuf directly (no Batch wrapper). */
+    std::variant<std::monostate, gpu::Batch *, gpu::VertBuf *> pos_buf;
     int ofs = 0;
     int len = 0;
 
     gpu::VertBuf *pos_buf_get() const
     {
-      /* Surface batches keep positions in the second vertex buffer slot. */
-      return (batch != nullptr) ? batch->verts_(1) : nullptr;
+      if (std::holds_alternative<gpu::VertBuf *>(pos_buf)) {
+        return std::get<gpu::VertBuf *>(pos_buf);
+      }
+      if (std::holds_alternative<gpu::Batch *>(pos_buf)) {
+        /* Surface batches keep positions in the second vertex buffer slot. */
+        gpu::Batch *batch = std::get<gpu::Batch *>(pos_buf);
+        return (batch != nullptr) ? batch->verts_(1) : nullptr;
+      }
+      return nullptr;
+    }
+
+    /* Returns true if the data is or **will** be available after the end of sync. */
+    bool has_data() const
+    {
+      if (std::holds_alternative<gpu::VertBuf *>(pos_buf)) {
+        return true;
+      }
+      if (std::holds_alternative<gpu::Batch *>(pos_buf)) {
+        return true;
+      }
+      return false;
     }
   };
 
@@ -107,10 +128,20 @@ class VelocityModule {
    * Returns true if the object has motion this frame.
    * @param resource_handle  The DRW resource handle for this object (indexes indirection_buf).
    */
-  bool step_object_sync(ObjectKey &object_key,
-                        const ObjectRef &object_ref,
+  bool step_object_sync(const ObjectRef &object_ref,
                         int recalc,
                         ResourceHandleRange resource_handle);
+
+  /**
+   * Register one hair particle system for velocity tracking.
+   * Returns true if the hair has motion this frame.
+   * @param object_ref  The parent object reference (with sub_key set for hair psys).
+   * @param hair_particle  Hair particle info (psys, modifier, recalc flags, sub_key).
+   * @param resource_handle  The DRW resource handle for this psys (from resource_handle_for_psys).
+   */
+  bool step_hair_sync(const ObjectRef &object_ref,
+                      HairParticleInfo const *hair_particle,
+                      ResourceHandleRange resource_handle);
 
   /** Finalise the indirection buffer and upload the object steps to GPU. */
   void end_sync();

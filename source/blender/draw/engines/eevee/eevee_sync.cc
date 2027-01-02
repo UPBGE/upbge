@@ -478,7 +478,7 @@ void SyncModule::sync_volume(const ObjectRef &ob_ref)
 /** \name Hair
  * \{ */
 
-void SyncModule::sync_curves(const ObjectRef &ob_ref, HairParticleInfo const *hair_particle)
+void SyncModule::sync_curves(const ObjectRef &ob_ref, struct HairParticleInfo const *hair_particle)
 {
   if (!inst_.use_curves) {
     return;
