@@ -49,11 +49,10 @@ VKTexture::~VKTexture()
 {
   if (imported_memory_ != VK_NULL_HANDLE) {
     /* External-import path: image + memory are not VMA-managed.
-     * Unregister from the resource state tracker before destroying. */
+     * Release the owner reference; at zero ref count the image becomes discardable and will be
+     * destroyed when the submission thread advances the timeline. */
     VKDevice &device = VKBackend::get().device;
-    device.resources.remove_image(resource_.resource_handle);
-    device.functions.vkDestroyImage(device.vk_handle(), resource_.vk_handle, nullptr);
-    device.functions.vkFreeMemory(device.vk_handle(), imported_memory_, nullptr);
+    device.resources.deref_resource(resource_.resource_handle);
     resource_.vk_handle = VK_NULL_HANDLE;
     resource_.resource_handle = 0;
     imported_memory_ = VK_NULL_HANDLE;
@@ -649,10 +648,10 @@ bool VKTexture::init_internal_external_memory(VkExternalMemoryHandleTypeFlagBits
 #endif
 
   /* Free the VMA-managed image created by allocate() — we replace it with an imported one.
-   * Must unregister from the resource state tracker first (allocate() registers it). */
+   * Release the owner reference; at zero ref count the image becomes discardable and will be
+   * destroyed when the submission thread advances the timeline. */
   if (resource_.vk_handle != VK_NULL_HANDLE && allocation_ != VK_NULL_HANDLE) {
-    device.resources.remove_image(resource_.resource_handle);
-    vmaDestroyImage(device.mem_allocator_get(), resource_.vk_handle, allocation_);
+    device.resources.deref_resource(resource_.resource_handle);
     resource_.vk_handle = VK_NULL_HANDLE;
     resource_.resource_handle = 0;
     allocation_ = VK_NULL_HANDLE;
